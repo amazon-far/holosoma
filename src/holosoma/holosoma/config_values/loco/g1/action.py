@@ -6,7 +6,7 @@ g1_29dof_joint_pos = ActionManagerCfg(
     terms={
         "joint_control": ActionTermCfg(
             func="holosoma.managers.action.terms.joint_control:JointPositionActionTerm",
-            params={},
+            params={"log_torque_sat_per_joint": False},
             scale=0.25,
             clip=(-100.0, 100.0),
             controller=JointControllerCfg(

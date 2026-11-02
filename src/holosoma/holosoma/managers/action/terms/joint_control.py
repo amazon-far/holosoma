@@ -248,6 +248,13 @@ class JointPositionActionTerm(JointPositionActionTermBase):
         self._kp = torch.zeros_like(self._actions_after_delay)
         self._kd = torch.zeros_like(self._actions_after_delay)
 
+        # Per-joint saturation keys are opt-in: each adds a line to the training console.
+        self._torque_sat_keys: list[str] | None = None
+        if cfg.params.get("log_torque_sat_per_joint", False):
+            self._torque_sat_keys = [f"torque_sat/{name.removesuffix('_joint')}" for name in env.dof_names]
+            if len(set(self._torque_sat_keys)) != len(self._torque_sat_keys):
+                self._torque_sat_keys = [f"torque_sat/{name}" for name in env.dof_names]
+
     def setup(self) -> None:
         super().setup()
 
@@ -275,10 +282,32 @@ class JointPositionActionTerm(JointPositionActionTermBase):
         self.dof_pos_substep[:, self._substep_idx] = self.env.simulator.dof_pos
         self.dof_vel_substep[:, self._substep_idx] = self.env.simulator.dof_vel
         self._substep_idx += 1
+        if self._substep_idx == self.torques_substep.shape[1]:
+            self._log_torque_saturation()
         # Apply torques to simulator
         self.env.simulator.apply_torques_at_dof(self.torques)
         # Cache velocities for next derivative computation
         self._prev_dof_vel.copy_(self.env.simulator.dof_vel)
+
+    def _log_torque_saturation(self) -> None:
+        """Log how often the applied torque is at its joint limit, over all envs and substeps of this step.
+
+        torques_substep holds the applied torque: with clip_torques=True a saturating request sits at exactly
+        +-limit; with clip_torques=False it is the request itself. RFI noise is included. Joints with a zero
+        or infinite limit are left out of the summary keys. ``torque_sat_max`` is the worst joint of each step;
+        the logger then averages it over the iteration's steps.
+        """
+        if self.torques_substep.numel() == 0:
+            return
+        limits = self.env.torque_limits
+        sat = (self.torques_substep.abs() >= limits).float().mean(dim=(0, 1))
+        bounded = (limits > 0) & torch.isfinite(limits)
+        summary = sat[bounded] if bool(bounded.any()) else sat.new_zeros(1)
+        self.env.log_dict["torque_sat_frac"] = summary.mean()
+        self.env.log_dict["torque_sat_max"] = summary.max()
+        if self._torque_sat_keys is not None:
+            for key, value in zip(self._torque_sat_keys, sat, strict=True):
+                self.env.log_dict[key] = value
 
     def _compute_torques(self) -> torch.Tensor:
         """Compute torques from the frame's PD terms (see ``_update_pd_terms``) and the current DOF state.
