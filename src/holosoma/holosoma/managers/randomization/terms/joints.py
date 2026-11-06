@@ -21,12 +21,12 @@ from holosoma.utils.name_tags import expand_name_spec
 from holosoma.utils.sampler import DistributionLike, TermSampler
 from holosoma.utils.simulator_config import SimulatorType
 
-# Isaac Sim writer and whether MuJoCo indexes the field by joint (else by DOF address), per MuJoCo field.
+# Isaac Lab writer and its Lab 3 keyword, plus whether MuJoCo indexes the field by joint.
 _PROPERTIES = {
-    "dof_damping": ("write_joint_damping_to_sim", False),
-    "dof_frictionloss": ("write_joint_friction_coefficient_to_sim", False),
-    "dof_armature": ("write_joint_armature_to_sim", False),
-    "jnt_stiffness": ("write_joint_stiffness_to_sim", True),
+    "dof_damping": ("write_joint_damping_to_sim", "damping", False),
+    "dof_frictionloss": ("write_joint_friction_coefficient_to_sim", "joint_friction_coeff", False),
+    "dof_armature": ("write_joint_armature_to_sim", "armature", False),
+    "jnt_stiffness": ("write_joint_stiffness_to_sim", "stiffness", True),
 }
 # Isaac Sim holds a robot's damping in its actuator model, not the joint, and robots take no springs.
 _OBJECT_ONLY = {"dof_damping", "jnt_stiffness"}
@@ -53,7 +53,7 @@ def _randomize_joint_property(
     joint_tags = simulator.articulation_config(target).joint_tags
     names = dof_names if joints is None else expand_name_spec(joints, joint_tags, dof_names, kind="joint")
     columns = [dof_names.index(name) for name in names]
-    writer, by_joint = _PROPERTIES[field]
+    writer, native_keyword, by_joint = _PROPERTIES[field]
 
     sim_type = simulator.get_simulator_type()
     if sim_type == SimulatorType.MUJOCO:
@@ -76,7 +76,15 @@ def _randomize_joint_property(
         values = sampler.draw(
             value_range, env_ids=idx, coords=(torch.tensor(columns)[None, :],), device=simulator.sim_device
         )
-        getattr(articulation, writer)(values, joint_ids=[joint_ids[c] for c in columns], env_ids=idx)
+        selected = [joint_ids[c] for c in columns]
+        if simulator.backend.uses_newton and field == "dof_damping":
+            articulation.write_joint_viscous_friction_coefficient_to_sim_index(
+                joint_viscous_friction_coeff=values, joint_ids=selected, env_ids=idx
+            )
+        elif simulator.backend.is_isaaclab3:
+            getattr(articulation, f"{writer}_index")(joint_ids=selected, env_ids=idx, **{native_keyword: values})
+        else:
+            getattr(articulation, writer)(values, joint_ids=selected, env_ids=idx)
         return
     raise RandomizerNotSupportedError(f"Joint {field} randomization does not support {type(simulator).__name__}.")
 

@@ -40,6 +40,10 @@ else:
     # PlainValidator enforces the tensor type at runtime without importing Torch during config parsing.
     _Tensor = Any
 
+Nonnegative = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+PositiveCount = Annotated[int, Field(gt=0, strict=True)]
+
+
 UNIT_QUATERNION_NORM_TOLERANCE = 1e-4
 """Absolute norm tolerance shared by scalar configuration and tensor input validation."""
 _QuaternionValue: TypeAlias = list[float] | tuple[float, ...]

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any, TYPE_CHECKING
+import xml.etree.ElementTree as ET
+from typing import TYPE_CHECKING, Any
 
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import IdealPDActuatorCfg, ImplicitActuatorCfg
@@ -25,99 +26,7 @@ if TYPE_CHECKING:
     from holosoma.config_types.robot import RobotConfig
     from holosoma.config_types.scene import ObjectConfig, PhysicsConfig
     from holosoma.config_types.simulator import JointDriveCfg
-
-ARTICULATION_CFG = ArticulationCfg(
-    spawn=sim_utils.UsdFileCfg(
-        # usd_path=f"{ISAACLAB_NUCLEUS_DIR}/Robots/Unitree/H1/h1.usd",
-        usd_path="holosoma/data/robots/h1/h1.usd",
-        activate_contact_sensors=True,
-        rigid_props=sim_utils.RigidBodyPropertiesCfg(
-            disable_gravity=False,
-            retain_accelerations=False,
-            linear_damping=0.0,
-            angular_damping=0.0,
-            max_linear_velocity=1000.0,
-            max_angular_velocity=1000.0,
-            max_depenetration_velocity=1.0,
-        ),
-        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
-            enabled_self_collisions=False, solver_position_iteration_count=4, solver_velocity_iteration_count=4
-        ),
-    ),
-    init_state=ArticulationCfg.InitialStateCfg(
-        pos=(0.0, 0.0, 1.05),
-        joint_pos={
-            ".*_hip_yaw_joint": 0.0,
-            ".*_hip_roll_joint": 0.0,
-            ".*_hip_pitch_joint": -0.28,  # -16 degrees
-            ".*_knee_joint": 0.79,  # 45 degrees
-            ".*_ankle_joint": -0.52,  # -30 degrees
-            "torso_joint": 0.0,
-            ".*_shoulder_pitch_joint": 0.28,
-            ".*_shoulder_roll_joint": 0.0,
-            ".*_shoulder_yaw_joint": 0.0,
-            ".*_elbow_joint": 0.52,
-        },
-        joint_vel={".*": 0.0},
-    ),
-    soft_joint_pos_limit_factor=0.9,
-    actuators={
-        "legs": ImplicitActuatorCfg(
-            joint_names_expr=[
-                ".*_hip_yaw_joint",
-                ".*_hip_roll_joint",
-                ".*_hip_pitch_joint",
-                ".*_knee_joint",
-                "torso_joint",
-            ],
-            effort_limit=300,
-            velocity_limit=100.0,
-            stiffness={
-                ".*_hip_yaw_joint": 150.0,
-                ".*_hip_roll_joint": 150.0,
-                ".*_hip_pitch_joint": 200.0,
-                ".*_knee_joint": 200.0,
-                "torso_joint": 200.0,
-            },
-            damping={
-                ".*_hip_yaw_joint": 5.0,
-                ".*_hip_roll_joint": 5.0,
-                ".*_hip_pitch_joint": 5.0,
-                ".*_knee_joint": 5.0,
-                "torso_joint": 5.0,
-            },
-        ),
-        "feet": ImplicitActuatorCfg(
-            joint_names_expr=[".*_ankle_joint"],
-            effort_limit=100,
-            velocity_limit=100.0,
-            stiffness={".*_ankle_joint": 20.0},
-            damping={".*_ankle_joint": 4.0},
-        ),
-        "arms": ImplicitActuatorCfg(
-            joint_names_expr=[
-                ".*_shoulder_pitch_joint",
-                ".*_shoulder_roll_joint",
-                ".*_shoulder_yaw_joint",
-                ".*_elbow_joint",
-            ],
-            effort_limit=300,
-            velocity_limit=100.0,
-            stiffness={
-                ".*_shoulder_pitch_joint": 40.0,
-                ".*_shoulder_roll_joint": 40.0,
-                ".*_shoulder_yaw_joint": 40.0,
-                ".*_elbow_joint": 40.0,
-            },
-            damping={
-                ".*_shoulder_pitch_joint": 10.0,
-                ".*_shoulder_roll_joint": 10.0,
-                ".*_shoulder_yaw_joint": 10.0,
-                ".*_elbow_joint": 10.0,
-            },
-        ),
-    },
-)
+    from holosoma.simulator.isaacsim.backends.base import IsaacLabBackendAdapter
 
 
 def _group_dof_parameters(
@@ -144,7 +53,7 @@ def _group_dof_parameters(
 
 
 def build_actuator_cfgs(
-    robot_config: RobotConfig, joint_drive: JointDriveCfg | None = None
+    robot_config: RobotConfig, joint_drive: JointDriveCfg | None = None, *, native: bool = False
 ) -> dict[str, IdealPDActuatorCfg | ImplicitActuatorCfg]:
     """Actuator groups covering every DOF, each with the configured properties of its DOFs.
 
@@ -166,8 +75,16 @@ def build_actuator_cfgs(
     for index, (names, parameters) in enumerate(groups):
         expressions = [re.escape(name) for name in names]
         key = "all_dofs" if len(groups) == 1 else f"dofs_{index}"
-        if joint_drive is None:
+        if native:
+            prefix = "actuator" if joint_drive is None else "joint"
+            for kind in ("effort", "velocity"):
+                parameters[f"{prefix}_{kind}_limit"] = parameters.pop(f"{kind}_limit")
+        elif joint_drive is None:
             parameters["velocity_limit_sim"] = parameters["velocity_limit"]
+        else:
+            parameters["effort_limit_sim"] = parameters.pop("effort_limit")
+            parameters["velocity_limit_sim"] = parameters.pop("velocity_limit")
+        if joint_drive is None:
             damped = any(name in overrides.damping for name in names)
             actuators[key] = IdealPDActuatorCfg(
                 joint_names_expr=expressions,
@@ -176,8 +93,6 @@ def build_actuator_cfgs(
                 **parameters,
             )
         else:
-            parameters["effort_limit_sim"] = parameters.pop("effort_limit")
-            parameters["velocity_limit_sim"] = parameters.pop("velocity_limit")
             actuators[key] = ImplicitActuatorCfg(
                 joint_names_expr=expressions,
                 stiffness={re.escape(name): joint_drive.stiffness[name] for name in names},
@@ -189,11 +104,42 @@ def build_actuator_cfgs(
     return actuators
 
 
+def _articulation_spawn_kwargs(
+    fix_base: bool, self_collisions: bool, backend: IsaacLabBackendAdapter
+) -> dict[str, Any]:
+    """Articulation-root schema and fixed-root spawner kwargs for the selected Isaac Lab version.
+
+    ``fix_base`` adds a world fixed joint on the root link for URDF and USD spawns. A floating
+    base leaves ``fix_root_link`` unset so an authored USD keeps its own root setting.
+    """
+    # NOTE: (4, 0) -> (8, 4) necessary for reproducing FAR-tracking-implementation
+    solver_iterations = {"solver_position_iteration_count": 8, "solver_velocity_iteration_count": 4}
+    fix_root_link = True if fix_base else None
+    if backend.is_isaaclab3:
+        from isaaclab_newton.sim.schemas import NewtonArticulationCfg
+        from isaaclab_isaacsim.sim.schemas import PhysxArticulationCfg
+
+        # The spawner-level flag has the active physics manager author the single world joint (PhysX
+        # relocates the root, Newton keeps it); the deprecated root cfg cannot relocate a referenced root.
+        return {
+            "articulation_props": [
+                PhysxArticulationCfg(enabled_self_collisions=self_collisions, **solver_iterations),
+                NewtonArticulationCfg(self_collision_enabled=self_collisions),
+            ],
+            "fix_root_link": fix_root_link,
+        }
+    kwargs: dict[str, Any] = {"enabled_self_collisions": self_collisions, **solver_iterations}
+    if fix_root_link:
+        kwargs["fix_root_link"] = True
+    return {"articulation_props": sim_utils.ArticulationRootPropertiesCfg(**kwargs)}
+
+
 def _articulation_spawn_cfg(
     fmt: str,
     asset_path: str,
     *,
     physics: PhysicsConfig | None,
+    backend: IsaacLabBackendAdapter,
     fix_base: bool,
     self_collisions: bool,
     merge_fixed_joints: bool,
@@ -220,18 +166,14 @@ def _articulation_spawn_cfg(
         physics_to_collision_props(physics) if physics is not None and physics.isaacsim is not None else None
     )
     mass_props = physics_to_mass_props(physics)
-    articulation_kwargs: dict[str, Any] = {
-        "enabled_self_collisions": self_collisions,
-        # NOTE: (4, 0) -> (8, 4) necessary for reproducing FAR-tracking-implementation
-        "solver_position_iteration_count": 8,
-        "solver_velocity_iteration_count": 4,
-    }
-    if fix_base:
-        # Welds the root for a USD asset too (the URDF converter already honours fix_base below);
-        # left unset otherwise so an authored USD keeps its own root setting.
-        articulation_kwargs["fix_root_link"] = True
-    articulation_props = sim_utils.ArticulationRootPropertiesCfg(**articulation_kwargs)
+    articulation_kwargs = _articulation_spawn_kwargs(fix_base, self_collisions, backend)
     if fmt == "urdf":
+        if merge_fixed_joints and backend.is_isaaclab3:
+            # The native importer ignores dont_collapse on fixed joints used for contact markers.
+            merge_fixed_joints = not any(
+                joint.get("type") == "fixed" and joint.get("dont_collapse", "").lower() in {"true", "1"}
+                for joint in ET.parse(asset_path).getroot().findall("joint")
+            )
         # Get local rank to avoid race conditions in multi-GPU setups
         local_rank = int(os.environ.get("LOCAL_RANK", "0"))
         usd_conversion_dir = os.path.join(
@@ -240,10 +182,10 @@ def _articulation_spawn_cfg(
         return sim_utils.UrdfFileCfg(
             # IsaacLab's URDF spawn plus the URDF visual colours on the converted meshes (the importer leaves
             # STL visuals white); wrapped with ``clone`` like the stock spawner so env cloning still works.
-            func=clone(spawn_from_urdf_with_visual_colors),
+            **({} if backend.is_isaaclab3 else {"func": clone(spawn_from_urdf_with_visual_colors)}),
             usd_dir=usd_conversion_dir,
             asset_path=asset_path,
-            fix_base=fix_base,
+            fix_base=fix_base and not backend.is_isaaclab3,
             merge_fixed_joints=merge_fixed_joints,
             replace_cylinders_with_capsules=replace_cylinders_with_capsules,
             force_usd_conversion=True,
@@ -258,7 +200,7 @@ def _articulation_spawn_cfg(
             rigid_props=rigid_props,
             collision_props=collision_props,
             mass_props=mass_props,
-            articulation_props=articulation_props,
+            **articulation_kwargs,
         )
     return sim_utils.UsdFileCfg(
         usd_path=asset_path,
@@ -266,19 +208,18 @@ def _articulation_spawn_cfg(
         rigid_props=rigid_props,
         collision_props=collision_props,
         mass_props=mass_props,
-        articulation_props=articulation_props,
+        **articulation_kwargs,
     )
 
 
 def build_robot_articulation_cfg(
-    robot_config: RobotConfig, joint_drive: JointDriveCfg | None = None
+    robot_config: RobotConfig, joint_drive: JointDriveCfg | None = None, *, backend: IsaacLabBackendAdapter
 ) -> ArticulationCfg:
     """Assemble the robot ``ArticulationCfg`` from ``robot_config``.
 
     Resolves the asset root, maps the shared ``link_physics`` onto IsaacLab rigid/collision/mass
     props (via the same converters scene objects use), builds the URDF-convert or USD spawn cfg,
-    the initial-state cfg, and actuator groups with consistent property coverage, then overrides the template
-    :data:`ARTICULATION_CFG`. Pure config -> cfg: the caller instantiates the ``Articulation``.
+    the initial-state cfg, and actuator groups with consistent property coverage.
 
     Without ``joint_drive`` the actuators are ``IdealPDActuatorCfg`` with zero gains (the action term computes the PD
     torque). ``joint_drive`` (the gains of the native PD drive, ``FullSimConfig.joint_drive``) builds
@@ -290,6 +231,7 @@ def build_robot_articulation_cfg(
         fmt,
         resolve_asset_path(asset_rel, asset.asset_root),
         physics=asset.link_physics,
+        backend=backend,
         fix_base=asset.fix_base_link,
         self_collisions=asset.enable_self_collisions,
         merge_fixed_joints=asset.collapse_fixed_joints,
@@ -300,20 +242,29 @@ def build_robot_articulation_cfg(
     dof_names_list = [re.escape(name) for name in robot_config.dof_names]
     init_state = ArticulationCfg.InitialStateCfg(
         pos=tuple(robot_config.init_state.position),
-        rot=tuple(robot_config.init_state.orientation),  # [w,x,y,z], IsaacLab's convention too
+        rot=backend.config_quat_to_native(robot_config.init_state.orientation),
         joint_pos=dict(zip(dof_names_list, robot_config.default_dof_positions().values())),
         joint_vel={".*": 0.0},
     )
 
-    actuators = build_actuator_cfgs(robot_config, joint_drive)
+    actuators = build_actuator_cfgs(robot_config, joint_drive, native=backend.is_isaaclab3)
 
-    return ARTICULATION_CFG.replace(
-        prim_path="/World/envs/env_.*/Robot", spawn=spawn, init_state=init_state, actuators=actuators
+    return ArticulationCfg(
+        prim_path=f"{backend.env_regex_ns}/Robot",
+        spawn=spawn,
+        init_state=init_state,
+        actuators=actuators,
+        soft_joint_pos_limit_factor=0.9,
     )
 
 
 def build_object_articulation_cfg(
-    name: str, obj: ObjectConfig, supported_formats: list[str], scene_asset_root: str | None
+    name: str,
+    obj: ObjectConfig,
+    supported_formats: list[str],
+    scene_asset_root: str | None,
+    *,
+    backend: IsaacLabBackendAdapter,
 ) -> ArticulationCfg:
     """Assemble the ``ArticulationCfg`` of articulated object ``name``, spawned at ``/World/envs/env_.*/{name}``.
 
@@ -321,10 +272,12 @@ def build_object_articulation_cfg(
     as every joint's drive target after spawn) and damping. Unconfigured properties keep the asset's values.
     """
     fmt, asset_rel = select_asset_format(obj, supported_formats)
+    asset_path = resolve_asset_path(asset_rel, obj.asset_root or scene_asset_root)
     spawn = _articulation_spawn_cfg(
         fmt,
-        resolve_asset_path(asset_rel, obj.asset_root or scene_asset_root),
+        asset_path,
         physics=obj.physics,
+        backend=backend,
         fix_base=obj.fixed,
         # PhysX skips contacts between links joined by a joint; other links collide, as in MuJoCo.
         self_collisions=True,
@@ -335,35 +288,47 @@ def build_object_articulation_cfg(
         conversion_subdir=name,
     )
     overrides = resolve_dof_properties(obj, label=object_label(name))
+    damping = {} if backend.uses_newton else overrides.damping
+    if fmt == "urdf" and backend.is_isaaclab3 and not backend.uses_newton:
+        # The Lab 3 URDF importer authors passive damping on the Newton joint schema.
+        # PhysX needs the same coefficient on its implicit drive.
+        authored_damping = {
+            joint.attrib["name"]: float(dynamics.attrib["damping"])
+            for joint in ET.parse(asset_path).getroot().findall("joint")
+            if (dynamics := joint.find("dynamics")) is not None and "damping" in dynamics.attrib
+        }
+        damping = {**authored_damping, **damping}
+    effort_field = "joint_effort_limit" if backend.is_isaaclab3 else "effort_limit_sim"
+    velocity_field = "joint_velocity_limit" if backend.is_isaaclab3 else "velocity_limit_sim"
     groups = _group_dof_parameters(
         obj.dof_names,
         {
             "stiffness": overrides.stiffness,
-            "damping": overrides.damping,
+            "damping": damping,
             "armature": overrides.armature,
             "friction": overrides.friction,
-            "velocity_limit_sim": overrides.velocity,
+            velocity_field: overrides.velocity,
         },
     )
     actuators = {
         # Uncapped, so an asset drive limit (a URDF effort of 0) cannot clip the spring or applied torques.
         f"dofs_{index}": ImplicitActuatorCfg(
-            joint_names_expr=[re.escape(dof) for dof in dofs], effort_limit_sim=float("inf"), **parameters
+            joint_names_expr=[re.escape(dof) for dof in dofs], **{effort_field: float("inf"), **parameters}
         )
         for index, (dofs, parameters) in enumerate(groups)
     }
     init_state = ArticulationCfg.InitialStateCfg(
         pos=tuple(obj.position),
-        rot=tuple(obj.orientation),  # [w,x,y,z], IsaacLab's convention too
+        rot=backend.config_quat_to_native(obj.orientation),
         joint_pos={re.escape(dof): value for dof, value in obj.default_dof_positions().items()},
         joint_vel={".*": 0.0},
     )
     return ArticulationCfg(
-        prim_path=f"/World/envs/env_.*/{name}", spawn=spawn, init_state=init_state, actuators=actuators
+        prim_path=f"{backend.env_regex_ns}/{name}", spawn=spawn, init_state=init_state, actuators=actuators
     )
 
 
-def build_contact_sensor_cfg(debug_vis: bool) -> ContactSensorCfg:
+def build_contact_sensor_cfg(debug_vis: bool, *, backend: IsaacLabBackendAdapter) -> ContactSensorCfg:
     """Build the robot ContactSensorCfg covering every robot body prim.
 
     ``debug_vis`` draws the red contact spheres; the caller passes ``SimulatorInitConfig.debug_viz``
@@ -373,7 +338,7 @@ def build_contact_sensor_cfg(debug_vis: bool) -> ContactSensorCfg:
     sweep after the first reset if you need to toggle the markers at runtime.
     """
     return ContactSensorCfg(
-        prim_path="/World/envs/env_.*/Robot/.*",
+        prim_path=f"{backend.env_regex_ns}/Robot/.*",
         # 0.0 refreshes on every scene.update(), i.e. once per physics step at any fps
         update_period=0.0,
         # Holosoma consumes net_forces_w only, sampled per substep by ContactSubstepRecorder; the

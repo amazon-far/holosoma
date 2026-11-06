@@ -228,7 +228,7 @@ def _check_dynamic_scene(sim):
         if not np.array_equal(native._mesh_ids_wp.numpy(), mesh_ids):
             fails.append("dynamic actor: movement replaced cached mesh IDs")
         print(
-            f"[isaacsim] dynamic target t={elapsed:.3f}: position={state[:3].tolist()} "
+            f"[isaaclab2] dynamic target t={elapsed:.3f}: position={state[:3].tolist()} "
             f"quaternion_xyzw={state[3:7].tolist()} depth={actual:.5f} analytic={expected:.5f}"
         )
     if state[0] - float(states[1, 0]) < 0.05 or state[2] - float(states[1, 2]) > -0.005:
@@ -309,7 +309,7 @@ def main() -> int:
             "g1_preset": SENSOR_REGISTRY["g1-head-d435i-raycast-depth"],
         }
 
-    config = build_run_sim_config("isaacsim", scene_name, "g1-29dof", "terrain_locomotion_plane", sensors=sensors)
+    config = build_run_sim_config("isaaclab2", scene_name, "g1-29dof", "terrain_locomotion_plane", sensors=sensors)
     if args.check == "default-selection":
         terrain = dataclasses.replace(config.terrain.terrain_term, hide_visual=True)
         config = dataclasses.replace(config, terrain=dataclasses.replace(config.terrain, terrain_term=terrain))
@@ -363,13 +363,13 @@ def main() -> int:
     }
     fails = checks[args.check](sim)
     for failure in fails:
-        print(f"[isaacsim] FAIL: {failure}")
+        print(f"[isaaclab2] FAIL: {failure}")
     if args.result_file:
         with open(args.result_file, "w") as fh:
             fh.write("OK" if not fails else "FAIL\n" + "\n".join(fails))
     if fails:
         return 1
-    print(f"[isaacsim] PASS: ray-cast camera {args.check} checks")
+    print(f"[isaaclab2] PASS: ray-cast camera {args.check} checks")
     return 0
 
 

@@ -4,8 +4,8 @@ A launch file holds one ``command``: a shell command line, run with ``bash -c`` 
 directory, in which ``{endpoint}`` is replaced by the bridge's endpoint, shell-quoted::
 
     command: >-
-      source scripts/source_isaacsim_setup.sh &&
-      python -m holosoma.cosim.render --endpoint {endpoint} simulator:isaacsim robot:g1-29dof
+      source scripts/source_isaaclab2_setup.sh &&
+      python -m holosoma.cosim.render --endpoint {endpoint} simulator:isaaclab2 robot:g1-29dof
       sensor.overview:overview > renderer.log 2>&1
 
 The peer runs in its own session, so a terminal interrupt reaches only the head, which then closes the

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -14,6 +14,7 @@ from pydantic.dataclasses import dataclass
 
 from holosoma.config_types.experiment import CONFIG_CLASS_KEY, ExperimentConfig
 from holosoma.config_types.mujoco import MujocoConfig, MujocoWarpConfig
+from holosoma.config_types.simulator import IsaacLab3Config
 from holosoma.config_values.simulator import SIMULATOR_REGISTRY
 from holosoma.utils.config_utils import CONFIG_NAME
 from holosoma.utils.eval_utils import (
@@ -567,18 +568,28 @@ def test_previous_schema_configs_load_with_backend_settings_intact(
     preset = SIMULATOR_REGISTRY[_SURVIVING_BACKEND_FIXTURES[fixture_name]]
     assert (loaded_cfg.simulator._target_, loaded_cfg.simulator.config.name) == (preset._target_, preset.config.name)
     saved_simulator = copy.deepcopy(saved["simulator"])
+    if saved_simulator["config"]["name"] == "isaacsim":
+        # Released checkpoints retain their engine/settings; only the emitted
+        # backend name becomes the canonical Lab 2 spelling.
+        assert loaded_cfg.simulator.config.name == "isaaclab2"
+        saved_simulator["config"]["name"] = "isaaclab2"
     saved_simulator["config"].pop("contact_sensor_history_length")
     saved_simulator["config"].pop("reset_manager")
     saved_warp = saved_simulator["config"].pop("mujoco_warp")
     saved_simulator["config"]["record_contact_history"] = True
     loaded_simulator = copy.deepcopy(loaded["simulator"])
     loaded_simulator["config"]["sim"].pop("mujoco")
+    assert loaded_simulator["config"].pop("isaaclab_backend") == "isaaclab2"
+    assert loaded_simulator["config"]["sim"].pop("isaaclab3") == asdict(IsaacLab3Config())
     assert loaded_simulator["config"]["sim"].pop("num_rerenders_on_reset") == 0
     assert loaded_simulator["config"]["sim"].pop("all_envs_reset_together") is False
     assert loaded_simulator == saved_simulator
     assert loaded_cfg.simulator.config.sim.mujoco.warp.nconmax_per_env == saved_warp["nconmax_per_env"]
     assert loaded_cfg.simulator.config.sim.mujoco.warp.njmax_per_env == saved_warp["njmax_per_env"]
-    assert loaded["robot"]["asset"]["link_physics"] == saved["robot"]["asset"]["link_physics"]
+    loaded_link_physics = copy.deepcopy(loaded["robot"]["asset"]["link_physics"])
+    if loaded_link_physics is not None:
+        assert loaded_link_physics.pop("newton") is None
+    assert loaded_link_physics == saved["robot"]["asset"]["link_physics"]
     for name, sensor in saved["sensor"].items():
         loaded_sensor = copy.deepcopy(loaded["sensor"][name])
         assert loaded_sensor.pop("intrinsics") is None

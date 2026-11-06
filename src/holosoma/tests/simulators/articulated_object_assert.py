@@ -22,7 +22,7 @@ Exits 0 on success, non-zero with a message on failure.
 Usage:
   python articulated_object_assert.py --simulator mujoco     # ClassicBackend, 1 env, cpu
   python articulated_object_assert.py --simulator mjwarp     # WarpBackend, cuda
-  python articulated_object_assert.py --simulator isaacsim   # IsaacSim, cuda
+  python articulated_object_assert.py --simulator isaaclab2  # Isaac Lab 2, CUDA
 """
 
 from __future__ import annotations
@@ -31,7 +31,8 @@ import argparse
 import dataclasses
 import math
 import sys
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 # tests/simulators/ has an isaacsim/ subpackage that would shadow the real IsaacSim package if it
 # lands on sys.path[0] when run as a script.
@@ -47,6 +48,7 @@ from holosoma.config_types.sensor import (
     LidarSensorConfig,
     SensorMountConfig,
 )
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
 from holosoma.managers.randomization.terms.joints import randomize_joint_damping_startup
 from holosoma.managers.randomization.terms.objects import randomize_object_dof_state
 from tests.simulators._dr_matrix import _sampler
@@ -146,12 +148,29 @@ def _env_shell(sim: Any, num_envs: int) -> Any:
     return task
 
 
-def _build(simulator: str, num_envs: int):
+def _build(simulator: str, num_envs: int, physics: Literal["physx", "newton"]):
     config = build_run_sim_config(simulator, "empty", "g1-29dof", "terrain_locomotion_plane")
+    sensors = dict(SENSORS)
+    if simulator == "isaaclab3":
+        # Lab 3 serves native robot contacts, but does not support managed actor contact sensors.
+        sensors.pop("crate_contact")
+        init_config = config.simulator.config
+        native = dataclasses.replace(init_config.sim.isaaclab3, physics_backend=physics)
+        if physics == "newton":
+            # The test compares resting height to the asset geometry with zero contact clearance.
+            native = dataclasses.replace(native, newton=dataclasses.replace(native.newton, default_shape_margin=0.0))
+        sim_config = dataclasses.replace(init_config.sim, isaaclab3=native)
+        if physics == "newton":
+            # A 1 ms step keeps the lightweight lid stable when it hits its joint limit.
+            sim_config = dataclasses.replace(sim_config, fps=1000, control_decimation=20)
+        config = dataclasses.replace(
+            config,
+            simulator=dataclasses.replace(config.simulator, config=dataclasses.replace(init_config, sim=sim_config)),
+        )
     config = dataclasses.replace(
         config,
         scene=SCENE,
-        sensor=SENSORS,
+        sensor=sensors,
         device=("cpu" if simulator == "mujoco" else "cuda:0"),
         training=dataclasses.replace(config.training, num_envs=num_envs),
     )
@@ -160,13 +179,17 @@ def _build(simulator: str, num_envs: int):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Cross-backend articulated-object assertion harness.")
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
+    parser.add_argument("--physics", choices=["physx", "newton"], default="physx")
+    parser.add_argument("--result-file", type=Path)
     args = parser.parse_args()
     num_envs = 1 if args.simulator == "mujoco" else 2
 
     import torch
 
-    sim = _build(args.simulator, num_envs)
+    sim = _build(args.simulator, num_envs, args.physics)
     failures: list[str] = []
 
     # 1. LAYOUT
@@ -185,6 +208,11 @@ def main() -> int:
     chest, crate = sim.object_state_names.index("chest"), sim.object_state_names.index("crate")
     chest_root = sim.object_root_states[:, chest, :7].clone()
     spawn_z = sim.object_root_states[:, crate, 2].clone()
+    for name, index in (("chest", chest), ("crate", crate)):
+        expected_root = sim.env_origins + torch.tensor(SCENE.objects[name].position, device=sim.sim_device)
+        actual_root = sim.object_root_states[:, index, :3]
+        if not torch.allclose(actual_root, expected_root, atol=1e-4):
+            failures.append(f"{name} root spawned at {actual_root.tolist()}, expected {expected_root.tolist()}")
     step(sim, steps_for_seconds(sim, SETTLE_SECONDS))
     chest_lid = sim.object_dof_pos("chest")[:, 0]
     crate_lid = sim.object_dof_pos("crate")[:, 1]
@@ -202,10 +230,11 @@ def main() -> int:
     if not bool(((crate_z - 0.05).abs() < 0.01).all()):
         failures.append(f"crate root did not land on the ground: z {crate_z.tolist()}")
 
-    crate_force = sim.get_contact_data("crate_contact").reshape(num_envs, 3)
-    print(f"  SPRING crate contact force {crate_force.tolist()}")
-    if not bool(((crate_force[:, 2] - _CRATE_MASS * _GRAVITY).abs() < 0.2).all()):
-        failures.append(f"crate contact force {crate_force.tolist()}, its weight is {_CRATE_MASS * _GRAVITY:.2f} N")
+    if args.simulator != "isaaclab3":
+        crate_force = sim.get_contact_data("crate_contact").reshape(num_envs, 3)
+        print(f"  SPRING crate contact force {crate_force.tolist()}")
+        if not bool(((crate_force[:, 2] - _CRATE_MASS * _GRAVITY).abs() < 0.2).all()):
+            failures.append(f"crate contact force {crate_force.tolist()}, its weight is {_CRATE_MASS * _GRAVITY:.2f} N")
 
     # 4. TORQUE: an applied joint torque shifts the spring equilibrium; the crate lists the lid second.
     sim.apply_object_torques_by_names("crate", {"lid_hinge": LID_TORQUE})
@@ -333,6 +362,8 @@ def main() -> int:
             print(f"FAIL: {failure}")
         return 1
     print("PASS")
+    if args.result_file is not None:
+        args.result_file.write_text("OK\n")
     return 0
 
 

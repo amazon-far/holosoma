@@ -17,10 +17,21 @@ torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():
     pytest.skip("IsaacSim requires a CUDA device", allow_module_level=True)
 
-from tests.simulators._run_harness import run_harness  # noqa: E402
-
 _HARNESS = Path(__file__).resolve().parents[1] / "articulated_object_assert.py"
 
 
-def test_articulated_object():
-    run_harness(_HARNESS, "--simulator", "isaacsim", label="isaacsim/articulated-object", timeout=900)
+@pytest.mark.parametrize("physics", ["physx", "newton"])
+def test_articulated_object(physics, tmp_path, isaaclab_backend, run_isaacsim_harness):
+    if physics == "newton" and isaaclab_backend == "isaaclab2":
+        pytest.skip("Newton requires Isaac Lab 3.")
+    result_file = tmp_path / "articulated_object.txt"
+    run_isaacsim_harness(
+        _HARNESS,
+        "--physics",
+        physics,
+        "--result-file",
+        str(result_file),
+        label=f"{isaaclab_backend}/{physics}/articulated-object",
+        timeout=900,
+        result_file=result_file,
+    )

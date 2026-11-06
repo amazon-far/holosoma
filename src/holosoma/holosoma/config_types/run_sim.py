@@ -63,7 +63,7 @@ class RunSimConfig:
 
     Usage Examples:
         python -m holosoma.run_sim simulator:mujoco robot:t1 terrain:terrain-locomotion-plane
-        python -m holosoma.run_sim simulator:isaacsim robot:g1 terrain:terrain-locomotion-mix
+        python -m holosoma.run_sim simulator:isaaclab2 robot:g1 terrain:terrain-locomotion-mix
     """
 
     # Core components for simulation - using Annotated subcommands like ExperimentConfig

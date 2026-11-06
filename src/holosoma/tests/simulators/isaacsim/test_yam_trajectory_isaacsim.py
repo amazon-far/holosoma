@@ -17,20 +17,19 @@ torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():
     pytest.skip("IsaacSim requires a CUDA device", allow_module_level=True)
 
-from tests.simulators._run_harness import run_harness  # noqa: E402
 
 _HARNESS = Path(__file__).resolve().parents[1] / "yam_trajectory_assert.py"
 
 
-def test_yam_trajectory(tmp_path: Path) -> None:
+def test_yam_trajectory(tmp_path: Path, run_isaacsim_harness, isaaclab_backend: str) -> None:
     result_file = tmp_path / "yam_trajectory_isaacsim.txt"
-    run_harness(
+    result = run_isaacsim_harness(
         _HARNESS,
-        "--simulator",
-        "isaacsim",
         "--result-file",
         str(result_file),
         label="isaacsim/yam-trajectory",
         timeout=1200,
         result_file=result_file,
     )
+    if isaaclab_backend == "isaaclab2":
+        assert "Isaac Lab 2 visual colours: checked" in result.stdout

@@ -526,6 +526,11 @@ def _isaacsim_randomize_body_damping(
     The stage is traversed ONCE into a list of API-bearing prims (rather than re-walking the full
     stage for every (name, env) pair); the per-(name, env) work then scans only that list.
     """
+    if not simulator.backend.uses_kit_physx:
+        raise RandomizerNotSupportedError(
+            "Live USD body-damping randomization requires Kit PhysX. "
+            "Select physics_backend='physx' or disable body-damping randomization."
+        )
     import omni.usd
     from pxr import PhysxSchema
 

@@ -99,6 +99,8 @@ def get_nightly_run_ids(gh_run_id: str | None = None) -> dict[str, list[str]]:
             # Exclude supported simulator and execution tags from the experiment name.
             if tag in [
                 "isaacsim",
+                "isaaclab2",
+                "isaaclab3",
                 "mujoco",
                 "mjwarp",
                 "singlegpu",

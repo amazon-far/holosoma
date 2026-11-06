@@ -18,6 +18,7 @@ if sys.path and sys.path[0].endswith("simulators"):
     sys.path.pop(0)
 
 from holosoma.config_types.sensor import CameraSensorConfig, SensorMountConfig
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
 from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit, step
 
 _LINKS = ("pelvis", "left_elbow_link", "right_elbow_link", "left_wrist_yaw_link", "right_wrist_yaw_link")
@@ -52,15 +53,16 @@ def _mount_errors(sim) -> list[tuple[str, float, float]]:
     from pxr import Usd, UsdGeom
     from usdrt import Rt
 
-    fabric_stage = usdrt.Usd.Stage.Attach(sim_utils.get_current_stage_id())
+    fabric_stage = usdrt.Usd.Stage.Attach(sim.backend.stage_utils.get_current_stage_id())
 
     def fabric_world(path: str) -> np.ndarray:
         matrix = Rt.Xformable(fabric_stage.GetPrimAtPath(path)).GetFabricHierarchyWorldMatrixAttr().Get()
         return np.array([[matrix[r][c] for c in range(4)] for r in range(4)])
 
     errors = []
+    stage = sim.backend.stage_utils.get_current_stage()
     for camera in sim.tiled_cameras.values():
-        for prim in sim_utils.find_matching_prims(camera.cfg.prim_path):
+        for prim in sim_utils.find_matching_prims(camera.cfg.prim_path, stage=stage):
             path = str(prim.GetPath())
             local = UsdGeom.Xformable(prim).GetLocalTransformation(Usd.TimeCode.Default())
             local = np.array([[local[r][c] for c in range(4)] for r in range(4)])
@@ -74,13 +76,14 @@ def _mount_errors(sim) -> list[tuple[str, float, float]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--simulator", type=canonical_simulator_name, choices=ISAACLAB_NAMES, default="isaaclab2")
     parser.add_argument("--robot", default="g1-29dof")
     parser.add_argument("--terrain", default="terrain_locomotion_plane")
     parser.add_argument("--num-envs", type=int, default=1)
     parser.add_argument("--result-file", default=None, help="write OK/FAIL here before teardown")
     args = parser.parse_args()
 
-    config = build_run_sim_config("isaacsim", "empty", args.robot, args.terrain, sensors=_cameras())
+    config = build_run_sim_config(args.simulator, "empty", args.robot, args.terrain, sensors=_cameras())
     config = dataclasses.replace(
         config, device="cuda:0", training=dataclasses.replace(config.training, num_envs=args.num_envs)
     )
@@ -101,7 +104,7 @@ def main() -> int:
         if when != "after startup":
             step(sim, 20)  # the un-actuated robot sags, so every mount body moves
         for path, pos_err, rot_err in _mount_errors(sim):
-            print(f"[isaacsim] {when}: {path} pos {pos_err * 100:.3f} cm rot {rot_err:.3f} deg")
+            print(f"[{args.simulator}] {when}: {path} pos {pos_err * 100:.3f} cm rot {rot_err:.3f} deg")
             if pos_err > _MAX_POS_ERR_M or rot_err > _MAX_ROT_ERR_DEG:
                 fails.append(
                     f"{when}: {path} renders {pos_err * 100:.2f} cm / {rot_err:.2f} deg off its authored mount"
@@ -114,9 +117,9 @@ def main() -> int:
             fh.write("OK" if not fails else "FAIL\n" + "\n".join(fails))
     if fails:
         for f in fails:
-            print(f"[isaacsim] FAIL: {f}")
+            print(f"[{args.simulator}] FAIL: {f}")
         return 1
-    print(f"[isaacsim] PASS: {len(_LINKS)} cameras at their mount offsets across {args.num_envs} env(s)")
+    print(f"[{args.simulator}] PASS: {len(_LINKS)} cameras at their mount offsets across {args.num_envs} env(s)")
     return 0
 
 

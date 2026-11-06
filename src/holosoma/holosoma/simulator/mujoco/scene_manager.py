@@ -18,8 +18,8 @@ from holosoma.config_types.simulator import MujocoXMLFilterCfg, SimulatorInitCon
 from holosoma.managers.terrain.base import TerrainTermBase
 from holosoma.simulator.mujoco.articulation_addressing import add_missing_dof_motors, validate_dof_joint_types
 from holosoma.simulator.mujoco.geom_groups import tag_compiled_robot_geom_groups
-from holosoma.simulator.mujoco.native_config import apply_fields, apply_world_config
 from holosoma.simulator.shared.asset_format import select_asset_format
+from holosoma.simulator.shared.mujoco_options import apply_fields, apply_world_config
 from holosoma.utils.path import resolve_asset_path
 
 CAMERA_MOUNT_SITE_PREFIX = "holosoma_camera_mount_"

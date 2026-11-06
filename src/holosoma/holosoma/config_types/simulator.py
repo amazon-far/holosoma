@@ -6,12 +6,13 @@ from dataclasses import field
 from enum import Enum
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 from pydantic.dataclasses import dataclass
 from pydantic_core import ArgsKwargs
 
 from holosoma.config_types.frequency import DecimationLike, resolve_decimation, validate_decimation_like
 from holosoma.config_types.mujoco import MujocoConfig
+from holosoma.config_types.value_types import Nonnegative, PositiveCount
 from holosoma.config_types.viewer import ViewerConfig
 
 _RENDER_INTERVAL_REMOVAL_DATE = datetime.date(2027, 3, 1)
@@ -28,6 +29,24 @@ class MujocoBackend(str, Enum):
 
     WARP = "warp"
     """GPU-accelerated multi-environment backend."""
+
+
+class IsaacLabBackend(str, Enum):
+    """Isaac Lab API version used by the shared simulator frontend."""
+
+    ISAACLAB2 = "isaaclab2"
+    """Isaac Sim 5.1 / Isaac Lab 2.3."""
+
+    ISAACLAB3 = "isaaclab3"
+    """Isaac Sim 6.3 / Isaac Lab 3.1."""
+
+
+ISAACLAB_NAMES = tuple(backend.value for backend in IsaacLabBackend)
+
+
+def canonical_simulator_name(name: str) -> str:
+    """Resolve the released Isaac Lab 2 alias at input boundaries."""
+    return IsaacLabBackend.ISAACLAB2.value if name == "isaacsim" else name
 
 
 @dataclass(frozen=True)
@@ -86,10 +105,10 @@ class MujocoXMLFilterCfg:
 
 @dataclass(frozen=True)
 class IsaacSimRenderConfig:
-    """Isaac Sim / Kit AppLauncher options applied at app startup."""
+    """Isaac Sim / Kit launch options applied at app startup."""
 
     rendering_mode: Literal["performance", "balanced", "quality"] | None = None
-    """AppLauncher rendering-mode preset (e.g. ``quality`` or ``performance``)."""
+    """Kit rendering-mode preset (e.g. ``quality`` or ``performance``)."""
 
     kit_args: str = ""
     """Space-separated Kit/carb settings forwarded to AppLauncher — the way to set RTX/render options,
@@ -97,7 +116,7 @@ class IsaacSimRenderConfig:
     the rendering-mode preset."""
 
     def app_launcher_args(self) -> dict[str, Any]:
-        """The audited subset of settings accepted by Isaac Lab's AppLauncher."""
+        """The shared settings accepted by both Isaac Lab launchers."""
         launcher_args: dict[str, Any] = {}
         if self.rendering_mode is not None:
             launcher_args["rendering_mode"] = self.rendering_mode
@@ -108,6 +127,112 @@ class IsaacSimRenderConfig:
     def kit_setting_paths(self) -> list[str]:
         """The carb paths set by ``--/<path>[=<value>]`` arguments in ``kit_args``."""
         return [arg[2:].split("=", 1)[0] for arg in self.kit_args.split() if arg.startswith("--/")]
+
+
+@dataclass(frozen=True, config=ConfigDict(extra="forbid"))
+class IsaacLab3RendererConfig:
+    """Camera options, interpreted by the selected renderer.
+
+    None retains the selected SDK renderer's default. Explicit unsupported
+    options fail at startup. Kit launch presets remain in ``isaacsim``.
+    Ray distance and depth clipping use the existing per-camera fields.
+    """
+
+    enable_shadows: bool | None = None
+    """Enable Warp shadows. OVRTX RGB/depth always include shadows."""
+    use_cuda_graph: bool | None = None
+    """Capture Warp rendering kernels on CUDA."""
+    enable_textures: bool | None = None
+    """Enable Warp texture sampling."""
+    enable_ambient_lighting: bool | None = None
+    """Enable Warp ambient lighting."""
+    enable_backface_culling: bool | None = None
+    """Cull back faces in Warp."""
+
+
+@dataclass(frozen=True, config=ConfigDict(extra="forbid"))
+class NewtonCollisionConfig:
+    """Newton collision detection, active when ``collision_source="newton"``."""
+
+    broad_phase: Literal["explicit", "nxn", "sap"] = "explicit"
+    """Candidate-pair algorithm; explicit uses the authored collision pairs."""
+    reduce_contacts: bool = True
+    """Reduce collision manifolds before solving."""
+    rigid_contact_max: PositiveCount | None = None
+    """Total rigid-contact capacity; None lets Newton estimate it."""
+    max_triangle_pairs: PositiveCount = 1_000_000
+    """Triangle-pair capacity for mesh collision detection."""
+    soft_contact_max: PositiveCount | None = None
+    """Soft-contact capacity; None lets Newton estimate it."""
+    soft_contact_margin: Nonnegative = 0.01
+    """Soft-contact detection margin in metres."""
+
+
+@dataclass(frozen=True, config=ConfigDict(extra="forbid"))
+class IsaacLab3NewtonConfig:
+    """Newton execution and collision controls; solver options use ``sim.mujoco``."""
+
+    use_cuda_graph: bool = True
+    """Capture physics execution on CUDA rather than launching every kernel from Python."""
+
+    default_shape_margin: Nonnegative = 0.01
+    """Default collision margin in meters; individual shape settings can override it."""
+
+    collision_source: Literal["mujoco", "newton"] = "mujoco"
+    """Select MuJoCo collision detection or Newton's independent pipeline."""
+    collision: NewtonCollisionConfig = field(default_factory=NewtonCollisionConfig)
+    """Newton collision-pipeline controls, active only with collision_source='newton'."""
+    deterministic_mode: Literal["not_guaranteed", "run_to_run", "gpu_to_gpu"] = "not_guaranteed"
+    """Newton determinism policy. Deterministic MJWarp runs disable solver sensors."""
+    debug_mode: bool = False
+    """Log Newton solver convergence diagnostics."""
+    collision_decimation: Annotated[int, Field(ge=0)] = 0
+    """Recompute collisions every N solver substeps within a physics tick.
+
+    Zero computes once per tick. Positive values require
+    ``collision_decimation < sim.substeps`` to enable mid-tick updates.
+    """
+
+    @model_validator(mode="after")
+    def _validate_newton_options(self) -> IsaacLab3NewtonConfig:
+        if self.collision_source == "mujoco" and self.collision != NewtonCollisionConfig():
+            raise ValueError("newton.collision requires collision_source='newton'")
+        return self
+
+
+@dataclass(frozen=True, config=ConfigDict(extra="forbid"))
+class IsaacLab3Config:
+    """Isaac Lab 3 physics, rendering and runtime options."""
+
+    physics_backend: Literal["physx", "ovphysx", "newton"] = "physx"
+    """Select Kit PhysX, standalone OVPhysX, or Newton MJWarp."""
+
+    renderer: Literal["isaac_rtx", "newton_warp", "ovrtx"] = "isaac_rtx"
+    """Renderer for cameras, movies, and the viewer. Isaac RTX requires Kit.
+    OVRTX and OVPhysX require a standalone process. Warp can run without Kit.
+    Physics-only runs leave this renderer preference inactive.
+    """
+
+    newton: IsaacLab3NewtonConfig = field(default_factory=IsaacLab3NewtonConfig)
+    """Newton execution and collision controls; solver settings use sim.mujoco
+    and per-environment capacities use sim.mujoco.warp."""
+
+    use_fabric: bool = True
+    """Synchronize physics transforms through Fabric instead of the USD path."""
+
+    create_stage_in_memory: bool = False
+    """Create the USD stage in memory to reduce startup time."""
+
+    use_newton_actuators: bool = True
+    """Use Lab 3's native actuator execution and its PhysX host adapter."""
+
+    contact_force_mode: Literal["normal", "total"] = "normal"
+    """Contact-force observation. ``normal`` reports normal contact force only.
+    ``total`` includes tangential friction forces.
+    """
+
+    renderer_options: IsaacLab3RendererConfig = field(default_factory=IsaacLab3RendererConfig)
+    """Typed camera options for the selected renderer."""
 
 
 @dataclass(frozen=True)
@@ -166,6 +291,9 @@ class SimEngineConfig:
 
     mujoco: MujocoConfig = field(default_factory=MujocoConfig)
     """Native MuJoCo settings. None preserves existing behavior; other simulators ignore this block."""
+
+    isaaclab3: IsaacLab3Config = field(default_factory=IsaacLab3Config)
+    """Isaac Lab 3 settings; ignored by other backends."""
 
     @model_validator(mode="after")
     def _validate_rates(self) -> SimEngineConfig:
@@ -300,7 +428,7 @@ class SimulatorInitConfig:
     """Top-level simulator initialisation configuration."""
 
     name: str
-    """Name of the simulator backend (e.g. ``isaacsim``)."""
+    """Name of the simulator backend (e.g. ``isaaclab2``)."""
 
     sim: SimEngineConfig
     """Simulation engine configuration settings."""
@@ -331,7 +459,7 @@ class SimulatorInitConfig:
     """MuJoCo-specific XML filtering configuration for robot MJCF files."""
 
     isaacsim: IsaacSimRenderConfig = field(default_factory=IsaacSimRenderConfig)
-    """Isaac Sim AppLauncher options (rendering mode + Kit/carb args)."""
+    """Isaac Sim launch options (rendering mode + Kit/carb args)."""
 
     mujoco_backend: MujocoBackend = MujocoBackend.CLASSIC
     """MuJoCo physics backend selection.
@@ -361,17 +489,40 @@ class SimulatorInitConfig:
     record_contact_history: bool = True
     """Record robot contact forces at every physics step for history consumers."""
 
+    isaaclab_backend: IsaacLabBackend = IsaacLabBackend.ISAACLAB2
+    """Isaac Lab API selection. Both versions share the ``IsaacSim`` frontend.
+
+    Use ``simulator:isaaclab2`` or ``simulator:isaaclab3``. The released
+    ``simulator:isaacsim`` alias selects Lab 2 regardless of the activated
+    environment; saved configurations retain their explicit selection.
+    """
+
     @model_validator(mode="before")
     @classmethod
-    def reject_legacy_warp(cls, value: Any) -> Any:
-        """Explain the relocated field rather than ignoring old YAML/constructor input."""
+    def normalize_input(cls, value: Any) -> Any:
+        """Reject relocated Warp fields and infer the Lab API from a preset name."""
         data = value.kwargs or {} if isinstance(value, ArgsKwargs) else value
         if isinstance(data, dict) and "mujoco_warp" in data:
             raise ValueError(
                 "simulator.config.mujoco_warp moved to simulator.config.sim.mujoco.warp. "
                 "Move its fields into that block; capacity field names and defaults are unchanged."
             )
+        args = value.args if isinstance(value, ArgsKwargs) else ()
+        name = data.get("name", args[0] if args else None) if isinstance(data, dict) else None
+        backend_in_args = len(args) > tuple(cls.__dataclass_fields__).index("isaaclab_backend")
+        name = canonical_simulator_name(name) if isinstance(name, str) else None
+        if isinstance(data, dict) and name in ISAACLAB_NAMES and not backend_in_args:
+            data = dict(data)
+            data.setdefault("isaaclab_backend", name)
+            return ArgsKwargs(args, data) if isinstance(value, ArgsKwargs) else data
         return value
+
+    @model_validator(mode="after")
+    def canonical_isaaclab_name(self) -> SimulatorInitConfig:
+        """Emit the selected Lab version even when a released alias was supplied."""
+        if canonical_simulator_name(self.name) in ISAACLAB_NAMES:
+            object.__setattr__(self, "name", self.isaaclab_backend.value)
+        return self
 
 
 @dataclass(frozen=True)

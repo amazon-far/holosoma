@@ -21,7 +21,7 @@ per second of sim time (the control rate is set to 50 Hz for the run; the plugin
 Usage:
   python yam_trajectory_assert.py --simulator mujoco      # ClassicBackend, cpu
   python yam_trajectory_assert.py --simulator mjwarp      # WarpBackend, cuda
-  python yam_trajectory_assert.py --simulator isaacsim
+  python yam_trajectory_assert.py --simulator isaaclab2
   python yam_trajectory_assert.py --simulator mujoco --record /tmp/yam_video
 """
 
@@ -37,7 +37,7 @@ from typing import Any
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
-from holosoma.config_types.simulator import BridgeConfig
+from holosoma.config_types.simulator import ISAACLAB_NAMES, BridgeConfig, IsaacLabBackend, canonical_simulator_name
 from holosoma.config_types.video import FixedCameraConfig
 from holosoma.config_values.plugin import yam_trajectory
 from holosoma.hooks import Phase
@@ -296,7 +296,9 @@ def check_isaacsim_visual_colors(config: Any, stage: Any = None) -> list[str]:
                                 f"IsaacSim visual material on '{label}' is {actual_rgb}, "
                                 f"URDF visual '{link}/visuals/{visual}' says {expected_rgb}"
                             )
-    print(f"IsaacSim visual colours: checked {checked} bound surface colour input(s)")
+    print(f"Isaac Lab 2 visual colours: checked {checked} bound surface colour input(s)")
+    if not checked:
+        fails.append("Isaac Lab 2: no bound surface colour inputs were checked")
     return fails
 
 
@@ -304,7 +306,7 @@ def run_checks(sim: Any, config: Any) -> list[str]:
     import torch
 
     fails: list[str] = []
-    if config.simulator.config.name == "isaacsim":
+    if config.simulator.config.name == IsaacLabBackend.ISAACLAB2.value:
         fails += check_isaacsim_visual_colors(config)
     ee = sim.find_rigid_body_indice(EE_BODY)
     tips = [sim.find_rigid_body_indice(name) for name in TIPS]
@@ -358,7 +360,9 @@ def run_checks(sim: Any, config: Any) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="YAM joint-trajectory assertion harness.")
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
     parser.add_argument("--result-file", default=None, help="write 'OK' here after PASS (teardown-robust)")
     parser.add_argument("--record", default=None, metavar="DIR", help="save an mp4 of the run to DIR")
     args = parser.parse_args()

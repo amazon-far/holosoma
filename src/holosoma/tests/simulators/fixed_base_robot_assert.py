@@ -18,8 +18,15 @@ if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
 from holosoma.config_types.scene import ObjectConfig, SceneConfig
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
+from holosoma.utils.simulator_config import SimulatorType
 from tests.simulators import _robot_presets
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit, steps_for_seconds
+from tests.simulators._sim_harness import (
+    build_run_sim_config,
+    launch_simulator,
+    run_and_hard_exit,
+    steps_for_seconds,
+)
 
 if TYPE_CHECKING:
     import torch
@@ -52,8 +59,8 @@ SLIDE_FORCE = 2.0  # N on slide_joint
 SLIDE_SECONDS = 0.3
 SLIDE_MIN, SLIDE_MAX = 0.01, 0.055  # joint range is [0, 0.05]; 5 mm soft-limit slack
 HOLD_KP, HOLD_KD = 20.0, 1.0  # harness-side PD hold on the hinge joints while the slider is driven
-# IsaacSim refreshes its read cache from PhysX on a sim step; MuJoCo reflects writes immediately.
-ISAACSIM_REFRESH_STEPS = 2
+# PhysX refreshes its read cache on a simulation step.
+PHYSX_REFRESH_STEPS = 2
 
 
 def _build(simulator: str, num_envs: int) -> tuple[Any, Any]:
@@ -101,7 +108,7 @@ class _Arm:
         self.env_ids = torch.arange(self.num_envs, device=sim.sim_device)
         self.base_idx = sim.find_rigid_body_indice("base_link")
         self.tip_idx = sim.find_rigid_body_indice("slider")
-        self.is_isaacsim = sim.get_simulator_type().value == "isaacsim"
+        self.is_isaacsim = sim.get_simulator_type() is SimulatorType.ISAACSIM
         self.effort = sim.get_dof_limits_properties()[2].to(device=sim.sim_device, dtype=torch.float32)
         init = config.robot.init_state
         # Expected [num_envs, 13]: world position (the backend's live env origins: IsaacSim lays envs out
@@ -147,9 +154,12 @@ class _Arm:
         self.run_steps(steps_for_seconds(self.sim, seconds), torques)
 
     def settle_reads(self) -> None:
-        """IsaacSim only: step so the PhysX read cache reflects a write (see ISAACSIM_REFRESH_STEPS)."""
+        """Refresh Isaac Lab poses after a write."""
         if self.is_isaacsim:
-            self.run_steps(ISAACSIM_REFRESH_STEPS, self.zero_torques)
+            if self.sim.backend.uses_newton:
+                self.sim.forward_kinematics()
+            else:
+                self.run_steps(PHYSX_REFRESH_STEPS, self.zero_torques)
 
     def write_dof_pos(self, target: torch.Tensor) -> None:
         """``set_dof_state_tensor_robots`` with zero velocity, in each backend's expected layout."""
@@ -194,7 +204,7 @@ def _check_same_pose(arm: _Arm) -> list[str]:
     sim.refresh_sim_tensors()
     fails = _base_unchanged(arm, root_before, base_before, "same-pose write")
     tip = arm.body_pos(arm.tip_idx)
-    # settle_reads steps IsaacSim briefly, so the free-hanging tip may creep under gravity; a teleport is not small.
+    # The PhysX refresh steps allow small motion of the unsupported tip.
     if not torch.allclose(tip, tip_before, atol=TIP_STILL_ATOL):
         fails.append(f"same-pose write moved the tip: {_fmt(tip_before)} -> {_fmt(tip)}")
     print(f"  SAME-POSE root={_fmt(arm.root()[0, :3])} vel={_fmt(arm.root()[0, 7:])} ok={not fails}")
@@ -430,7 +440,9 @@ _CHECKS: list[tuple[str, Callable[[_Arm], list[str]]]] = [
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Cross-backend fixed-base robot assertion harness.")
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
     parser.add_argument("--num-envs", type=int, default=1)
     parser.add_argument("--result-file", default=None, help="write 'OK' here after PASS (teardown-robust)")
     args = parser.parse_args()

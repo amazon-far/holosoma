@@ -8,8 +8,8 @@ under each backend's launcher (MuJoCo venv, IsaacSim CUDA/EULA).
 
 Usage:
   python scripts/scene_spawn_assert.py --simulator mujoco   --scene g1-largebox
-  python scripts/scene_spawn_assert.py --simulator isaacsim --scene g1-largebox --num-envs 4
-  python scripts/scene_spawn_assert.py --simulator isaacsim --scene g1-largebox
+  python scripts/scene_spawn_assert.py --simulator isaaclab2 --scene g1-largebox --num-envs 4
+  python scripts/scene_spawn_assert.py --simulator isaaclab2 --scene g1-largebox
 
 Asserts, in EVERY env (--num-envs spreads each env to a distinct origin), for the preset:
   - get_actor_states([name]) returns shape [num_envs, 13]
@@ -26,6 +26,8 @@ import argparse
 import dataclasses
 import math
 import sys
+from collections.abc import Callable
+from pathlib import Path
 
 # This file lives in tests/simulators/, which contains an ``isaacsim/`` subpackage.
 # Run as a script, that dir lands on sys.path[0] and shadows the real IsaacSim
@@ -44,10 +46,16 @@ from holosoma.config_types.light import (
     SphereLightConfig,
 )
 from holosoma.config_types.run_sim import RunSimConfig
-from holosoma.config_types.simulator import IsaacSimRenderConfig
+from holosoma.config_types.simulator import ISAACLAB_NAMES, IsaacSimRenderConfig, canonical_simulator_name
 from holosoma.simulator.shared.object_registry import ObjectType
 from tests.simulators import _scene_presets
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit
+from tests.simulators._sim_harness import (
+    add_isaaclab3_arguments,
+    build_run_sim_config,
+    configure_isaaclab3,
+    launch_simulator,
+    run_and_hard_exit,
+)
 
 _KIT_ARG_SETTING = "/holosoma/tests/launcherKitArg"
 # A setting every rendering-mode preset also sets (to 1.0), so the preset would revert it.
@@ -61,6 +69,229 @@ def _build_run_sim_config(simulator: str, scene: str, robot: str, terrain: str, 
     return build_run_sim_config(simulator, scene, robot, terrain, record_dir=record_dir)
 
 
+def _video_panel_centroid(frame) -> tuple[float, float]:
+    import numpy as np
+
+    assert frame.ndim == 3 and frame.shape[-1] == 3 and frame.dtype == np.uint8
+    channels = frame.astype(np.int16)
+    mask = (channels[..., 0] > channels[..., 1] + 40) & (channels[..., 0] > channels[..., 2] + 40)
+    rows, cols = np.nonzero(mask)
+    assert cols.size > 0.02 * mask.size, f"video panel is missing or black: {cols.size} red pixels"
+    assert abs(float(rows.mean()) - (frame.shape[0] - 1) / 2) < frame.shape[0] / 10, (
+        "video camera vertical orientation is wrong"
+    )
+    return float(rows.mean()), float(cols.mean())
+
+
+def _check_saved_video(movie, snapshots, expected_frame_count: int) -> None:
+    """Check the delivered movie against independently retained capture observations."""
+    import cv2
+
+    decoder = cv2.VideoCapture(str(movie))
+    external_decoder = None
+    if not decoder.isOpened():
+        # Kit 6.2's OpenCV bundle cannot decode movies. Use the independently
+        # delivered artifact through the video extra's external FFmpeg.
+        import imageio_ffmpeg
+        import numpy as np
+
+        external_decoder = imageio_ffmpeg.read_frames(str(movie), pix_fmt="rgb24")
+        metadata = next(external_decoder)
+        width, height = metadata["size"]
+    frame_count = 0
+    try:
+        while True:
+            if external_decoder is None:
+                available, bgr = decoder.read()
+                if not available:
+                    break
+                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            else:
+                raw_frame = next(external_decoder, None)
+                if raw_frame is None:
+                    break
+                rgb = np.frombuffer(raw_frame, dtype=np.uint8).reshape(height, width, 3)
+            if frame_count in snapshots:
+                actual_row, actual_col = _video_panel_centroid(rgb)
+                expected_row, expected_col = _video_panel_centroid(snapshots[frame_count])
+                # Lossy encoding can move boundary pixels. A three-pixel tolerance
+                # still rejects a frozen or reordered phase (>20 pixels apart).
+                assert abs(actual_row - expected_row) < 3 and abs(actual_col - expected_col) < 3, (
+                    f"saved video frame {frame_count} lost panel motion: "
+                    f"({actual_row:.1f}, {actual_col:.1f}) != ({expected_row:.1f}, {expected_col:.1f})"
+                )
+            frame_count += 1
+    finally:
+        decoder.release()
+        if external_decoder is not None:
+            external_decoder.close()
+    assert frame_count == expected_frame_count, (
+        f"saved video contains {frame_count} frames, expected {expected_frame_count}"
+    )
+
+
+def _check_video_freshness(sim, advance_frame: Callable[[], None], *, memory_stage: bool = False) -> None:
+    """Move a red panel across a fixed video camera and check the recorded silhouette."""
+    from pathlib import Path
+
+    import numpy as np
+    import torch
+
+    from holosoma.config_types.video import CartesianCameraConfig, FixedCameraConfig
+    from holosoma.hooks import Phase
+
+    recorder = sim.video_recorder
+    assert recorder is not None and recorder.is_recording, "video recording did not start"
+    assert not sim.tiled_cameras, "video-only probe must not be pumped by a mounted RTX camera"
+    if sim.backend.is_isaaclab3 and sim.backend.uses_kit:
+        assert sim.backend.is_rendering(sim.sim), "the SDK movie camera did not enable RTX rendering"
+        assert sim.sim.get_setting("/isaaclab/video/enabled"), "native headless video intent was not enabled"
+        assert sim.sim.cfg.create_stage_in_memory is memory_stage, "requested native stage mode was not applied"
+        assert sim.sim.stage.GetPrimAtPath("/World/envs/env_0/holosoma_video_camera").IsValid(), (
+            "video camera was authored outside the active simulation stage"
+        )
+    env_id = recorder.config.record_env_id
+    env_ids = torch.tensor([env_id], device=sim.sim_device)
+    origin = sim.env_origins[env_id]
+    snapshots = {}
+    if not sim.backend.is_isaaclab3:
+        assert recorder.camera.num_instances == 1, "Lab 2 movies must not allocate a view per training environment"
+
+    def _assert_camera_pose(position, expected_quat=None):
+        if not sim.backend.is_isaaclab3:
+            # Lab 2 tiled-camera poses are cached unless explicitly requested.
+            recorder.camera.cfg.update_latest_camera_pose = True
+            recorder.camera.update(dt=0.0, force_recompute=True)
+        data = recorder.camera.data
+        index = recorder.camera_index
+        positions = sim.backend.tensor(data.pos_w)[index : index + 1]
+        orientations = sim.backend.quat_from_native(sim.backend.tensor(data.quat_w_opengl))[index : index + 1]
+        expected_position = torch.tensor([position], device=positions.device, dtype=positions.dtype)
+        assert positions.shape == (1, 3), "record_env_id did not select exactly one camera instance"
+        assert torch.allclose(positions, expected_position, atol=1e-5), "video camera pose did not update"
+        if expected_quat is not None:
+            expected = torch.tensor([expected_quat], device=orientations.device, dtype=orientations.dtype)
+            assert orientations.shape == (1, 4)
+            assert torch.allclose(
+                (orientations * expected).sum(-1).abs(), torch.ones(1, device=orientations.device), atol=1e-5
+            ), "video camera orientation does not follow the OpenGL look-at convention"
+
+    origin_xyz = origin.tolist()
+    forward_x_quat = [0.5, -0.5, -0.5, 0.5]
+    robot_state = sim.get_actor_states(["robot"], env_ids).clone()
+    camera_offset = [0.1, -0.2, 0.3]
+    recorder.camera_controller.config = CartesianCameraConfig(
+        offset=camera_offset,
+        target_offset=[1.1, -0.2, 0.3],
+        smoothing=0.0,
+        tracking_body_name=sim.robot_config.body_names[0],
+    )
+    for root_offset in [[0.4, -20.0, 3.0], [0.8, -19.0, 3.2]]:
+        moved_robot = robot_state.clone()
+        moved_robot[0, :3] = origin + torch.tensor(root_offset, device=sim.sim_device)
+        moved_robot[0, 7:] = 0.0
+        sim.set_actor_states(["robot"], env_ids, moved_robot)
+        sim.forward_kinematics()
+        sim.hooks.emit(Phase.FRAME_END)
+        expected_eye = [origin_xyz[axis] + root_offset[axis] + camera_offset[axis] for axis in range(3)]
+        _assert_camera_pose(expected_eye, forward_x_quat)
+    # Keep the uncontrolled robot clear of the panel after checking tracking.
+    # IsaacSim's scene spawn pose does not use create_envs' base_init_state.
+    parked_robot = robot_state.clone()
+    parked_robot[0, :3] = origin + torch.tensor([0.0, -20.0, 3.0], device=sim.sim_device)
+    parked_robot[0, 7:] = 0.0
+    sim.set_actor_states(["robot"], env_ids, parked_robot)
+    recorder.camera_controller.reset()
+
+    # Independent OpenGL solutions: local -Z looks along world +X or +Y, and local +Y stays +Z.
+    # A frozen view, WXYZ write into the native XYZW view, or transposed look-at rotation fails.
+    for forward, expected_quat in [
+        ([1.0, 0.0, 0.0], forward_x_quat),
+        ([0.0, 1.0, 0.0], [2**-0.5, 0.0, 0.0, 2**-0.5]),
+    ]:
+        position = [origin_xyz[0] + 0.1, origin_xyz[1] - 0.2, origin_xyz[2] + 0.79]
+        target = [position[axis] + forward[axis] for axis in range(3)]
+        recorder.camera_controller.config = FixedCameraConfig(position=position, target=target)
+        sim.hooks.emit(Phase.FRAME_END)
+        _assert_camera_pose(position, expected_quat)
+
+    pose_probe_frames = 4
+    assert len(recorder.video_frames) == pose_probe_frames, "Each pose probe must capture one frame."
+
+    def _capture_at_y(y, *, camera_y=0.0):
+        position = [origin_xyz[0], origin_xyz[1] + camera_y, origin_xyz[2] + 0.79]
+        recorder.camera_controller.config = FixedCameraConfig(
+            position=position,
+            target=[origin_xyz[0] + 1.0, origin_xyz[1] + camera_y, origin_xyz[2] + 0.79],
+        )
+        state = sim.get_actor_states(["panel"], env_ids).clone()
+        state[0, :3] = origin + torch.tensor([1.0, y, 0.79], device=sim.sim_device)
+        state[0, 7:] = 0.0
+        sim.set_actor_states(["panel"], env_ids, state)
+        # Use the same lifecycle/cadence as direct simulation. An explicit
+        # sim.render() here would conceal a broken headless video render path.
+        for _ in range(12):
+            advance_frame()
+        _assert_camera_pose(position, forward_x_quat)
+        frame = recorder.video_frames[-1].copy()
+        snapshots[len(recorder.video_frames) - 1] = frame
+        return _video_panel_centroid(frame)[1]
+
+    right = _capture_at_y(-0.25)
+    left = _capture_at_y(0.25)
+    returned = _capture_at_y(-0.25)
+    # Looking along +X with +Z up, +Y is image-left. A frozen frame, an empty
+    # annotator, mirrored camera, or wrong env camera cannot satisfy both moves.
+    assert right - left > 20, f"video did not track +Y panel movement: right={right:.1f}, left={left:.1f}"
+    assert abs(returned - right) < 4, f"video did not return to its original view: {returned:.1f} vs {right:.1f}"
+    camera_left = _capture_at_y(0.0, camera_y=-0.25)
+    camera_right = _capture_at_y(0.0, camera_y=0.25)
+    camera_returned = _capture_at_y(0.0, camera_y=-0.25)
+    assert camera_right - camera_left > 20, "moving the video camera did not change the rendered panel position"
+    assert abs(camera_returned - camera_left) < 4, "video did not return after the camera moved back"
+    expected_frames = pose_probe_frames + 72
+    assert len(recorder.video_frames) == expected_frames, "FRAME_END did not capture one frame per control step"
+    for index, snapshot in snapshots.items():
+        np.testing.assert_array_equal(
+            recorder.video_frames[index], snapshot, err_msg=f"stored video frame {index} changed after capture"
+        )
+    sim.hooks.emit(Phase.EPISODE_END, env_ids)
+    movies = list(Path(recorder.config.save_dir).glob("**/*.mp4"))
+    assert movies and all(movie.stat().st_size > 0 for movie in movies), "video encoder did not save a movie"
+    assert len(movies) == 1, "The recording should produce one movie."
+    _check_saved_video(movies[0], snapshots, expected_frame_count=expected_frames)
+    print(
+        f"PASS: video-only panel motion right={right:.1f} left={left:.1f} returned={returned:.1f}; "
+        f"camera motion left={camera_left:.1f} right={camera_right:.1f}; movie saved"
+    )
+
+
+def _check_lab3_movie(config: RunSimConfig, args: argparse.Namespace) -> int:
+    with config.create_task() as task:
+        from holosoma.simulator.isaacsim.isaacsim import IsaacSim
+        from holosoma.simulator.isaacsim.video_recorder import IsaacSimVideoRecorder
+
+        sim = task.simulator
+        assert isinstance(sim, IsaacSim)
+        recorder = sim.video_recorder
+        assert isinstance(recorder, IsaacSimVideoRecorder)
+        uses_kit = sim.backend.uses_kit
+        task.reset_envs_idx()
+        _check_video_freshness(sim, task.step, memory_stage=args.create_stage_in_memory)
+        task.close()
+        assert recorder.camera is None and recorder.worker_stopped, "SDK movie recorder did not close."
+        assert recorder._usd_view is None, "SDK movie pose view remained open."
+        if uses_kit and args.result_file:
+            # Kit can exit the child during application close.
+            Path(args.result_file).write_text("OK\n")
+
+    if not uses_kit:
+        from isaaclab.sim import SimulationContext
+
+        assert SimulationContext.instance() is None, "The standalone simulation context remained open."
+    return 0
+
+
 def _object_total_mass(sim, name, env_id):
     """Total mass of object ``name`` in env ``env_id``, read from the live backend.
 
@@ -72,7 +303,21 @@ def _object_total_mass(sim, name, env_id):
     sim_type = sim.get_simulator_type()
     if sim_type == SimulatorType.ISAACSIM:
         # IsaacLab RigidObject: per-body masses from the PhysX view, shape [num_envs, num_bodies].
-        masses = sim.scene.rigid_objects[name].root_physx_view.get_masses()
+        asset = sim.scene.rigid_objects[name]
+        if sim.backend.is_isaaclab3:
+            import warp as wp
+
+            if sim.simulator_config.sim.isaaclab3.physics_backend == "newton":
+                model = sim.sim.physics_manager.backend.model
+                masses = wp.to_torch(asset.root_view.get_attribute("body_mass", model)[:, 0])
+            elif not sim.backend.uses_kit:
+                from isaaclab_ov import tensor_types as TT
+
+                masses = wp.to_torch(asset.root_view.get_attribute(TT.RIGID_BODY_MASS))
+            else:
+                masses = wp.to_torch(asset.root_view.get_masses())
+        else:
+            masses = asset.root_physx_view.get_masses()
         return float(masses[env_id].sum())
     if sim_type == SimulatorType.MUJOCO:
         import mujoco
@@ -109,10 +354,9 @@ def _object_sliding_friction(sim, name, env_id):
         # Friction is a physics material bound to the object's collider prim at spawn. Read the
         # bound material's static friction from the live composed stage. The behavioral
         # friction-slide preset is the independent confirmation that PhysX integrates it.
-        import omni.usd
         from pxr import UsdPhysics, UsdShade
 
-        stage = omni.usd.get_context().get_stage()
+        stage = sim.backend.stage_utils.get_current_stage()
         prefix = f"/World/envs/env_{env_id}/{name}"
         for prim in stage.Traverse():
             if not str(prim.GetPath()).startswith(prefix) or not prim.HasAPI(UsdPhysics.CollisionAPI):
@@ -144,7 +388,9 @@ def main() -> int:
     _scene_presets.register()
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
     parser.add_argument("--scene", default="g1-largebox")
     parser.add_argument("--robot", default="g1-29dof")
     parser.add_argument("--terrain", default="terrain_locomotion_plane")
@@ -171,7 +417,10 @@ def main() -> int:
     # Save a movie of the run to this directory (records every episode, headless or headful).
     # Uses the backend's own video recorder, so it works on every backend.
     parser.add_argument("--record", default=None, metavar="DIR", help="save a video of the run to DIR")
-    parser.add_argument("--result-file", default=None, help="write OK here once every check passes")
+    parser.add_argument("--probe-video-freshness", action="store_true", help="check video-only headless motion")
+    parser.add_argument("--create-stage-in-memory", action="store_true", help="use the native Lab 3 memory stage")
+    add_isaaclab3_arguments(parser)
+    parser.add_argument("--result-file", default=None, help="write 'OK' after all checks pass")
     args = parser.parse_args()
     code = _check(args, parser)
     if code == 0 and args.result_file:
@@ -184,10 +433,40 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Build the sim for ``args`` and run its checks; returns 0 when all pass."""
     headless = args.headless == "true"
 
+    if args.probe_video_freshness:
+        if args.simulator not in ISAACLAB_NAMES or args.record is None:
+            parser.error("--probe-video-freshness requires an Isaac Sim preset and --record DIR")
+        from tests.simulators import _camera_presets  # noqa: F401  # Registers the panel-target scene.
+
+        args.scene = "panel-target"
     config = _build_run_sim_config(args.simulator, args.scene, args.robot, args.terrain, args.record)
+    config = configure_isaaclab3(config, args)
+    if args.probe_video_freshness:
+        from holosoma.config_types.video import FixedCameraConfig
+
+        video = dataclasses.replace(
+            config.logger.video,
+            width=128,
+            height=96,
+            vertical_fov=60.0,
+            record_env_id=args.num_envs - 1,
+            show_command_overlay=False,
+            use_recording_thread=False,
+            camera=FixedCameraConfig(position=[0.0, 0.0, 0.79], target=[1.0, 0.0, 0.79]),
+        )
+        config = dataclasses.replace(config, logger=dataclasses.replace(config.logger, video=video))
+    if args.create_stage_in_memory:
+        simulator_config = dataclasses.replace(
+            config.simulator.config,
+            sim=dataclasses.replace(
+                config.simulator.config.sim,
+                isaaclab3=dataclasses.replace(config.simulator.config.sim.isaaclab3, create_stage_in_memory=True),
+            ),
+        )
+        config = dataclasses.replace(config, simulator=dataclasses.replace(config.simulator, config=simulator_config))
     if args.probe_isaacsim_render_config:
-        if args.simulator != "isaacsim":
-            parser.error("--probe-isaacsim-render-config requires --simulator isaacsim")
+        if args.simulator not in ISAACLAB_NAMES:
+            parser.error("--probe-isaacsim-render-config requires an Isaac Sim preset")
         render_config = IsaacSimRenderConfig(
             rendering_mode=args.rendering_mode,
             kit_args=(
@@ -209,8 +488,8 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             scene = dataclasses.replace(scene, lights={DEFAULT_LIGHT_KEY: DefaultLightConfig()})
         config = dataclasses.replace(config, simulator=simulator, scene=scene)
     if args.probe_lights:
-        if args.simulator != "isaacsim":
-            parser.error("--probe-lights requires --simulator isaacsim")
+        if args.simulator not in ISAACLAB_NAMES:
+            parser.error("--probe-lights requires an Isaac Sim preset")
         # One light per type, each exercising a distinct field the probe then checks on the authored
         # prim: distant carries color-temperature + angle, dome an HDRI texture, sphere a radius, rect
         # an exposure. sun/panel also carry a 90°-about-X orientation and lamp/panel a position, so the
@@ -236,20 +515,36 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     config = dataclasses.replace(
         config,
         device=device,
-        training=dataclasses.replace(config.training, num_envs=args.num_envs),
+        training=dataclasses.replace(config.training, num_envs=args.num_envs, headless=headless),
     )
+
+    if args.probe_video_freshness and args.simulator == "isaaclab3":
+        return _check_lab3_movie(config, args)
 
     sim, device, _app = launch_simulator(config, device=device)
     if args.probe_isaacsim_render_config:
-        import carb
-        import omni.usd
+        if args.rendering_mode is not None or args.kit_arg_sentinel is not None:
+            import carb
 
-        settings = carb.settings.get_settings()
+            settings = carb.settings.get_settings()
         if args.rendering_mode is not None:
-            actual_mode = settings.get("/isaaclab/rendering/rendering_mode")
-            if actual_mode != args.rendering_mode:
-                print(f"FAIL: rendering mode {actual_mode!r} != configured {args.rendering_mode!r}")
-                return 1
+            if sim.backend.is_isaaclab3:
+                expected_dlss = {"performance": 0, "balanced": 1, "quality": 2}[args.rendering_mode]
+                quality = args.rendering_mode == "quality"
+                for path, expected in (
+                    ("/rtx/post/dlss/execMode", expected_dlss),
+                    ("/rtx/reflections/enabled", quality),
+                    ("/rtx/indirectDiffuse/enabled", quality),
+                ):
+                    actual = settings.get(path)
+                    if actual != expected:
+                        print(f"FAIL: rendering setting {path}={actual!r} != configured {expected!r}")
+                        return 1
+            else:
+                actual_mode = settings.get("/isaaclab/rendering/rendering_mode")
+                if actual_mode != args.rendering_mode:
+                    print(f"FAIL: rendering mode {actual_mode!r} != configured {args.rendering_mode!r}")
+                    return 1
         if args.kit_arg_sentinel is not None:
             actual_sentinel = settings.get(_KIT_ARG_SETTING)
             if actual_sentinel != args.kit_arg_sentinel:
@@ -261,7 +556,7 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 return 1
         from pxr import UsdLux
 
-        stage = omni.usd.get_context().get_stage()
+        stage = sim.backend.stage_utils.get_current_stage()
         sun_path = f"/World/Lights/{DEFAULT_LIGHT_KEY}"
         sun_prim = stage.GetPrimAtPath(sun_path)
         has_default_sun = sun_prim.IsValid()
@@ -284,13 +579,14 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 print(f"FAIL: {sun_path} color={color} != {_DEFAULT_SUN_COLOR}")
                 return 1
         print("PASS: IsaacSim launcher settings and scene lighting match configuration")
+        if args.result_file:
+            Path(args.result_file).write_text("OK\n")
         return 0
 
     if args.probe_lights:
-        import omni.usd
         from pxr import Gf, UsdGeom, UsdLux
 
-        stage = omni.usd.get_context().get_stage()
+        stage = sim.backend.stage_utils.get_current_stage()
 
         def _local_xf(prim):
             return UsdGeom.Xformable(prim).GetLocalTransformation()
@@ -408,6 +704,8 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             print(f"FAIL: default '{DEFAULT_LIGHT_KEY}' sun present despite a configured lights rig")
             return 1
         print(f"PASS: SceneConfig.lights authored the expected UsdLux prims in each of {args.num_envs} envs")
+        if args.result_file:
+            Path(args.result_file).write_text("OK\n")
         return 0
 
     sim.set_headless(headless)
@@ -449,12 +747,27 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if not headless:
         sim.setup_viewer()
 
-    # Start recording if --record was given. Each backend captures a frame inside its own
-    # simulate_at_each_physics_step (gated on is_recording), so the existing step loop fills the
-    # movie; on_episode_end (after the loop) encodes and writes the file.
+    # Backends set up their recorder during simulator preparation. FRAME_END
+    # captures recorded frames; on_episode_end encodes and writes the file.
     if sim.video_recorder is not None:
         sim.video_recorder.setup_recording()
         sim.video_recorder.on_episode_start(torch.tensor([sim.video_recorder.config.record_env_id]))
+    if args.probe_video_freshness:
+        from holosoma.hooks import Phase
+
+        recorder = sim.video_recorder
+        decimation = sim.simulator_config.sim.control_decimation_steps
+
+        def advance_frame() -> None:
+            sim.hooks.emit(Phase.FRAME_BEGIN)
+            for _ in range(decimation):
+                sim.simulate_at_each_physics_step()
+            sim.hooks.emit(Phase.FRAME_END)
+
+        _check_video_freshness(sim, advance_frame, memory_stage=args.create_stage_in_memory)
+        recorder.cleanup()
+        assert recorder.camera is None and recorder.worker_stopped, "SDK movie recorder did not close"
+        return 0
 
     free_names = sim.object_registry.get_names_by_type(ObjectType.INDIVIDUAL)
     static_names = sim.object_registry.get_names_by_type(ObjectType.SCENE)
@@ -604,6 +917,10 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         # Drive the render path every step, exactly as the run_sim loop does. Headless: this
         # must be a no-op that does not touch a None viewer. Headful: it draws to the window.
         sim.render()
+        if sim.video_recorder is not None:
+            from holosoma.hooks import Phase
+
+            sim.hooks.emit(Phase.FRAME_END)
         for nm in free_names:
             z_min[nm] = torch.minimum(z_min[nm], sim.get_actor_states([nm], env_ids)[:, 2])
 
@@ -679,4 +996,6 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
 
 if __name__ == "__main__":
+    if "--probe-video-freshness" in sys.argv and {"isaaclab3", "--simulator=isaaclab3"}.intersection(sys.argv):
+        sys.exit(main())
     run_and_hard_exit(main)

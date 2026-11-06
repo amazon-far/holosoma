@@ -18,19 +18,20 @@ import sys
 if sys.path and sys.path[0].endswith("simulators"):
     sys.path.pop(0)
 
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
+from tests.simulators._native_runtime_assertions import assert_render_preserves_physics
 from tests.simulators._sim_harness import (
+    add_isaaclab3_arguments,
     build_run_sim_config,
+    configure_isaaclab3,
     launch_simulator,
     run_and_hard_exit,
     step,
     steps_for_seconds,
 )
+from tests.simulators.camera_geometry_assert import _red_mask
 
 SKIP_EXIT_CODE = 77
-
-
-def _red_mask(rgb):
-    return (rgb[..., 0].to(int) > rgb[..., 1].to(int) + 40) & (rgb[..., 0].to(int) > rgb[..., 2].to(int) + 40)
 
 
 def _panel_median_depth(rgb, depth):
@@ -50,14 +51,72 @@ def _red_fraction(rgb):
     return float(_red_mask(rgb).float().mean())
 
 
+def _check_articulated_link(sim, config, env_ids, spawn_dof):
+    """Move the waist joint while holding the root; a torso camera must rotate independently."""
+    import math
+
+    import torch
+
+    device = sim.sim_device
+    root = sim.get_actor_states(["robot"], env_ids).clone()
+    init_pose = torch.tensor(config.robot.init_state.root_state_list()[:7], device=device)
+    root[:, :3] = sim.env_origins + init_pose[:3]
+    root[:, 3:7] = init_pose[3:7]
+    root[:, 7:] = 0
+    joint = sim.dof_names.index("waist_yaw_joint")
+    body = sim.find_rigid_body_indice("torso_link")
+    sim.set_actor_states(["robot"], env_ids, root)
+    sim.dof_pos[env_ids] = spawn_dof
+    sim.dof_vel[env_ids] = 0
+    sim.forward_kinematics()
+    # Place the panel one meter ahead of the torso link.
+    panel = sim.get_actor_states(["panel"], env_ids).clone()
+    panel[:, :3] = sim.rigid_body_pos_w[:, body] + torch.tensor([1.0, 0, 0], device=device)
+    panel[:, 3:7] = torch.tensor([0.0, 0.0, 0.0, 1.0], device=device)
+    panel[:, 7:] = 0
+    sim.set_actor_states(["panel"], env_ids, panel)
+
+    def capture(yaw):
+        sim.set_actor_states(["robot"], env_ids, root)
+        sim.dof_pos[env_ids] = spawn_dof
+        sim.dof_pos[:, joint] = yaw
+        sim.dof_vel[env_ids] = 0
+        sim.forward_kinematics()
+        assert torch.allclose(sim.get_actor_states(["robot"], env_ids)[:, :7], root[:, :7], atol=1e-4, rtol=0), (
+            "joint pose write moved the robot root"
+        )
+        # A real step gives the SDK a new capture epoch; same-step repeated
+        # submissions may reuse its completed render. Gravity is part of this step.
+        step(sim, 1)
+        assert_render_preserves_physics(sim)
+        return [_red_fraction(sim.get_camera_data("front_cam", "rgb")[e]) for e in range(sim.num_envs)]
+
+    home = capture(torch.zeros(sim.num_envs, device=device))
+    angles = torch.zeros(sim.num_envs, device=device)
+    angles[::2] = math.radians(55)
+    yawed = capture(angles)
+    returned = capture(torch.zeros_like(angles))
+    for e in range(sim.num_envs):
+        assert home[e] > 0.02 and returned[e] > 0.02, (e, home, returned)
+        if e % 2 == 0:
+            assert yawed[e] < home[e] * 0.34, (e, home, yawed)
+        else:
+            assert yawed[e] > home[e] * 0.5, (e, home, yawed)
+    print(f"  articulated torso: home={home} sparse yaw={yawed} returned={returned}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
     parser.add_argument("--robot", default="g1-29dof")
     parser.add_argument("--terrain", default="terrain_locomotion_plane")
     parser.add_argument("--num-envs", type=int, default=1)
     parser.add_argument("--headless", choices=["true", "false"], default="true")
     parser.add_argument("--result-file", default=None, help="write OK/FAIL here before teardown")
+    parser.add_argument("--articulated-link", action="store_true", help="move the torso mount with waist DOF writes")
+    add_isaaclab3_arguments(parser)
     args = parser.parse_args()
 
     from tests.simulators import _camera_presets
@@ -69,10 +128,24 @@ def main() -> int:
     )
     if args.simulator == "mjwarp":
         config = _camera_presets.as_mjwarp(config)
+    config = configure_isaaclab3(config, args)
+    if args.articulated_link:
+        from holosoma.config_types.sensor import CameraSensorConfig
+
+        camera = config.sensor["front_cam"]
+        assert isinstance(camera, CameraSensorConfig)
+        config = dataclasses.replace(
+            config,
+            sensor={
+                "front_cam": dataclasses.replace(
+                    camera, mount=dataclasses.replace(camera.mount, target="torso_link", position=[0.1, 0, 0])
+                )
+            },
+        )
 
     device = "cuda:0" if args.simulator != "mujoco" else "cpu"
     config = dataclasses.replace(
-        config, device=device, training=dataclasses.replace(config.training, num_envs=args.num_envs)
+        config, device=device, training=dataclasses.replace(config.training, num_envs=args.num_envs, headless=headless)
     )
 
     sim, device, _app = launch_simulator(config, device=device)
@@ -108,10 +181,17 @@ def main() -> int:
     # test wants the body to move RIGIDLY (root translate/yaw) while the camera follows it, so holding
     # the joints at spawn is exactly the intended behavior, not a cheat.
     _spawn_dof_pos = sim.dof_pos.clone()
+    if args.articulated_link:
+        _check_articulated_link(sim, config, _all_ids, _spawn_dof_pos)
+        if args.result_file:
+            from pathlib import Path
+
+            Path(args.result_file).write_text("OK\n")
+        return 0
 
     def _hold_dof() -> None:
         # Restore joints to the spawn pose with zero velocity. MuJoCo is unaffected by this flake.
-        if args.simulator == "isaacsim":
+        if args.simulator in ISAACLAB_NAMES:
             sim.dof_pos[_all_ids] = _spawn_dof_pos
             sim.dof_vel[_all_ids] = 0.0
             sim.forward_kinematics()

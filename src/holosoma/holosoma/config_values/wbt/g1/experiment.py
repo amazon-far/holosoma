@@ -54,11 +54,11 @@ g1_29dof_wbt = ExperimentConfig(
         ),
     ),
     simulator=replace(
-        simulator.isaacsim,
+        simulator.isaaclab2,
         config=replace(
-            simulator.isaacsim.config,
+            simulator.isaaclab2.config,
             sim=replace(
-                simulator.isaacsim.config.sim,
+                simulator.isaaclab2.config.sim,
                 max_episode_length_s=10.0,
             ),
         ),
@@ -114,11 +114,11 @@ g1_29dof_wbt_fast_sac = ExperimentConfig(
         ),
     ),
     simulator=replace(
-        simulator.isaacsim,
+        simulator.isaaclab2,
         config=replace(
-            simulator.isaacsim.config,
+            simulator.isaaclab2.config,
             sim=replace(
-                simulator.isaacsim.config.sim,
+                simulator.isaaclab2.config.sim,
                 max_episode_length_s=10.0,
             ),
         ),

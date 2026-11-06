@@ -31,14 +31,15 @@ Exits 0 on success, non-zero with a message on failure. Run under each backend's
 Usage:
   python all_root_states_unified_assert.py --simulator mujoco                 # ClassicBackend, 1 env, cpu
   python all_root_states_unified_assert.py --simulator mjwarp   --num-envs 4  # WarpBackend, cuda
-  python all_root_states_unified_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
-  python all_root_states_unified_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
+  python all_root_states_unified_assert.py --simulator isaaclab2 --num-envs 4  # IsaacSim, cuda
+  python all_root_states_unified_assert.py --simulator isaaclab3 --num-envs 4  # IsaacSim, cuda
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 # tests/simulators/ has an isaacsim/ subpackage that would shadow the real IsaacSim package if it
 # lands on sys.path[0] when run as a script — drop it (mirrors the sibling harnesses).
@@ -47,7 +48,9 @@ if sys.path and sys.path[0].endswith("tests/simulators"):
 
 # Reuse static_move_assert's scene/build/step helpers so the scene (robot + freebox + pillar) is
 # identical to the passing static-move test.
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
 from holosoma.simulator.shared.object_registry import ObjectType
+from holosoma.utils.simulator_config import SimulatorType
 from tests.simulators._sim_harness import run_and_hard_exit
 from tests.simulators.static_move_assert import (
     SETTLE_SECONDS,
@@ -67,8 +70,11 @@ STEPS_AFTER_WRITE = 2
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Unified all_root_states (robot+object) probe.")
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
     parser.add_argument("--num-envs", type=int, default=None)
+    parser.add_argument("--result-file", default=None, help="write 'OK' after all checks pass")
     args = parser.parse_args()
     num_envs = args.num_envs if args.num_envs is not None else (1 if args.simulator == "mujoco" else 4)
 
@@ -227,7 +233,7 @@ def main() -> int:
     #     exact value: x/y are conserved (a body-local<->world frame bug WOULD corrupt the
     #     horizontal components, so this still catches a frame error) and z decreases under gravity
     #     (sign + lower-bounded magnitude), while angular is ~conserved for a torque-free rigid body.
-    is_isaacsim = sim.get_simulator_type().value == "isaacsim"
+    is_isaacsim = sim.get_simulator_type() is SimulatorType.ISAACSIM
     world_lin = torch.tensor([0.5, -0.3, 0.0], device=sim.sim_device)  # z=0 so gravity is the only z term
     world_ang = torch.tensor([0.4, 0.5, -0.6], device=sim.sim_device)
     vel_state = sim.get_actor_states(names, env_ids).clone()
@@ -278,6 +284,8 @@ def main() -> int:
         f"ALL-ROOT-STATES-UNIFIED OK: {args.simulator} ({num_envs} env(s)) — "
         "robot+object read/write/clone/sentinel consistent"
     )
+    if args.result_file:
+        Path(args.result_file).write_text("OK\n")
     return 0
 
 

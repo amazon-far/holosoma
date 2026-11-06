@@ -12,8 +12,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import isaaclab.sim as sim_utils
 import numpy as np
-import isaacsim.core.utils.stage as stage_utils
-from isaaclab.sensors import RayCaster, RayCasterCfg, patterns
+from isaaclab.sensors import RayCasterCfg, patterns
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.terrains.utils import create_prim_from_mesh
 from pxr import Usd, UsdGeom
@@ -26,10 +25,10 @@ if TYPE_CHECKING:
     from isaaclab.scene import InteractiveScene
 
     from holosoma.managers.terrain import TerrainManager
+    from holosoma.simulator.isaacsim.backends.base import IsaacLabBackendAdapter
 
 GROUND_PLANE_SIZE_M = 4.0e3
-"""Side length of the plane terrain's ray-cast mesh, in metres. Ray sensors hit it in float32, so it
-stays small enough for sub-millimetre hits; physics uses IsaacLab's infinite collider."""
+"""Side length of Lab 2's finite ray-cast ground mesh; physics uses the infinite plane."""
 
 
 class TerrainFixtures(NamedTuple):
@@ -59,6 +58,8 @@ def _hide_prim_subtree(stage: Usd.Stage, prim_path: str) -> None:
 def build_terrain_fixtures(
     terrain_manager: TerrainManager,
     scene: InteractiveScene,
+    *,
+    backend: IsaacLabBackendAdapter,
 ) -> TerrainFixtures:
     """Author the terrain ground prim + optional height scanner cfg.
 
@@ -86,10 +87,11 @@ def build_terrain_fixtures(
     if terrain_manager.cfg.terrain_term.height_scanner and terrain_state.mesh_type not in ["fake", None]:
         # Add a height scanner to the robot articulation root to detect the terrain height.
         # TODO: Scene USD files need ground mapping
+        alignment_kwargs = backend.height_scanner_alignment
         height_scanner_cfg = RayCasterCfg(
-            prim_path=resolve_robot_root_prim_expression(),
+            prim_path=resolve_robot_root_prim_expression(backend.stage_utils.get_current_stage()),
             offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 0.0)),
-            attach_yaw_only=True,
+            **alignment_kwargs,
             # Apply a grid pattern that is smaller than the resolution to only return one height value.
             pattern_cfg=patterns.GridPatternCfg(resolution=0.1, size=[0.05, 0.05]),
             debug_vis=False,
@@ -119,7 +121,7 @@ def build_terrain_fixtures(
         # Hide the ground plane's visual while keeping its collider; avoids z-fighting a scene
         # USD's own floor. Applied to the whole /World/ground subtree.
         if terrain_state.hide_visual:
-            _hide_prim_subtree(stage_utils.get_current_stage(), TERRAIN_PRIM_PATH)
+            _hide_prim_subtree(backend.stage_utils.get_current_stage(), TERRAIN_PRIM_PATH)
     elif terrain_state.mesh_type in ["trimesh", "load_obj"]:
         terrain = terrain_state.terrain
         visual_material = sim_utils.PreviewSurfaceCfg(diffuse_color=(0.0, 0.0, 0.0))
@@ -151,6 +153,8 @@ def register_terrain_mesh_cache(terrain_manager: TerrainManager, scene: Interact
     constructed, since IsaacLab's config validator would recurse into a populated
     ``RayCaster.meshes``, and before they initialize.
     """
+    from isaaclab.sensors import RayCaster
+
     terrain_state = terrain_manager.get_term("locomotion_terrain")
     if terrain_state.mesh_type in ["trimesh", "load_obj"]:
         mesh = terrain_state.warp_mesh

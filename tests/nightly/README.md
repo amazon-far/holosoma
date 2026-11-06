@@ -12,7 +12,7 @@ Main script that runs nightly training experiments. It:
 
 Usage:
 ```bash
-python tests/nightly/nightly.py exp:g1-29dof logger:wandb simulator:isaacsim
+python tests/nightly/nightly.py exp:g1-29dof logger:wandb simulator:isaaclab2
 ```
 
 ### `run_summary.py`
@@ -175,7 +175,7 @@ uv run --script ./tests/nightly/perf_workspace.py
 uv run --script ./tests/nightly/perf_workspace.py --name "My trends view"
 
 # A view of a single matrix cell, which is what the Slack trend block links to
-uv run --script ./tests/nightly/perf_workspace.py --cell "g1_29dof_manager | isaacsim | gpus-1"
+uv run --script ./tests/nightly/perf_workspace.py --cell "g1_29dof_manager | isaaclab2 | gpus-1"
 ```
 
 Throughput is not comparable across cells — multi-GPU figures are roughly 4x single-GPU by
@@ -235,10 +235,9 @@ All scripts support the following environment variables:
 - `SLACK_BOT_TOKEN`: Slack bot token for posting messages
 - `SLACK_CHANNEL`: Slack channel to post to
 - `PERF_TREND_VIEW_URL_<CELL>`: saved workspace view the Slack trend block links to, one
-  variable per tracked configuration. `<CELL>` is the cell label upper-cased with every
-  run of other characters replaced by an underscore, so the tracked
-  `g1_29dof_manager | isaacsim | gpus-1` reads
-  `PERF_TREND_VIEW_URL_G1_29DOF_MANAGER_ISAACSIM_GPUS_1`. Set it to the URL
+  variable per tracked configuration. `<CELL>` uses the uppercase cell label with
+  punctuation and spaces replaced by underscores. The `g1_29dof_manager | isaaclab2 | gpus-1`
+  cell keeps `PERF_TREND_VIEW_URL_G1_29DOF_MANAGER_ISAACSIM_GPUS_1` for compatibility. Set it to the URL
   `perf_workspace.py --cell` printed for that cell; the summary logs the name it looked
   for whenever it is unset. CI supplies these from repository variables, because a view
   identifier is specific to the wandb instance the view was created on.

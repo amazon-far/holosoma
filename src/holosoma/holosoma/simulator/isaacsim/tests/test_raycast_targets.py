@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from math import sqrt
 from types import SimpleNamespace
 
 import pytest
 import torch
 
+from holosoma.simulator.isaacsim.backends.isaaclab3 import IsaacLab3Backend
 from holosoma.simulator.isaacsim.raycast_targets import (
     RobotMeshPoses,
     _is_path_at_or_below,
@@ -143,3 +145,68 @@ def test_each_environment_uses_its_own_offset_and_body_state() -> None:
 
     torch.testing.assert_close(positions, torch.tensor([[[2.0, 2.0, 3.0]], [[9.0, 12.0, 13.0]]]))
     torch.testing.assert_close(orientations, torch.tensor([[[1.0, 0.0, 0.0, 0.0]], [[0.0, 0.0, 0.0, 1.0]]]))
+
+
+@pytest.mark.parametrize(
+    ("excluded", "expected_robot", "expected_actors"),
+    [
+        (("robot", ""), None, ["shell", "target"]),
+        (("robot_link", "head_link"), "head_link", ["shell", "target"]),
+        (("actor", "shell"), None, ["target"]),
+    ],
+)
+def test_native_targets_apply_body_filter(
+    excluded: tuple[str, str], expected_robot: str | None, expected_actors: list[str]
+) -> None:
+    namespace = "/World/envs/env_[^/]+"
+    exclusions = []
+
+    def robot_discovery(excluded_link: str | None) -> list[str]:
+        exclusions.append(excluded_link)
+        return [f"{namespace}/Robot/visual"]
+
+    paths = assemble_default_mesh_prim_paths(
+        excluded_target=excluded,
+        robot_mesh_prim_paths=robot_discovery,
+        actor_names=["shell", "target"],
+        discover_mesh_prim_paths=lambda _source, expression: [f"{expression}/visual"],
+        env_regex_ns=namespace,
+        terrain_mesh_prim_paths=["/World/ground/visual"],
+    )
+    expected = [] if excluded[0] == "robot" else [f"{namespace}/Robot/visual"]
+    expected.extend(["/World/ground/visual", *[f"{namespace}/{actor}/visual" for actor in expected_actors]])
+    assert paths == expected
+    assert exclusions == ([] if excluded[0] == "robot" else [expected_robot])
+
+
+def test_native_robot_filter_empty_scene_names_the_filter_in_the_error() -> None:
+    with pytest.raises(RuntimeError, match=r"body filter 'robot' excluded the robot"):
+        assemble_default_mesh_prim_paths(
+            excluded_target=("robot", ""),
+            robot_mesh_prim_paths=lambda _excluded_link: [],
+            actor_names=[],
+            discover_mesh_prim_paths=lambda _source, _expression: [],
+            terrain_mesh_prim_paths=[],
+        )
+
+
+def test_native_actor_expression_excludes_same_named_descendants_of_other_actors() -> None:
+    """Match external stage paths with the SDK's whole-path regex semantics."""
+    stage_meshes = [
+        "/World/envs/env_0/box/visual",
+        "/World/envs/env_1/box/visual",
+        "/World/envs/env_0/freebox/Geometry/box/visual",
+    ]
+
+    def discover(_source: str, expression: str) -> list[str]:
+        return [path for path in stage_meshes if re.fullmatch(f"{expression}/visual", path)]
+
+    paths = assemble_default_mesh_prim_paths(
+        excluded_target=("robot", ""),
+        robot_mesh_prim_paths=lambda _excluded_link: [],
+        actor_names=["box"],
+        discover_mesh_prim_paths=discover,
+        env_regex_ns=IsaacLab3Backend().env_regex_ns,
+        terrain_mesh_prim_paths=[],
+    )
+    assert paths == ["/World/envs/env_0/box/visual", "/World/envs/env_1/box/visual"]

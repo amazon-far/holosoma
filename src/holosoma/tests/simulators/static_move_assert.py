@@ -26,8 +26,8 @@ under each backend's launcher (MuJoCo venv, IsaacSim). Mirrors scene_spawn_asser
 Usage:
   python static_move_assert.py --simulator mujoco                 # ClassicBackend, 1 env, cpu
   python static_move_assert.py --simulator mjwarp   --num-envs 4  # WarpBackend, cuda
-  python static_move_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
-  python static_move_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
+  python static_move_assert.py --simulator isaaclab2 --num-envs 4  # IsaacSim, cuda
+  python static_move_assert.py --simulator isaaclab3 --num-envs 4  # IsaacSim, cuda
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ import argparse
 import dataclasses
 import math
 import sys
+from pathlib import Path
 
 # tests/simulators/ has an isaacsim/ subpackage that would shadow the real IsaacSim package if it
 # lands on sys.path[0] when run as a script — drop it (mirrors scene_spawn_assert.py).
@@ -46,6 +47,7 @@ import tyro
 
 from holosoma.config_types.run_sim import RunSimConfig
 from holosoma.config_types.scene import ObjectConfig, SceneConfig
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
 from holosoma.simulator.shared.object_registry import ObjectType
 
 # steps_for_seconds re-exported (subset_write_assert imports it from here).
@@ -104,8 +106,11 @@ def _step(sim, n):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Cross-backend runtime static-move assertion harness.")
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
     parser.add_argument("--num-envs", type=int, default=None)
+    parser.add_argument("--result-file", default=None, help="write 'OK' after all checks pass")
     args = parser.parse_args()
     num_envs = args.num_envs if args.num_envs is not None else (1 if args.simulator == "mujoco" else 4)
 
@@ -211,6 +216,8 @@ def main() -> int:
         f"STATIC-MOVE OK: {args.simulator} ({num_envs} env(s)) — "
         f"box rested on the static, which moved AND stopped supporting it"
     )
+    if args.result_file:
+        Path(args.result_file).write_text("OK\n")
     return 0
 
 

@@ -49,8 +49,8 @@ Run it (MuJoCo CPU needs no GPU; the others need their SDK + a CUDA device):
     python -m holosoma.examples.object_managers_demo --backend mjwarp --num-envs 4
 
     # Isaac backends (need the respective SDK):
-    python -m holosoma.examples.object_managers_demo --backend isaacsim --num-envs 4
-    python -m holosoma.examples.object_managers_demo --backend isaacsim
+    python -m holosoma.examples.object_managers_demo --backend isaaclab2 --num-envs 4
+    python -m holosoma.examples.object_managers_demo --backend isaaclab3
 
 The scene is the ``object-managers-demo`` preset (``config_values/scene.py``); it is also
 selectable from the normal CLI, e.g. ``run_sim.py simulator:mujoco scene:object-managers-demo``.
@@ -65,6 +65,8 @@ import argparse
 import dataclasses
 from typing import TYPE_CHECKING, cast
 
+from holosoma.config_types.simulator import canonical_simulator_name
+
 if TYPE_CHECKING:
     from holosoma.config_types.experiment import ExperimentConfig
     from holosoma.envs.policy_task import PolicyTask
@@ -73,11 +75,12 @@ if TYPE_CHECKING:
     from holosoma.utils.safe_torch_import import torch
 
 # name -> config_values.simulator preset attribute. MuJoCo classic is CPU + single-env only;
-# mjwarp/isaacsim are GPU and support multiple envs.
+# MJWarp and both Isaac Lab versions use a GPU and support multiple environments.
 _BACKENDS = {
     "mujoco": ("mujoco", "cpu"),
     "mjwarp": ("mjwarp", "cuda:0"),
-    "isaacsim": ("isaacsim", "cuda:0"),
+    "isaaclab2": ("isaaclab2", "cuda:0"),
+    "isaaclab3": ("isaaclab3", "cuda:0"),
 }
 
 # The four base-frame object observation terms, as a reusable group config. Each defaults to
@@ -200,11 +203,12 @@ def run_demo(backend: str, num_envs: int, headless: bool = True) -> int:
 
     Runs inside ``cfg.create_task()``, which closes the simulator only at block exit.
     """
-    # Imported lazily so the per-backend launcher (isaacsim) initializes before torch.
+    # Import lazily so the Isaac Lab launcher can initialize before torch.
     from holosoma.simulator.shared.object_registry import ObjectType
     from holosoma.utils.safe_torch_import import torch
     from holosoma.utils.simulator_config import SimulatorType
 
+    backend = canonical_simulator_name(backend)
     device = _BACKENDS[backend][1]
     _section(f"BUILD — backend={backend}  num_envs={num_envs}  device={device}")
     cfg = _experiment_config(backend, num_envs, headless)
@@ -367,8 +371,10 @@ def _close(a: torch.Tensor, b: torch.Tensor, atol: float = 1e-4) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--backend", choices=list(_BACKENDS), default="mujoco", help="Simulator backend.")
-    parser.add_argument("--num-envs", type=int, default=1, help="Parallel envs (>1 needs mjwarp/isaacsim).")
+    parser.add_argument(
+        "--backend", type=canonical_simulator_name, choices=list(_BACKENDS), default="mujoco", help="Simulator backend."
+    )
+    parser.add_argument("--num-envs", type=int, default=1, help="Parallel environments (>1 needs MJWarp or Isaac Lab).")
     parser.add_argument("--headless", choices=["true", "false"], default="true")
     args = parser.parse_args()
 

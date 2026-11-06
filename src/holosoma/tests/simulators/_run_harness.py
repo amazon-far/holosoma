@@ -23,6 +23,8 @@ from typing import Any
 
 import pytest
 
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
+
 # Autotools-convention "skip" exit code. A harness that hits a genuinely-runtime skip condition
 # (one the wrapper cannot predict statically — a feature probe / library-availability check)
 # exits with this code and prints a ``SKIP: <reason>`` line; run_harness turns that into a real
@@ -108,7 +110,7 @@ def run_harness(
     harness:
         Path to the ``*_assert.py`` harness script.
     *args:
-        Extra CLI args passed after the harness path (e.g. ``"--simulator", "isaacsim"``).
+        Extra CLI args passed after the harness path (e.g. ``"--simulator", "isaaclab2"``).
     label:
         Human-readable scenario name for the failure message (e.g. ``"isaacsim/multibody"``).
     timeout:
@@ -143,6 +145,10 @@ def run_harness(
             timeout=timeout,
             check=False,
         )
+    if result_file is not None:
+        # Keep full harness output beside the result file, including failed runs.
+        Path(result_file).with_suffix(".stdout.log").write_text(result.stdout)
+        Path(result_file).with_suffix(".stderr.log").write_text(result.stderr)
     # Runtime skip: the harness signalled (via the autotools-convention exit 77) that this cell is
     # unsupported in a way only knowable at runtime. Surface it as a real pytest skip with reason,
     # not a pass. Checked before the success assertions so a skip is never mistaken for a failure.
@@ -186,7 +192,20 @@ def run_batched(request: pytest.FixtureRequest, cell_of, *, label: str, timeout:
     batch); each test then asserts its own cell: exit 77 skips, otherwise the harness must have written
     ``OK`` to the ``--result-file`` appended to its args.
     """
-    group, cell_id, _, _ = cell_of(request.node)
+    group, cell_id, stem, args = cell_of(request.node)
+    if request.node.get_closest_marker("isaacsim") and request.config.getoption("--isaaclab-backend") == "isaaclab3":
+        result_file = request.getfixturevalue("tmp_path") / "harness.ok"
+        run_isaacsim_harness(
+            _BATCH_RUNNER.with_name(f"{stem}.py"),
+            *args,
+            "--result-file",
+            str(result_file),
+            simulator="isaaclab3",
+            label=label,
+            timeout=timeout,
+            result_file=result_file,
+        )
+        return
     if group not in _BATCHES:
         out_dir = request.getfixturevalue("tmp_path_factory").mktemp("harness_batch")
         cells = {}
@@ -223,3 +242,35 @@ def run_batched(request: pytest.FixtureRequest, cell_of, *, label: str, timeout:
     ok_file = out_dir / f"{cell_id}.ok"
     verdict = ok_file.read_text().strip() if ok_file.exists() else "<no result file>"
     assert verdict == "OK", _fail_message(label, rc, f"{stdout}\n--- result file ---\n{verdict}", proc.stderr)
+
+
+def run_isaacsim_harness(
+    harness: str | Path,
+    *args: str,
+    simulator: str,
+    label: str,
+    timeout: float,
+    result_file: str | Path | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Route a native harness to one explicit preset, preserving all success checks."""
+    simulator = canonical_simulator_name(simulator)
+    if simulator not in ISAACLAB_NAMES:
+        raise ValueError(f"Expected an Isaac Sim preset, got {simulator!r}.")
+    routed_args = []
+    arguments = iter(args)
+    for argument in arguments:
+        if argument == "--simulator":
+            value = next(arguments, None)
+            if value is None or value.startswith("--"):
+                raise ValueError("--simulator requires a preset value")
+        elif not argument.startswith("--simulator="):
+            routed_args.append(argument)
+    return run_harness(
+        harness,
+        "--simulator",
+        simulator,
+        *routed_args,
+        label=label,
+        timeout=timeout,
+        result_file=result_file,
+    )

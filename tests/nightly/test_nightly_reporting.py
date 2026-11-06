@@ -8,8 +8,10 @@ the fetch is stubbed where a caller would make one.
 from __future__ import annotations
 
 import importlib.util
+import statistics
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,12 +19,13 @@ import pytest
 pytestmark = pytest.mark.no_sim
 
 ISAACSIM_CELL = "g1_29dof_manager | isaacsim | gpus-1"
+ISAACLAB2_CELL = "g1_29dof_manager | isaaclab2 | gpus-1"
 MJWARP_CELL = "g1_29dof_manager | mjwarp | gpus-1"
 
 
-def _load_run_summary() -> Any:
-    path = Path(__file__).parent / "run_summary.py"
-    spec = importlib.util.spec_from_file_location("nightly_run_summary", path)
+def _load_script(name: str) -> Any:
+    path = Path(__file__).parent / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"nightly_{name}", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -31,7 +34,58 @@ def _load_run_summary() -> Any:
 
 @pytest.fixture(scope="module")
 def rs() -> Any:
-    return _load_run_summary()
+    return _load_script("run_summary")
+
+
+@pytest.mark.parametrize("simulator", ["isaacsim", "isaaclab2", "isaaclab3"])
+def test_performance_cell_retains_lab2_history_without_pooling_lab3(simulator: str) -> None:
+    backfill = _load_script("backfill_perf_summary")
+    run = SimpleNamespace(tags=["g1_29dof_manager", simulator, "gpus-1"])
+    expected = "isaacsim" if simulator == "isaaclab2" else simulator
+    assert backfill.run_cell(run) == f"g1_29dof_manager | {expected} | gpus-1"
+
+
+@pytest.mark.parametrize("simulator", ["isaacsim", "isaaclab2", "isaaclab3"])
+def test_throughput_baseline_uses_matching_physics_version(simulator: str) -> None:
+    runner = _load_script("nightly")
+    # The server deliberately returns every cell; the local guard must preserve
+    # Lab 2 history while excluding Lab 3, different GPU counts and experiments.
+    offsets = {"isaacsim": 100, "isaaclab2": 200, "isaaclab3": 1000}
+    runs = [
+        SimpleNamespace(
+            id=f"{backend}-{index}",
+            tags=["g1_29dof_manager", backend, "gpus-1"],
+            summary={runner.PERF_FPS_MEAN_KEY: float(offsets[backend] + index)},
+        )
+        for index in range(6)
+        for backend in ("isaacsim", "isaaclab2", "isaaclab3")
+    ]
+    runs.insert(
+        0,
+        SimpleNamespace(
+            id="wrong-cell", tags=["other", simulator, "gpus-4"], summary={runner.PERF_FPS_MEAN_KEY: 99999.0}
+        ),
+    )
+    captured: dict[str, Any] = {}
+
+    def fetch(**options: Any) -> list[Any]:
+        captured.update(options)
+        return runs
+
+    result = runner.baseline_fps(
+        SimpleNamespace(runs=fetch),
+        "entity/project/current",
+        ["g1_29dof_manager", simulator, "gpus-1"],
+        "current",
+    )
+    assert result is not None
+    backends = ("isaaclab3",) if simulator == "isaaclab3" else ("isaacsim", "isaaclab2")
+    expected = [float(offsets[backend] + index) for index in range(6) for backend in backends]
+    assert result == pytest.approx((statistics.fmean(expected), statistics.stdev(expected)))
+    if simulator == "isaaclab3":
+        assert captured["filters"] == {"tags": {"$all": ["g1_29dof_manager", simulator, "gpus-1"]}}
+    else:
+        assert captured["filters"]["$and"][1] == {"tags": {"$in": ["isaaclab2", "isaacsim"]}}
 
 
 def _series(count: int, value: float, spacing_days: float = 1.0) -> list[tuple[datetime, float]]:
@@ -70,7 +124,8 @@ def test_gpus_from_tags(rs: Any, tags: list[str], expected: str) -> None:
 @pytest.mark.parametrize(
     ("tags", "expected"),
     [
-        (["g1_29dof_manager", "isaacsim", "gpus-1"], "isaacsim"),
+        (["g1_29dof_manager", "isaacsim", "gpus-1"], "isaaclab2"),
+        (["g1_29dof_manager", "isaaclab3", "gpus-1"], "isaaclab3"),
         (["g1_29dof_manager", "mjwarp", "gpus-1"], "mjwarp"),
         (["g1_29dof_manager", "mujoco", "gpus-1"], "mujoco"),
         (["g1_29dof_manager", "gpus-1"], "unknown-sim"),
@@ -142,7 +197,7 @@ def test_report_skips_the_cell_without_history(rs: Any, monkeypatch: pytest.Monk
     report = rs.format_trend_report()
 
     assert report is not None
-    assert ISAACSIM_CELL in report
+    assert ISAACLAB2_CELL in report
     assert MJWARP_CELL not in report
 
 
@@ -157,7 +212,7 @@ def test_each_block_carries_only_its_own_view_link(rs: Any, monkeypatch: pytest.
     blocks = report.split("\n\n")
     assert len(blocks) == len(rs.TREND_CELLS)
 
-    isaac_block = next(b for b in blocks if ISAACSIM_CELL in b)
+    isaac_block = next(b for b in blocks if ISAACLAB2_CELL in b)
     mjwarp_block = next(b for b in blocks if MJWARP_CELL in b)
     assert "url-isaac" in isaac_block and "url-mjwarp" not in isaac_block
     assert "url-mjwarp" in mjwarp_block and "url-isaac" not in mjwarp_block
@@ -183,10 +238,10 @@ def test_block_is_one_linked_heading_then_metrics_in_order(rs: Any, monkeypatch:
 
     block = rs._format_trend_block(ISAACSIM_CELL)
     assert block is not None
-    assert block.startswith(f"📈 [{rs.TREND_VIEW_LABEL} - {ISAACSIM_CELL}](project-url)\n")
+    assert block.startswith(f"📈 [{rs.TREND_VIEW_LABEL} - {ISAACLAB2_CELL}](project-url)\n")
     assert block.count("📈") == 1
     assert block.index(collection_label) < block.index(learning_label)
-    assert block.count(ISAACSIM_CELL) == 1
+    assert block.count(ISAACLAB2_CELL) == 1
 
     only_collection = {collection_key: _series(8, 3.3)}
     monkeypatch.setattr(rs, "_fetch_trend_series", lambda _cell: (only_collection, "project-url"))

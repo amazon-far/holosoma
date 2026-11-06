@@ -95,8 +95,10 @@ def _runset_settings(cell: str | None) -> ws.RunsetSettings:
     regression reports NaN. Cells are separated by filtering a view to one of them
     instead, which keeps a point per run.
     """
+    # Lab 2 runs use this stored key to keep their history and existing views together.
+    stored_cell = cell.replace(" | isaaclab2 | ", " | isaacsim | ") if cell else None
     return ws.RunsetSettings(
-        filters=[ws.Summary(CELL_KEY) == cell] if cell else [],
+        filters=[ws.Summary(CELL_KEY) == stored_cell] if stored_cell else [],
         order=[ws.Ordering(ws.Summary(RUN_DATE_KEY))],
     )
 
@@ -168,12 +170,13 @@ def main() -> None:
     parser.add_argument(
         "--cell",
         default=None,
-        help='Restrict the view to one matrix cell, e.g. "t1_29dof_manager | isaacsim | gpus-4"',
+        help='Restrict the view to one matrix cell, e.g. "t1_29dof_manager | isaaclab2 | gpus-4"',
     )
     args = parser.parse_args()
 
-    name = _safe_view_name(args.name if args.cell is None else f"{args.name} - {args.cell}")
-    workspace = build_workspace(name, args.project, trend=not args.no_trend, cell=args.cell)
+    cell = args.cell.replace(" | isaacsim | ", " | isaaclab2 | ") if args.cell else None
+    name = _safe_view_name(f"{args.name} - {cell}" if cell else args.name)
+    workspace = build_workspace(name, args.project, trend=not args.no_trend, cell=cell)
     saved = workspace.save_as_new_view()
     print(f"Saved workspace view: {_browser_url(saved.url, args.project)}")
 

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
 from tests.simulators import _robot_presets
 from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit
 
@@ -94,8 +95,10 @@ def native_masses(sim, backend):
         import warp as wp
 
         return wp.to_torch(sim.backend.mjw_model.body_mass)[:, ids].cpu().clone()
-    ids = [sim._robot.body_names.index(name) for name in names]
-    return sim._robot.root_physx_view.get_masses()[:, ids].cpu().clone()
+    robot = sim._robot
+    ids = [robot.body_names.index(name) for name in names]
+    masses = robot.data.body_mass.torch if sim.backend.is_isaaclab3 else robot.root_physx_view.get_masses()
+    return masses[:, ids].cpu().clone()
 
 
 def check_body_randomization(sim, backend):
@@ -158,9 +161,9 @@ def native_state(sim, backend):
     joint_ids = [robot.joint_names.index(name) for name in JOINTS]
     body_ids = [robot.body_names.index(name) for name in BODIES]
     return (
-        robot.data.joint_pos[:, joint_ids].clone(),
-        robot.data.joint_vel[:, joint_ids].clone(),
-        robot.data.body_link_pos_w[:, body_ids].clone(),
+        sim.backend.tensor(robot.data.joint_pos)[:, joint_ids].clone(),
+        sim.backend.tensor(robot.data.joint_vel)[:, joint_ids].clone(),
+        sim.backend.tensor(robot.data.body_link_pos_w)[:, body_ids].clone(),
     )
 
 
@@ -183,8 +186,10 @@ def check_dynamics_views(sim, backend):
             accelerations = wp.to_torch(sim.backend.mjw_data.qacc)[:, model.jnt_dofadr[joints].tolist()]
         torch.testing.assert_close(sim.dof_acc[:], accelerations)
     else:
-        joints = [sim._robot.joint_names.index(name) for name in JOINTS]
-        forces = sim._robot.data.applied_torque[:, joints]
+        robot = sim._robot
+        joints = [robot.joint_names.index(name) for name in JOINTS]
+        torque = robot.actuators.applied_effort.torch if sim.backend.is_isaaclab3 else robot.data.applied_torque
+        forces = torque[:, joints]
     assert torch.any(forces != 0), "Force readback must exercise a nonzero signal."
     for env_id in range(sim.num_envs):
         torch.testing.assert_close(sim.get_dof_forces(env_id), forces[env_id])
@@ -192,7 +197,9 @@ def check_dynamics_views(sim, backend):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
     args = parser.parse_args()
     sim, app = build(args.simulator)  # keep the SimulationApp alive through the checks
     import torch
@@ -201,8 +208,10 @@ def main():
     assert sim.dof_names == ["slide_joint", "shoulder_joint", "elbow_joint"]
     # link1 remains in the asset, outside this observation list.
     assert sim.body_names == ["slider", "base_link", "link2"]
-    if args.simulator == "isaacsim":
-        torch.testing.assert_close(sim._height_scanner.data.pos_w, sim._robot.data.root_pos_w)
+    if args.simulator in ISAACLAB_NAMES:
+        torch.testing.assert_close(
+            sim.backend.tensor(sim._height_scanner.data.pos_w), sim.backend.tensor(sim._robot.data.root_pos_w)
+        )
     limits, velocity, effort = sim.get_dof_limits_properties()
     torch.testing.assert_close(limits, torch.tensor([[0, 0.05], [-1.5, 1.5], [-1.5, 1.5]], device=device))
     torch.testing.assert_close(velocity, torch.tensor([1.0, 9.0, 8.0], device=device))

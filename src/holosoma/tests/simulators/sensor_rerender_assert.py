@@ -26,6 +26,7 @@ from holosoma.config_types.sensor import (
     LidarSensorConfig,
     SensorMountConfig,
 )
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
 from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit, step
 
 _RAISE = 0.3
@@ -49,7 +50,9 @@ _SENSORS = {
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
     parser.add_argument("--robot", default="g1-29dof")
     parser.add_argument("--terrain", default="terrain_locomotion_plane")
     parser.add_argument("--result-file", default=None, help="write OK/FAIL here before teardown")
@@ -83,7 +86,7 @@ def main() -> int:
     step(sim, 2)
     sim.render_sensors()
 
-    if args.simulator == "isaacsim":
+    if args.simulator in ISAACLAB_NAMES:
         from holosoma.simulator.isaacsim import sensor_setup
     else:
         from holosoma.simulator.mujoco import sensor_setup  # type: ignore[no-redef]

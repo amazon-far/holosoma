@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 import torch
 
+from holosoma.simulator.isaacsim.backends.isaaclab2 import IsaacLab2Backend
+from holosoma.simulator.isaacsim.backends.isaaclab3 import IsaacLab3Backend
 from holosoma.simulator.isaacsim.state_adapter import IsaacSimStateAdapter
-from holosoma.simulator.isaacsim.state_utils import fullstate_wxyz_to_xyzw
 from holosoma.simulator.shared.object_registry import ObjectRegistry, ObjectType
 
 # Pure torch/mock accessor tests (no isaaclab); runs in the no_sim CPU job, not the isaacsim job.
 pytestmark = pytest.mark.no_sim
+
+
+def _xyzw(state):
+    """Independent fixture conversion; never call the adapter's conversion helper."""
+    return torch.cat((state[..., :3], state[..., [4, 5, 6, 3]], state[..., 7:]), dim=-1)
 
 
 class TestStateAccessors:
@@ -26,7 +33,7 @@ class TestStateAccessors:
     # Test data constants
     env_ids = torch.tensor([0])
 
-    # Robot test data - wxyz format (IsaacSim internal)
+    # Robot fixtures use WXYZ before conversion to each SDK layout.
     robot_wxyz = torch.tensor([[
         1.0, 0.0, 1.0,
         1.0, 0.0, 0.0, 0.0,
@@ -41,7 +48,7 @@ class TestStateAccessors:
         0.1, 0.05, 0.02
     ]], dtype=torch.float32)
 
-    # Box test data - wxyz format (IsaacSim internal)
+    # Box fixtures use WXYZ before conversion to each SDK layout.
     box_wxyz = torch.tensor([[
         2.0, 1.0, 0.5,
         1.0, 0.2, 0.4, 0.6,
@@ -66,7 +73,7 @@ class TestStateAccessors:
         [2.5, 1.0, 0.5, 0.707, 0.707, 0.0, 0.0, 0.2, 0.1, 0.0, 0.02, 0.01, 0.01],
     ], dtype=torch.float32)
 
-    # Scene object test data - wxyz format (IsaacSim internal)
+    # Scene fixtures use WXYZ before conversion to each SDK layout.
     scene_wxyz = torch.tensor([[
         0.0, 0.0, 0.5,
         1.0, 0.0, 0.0, 0.0,
@@ -75,15 +82,19 @@ class TestStateAccessors:
     ]], dtype=torch.float32)
 
     # Convert manually, used to assert tests after read/writes
-    robot_xyzw          = fullstate_wxyz_to_xyzw(robot_wxyz)
-    robot_new_xyzw      = fullstate_wxyz_to_xyzw(robot_new_wxyz)
-    box_xyzw            = fullstate_wxyz_to_xyzw(box_wxyz)
-    box_new_xyzw        = fullstate_wxyz_to_xyzw(box_new_wxyz)
-    multi_robot_xyzw    = fullstate_wxyz_to_xyzw(multi_robot_wxyz)
-    multi_box_xyzw      = fullstate_wxyz_to_xyzw(multi_box_wxyz)
-    scene_xyzw          = fullstate_wxyz_to_xyzw(scene_wxyz)
+    robot_xyzw          = _xyzw(robot_wxyz)
+    robot_new_xyzw      = _xyzw(robot_new_wxyz)
+    box_xyzw            = _xyzw(box_wxyz)
+    box_new_xyzw        = _xyzw(box_new_wxyz)
+    multi_robot_xyzw    = _xyzw(multi_robot_wxyz)
+    multi_box_xyzw      = _xyzw(multi_box_wxyz)
+    scene_xyzw          = _xyzw(scene_wxyz)
 
     # fmt: on
+
+    @pytest.fixture(autouse=True, params=[IsaacLab2Backend(), IsaacLab3Backend()], ids=["isaaclab2", "isaaclab3"])
+    def native_backend(self, request):
+        self.backend = request.param
 
     def _create_mock_object(self, wxyz_state: torch.Tensor, object_name: str = "object"):
         """Test helper to create a mock object (robot or rigid_object) with functional write methods."""
@@ -94,12 +105,16 @@ class TestStateAccessors:
             wxyz_state = wxyz_state.unsqueeze(0)
 
         # Create the mock object structure
-        mock_object = Mock()
-        mock_data = Mock()
+        mock_object = SimpleNamespace()
+        mock_data = SimpleNamespace()
 
-        # Store the state tensor (mutable, in wxyz format like IsaacSim)
-        state_tensor = wxyz_state.clone()
-        mock_data.root_state_w = state_tensor  # For rigid objects
+        # Store mutable state in the selected SDK layout: Lab 2 WXYZ, Lab 3 XYZW.
+        state_tensor = _xyzw(wxyz_state) if self.backend.is_isaaclab3 else wxyz_state.clone()
+        if self.backend.is_isaaclab3:
+            mock_data.root_link_pose_w = SimpleNamespace(torch=state_tensor[:, :7])
+            mock_data.root_com_vel_w = SimpleNamespace(torch=state_tensor[:, 7:])
+        else:
+            mock_data.root_state_w = state_tensor
 
         # Functional write methods that update the internal tensor
         def write_root_pose_to_sim(pose_tensor, env_ids):
@@ -111,6 +126,16 @@ class TestStateAccessors:
         # Attach the working write methods
         mock_object.write_root_pose_to_sim = write_root_pose_to_sim
         mock_object.write_root_velocity_to_sim = write_root_velocity_to_sim
+        if self.backend.is_isaaclab3:
+            # Strict native signatures catch the Lab 3 keyword and selection contract.
+            def write_root_link_pose_to_sim_index(*, root_pose, env_ids):
+                state_tensor[env_ids, :7] = root_pose
+
+            def write_root_com_velocity_to_sim_index(*, root_velocity, env_ids):
+                state_tensor[env_ids, 7:] = root_velocity
+
+            mock_object.write_root_link_pose_to_sim_index = write_root_link_pose_to_sim_index
+            mock_object.write_root_com_velocity_to_sim_index = write_root_com_velocity_to_sim_index
         mock_object.data = mock_data  # For rigid objects
         mock_object._internal_state = state_tensor  # For direct access
 
@@ -128,25 +153,12 @@ class TestStateAccessors:
         return mock_robot_states
 
     def _bind_robot_states_to_write_tensor(self, adapter):
-        """Back the robot-states *read* path with the SAME tensor the *write* path mutates.
-
-        The production robot read path (``IsaacSimStateAdapter.get_object_states``) returns
-        the served ``robot_root_states[env_ids]`` (already xyzw), while the write path mutates a separate
-        ``self._robot`` handle's wxyz tensor via ``write_root_pose_to_sim`` /
-        ``write_root_velocity_to_sim``. If the robot-states mock just returns a hand-injected
-        constant, the read can never observe the write — so a regression in pose/velocity
-        writing OR the xyzw<->wxyz conversion is invisible.
-
-        Here we point the robot-states mock's ``__getitem__`` at the robot handle's backing wxyz
-        tensor (the one ``write_object_states`` actually writes into), converting wxyz->xyzw on
-        the way out — exactly mirroring production (write does xyzw->wxyz in, this read does
-        wxyz->xyzw out). A round-trip ``write(state) -> read()`` therefore returns ``state``
-        ONLY if both the write landed and the conversion is correct; drop either and it fails.
-        """
-        write_tensor_wxyz = adapter._robot._internal_state  # mutated by write_root_*_to_sim
+        """Read the tensor that native writes mutate, converting Lab 2 WXYZ to public XYZW."""
+        write_tensor = adapter._robot._internal_state  # mutated by write_root_*_to_sim
 
         def read_xyzw(env_ids):
-            return fullstate_wxyz_to_xyzw(write_tensor_wxyz[env_ids])
+            state = write_tensor[env_ids]
+            return state if self.backend.is_isaaclab3 else _xyzw(state)
 
         adapter._state.get("robot_root_states").__getitem__ = Mock(side_effect=read_xyzw)
 
@@ -237,6 +249,7 @@ class TestStateAccessors:
             objects=all_rigid_objects,
             robot=robot_mock,
             state=Mock(get=Mock(return_value=robot_states_mock)),
+            backend=self.backend,
         )
 
     def _assert_full_state_equal(self, actual: torch.Tensor, expected: torch.Tensor, msg: str = ""):
@@ -272,7 +285,7 @@ class TestStateAccessors:
         mock_robot_states = self._create_mock_robot_states(self.robot_xyzw)
         object_configs = [("robot", {"robot": mock_robot_states})]
         adapter = self._create_state_adapter(object_configs, self.robot_wxyz)
-        # Back the READ path with the SAME wxyz tensor the WRITE path mutates, so the
+        # Back the READ path with the same native tensor the WRITE path mutates, so the
         # round-trip below genuinely observes the write + the xyzw<->wxyz conversion (not a
         # separately-injected constant).
         self._bind_robot_states_to_write_tensor(adapter)
@@ -297,7 +310,7 @@ class TestStateAccessors:
         mock_robot_states = self._create_mock_robot_states(self.robot_xyzw)
         object_configs = [("robot", {"robot": mock_robot_states})]
         adapter = self._create_state_adapter(object_configs, self.robot_wxyz)
-        # Back the READ path with the wxyz tensor the WRITE path mutates (see helper docstring).
+        # Back the READ path with the native tensor the WRITE path mutates (see helper docstring).
         self._bind_robot_states_to_write_tensor(adapter)
 
         # Test read
@@ -352,7 +365,7 @@ class TestStateAccessors:
         mock_robot_states = self._create_mock_robot_states(self.multi_robot_xyzw)
         object_configs = [("robot", {"robot": mock_robot_states}), ("individual", {"box": self.multi_box_wxyz})]
         adapter = self._create_state_adapter(object_configs, self.multi_robot_wxyz, num_envs=2)
-        # Back the robot READ path with the wxyz tensor the WRITE path mutates, so the robot
+        # Back the robot READ path with the native tensor the WRITE path mutates, so the robot
         # rows of the round-trip below observe the real write (the box rows already round-trip
         # through the box mock's own backing tensor).
         self._bind_robot_states_to_write_tensor(adapter)

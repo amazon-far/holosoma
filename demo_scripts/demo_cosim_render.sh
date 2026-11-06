@@ -2,8 +2,8 @@
 # GPU co-simulation demo: MJWarp physics, with the overview camera rendered by a second simulator that the
 # head starts from a launch file. The head writes the remote camera's frames to logs/cosim_demo/frames.
 #
-# usage: bash demo_scripts/demo_cosim_render.sh [isaacsim|mjwarp] [seconds]
-#   isaacsim (default) needs the hssim environment (scripts/setup_isaacsim.sh); mjwarp only hsmujoco.
+# usage: bash demo_scripts/demo_cosim_render.sh [isaaclab2|mjwarp] [seconds]
+#   isaaclab2 (default) needs the hssim environment (scripts/setup_isaaclab2.sh); mjwarp only hsmujoco.
 #   The run stops after <seconds> (default 120), as Ctrl+C would; Isaac Sim's first start can take minutes.
 
 set -e
@@ -11,12 +11,13 @@ set -e
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
 cd "$(dirname "$SCRIPT_DIR")"
 
-RENDERER="${1:-isaacsim}"
+RENDERER="${1:-isaaclab2}"
 DURATION="${2:-120}"
 case "$RENDERER" in
-  isaacsim | mjwarp) ;;
+  isaacsim) RENDERER=isaaclab2 ;;
+  isaaclab2 | mjwarp) ;;
   *)
-    echo "usage: $0 [isaacsim|mjwarp] [seconds]" >&2
+    echo "usage: $0 [isaaclab2|mjwarp] [seconds]" >&2
     exit 2
     ;;
 esac

@@ -19,22 +19,25 @@ torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():
     pytest.skip("IsaacSim requires a CUDA device", allow_module_level=True)
 
-from tests.simulators._run_harness import run_harness  # noqa: E402
-
 _HARNESS = Path(__file__).resolve().parents[1] / "all_root_states_unified_assert.py"
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="world-frame angular velocity may not round-trip within 0.03 after the refresh steps (0.051 seen on CI)",
-)
-def test_all_root_states_unified():
-    run_harness(
+def test_all_root_states_unified(tmp_path, run_isaacsim_harness, isaaclab_backend, request):
+    if isaaclab_backend == "isaaclab2":
+        request.node.add_marker(
+            pytest.mark.xfail(
+                strict=False,
+                reason="World-frame angular velocity can exceed the round-trip tolerance on Lab 2 CI.",
+            )
+        )
+    result_file = tmp_path / "all_root_states_unified.txt"
+    run_isaacsim_harness(
         _HARNESS,
-        "--simulator",
-        "isaacsim",
         "--num-envs",
         "4",
+        "--result-file",
+        str(result_file),
         label="isaacsim/all-root-states-unified (num_envs=4)",
         timeout=900,
+        result_file=result_file,
     )

@@ -11,8 +11,8 @@ reads every object back through the actor API before stepping.
 Exits 0 on success, non-zero with a message on failure. Run under each backend's launcher.
 
 Usage:
-  python subset_write_assert.py --simulator isaacsim
-  python subset_write_assert.py --simulator isaacsim
+  python subset_write_assert.py --simulator isaaclab2
+  python subset_write_assert.py --simulator isaaclab3
   python subset_write_assert.py --simulator mjwarp
 """
 
@@ -20,11 +20,13 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
 # Reuse static_move_assert's scene/build/step helpers so the scene is identical to the passing test.
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
 from holosoma.simulator.shared.object_registry import ObjectType
 from tests.simulators._sim_harness import run_and_hard_exit
 from tests.simulators.static_move_assert import (
@@ -38,8 +40,11 @@ from tests.simulators.static_move_assert import (
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Non-contiguous env_ids subset write probe.")
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
     parser.add_argument("--num-envs", type=int, default=4)
+    parser.add_argument("--result-file", default=None, help="write 'OK' after all checks pass")
     args = parser.parse_args()
     num_envs = args.num_envs
     if num_envs < 4:
@@ -105,6 +110,8 @@ def main() -> int:
     if not object_state_subset_ok(sim, num_envs):
         return 1
     print("PASS: non-contiguous subset write is correctly indexed (no scramble)")
+    if args.result_file:
+        Path(args.result_file).write_text("OK\n")
     return 0
 
 

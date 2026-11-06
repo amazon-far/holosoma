@@ -1,16 +1,10 @@
-"""Live Isaac Sim regression: a frame egressed at FRAME_END shows the state written for that frame.
+"""Require fresh RGB and depth at FRAME_END in every environment.
 
-The task control frame closes on the control step's LAST substep, on the premise that the scheduled
-render has drawn by then, so a camera consumer sees the state that step wrote and not the previous
-step's. The unit tests in ``envs/base_task/tests/test_frame_egress.py`` assert that against a fake
-renderer — which cannot notice the backend changing underneath it. This measures the premise on the
-real renderer instead, through a real ``SimulationTask``.
+The robot carries a camera that alternately faces a red panel or moves outside its view.
+The final physics substep writes each pose. Every environment must show that pose in the
+same control frame. Partial resets must preserve other environments and retained images.
 
-Method: the robot carries the camera and faces a red panel. One control step writes the pose that
-frames the panel, the next writes one 10 m to the side. If the loop's frame boundary is right, the
-second frame's capture has already lost the panel; a one-control-step lag would still show it.
-
-Run the harness half directly with:
+Run directly with:
     python tests/simulators/isaacsim/test_frame_freshness_isaacsim.py [--result-file /tmp/r.txt]
 """
 
@@ -21,12 +15,17 @@ import dataclasses
 import sys
 from pathlib import Path
 
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
+
 # Shadow-fix: keep this file's dir from hiding the real isaacsim package.
 if sys.path and Path(sys.path[0]).resolve() == Path(__file__).parent.resolve():
     sys.path.pop(0)
 
 SIDESTEP_M = 10.0
 """How far to move the camera-carrying robot so the panel leaves its field of view entirely."""
+
+PANEL_DEPTH_M = 0.89
+DEPTH_TOLERANCE_M = 0.06
 
 VISIBLE_FRACTION = 0.02
 """Red coverage that counts as 'panel in frame'; the geometry harness uses the same floor."""
@@ -39,25 +38,29 @@ def _red_fraction(image) -> float:
     return float(mask.sum()) / float(mask.numel())
 
 
-def _config(device: str):
-    """A one-env headless, unpaced IsaacSim task on the panel-target scene with the forward camera."""
+def _config(device: str, simulator: str):
+    """A two-env headless, unpaced IsaacSim task with RGB/depth on the panel-target scene."""
     from tests.simulators import _camera_presets
     from tests.simulators._sim_harness import build_run_sim_config
 
     config = build_run_sim_config(
-        "isaacsim", "panel-target", "g1-29dof", "terrain_locomotion_plane", sensors=_camera_presets.front_cam
+        simulator, "panel-target", "g1-29dof", "terrain_locomotion_plane", sensors=_camera_presets.front_cam_depth
     )
     return dataclasses.replace(
         config,
         device=device,
         time_scale=0.0,
-        training=dataclasses.replace(config.training, num_envs=1, headless=True),
+        training=dataclasses.replace(config.training, num_envs=2, headless=True),
     )
 
 
 def _main() -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--simulator", type=canonical_simulator_name, choices=ISAACLAB_NAMES, default="isaaclab2")
     parser.add_argument("--result-file", default=None, help="write 'OK' here after PASS (teardown-robust)")
+    from tests.simulators._sim_harness import add_isaaclab3_arguments, configure_isaaclab3
+
+    add_isaaclab3_arguments(parser)
     args = parser.parse_args()
 
     failures: list[str] = []
@@ -67,7 +70,7 @@ def _main() -> int:
         if not ok:
             failures.append(name)
 
-    config = _config("cuda:0")
+    config = configure_isaaclab3(_config("cuda:0", args.simulator), args)
     with config.create_task() as task:
         return _check_frames(task, config, check, failures, args.result_file)
 
@@ -79,7 +82,7 @@ def _check_frames(task, config, check, failures: list[str], result_file: str | N
 
     sim, device = task.simulator, task.device
     camera = next(iter(config.sensor))
-    env_ids = torch.arange(1, device=device)
+    env_ids = torch.arange(sim.num_envs, device=device)
     init = config.robot.init_state
     home = sim.env_origins + torch.tensor(list(init.position), device=device)
     spawn_dof = sim.dof_pos.clone()
@@ -115,11 +118,24 @@ def _check_frames(task, config, check, failures: list[str], result_file: str | N
     task.hooks.add(Phase.FRAME_BEGIN, start_frame, name="test.start_frame")
     task.hooks.add(Phase.PRE_STEP, write_on_last_substep, name="test.write_pose")
 
-    def frame(offset_y: float) -> float:
-        """Drive one real task control frame; return the red fraction egressed at its FRAME_END."""
+    def frame(offset_y: float, *, measure_depth: bool = False) -> float:
+        """Step the task and return the minimum visible or maximum absent red coverage across environments."""
         offset[0] = offset_y
         task.step()
-        return _red_fraction(sim.get_camera_data(camera, "rgb")[0])
+        rgb = sim.get_camera_data(camera, "rgb")
+        depth = sim.get_camera_data(camera, "depth")
+        fractions = [_red_fraction(image) for image in rgb]
+        if measure_depth:
+            from tests.simulators.camera_follow_assert import _panel_median_depth
+
+            for tile in range(sim.num_envs):
+                distance = _panel_median_depth(rgb[tile], depth[tile])
+                check(
+                    f"frame-depth-env{tile}",
+                    distance is not None and abs(distance - PANEL_DEPTH_M) < DEPTH_TOLERANCE_M,
+                    str(distance),
+                )
+        return min(fractions) if offset_y == 0 else max(fractions)
 
     task.reset_envs_idx()
 
@@ -127,7 +143,7 @@ def _check_frames(task, config, check, failures: list[str], result_file: str | N
     for _ in range(6):
         frame(0.0)
 
-    facing = frame(0.0)
+    facing = frame(0.0, measure_depth=True)
     check("panel-visible-when-framed", facing > VISIBLE_FRACTION, f"red fraction {facing:.4f}")
 
     # The very next frame writes a pose from which the panel cannot be seen. Its own capture must
@@ -139,8 +155,21 @@ def _check_frames(task, config, check, failures: list[str], result_file: str | N
         f"red fraction {moved:.4f} (previous frame {facing:.4f})",
     )
 
-    back = frame(0.0)
+    back = frame(0.0, measure_depth=True)
     check("returning-frame-shows-its-own-pose", back > VISIBLE_FRACTION, f"red fraction {back:.4f}")
+    state = sim.get_actor_states(["robot"], env_ids).clone()
+    held_rgb, held_depth = sim.get_camera_data(camera, "rgb"), sim.get_camera_data(camera, "depth")
+    owned_rgb, owned_depth = held_rgb.clone(), held_depth.clone()
+    task.reset_envs_idx(torch.tensor([0], device=device))
+    check(
+        "partial-task-reset-isolation",
+        torch.allclose(sim.get_actor_states(["robot"], env_ids)[1], state[1], atol=1e-5, rtol=0),
+    )
+    frame(0.0, measure_depth=True)
+    check(
+        "frame-buffers-survive-reset-and-capture",
+        torch.equal(held_rgb, owned_rgb) and torch.equal(held_depth, owned_depth),
+    )
 
     if failures:
         print(f"FAILED: {failures}")
@@ -162,21 +191,28 @@ import pytest  # noqa: E402  (the harness half above must not depend on pytest)
 pytestmark = pytest.mark.isaacsim
 
 
-def test_frame_carries_the_state_written_for_it(tmp_path):
+@pytest.mark.parametrize(
+    ("physics", "renderer"), [("physx", "isaac_rtx"), ("newton", "isaac_rtx"), ("newton", "ovrtx")]
+)
+def test_frame_carries_the_state_written_for_it(physics, renderer, isaaclab_backend, tmp_path, run_isaacsim_harness):
     """Drive the harness above in its own process and require every check to pass."""
     pytest.importorskip("isaaclab")
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("IsaacSim requires a CUDA device")
-
-    from tests.simulators._run_harness import run_harness
+    if physics == "newton" and isaaclab_backend != "isaaclab3":
+        pytest.skip("Newton requires Isaac Lab 3")
 
     result_file = tmp_path / "frame_freshness_isaacsim.txt"
-    run_harness(
+    run_isaacsim_harness(
         Path(__file__).resolve(),
+        "--physics-backend",
+        physics,
+        "--renderer",
+        renderer,
         "--result-file",
         str(result_file),
-        label="isaacsim/frame-freshness",
+        label=f"isaacsim/{physics}/{renderer}/frame-freshness",
         timeout=600,
         result_file=result_file,
     )
