@@ -164,6 +164,14 @@ class TaskConfig:
     auto_walk_on_vel_cmd: bool = False
     """Automatically enter walking mode when a non-zero velocity command is received."""
 
+    restart_lead_foot: Literal["", "left", "right"] = ""
+    """Foot this checkpoint lifts first after the default (0, pi) gait restart; "" keeps that fixed restart.
+
+    When set, a start with a lateral command (|vy| >= 0.01, +y = left) restarts at (pi, 0) instead if that
+    lifts the foot on the commanded side first. It depends on the training env's foot order, and all
+    ``model_path`` entries of one task share it.
+    """
+
     use_sim_time: bool = False
     """Use synchronized simulation time for WBT policies."""
 

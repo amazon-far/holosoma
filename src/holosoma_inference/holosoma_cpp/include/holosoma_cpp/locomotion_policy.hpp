@@ -12,6 +12,7 @@ class LocomotionPolicy : public BasePolicy {
   void apply_velocity(const VelCmd& vc) override;
   void dispatch_command(StateCommand command) override;
   void update_phase_time() override;
+  void handle_start_policy() override;
   void print_control_status() const override;
 
   bool walking() const { return stand_command_ == 1.0; }
@@ -24,6 +25,10 @@ class LocomotionPolicy : public BasePolicy {
   void maybe_switch_to_walk_mode(const VelCmd& vc);
   void handle_stand_command();
   void handle_zero_velocity();
+
+  bool standing_command() const;
+  // Gait restart: (0, pi), or (pi, 0) when restart_lead_foot puts the foot on the commanded side first.
+  void restart_gait();
 
   bool is_standing_ = false;
 };

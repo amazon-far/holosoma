@@ -497,6 +497,88 @@ def test_state_api_advances_locomotion_phase_once_per_tick(native_config):
     np.testing.assert_allclose(second[start : start + 2], [np.sin(2 * dt), -np.sin(2 * dt)], atol=1e-6)
 
 
+STOCK, SWAPPED, STANDING = [1.0, -1.0], [-1.0, 1.0], [-1.0, -1.0]  # sign of cos(phase) per foot
+
+
+class _LeadFootPolicy:
+    """Locomotion policy with restart_lead_foot set, stepped with an upright zero state."""
+
+    def __init__(self, native_config, lead, autostart=True):
+        config, _ = native_config
+        task = replace(config.task, auto_walk_on_vel_cmd=True, use_phase=True, restart_lead_foot=lead)
+        config = replace(config, task=task)
+        terms = sorted(config.observation.obs_dict["actor_obs"])
+        self._cos_phase = sum(config.observation.obs_dims[t] for t in terms[: terms.index("cos_phase")])
+        self._state = np.zeros((1, 71))
+        self._state[0, 3] = 1
+        self.policy = inference.get_policy_from_preset(config, autostart=autostart)
+
+    def step(self, **kwargs):
+        """Steps once and returns the sign of cos(phase) of both feet."""
+        self.policy.step_state(self._state, **kwargs)
+        return np.sign(self.policy.last_observation[self._cos_phase :][:2])
+
+    def start_from_standing(self, vx, vy, wz):
+        self.policy.velocity(0.0, 0.0, 0.0)
+        self.step()
+        np.testing.assert_array_equal(self.step(), STANDING)
+        self.policy.velocity(vx, vy, wz)
+        return self.step()
+
+
+@pytest.mark.parametrize(
+    ("lead", "vy", "expected"),
+    [
+        ("left", 0.2, STOCK),  # left already leads and the command is to the left
+        ("left", -0.2, SWAPPED),
+        ("right", -0.2, STOCK),
+        ("right", 0.2, SWAPPED),
+    ],
+)
+def test_lateral_start_lifts_the_foot_on_the_commanded_side_first(native_config, lead, vy, expected):
+    np.testing.assert_array_equal(_LeadFootPolicy(native_config, lead).start_from_standing(0.0, vy, 0.0), expected)
+
+
+@pytest.mark.parametrize(
+    ("lead", "vx", "vy", "wz"),
+    [
+        ("", 0.0, 0.2, 0.0),  # option off: fixed restart
+        ("left", 0.0, 0.0, 0.5),  # with left, a yaw-only start would swap if the |vy| guard were missing
+        ("right", 0.3, 0.005, 0.0),  # lateral component below the 0.01 threshold
+    ],
+)
+def test_non_lateral_or_disabled_start_keeps_the_fixed_restart(native_config, lead, vx, vy, wz):
+    np.testing.assert_array_equal(_LeadFootPolicy(native_config, lead).start_from_standing(vx, vy, wz), STOCK)
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_lateral_command_held_at_start_gets_the_lead_foot_choice(native_config, deferred):
+    # deferred: the Python runner can start the policy after this tick's phase update (headless start on the
+    # first valid state), so the first inference must already see the chosen restart.
+    lead = _LeadFootPolicy(native_config, "left", autostart=not deferred)
+    lead.policy.velocity(0.0, -0.2, 0.0)
+    if deferred:
+        lead.step()
+        lead.policy.command("START")
+    np.testing.assert_array_equal(lead.step(advance_phase=not deferred), SWAPPED)
+
+
+def test_lateral_command_right_after_a_start_without_a_command_gets_the_choice(native_config):
+    lead = _LeadFootPolicy(native_config, "left", autostart=False)
+    lead.policy.command("START")
+    lead.step(advance_phase=False)
+    lead.policy.velocity(0.0, -0.2, 0.0)
+    np.testing.assert_array_equal(lead.step(), SWAPPED)
+
+
+def test_start_with_a_forward_command_held_matches_the_option_off(native_config):
+    on, off = _LeadFootPolicy(native_config, "right"), _LeadFootPolicy(native_config, "")
+    for lead in (on, off):
+        lead.policy.velocity(0.3, 0.0, 0.0)
+        lead.step()
+    np.testing.assert_array_equal(on.policy.last_observation, off.policy.last_observation)
+
+
 def test_preset_lookup_does_not_share_mutable_observation_maps():
     config = inference.get_config("g1-29dof-loco")
     config.observation.obs_dims["native_test_only"] = 9

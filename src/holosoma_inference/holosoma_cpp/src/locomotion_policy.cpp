@@ -13,6 +13,28 @@ LocomotionPolicy::LocomotionPolicy(InferenceConfig config, PolicyContext& contex
   kind_ = "LocomotionPolicy";
 }
 
+void LocomotionPolicy::handle_start_policy() {
+  BasePolicy::handle_start_policy();
+  if (config_.task.restart_lead_foot.empty()) return;
+  // Choose the lead foot from the command held at start.
+  restart_gait();
+  is_standing_ = standing_command();
+}
+
+bool LocomotionPolicy::standing_command() const {
+  const double lin_norm =
+      std::sqrt(lin_vel_command_[0] * lin_vel_command_[0] + lin_vel_command_[1] * lin_vel_command_[1]);
+  return lin_norm < 0.01 && std::abs(ang_vel_command_) < 0.01;
+}
+
+void LocomotionPolicy::restart_gait() {
+  const double vy = lin_vel_command_[1];
+  const std::string& lead = config_.task.restart_lead_foot;
+  const bool swap = !lead.empty() && std::abs(vy) >= 0.01 && ((vy > 0.0) != (lead == "left"));
+  phase_[0] = swap ? math::kPi : 0.0;
+  phase_[1] = swap ? 0.0 : math::kPi;
+}
+
 std::set<std::string> LocomotionPolicy::available_terms() const {
   auto terms = BasePolicy::available_terms();
   terms.insert({"actions", "command_lin_vel", "command_ang_vel", "command_stand", "sin_phase", "cos_phase"});
@@ -47,16 +69,13 @@ void LocomotionPolicy::maybe_switch_to_walk_mode(const VelCmd& vc) {
 
 void LocomotionPolicy::update_phase_time() {
   BasePolicy::update_phase_time();
-  const double lin_norm =
-      std::sqrt(lin_vel_command_[0] * lin_vel_command_[0] + lin_vel_command_[1] * lin_vel_command_[1]);
-  if (lin_norm < 0.01 && std::abs(ang_vel_command_) < 0.01) {
+  if (standing_command()) {
     // Standing still: both feet share the same phase.
     phase_[0] = phase_[1] = math::kPi;
     is_standing_ = true;
   } else if (is_standing_) {
     // Starting to move again: restart the gait cycle.
-    phase_[0] = 0.0;
-    phase_[1] = math::kPi;
+    restart_gait();
     is_standing_ = false;
   }
 }
