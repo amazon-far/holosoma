@@ -28,7 +28,7 @@ std::optional<std::vector<double>> metadata_number_list(const OnnxModel& model, 
     if (parsed.is_null()) return std::nullopt;
     return parsed.get<std::vector<double>>();
   } catch (const nlohmann::json::exception& e) {
-    throw std::runtime_error(model.path() + ": ONNX metadata '" + key + "' is not a JSON number list (" + e.what() +
+    throw std::runtime_error(model.path() + ": model metadata '" + key + "' is not a JSON number list (" + e.what() +
                              ")");
   }
 }
@@ -88,15 +88,15 @@ void BasePolicy::setup_policy(ModelSlot& slot) {
   OnnxModel& model = *slot.model;
   const auto& inputs = model.inputs();
   if (inputs.size() != 1 || inputs[0].name != "actor_obs") {
-    throw std::runtime_error(slot.path + ": expected a single ONNX input named 'actor_obs'");
+    throw std::runtime_error(slot.path + ": expected a single model input named 'actor_obs'");
   }
   const int obs_dim = obs_builder_.group("actor_obs").dim();
   if (inputs[0].element_count() != obs_dim) {
-    throw std::runtime_error(slot.path + ": ONNX input 'actor_obs' has " + std::to_string(inputs[0].element_count()) +
+    throw std::runtime_error(slot.path + ": model input 'actor_obs' has " + std::to_string(inputs[0].element_count()) +
                              " values but the observation config produces " + std::to_string(obs_dim));
   }
   if (model.outputs().empty()) {
-    throw std::runtime_error(slot.path + ": ONNX model has no outputs");
+    throw std::runtime_error(slot.path + ": model has no outputs");
   }
   const int64_t action_dim = model.outputs()[0].element_count();
   if (action_dim > num_dofs_) {
@@ -113,10 +113,10 @@ void BasePolicy::resolve_gains(ModelSlot& slot) const {
     try {
       names = nlohmann::json::parse(*raw).get<std::vector<std::string>>();
     } catch (const nlohmann::json::exception& e) {
-      throw std::runtime_error(slot.path + ": ONNX metadata 'dof_names' is malformed (" + e.what() + ")");
+      throw std::runtime_error(slot.path + ": model metadata 'dof_names' is malformed (" + e.what() + ")");
     }
     if (names != robot.dof_names) {
-      throw std::runtime_error(slot.path + ": ONNX metadata dof_names do not match robot.dof_names");
+      throw std::runtime_error(slot.path + ": model metadata dof_names do not match robot.dof_names");
     }
   }
 
@@ -130,8 +130,7 @@ void BasePolicy::resolve_gains(ModelSlot& slot) const {
     const auto onnx_kd = metadata_number_list(*slot.model, "kd");
     if (!onnx_kp || !onnx_kd) {
       throw std::runtime_error(
-          "No KP/KD values found. Either provide them in robot config or ensure ONNX model has metadata attached "
-          "during training: " +
+          "No KP/KD values found. Either provide them in robot config or export the model with them in its metadata: " +
           slot.path);
     }
     kp = *onnx_kp;
@@ -221,7 +220,7 @@ const std::vector<float>& BasePolicy::prepare_actor_obs(const RobotState& state)
 std::vector<double> BasePolicy::clip_action(const std::vector<float>& raw) {
   std::vector<double> out(raw.size());
   for (size_t i = 0; i < raw.size(); ++i) {
-    if (!std::isfinite(raw[i])) throw std::runtime_error("ONNX produced a non-finite action");
+    if (!std::isfinite(raw[i])) throw std::runtime_error("Model produced a non-finite action");
     out[i] = static_cast<double>(std::clamp(raw[i], -100.0f, 100.0f));
   }
   return out;
@@ -427,8 +426,8 @@ void BasePolicy::print_control_status() const {
   log::info("------------ Control Status ------------");
   char buf[64];
   std::snprintf(buf, sizeof(buf), "%.2f", context_.kp_level);
-  log::info(
-      log::cat("Active policy [", active_index_ + 1, "/", num_models(), "]: ", active_model_name(), " Kp level ", buf));
+  log::info(log::cat("Active policy [", active_index_ + 1, "/", num_models(), "]: ", active_model_name(), " (",
+                     active_slot().model->provider(), ") Kp level ", buf));
 }
 
 void BasePolicy::print_observations(const std::vector<float>& obs) const {

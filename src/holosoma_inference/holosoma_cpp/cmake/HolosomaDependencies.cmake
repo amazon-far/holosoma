@@ -168,6 +168,30 @@ if(TensorRT_FOUND)
   message(STATUS "holosoma: TensorRT ${TensorRT_VERSION} backend enabled")
 endif()
 
+# --- ExecuTorch (optional inference backend) -----------------------------------
+# Never fetched: the C++ package ships inside the executorch pip wheel. Point CMAKE_PREFIX_PATH at
+# the installed executorch package (and at torch_tensorrt_executorch_runtime for its TensorRT
+# delegate).
+if(HOLOSOMA_WITH_EXECUTORCH)
+  find_package(executorch 1.6 REQUIRED COMPONENTS runtime threadpool kernels_optimized backend_xnnpack)
+  set(HOLOSOMA_EXECUTORCH_TARGETS
+      executorch::runtime executorch::threadpool executorch::kernels_optimized executorch::backend_xnnpack)
+  # A GPU program can need both delegates; they register themselves when their library loads. Not next
+  # to the TensorRT backend: 2 TensorRT libraries in one process clash, and with the same soname both
+  # sides run on the one that was loaded first.
+  if(HOLOSOMA_TENSORRT_ENABLED)
+    message(STATUS "holosoma: ExecuTorch's TensorRT delegate is not linked because the TensorRT backend is enabled; "
+                   "configure with -DHOLOSOMA_WITH_TENSORRT=OFF to run TensorRT .pte programs")
+  else()
+    find_package(executorch_backend_tensorrt QUIET)
+    if(TARGET executorch::backend_cuda AND TARGET executorch::backend_tensorrt)
+      list(APPEND HOLOSOMA_EXECUTORCH_TARGETS executorch::backend_cuda executorch::backend_tensorrt)
+      set(HOLOSOMA_EXECUTORCH_TENSORRT ON)
+    endif()
+  endif()
+  message(STATUS "holosoma: ExecuTorch ${executorch_VERSION} backend enabled (${HOLOSOMA_EXECUTORCH_TARGETS})")
+endif()
+
 # --- GoogleTest ----------------------------------------------------------------
 if(HOLOSOMA_BUILD_TESTS)
   find_package(GTest 1.10 CONFIG QUIET)

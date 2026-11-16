@@ -237,6 +237,7 @@ def main() -> None:
     _write_model(output / "split_history.onnx", history=2, lookahead_layout="split")
     _write_model(output / "legacy_history.onnx", history=2, lookahead_layout="legacy")
     _write_model(output / "pelvis.onnx")
+    _write_model(output / "pelvis.pte")  # ONNX bytes, for a build without ExecuTorch
     _write_model(output / "torso.onnx", body_name="link_1")
     _write_model(output / "bad_shape.onnx", width_delta=1)
     _write_model(output / "sonic_flat.onnx", history=10, lookahead_layout="flat")
