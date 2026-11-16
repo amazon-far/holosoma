@@ -164,12 +164,18 @@ OnnxModel::OnnxModel(const std::string& path, Backend backend, int intra_op_thre
   if (!std::filesystem::is_regular_file(path)) {
     throw std::runtime_error("ONNX model not found: " + path);
   }
-  if (!backend_available(backend)) {
+  ModelSignature signature;
+  if (std::filesystem::path(path).extension() == ".pte") {
+#ifdef HOLOSOMA_WITH_EXECUTORCH
+    if (!profile_prefix.empty()) throw std::runtime_error("ONNX Runtime profiling needs an .onnx model, not " + path);
+    backend_ = make_executorch_backend(path, signature);
+#else
+    throw std::runtime_error(path + " is an ExecuTorch program, and this build has no ExecuTorch backend");
+#endif
+  } else if (!backend_available(backend)) {
     throw std::runtime_error(std::string("inference backend '") + backend_name(backend) +
                              "' is not available in this build");
-  }
-  ModelSignature signature;
-  if (backend == Backend::kTensorRt) {
+  } else if (backend == Backend::kTensorRt) {
 #ifdef HOLOSOMA_WITH_TENSORRT
     signature = read_onnx_signature(path);
     if (!profile_prefix.empty()) throw std::runtime_error("ONNX Runtime profiling needs the cpu or cuda backend");

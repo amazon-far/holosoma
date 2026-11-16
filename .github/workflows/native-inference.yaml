@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'src/holosoma_inference/**'
+      - 'src/holosoma/holosoma/utils/inference_helpers.py'
+      - 'src/holosoma/tests/utils/test_pte_export.py'
       - 'docker/Dockerfile'
       - 'docker/thor/Dockerfile'
       - '.github/workflows/native-inference.yaml'
@@ -11,6 +13,8 @@ on:
     branches: [main]
     paths:
       - 'src/holosoma_inference/**'
+      - 'src/holosoma/holosoma/utils/inference_helpers.py'
+      - 'src/holosoma/tests/utils/test_pte_export.py'
       - '.github/workflows/native-inference.yaml'
   workflow_dispatch:
 
@@ -47,3 +51,18 @@ jobs:
             -DPython_EXECUTABLE="$PWD/.venv/bin/python"
           cmake --build build/native-tests -j 4
           ctest --test-dir build/native-tests --output-on-failure
+      - name: ExecuTorch backend and exporter tests
+        run: |
+          uv pip install --extra-index-url https://download.pytorch.org/whl/cpu executorch==1.6.0
+          # ExecuTorch's CMake package defines its targets only on CMake 3.28 or newer. Installed on its own: uv takes
+          # a package only from the first index that has it, and the PyTorch index stops at CMake 3.25.
+          uv pip install "cmake>=3.28"
+          SITE=$(.venv/bin/python -c "import sysconfig; print(sysconfig.get_paths()['platlib'])")
+          .venv/bin/cmake -S src/holosoma_inference/holosoma_cpp -B build/executorch-tests \
+            -DHOLOSOMA_WITH_UNITREE_SDK=OFF -DHOLOSOMA_BUILD_TESTS=ON -DHOLOSOMA_WITH_EXECUTORCH=ON \
+            -DCMAKE_PREFIX_PATH="$SITE/executorch" -DPython_EXECUTABLE="$PWD/.venv/bin/python"
+          .venv/bin/cmake --build build/executorch-tests -j 4 --target holosoma_backend_tests
+          .venv/bin/ctest --test-dir build/executorch-tests -R '^Backend\.' --output-on-failure
+          # --no-deps: holosoma pins numpy below 2, and its exporter needs only what this venv already has.
+          uv pip install --no-deps -e src/holosoma
+          .venv/bin/python -m pytest src/holosoma/tests/utils/test_pte_export.py -q

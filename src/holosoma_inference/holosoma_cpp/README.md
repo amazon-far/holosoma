@@ -35,6 +35,66 @@ read access to the holosoma assets bucket), and `ONNXRUNTIME_ROOT=DEST` points t
 Without that access, set `ONNXRUNTIME_ROOT` to any ONNX Runtime 1.30.0 SDK with `include/` and
 `lib/`.
 
+### ExecuTorch backend (optional)
+
+A `.pte` model runs on ExecuTorch, PyTorch's solution for deploying models on devices. Write one with
+`holosoma.utils.inference_helpers.export_policy_as_pte` and pass it like an `.onnx`, for example with
+`--task.model-path policy.pte`. Where a `.pte` runs is chosen when it is exported: `backend="xnnpack"` runs on the
+CPU, and `backend="tensorrt"` runs on the GPU, where TensorRT runs what it supports and ExecuTorch's CUDA backend
+runs the rest (its weights go to a `.ptd` file that must stay beside the `.pte`). So `--runtime.backend` only
+applies to `.onnx` models, such as the preset's safety secondary. Like a TensorRT engine, a TensorRT program only
+runs on the GPU model and TensorRT version it was exported with.
+
+A `.pte` carries the input and output names and the metadata (gains, joint names), so no `.onnx` is needed beside
+it. The exporter writes one `actor_obs` input and one `action` output, like `export_policy_as_onnx`, so it covers
+those policies and not the whole-body tracking exports. Inference runs on one thread. A `.pte` can carry native
+code that runs in this process (ExecuTorch's CUDA backend stores a compiled library in it), so only load programs
+from a source you trust.
+
+ExecuTorch needs Python 3.11 or newer, numpy 2 and torch 2.15, while `holosoma` pins numpy below 2, so export in a
+separate environment. Install `holosoma` there without its dependencies, plus what its imports need. For a PPO
+checkpoint, `teacher_from_checkpoint` rebuilds the actor and its observation normalizer as PPO runs them, with no
+simulator. Export that with the metadata of the `.onnx` that training wrote. Other agents need their own rebuild.
+Check that both files give the same actions before deploying.
+
+```bash
+# from the repository root
+pip install "torch_tensorrt[executorch]"  # `executorch` alone is enough for XNNPACK
+pip install --no-deps -e src/holosoma
+pip install onnx loguru pydantic
+```
+
+```python
+import json
+
+import onnx
+import torch
+from holosoma.agents.modules.teacher_policies import teacher_from_checkpoint
+from holosoma.utils.inference_helpers import export_policy_as_pte
+
+reference = onnx.load("policy.onnx")
+metadata = {p.key: json.loads(p.value) for p in reference.metadata_props}
+obs_dim = reference.graph.input[0].type.tensor_type.shape.dim[-1].dim_value
+num_actions = reference.graph.output[0].type.tensor_type.shape.dim[-1].dim_value
+checkpoint = torch.load("model.pt", map_location="cpu")
+policy = teacher_from_checkpoint(checkpoint, num_obs=obs_dim, num_actions=num_actions).eval()
+export_policy_as_pte(policy, "policy.pte", {"actor_obs": torch.zeros(1, obs_dim)}, metadata)
+```
+
+The C++ package ships in the wheels (CMake 3.28+). Build in that environment, from this directory, so the test
+fixtures can be exported too. The installed library keeps run paths into that environment:
+
+```bash
+SITE=$(python -c "import sysconfig; print(sysconfig.get_paths()['platlib'])")
+cmake -S . -B build -DHOLOSOMA_WITH_EXECUTORCH=ON -DPython_EXECUTABLE="$(which python)" \
+    -DCMAKE_PREFIX_PATH="$SITE/executorch;$SITE/torch_tensorrt_executorch_runtime"
+```
+
+TensorRT `.pte` programs need ExecuTorch's TensorRT delegate, which is not linked when the TensorRT backend is
+also enabled (2 TensorRT libraries in one process clash). On a host with a system TensorRT, add
+`-DHOLOSOMA_WITH_TENSORRT=OFF` to run them. In a build with both, the TensorRT backend needs the `lib` directory of
+a TensorRT SDK outside the system library path on `LD_LIBRARY_PATH`, as NVIDIA's tar install asks.
+
 ## Run
 
 The binary takes the Python presets and flags (`inference:<preset>`, `--task.*`, `--robot.*`,
