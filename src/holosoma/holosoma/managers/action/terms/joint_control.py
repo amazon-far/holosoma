@@ -46,6 +46,8 @@ class JointPositionActionTermBase(ActionTermBase):
         # Sub-step torque history: [num_envs, decimation, num_dof], allocated in setup().
         self._substep_idx: int = 0
 
+        self.metrics: dict[str, torch.Tensor] = {}
+
         # PD gains and action scales
         self.p_gains = torch.zeros(self._action_dim, dtype=torch.float, device=env.device)
         self.d_gains = torch.zeros_like(self.p_gains)
@@ -111,13 +113,13 @@ class JointPositionActionTermBase(ActionTermBase):
             assert self._processed_actions is not None
             self._processed_actions[:] = torch.clip(actions, lower, upper)
             # Log clipping fraction
-            self.env.log_dict["action_clip_frac"] = (
+            self.metrics["action_clip_frac"] = (
                 (self._processed_actions == lower) | (self._processed_actions == upper)
             ).sum() / self._processed_actions.numel()
         else:
             assert self._processed_actions is not None
             self._processed_actions[:] = actions
-            self.env.log_dict["action_clip_frac"] = torch.tensor(0.0)
+            self.metrics["action_clip_frac"] = torch.tensor(0.0)
 
         # Apply action delay if configured
         if getattr(self.env, "_randomize_ctrl_delay", False):
