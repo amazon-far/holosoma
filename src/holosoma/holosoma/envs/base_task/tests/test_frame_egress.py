@@ -345,10 +345,11 @@ def test_playback_egresses_every_clip_frame_exactly_once(
     assert sim.captured == CLIP_JOINT0 * clips
 
 
-def test_episode_start_hooks_run_after_reset_randomization() -> None:
+def test_episode_start_hooks_run_after_the_reset_steps() -> None:
     sim = _FakeSim(frames=1)
     task = _LoopTask(sim)
     task.episode_count = torch.zeros(task.num_envs, dtype=torch.long)
+    task._reset_targets = (None, None)
     order: list[str] = []
 
     def record(step: str) -> Any:
@@ -358,17 +359,18 @@ def test_episode_start_hooks_run_after_reset_randomization() -> None:
         return _record
 
     task._reset_envs_idx_impl = record("write state")  # type: ignore[method-assign]
-    task._reset_task_managers = record("reset managers")  # type: ignore[method-assign]
-    task.reset_manager = SimpleNamespace(reset_scene=record("reset events"))  # type: ignore[assignment]
+    task.randomization_manager = cast("RandomizationManager", SimpleNamespace(reset=record("reset randomization")))
+    task.termination_manager = cast("TerminationManager", SimpleNamespace(reset=record("reset termination")))
     task._refresh_envs_after_reset = record("forward kinematics")  # type: ignore[method-assign]
+    task._register_step_hooks()
     task.hooks.add(Phase.EPISODE_START, record("episode start"), name="t.start")
 
     BaseTask.reset_envs_idx(task, torch.tensor([0]))
 
     assert order == [
         "write state",
-        "reset managers",
-        "reset events",
+        "reset randomization",
+        "reset termination",
         "forward kinematics",
         "episode start",
     ]
