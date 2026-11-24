@@ -157,8 +157,17 @@ class PolicyTask(BaseTask):
         super().reset_all()
         return self.compute_reset_observations()
 
-    def compute_reset_observations(self) -> dict[str, Any]:
-        """Compute observations of the current state after a reset, without advancing physics."""
+    def compute_reset_observations(self, env_ids: torch.Tensor | None = None) -> dict[str, Any]:
+        """Observe reset state without physics; selected rows preserve other rows' observation state."""
+        if env_ids is not None:
+            reset_obs = self.observation_manager.step_reset(env_ids)
+            for group, values in reset_obs.items():
+                if isinstance(values, dict):
+                    for term, value in values.items():
+                        self.obs_buf_dict[group][term][env_ids] = value
+                else:
+                    self.obs_buf_dict[group][env_ids] = values
+            return self.obs_buf_dict
         self.observation_manager.new_frame()
         self.obs_buf_dict = self.observation_manager.step()
         return self.obs_buf_dict
@@ -184,6 +193,15 @@ class PolicyTask(BaseTask):
         self._pre_compute_observations_callback()
         self._compute_reward()
         self._update_log_dict()
+        self._capture_timeout_observations()
+
+    def _capture_timeout_observations(self) -> None:
+        """Capture observations for bootstrapping before the ordinary immediate reset.
+
+        Tasks that keep terminal state until an explicit reset override this operation.
+        Their ordinary observation_manager.step() returns the terminal frame and
+        advances history once, without the reset-dependent step_terminal() path.
+        """
         # Time-outs are a subset of resets; only they are bootstrapped from a terminal observation.
         timeout_ids = self.time_out_buf.nonzero(as_tuple=False).flatten()
         if timeout_ids.numel() > 0:

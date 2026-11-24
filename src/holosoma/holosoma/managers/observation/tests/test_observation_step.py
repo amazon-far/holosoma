@@ -76,6 +76,29 @@ def test_step_advances_once_per_frame() -> None:
     assert _step(manager)[:, 0].tolist() == [2.0, 2.0]
 
 
+def test_explicit_reset_preserves_other_rows_history_and_term_state() -> None:
+    manager = _manager(_env(), history_length=3)
+    _step(manager)
+    assert _step(manager).tolist() == [[0.0, 1.0, 2.0], [0.0, 1.0, 2.0]]
+    manager.reset(torch.tensor([0]))
+    assert _policy(manager.step_reset(torch.tensor([0]))).tolist() == [[0.0, 0.0, 1.0]]
+    assert _step(manager).tolist() == [[0.0, 1.0, 2.0], [1.0, 2.0, 3.0]]
+
+
+def test_explicit_reset_before_first_frame_initializes_selected_history_only() -> None:
+    manager = _manager(_env(), history_length=2)
+    manager.reset(torch.tensor([0]))
+    assert _policy(manager.step_reset(torch.tensor([0]))).tolist() == [[0.0, 1.0]]
+    assert _step(manager).tolist() == [[1.0, 2.0], [0.0, 1.0]]
+
+
+def test_explicit_reset_cannot_interrupt_an_open_frame() -> None:
+    manager = _manager(_env())
+    manager.new_frame()
+    with pytest.raises(RuntimeError, match="open observation frame"):
+        manager.step_reset(torch.tensor([0]))
+
+
 def test_second_step_in_a_frame_raises() -> None:
     manager = _manager(_env())
     _step(manager)
@@ -261,7 +284,7 @@ class IgnoresEnvIdsTerm(CounterTerm):
 def test_term_ignoring_env_ids_is_rejected_at_sizing() -> None:
     manager = _manager(_env(), terms={"counter": ObsTermCfg(func=f"{_HERE}:IgnoresEnvIdsTerm")})
 
-    with pytest.raises(ValueError, match="'counter' in group 'policy': .*IgnoresEnvIdsTerm .* returned 2 rows for 0"):
+    with pytest.raises(ValueError, match=r"'counter' in group 'policy': .*IgnoresEnvIdsTerm .* returned 2 rows for 0"):
         manager.get_obs_dims()
 
 

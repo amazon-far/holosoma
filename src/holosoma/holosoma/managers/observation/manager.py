@@ -136,7 +136,22 @@ class ObservationManager:
         self._terminal_rows[env_ids] = True
         return {group_name: self._compute_group(group_name, env_ids) for group_name in self.cfg.groups}
 
-    def _compute_group(self, group_name: str, env_ids: torch.Tensor | None) -> torch.Tensor | dict[str, torch.Tensor]:
+    def step_reset(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
+        """Observe explicitly reset rows without advancing other rows or opening a physics frame.
+
+        Call after reset() and native state synchronization. Selected history rows
+        receive their initial observation in the latest history slot.
+        """
+        if self._frame_ready:
+            raise RuntimeError("ObservationManager.step_reset() cannot interrupt an open observation frame.")
+        env_ids = env_ids.to(device=self.device, dtype=torch.long)
+        if self._has_rerenders:
+            self._rerender_reset_rows()
+        return {name: self._compute_group(name, env_ids, reset_rows=True) for name in self.cfg.groups}
+
+    def _compute_group(
+        self, group_name: str, env_ids: torch.Tensor | None, *, reset_rows: bool = False
+    ) -> torch.Tensor | dict[str, torch.Tensor]:
         """Compute one group for all envs (``env_ids=None``, advancing history) or for ``env_ids``.
 
         Parameters
@@ -170,7 +185,7 @@ class ObservationManager:
                 # Terms don't know their config names; add them so the message says which entry failed.
                 raise ValueError(f"Observation term '{term_name}' in group '{group_name}': {err}") from err
             if group_cfg.history_length > 1:
-                obs = self._apply_history(group_name, term_name, obs, group_cfg, env_ids=env_ids)
+                obs = self._apply_history(group_name, term_name, obs, group_cfg, env_ids=env_ids, reset_rows=reset_rows)
 
             obs_tensors[term_name] = obs
 
@@ -197,6 +212,7 @@ class ObservationManager:
         group_cfg: ObsGroupCfg,
         *,
         env_ids: torch.Tensor | None = None,
+        reset_rows: bool = False,
     ) -> torch.Tensor:
         """Apply history buffering to an observation term.
 
@@ -228,6 +244,12 @@ class ObservationManager:
             # Add current observation to buffer
             buffer.append(obs)
             history = list(buffer)
+        elif reset_rows:
+            assert env_ids is not None
+            if not buffer:
+                buffer.append(torch.zeros(self.env.num_envs, obs.shape[1], device=obs.device, dtype=obs.dtype))
+            buffer[-1][env_ids] = obs
+            history = [frame[env_ids] for frame in buffer]
         else:
             # Don't modify buffer - create temporary history with current obs
             history = [frame[env_ids] for frame in buffer] + [obs]

@@ -325,3 +325,23 @@ for ep in entry_points(group="holosoma.config.inference"): all_defaults[ep.name]
 ```
 
 `module.DEFAULTS` / `get_defaults()` still work but warn. Use an entry point, or `.add()` / `--import-file`.
+
+## Tasks with explicit episode resets
+
+An external application can control episode resets through a `PolicyTask` subclass.
+The task still uses `step()` for the ordinary action, physics, reward, and observation sequence.
+The application can call `reset_envs_idx()` when it requests a reset.
+
+Override `_reset_completed_envs(env_ids)` to call `_end_episodes(env_ids)` without resetting native state.
+The default operation calls `reset_envs_idx(env_ids)` and preserves automatic training resets.
+Track completed rows in the extension to prevent repeated episode-end notifications.
+A completion flag does not freeze physics.
+
+Override `_capture_timeout_observations()` with an empty implementation when terminal state remains in the engine.
+The ordinary observation step then returns terminal observations and advances history once.
+The default operation keeps training's terminal observations for bootstrapping before immediate reset.
+
+After an explicit reset, call `compute_reset_observations(env_ids)` for the selected rows.
+This operation refreshes their reset sensors and observations without advancing other rows' observation terms or history.
+Call it between control frames, after `reset_envs_idx()` completes native synchronization.
+Use `compute_reset_observations()` without an argument for the existing full-frame behavior.
