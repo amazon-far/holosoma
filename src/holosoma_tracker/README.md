@@ -11,6 +11,8 @@ Holosoma-Tracker: whole-body motion trackers for the Unitree G1, built on Holoso
   [dataset card](holosoma_tracker/data/DATASET_CARD.md).
 - The released checkpoints, Holosoma-Local, Holosoma-FastSAC and Holosoma-Global, are described in the
   [model card](MODEL_CARD.md), with their download (`holosoma-tracker-fetch-checkpoints`).
+- `holosoma_tracker.eval`: the [evaluation kit](holosoma_tracker/eval/README.md) that reproduces the technical report's
+  MotionDecode and HumanTracker results of the released checkpoints.
 
 Every exported checkpoint carries the Holosoma tracker contract (`holosoma_inference.tracking.contract`), which a
 runtime reads to deploy it.

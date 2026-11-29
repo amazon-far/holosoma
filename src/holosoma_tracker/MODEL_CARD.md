@@ -4,7 +4,8 @@ Whole-body motion trackers for the Unitree G1 (29 DoF), released with the Holoso
 maps one observation vector to 29 joint position targets at 50 Hz and carries the Holosoma tracker contract
 (`holosoma_inference.tracking.contract`): joint order, PD gains, action scales, default pose, observation layout and
 history initialization. A runtime reads everything it needs to deploy a checkpoint from that metadata. The released
-checkpoints reproduce their rows of the technical report's tables.
+checkpoints reproduce their rows of the technical report's tables with the
+[evaluation kit](holosoma_tracker/eval/README.md).
 
 | File | Model | Observation | Root pose source | PD gains |
 |---|---|---|---|---|

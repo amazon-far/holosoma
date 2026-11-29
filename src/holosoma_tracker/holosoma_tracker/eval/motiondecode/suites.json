@@ -1,0 +1,989 @@
+{
+ "schema_version": 1,
+ "benchmark": "MotionDecode",
+ "harness": {
+  "repository": "https://github.com/EGalahad/sim2real",
+  "commit": "7fb055ebe9bf0d96bc79f92fcec94739224d588e",
+  "graft_commit": "73b3bec1d4a95c49ed61888a6cf6d59263243f6b",
+  "grafted_files": {
+   "sim2real/utils/root_metrics.py": "2616508c0cae10311f97122b0dba6ed49369ba7c641603299d2e6d551d1ae79e",
+   "scripts/tracking_experiment/manifests/motiondecode.json": "180918495a4bac22ded41f2fa298647086eb4543551308b5b1339d6121709f92"
+  },
+  "scorer": {
+   "source": "scripts/tracking_experiment/compute_tracking_metrics.py",
+   "source_sha256": "b1674d2d2ad268994d22ab2af052b72a63311e7eb7a4f43e34b198814c422ed3",
+   "copy": "scripts/tracking_experiment/compute_tracking_metrics_md.py",
+   "patched_sha256": "5fe11d02fda83aa10f099f3854314c7a0818a121e3e579d7b26e9612fdccd31a"
+  },
+  "edits": "sim2real_7fb055e_edits.json",
+  "edits_sha256": "c40bacaeb8fe5e3bdab742ac9ea8c57fe16507fbcb8b83c7a0a23fb8fc47ab52",
+  "plant_yaml": {
+   "from": "holosoma_tracker/robots/g1_model15.yaml",
+   "to": "sim2real/config/robots/g1_default_model_15.yaml"
+  }
+ },
+ "plant": {
+  "robot": "g1-model15",
+  "mjcf": "hf://elijahgalahad/g1_xmls@a57ffbdfc0a9379a781f37f4513a82b92ea93591/g1-mode_13_15.xml"
+ },
+ "reference_fk": {
+  "published": "hf://elijahgalahad/g1_xmls@main/g1-mode_13_15.xml",
+  "pinned": "hf://elijahgalahad/g1_xmls@dfa690ab283816a180f66ce892541ad99bf81d7d/g1-mode_13_15.xml"
+ },
+ "protocol": {
+  "seed": 0,
+  "initial_pause_s": 0.0,
+  "max_runtime_s": null,
+  "threads_per_rollout": 1,
+  "failure_rule": "pelvis-height error above 0.30 m only (WBT_MD_ORI_TERMINATION=0)",
+  "error_and_success_within_split": "unweighted clip mean",
+  "md168": "clip-weighted mean over Locomotion-80, Manipulation-48 and Dance-40 (168 clips)",
+  "endpoint_root_error": "Locomotion-80 only"
+ },
+ "splits": {
+  "locomotion": {
+   "repository": "elijahgalahad/any4hdmi-g1-motiondecode-locomotion",
+   "revision": "800e020a854af562e69056ca41bf2e6a6c2fb620",
+   "count": 80,
+   "motion_list_sha256": "efd8f4e94ab3e8f556c4e8ba2a780551204b213faa308dd5562663615dc7128f",
+   "clips": [
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00161.npz",
+     "sha256": "b8ca5ff14180d40aad4680818bd3d0fbe791f92b7416a99c4cf1618f8f63c89e"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00039.npz",
+     "sha256": "5672641a3c00ae9d2a37a1409b9795c57351e9233d857e84518fedc6a731ffa0"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00611.npz",
+     "sha256": "3ad59974d96eb2e66679b56988e20e3b12dc3fdf06eb5c52862cdfdb291d7338"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00401.npz",
+     "sha256": "430ae2d569b91685d564de99e8e6fded9a0041e93bb8efa9fb77de99787f2bf7"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00481.npz",
+     "sha256": "e75fa7f5c7663e6cbfe3e09b8fddef26dec7228f43d086fd345ace96ab4f1a2a"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00655.npz",
+     "sha256": "7d8f02cdf3b9ddd177cbb612fe341f7eded23903ce894e83e254cbde112db853"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_01049.npz",
+     "sha256": "cfe29238f3f04d1fd3c6bcb9e0a035b27f37e428e4fd2705815b883b5658c8f3"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00580.npz",
+     "sha256": "a4a62042612480d1abdeddc9c9500edcae3edab80ce78136658b6989a23f9646"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00915.npz",
+     "sha256": "a455ecd0d32a5d1a62e370e4ce4b9bf255744b6294525a987d01e64e230926dc"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_01043.npz",
+     "sha256": "a00a62ecdc6688729e2b51310b38561118ef75b928c15dd3155a30dfff89dada"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00506.npz",
+     "sha256": "1130fe7c982ea6e237b1d7c600e300bfe94d1daaa2798eed04c1ac0443c28109"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00806.npz",
+     "sha256": "7de4543198778a1f7ffa33548dde1750e3437b94e80c95f3d05ac04d8b6f5de2"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00933.npz",
+     "sha256": "373d2b05d3c8ea639011eb0a3e3f221836d5b57249ed1239e925e31d13fdb663"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00736.npz",
+     "sha256": "74c68783e88b5b2f93dd8da02698cd0906b63d7a0a947287fddd7f606f20c31f"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00878.npz",
+     "sha256": "31c1b5ff0deb92f2b1be11716785d3be0982f357673d3c3aea9604fb6ebaa6b0"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00052.npz",
+     "sha256": "4e80baadaeb09263c3bb63696f86ea0f7e5793cbe7b1c6576932e5b8d3fa0b71"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00120.npz",
+     "sha256": "36a2f7a411fd6f12f509f7d78a8ebdd3bf121f448a9477643d8640b24c64b295"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00229.npz",
+     "sha256": "61302531643a8e5bf4163062f8141625a30422f8c38a82ea9e655635145ecd5e"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00305.npz",
+     "sha256": "364c9f2bd9836e9cc1460777422b68029e7302622074ab96555317f9246d087a"
+    },
+    {
+     "path": "motions/locomotion/normal_walking/BG_Normal_Walking_00291.npz",
+     "sha256": "ee3e58937027936eaabf9876ff7d02121aabaa711f2e01d581806c45045540ce"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00390.npz",
+     "sha256": "76ce4eb61d7f4b665eb97c1f09e8ead3d8f629905fbffa4ce24b4358a340f4b1"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00076.npz",
+     "sha256": "87a0cb86872d55483e0dd979fd87b20b57124f09b9f0c9fdf8a44e2dc4fdf784"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00229.npz",
+     "sha256": "ba2bcd26177e0d1ecb3aa88cba078f7b2fa695d7d8197e5935fc2feb52c7dd55"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00824.npz",
+     "sha256": "852dab03a36373061cbadb5db7e7724cadaed27bbb0e8b1a58773d00577276df"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00512.npz",
+     "sha256": "4448c36742689b2b76ac557f561775cc345b54d2eed3640ca04ca996366f2bd0"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00372.npz",
+     "sha256": "09c3c21a24bed37d67fcb5e03d41ee49e3b6404b57a69205b658df1f36ad5a2f"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00659.npz",
+     "sha256": "78a0315e9b29d5eb928b555fd6ab66be8826fc212a9e737f3d32f49533195a5e"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00497.npz",
+     "sha256": "3c66fd6a478ae0f610aaf4e480a90458f506126d4c6cdbf085b2f14addfed72b"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00751.npz",
+     "sha256": "b8b87439db95e8cdbc5cdd98fe48724d27da0a3a526c66741312f33dab4f3f41"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00646.npz",
+     "sha256": "fef5298619fad50efb09838b8b23a35c5e8e4ff9bebc534e4ccb1a62da856a1e"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00837.npz",
+     "sha256": "bff4a6d68eb58c13a5a63549903618caf787793d8a34a7fb02934f060463f1be"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00680.npz",
+     "sha256": "815c30495ab1e698c687e5a6a64cccc75bdac2069177e6e390cdc6d57cef12c9"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00627.npz",
+     "sha256": "e5b28043c9012f2d553615fa5fcfd851f52df569ab66cb0fe268da7a45c442dc"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00163.npz",
+     "sha256": "04473f1e9fb8a46068027589d31081dbb9064d0ff451dbf8798ed2c0a0e99b68"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00417.npz",
+     "sha256": "84bb2aec81610571d8b6c226a5aa526866fff07d7532019fa4d888b91a6479bc"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00321.npz",
+     "sha256": "2dfd332555a109b952a390b7d7e696ab85dca5ecd907753b518eb52e97b99a42"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00030.npz",
+     "sha256": "00c4844e963add96f1b5f053f03b451caf046af6e3f46aefacb3c89d222ac718"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00200.npz",
+     "sha256": "e0b6a998cc332133895661bf7ab8b21491f93f0fa316109612522edfb02db2fa"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00323.npz",
+     "sha256": "71034ba5e6fcbd718da54715c6ed54303fd762d4525a8ca131ffd2aaf0a45e2f"
+    },
+    {
+     "path": "motions/locomotion/brisk_walking/BG_Brisk_walking_00361.npz",
+     "sha256": "263a0aed8dce26ec7cbe90144c7c232b419cc04a1cd1f4a2df212666d58ed245"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00416.npz",
+     "sha256": "b5c91f4f7c53afb24c0a19192a55085f30885d3f56a45e8891c1a7435469e170"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00024.npz",
+     "sha256": "a1ef75e7c5d71d2309b337efd8b0e0e2c86ee1856df42cc542605fff4f4d246b"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00102.npz",
+     "sha256": "6b1389708b91c6f554bd2e1edd1a20fac196e522be863b21493dadc112930be4"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00364.npz",
+     "sha256": "a0cf3002894b6e7ca50a608cae1214470553d4179e0c104ea18986446b7bb233"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00271.npz",
+     "sha256": "0d270a0deb158c4802165f24477ebbc870d297654908a2f0837d360df977df5c"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00230.npz",
+     "sha256": "7102f217a2782e9b959c8c640750fab524d973fe530ba89d700557a855bc375f"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00121.npz",
+     "sha256": "51a2d16ed44ac066b3c5717233d83672c2ec38703a1830fdb1f1cd1f139b3d33"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00452.npz",
+     "sha256": "2da0d866c6d272a43cdfacbe8c50b2e4762be8e0a0e857620775a695676a25a0"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00179.npz",
+     "sha256": "70130e8bf98689d25c61ca22df552429d408a84c02c8b83f4d7f1e1352309cc8"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00322.npz",
+     "sha256": "3b2caeb64f5dd698709c63854bba90a9346f778d24e3a132d81e154e92dc3f2c"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00172.npz",
+     "sha256": "0efda7202283c8267269eefa8e738f7650a85ed3aa1711aceb04aa15a3b99032"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00366.npz",
+     "sha256": "6e4ac91201d8a0b71361ea59661cf86491f96eadb67da289ff13e6a53ea42b79"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00262.npz",
+     "sha256": "95aaa60ac77e52b0ba9b6a184a2db28639b5a58019de8fcc5e05fa8c96e997c4"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00466.npz",
+     "sha256": "85fc502438d3f9c1ed34aaf1a36b31ff5fcfb6b5490abcaee458520017731490"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00221.npz",
+     "sha256": "081ae4f01c9b3c343c41ab02e825d6c88888ff51626c2fd4b98cc03eab90dc0c"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00083.npz",
+     "sha256": "0af32f85343cbce84468aad23a2ff5b212b4da06f94a4cf6ce2f70c10d800f09"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00152.npz",
+     "sha256": "439be2c7e69ba8bd7b2516045dfa345083009c2f5016a9ce4f1bdcb825ccb65f"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00062.npz",
+     "sha256": "acd27360d141b869bce68179aa13c85a4570885d16bb3f44a136a0935502cac5"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00382.npz",
+     "sha256": "0456407dfda78d34a7cdc071099898d879b7a928421a34220e609c070835495f"
+    },
+    {
+     "path": "motions/locomotion/jogging/BG_Jogging_00296.npz",
+     "sha256": "b6dc29135998767292767a0512ca30a65414bc53767be724ba28a539cdd3ab7f"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_00924.npz",
+     "sha256": "ccadd635d3652b955bdb6d3944b70059389ccfe567dfc367a3e140a3e10d95c8"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_01405.npz",
+     "sha256": "2c85b6ad46f6a2c1f764bd3cd0ba69aab16a33e40a67d63cdf228b7572a17947"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_00087.npz",
+     "sha256": "40ba3be7f540a6184f45f95bb0ab9d52ff02d6c0f80aa917996e3f83ccf787cb"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_00061.npz",
+     "sha256": "713218e5ef95f88871b798412c8e94a6e0f21692cfce604c07214d1cae001224"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_00362.npz",
+     "sha256": "af9583ec5d3076a63504e5f9df57a0d29ed7c0619a1b85b76cfede226c46d8cc"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_00467.npz",
+     "sha256": "134ca6b42cae06cdb7b0c6c14116d58122bbd49196bc4905fe131fc854193a97"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_01181.npz",
+     "sha256": "bbe438371a35789b59d4e6b9d2860b8216c7143b15c2991fe50f1de15ded11d1"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_01257.npz",
+     "sha256": "b7d2ae3eba106a103bbe6cc9f2a8accb9f2254ef55fd05a36f6026a6eaad34fb"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_00259.npz",
+     "sha256": "5a7fe9dbed02f1bd96db83dedf92051a3ee2e9aef21565b99e0d5a8e6327be01"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_00309.npz",
+     "sha256": "607b0d07a84e36e690f8f3bd9937b8806f9dd21191066842ca470f42fe28a261"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_00405.npz",
+     "sha256": "dc62b0543364e41e32eb16345aed38d63ea93d177dcd478204c6e4006cdbeaa7"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_00957.npz",
+     "sha256": "1b1fb6fee6b3bcd8ef91937cf2ca4e64d51d0780a29679964d7075c7507aa78f"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_00680.npz",
+     "sha256": "66e519ed403b31b0d566f59443a7fcf3dc149f8e9818e991cc9e64878306c2d9"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_01374.npz",
+     "sha256": "7df6d2c5c69367e92668ed8ce8998bc2fb55ac938c3d37faa3e4d85d5cbfaf26"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_00627.npz",
+     "sha256": "147adddbf34570bee580a303119a5a535edcfa3af014ee0009515356e9fa934e"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_00779.npz",
+     "sha256": "c841f49097481ddccbf38b79a7fd6e1b5d7dc63b28043da9fa39d6a6a13c045b"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_00710.npz",
+     "sha256": "23d313076b3edea1e262ef5b941d3ad45f9e0b6d85ee9a5fd4ee741a702651e8"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_01004.npz",
+     "sha256": "aaba0d390f7205da752e12a9de09fbb1a1f21bb2fbd4b5b49b9c856ce2db24ee"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_01163.npz",
+     "sha256": "10af46642ed0e1b61ae10a4d0dababf603f980dd4bd31ecb09bc8453d872bce9"
+    },
+    {
+     "path": "motions/locomotion/moderate_running/BG_Moderate_speed_running_00571.npz",
+     "sha256": "1fc8e69ae9be60b5b5fd5fbfa391ab82d68e461a739a26846596f27342765545"
+    }
+   ]
+  },
+  "manipulation": {
+   "repository": "elijahgalahad/any4hdmi-g1-motiondecode-manipulation",
+   "revision": "2764a2361b60226900c2942285a7d06040b1f51d",
+   "count": 48,
+   "motion_list_sha256": "6db801185b8a77132287a52693866ac28f13d8b62eb5c22e71168d21b134f540",
+   "clips": [
+    {
+     "path": "motions/manipulation/screwdriver/OHO_Screwdriver_00035.npz",
+     "sha256": "0588d4a8a3f3a79399940daf195768ef41fe92d34f72f32aada54095f2826924"
+    },
+    {
+     "path": "motions/manipulation/screwdriver/OHO_Screwdriver_00122.npz",
+     "sha256": "4737945e0b44905788581c55a6b2be64398a9e8a02c567816b90511cc5f9862b"
+    },
+    {
+     "path": "motions/manipulation/screwdriver/OHO_Screwdriver_00095.npz",
+     "sha256": "365525423bda3c9e0ef8df07e7d855b33768bb3b87407f9899c06bf014a24fd2"
+    },
+    {
+     "path": "motions/manipulation/screwdriver/OHO_Screwdriver_00007.npz",
+     "sha256": "017377a16415df09e335c0d5b1e81d1f623c44031380ef67f29f9eba402cd321"
+    },
+    {
+     "path": "motions/manipulation/screwdriver/OHO_Screwdriver_00119.npz",
+     "sha256": "ba7278c08b5ffc6edcb81d6af593f1b47e79471a435764da026ab7895be7fb58"
+    },
+    {
+     "path": "motions/manipulation/screwdriver/OHO_Screwdriver_00107.npz",
+     "sha256": "4049816391fd499a93218e3c4c32f706e873c37c5b7cdb1420db7d0d494b5b21"
+    },
+    {
+     "path": "motions/manipulation/screwdriver/OHO_Screwdriver_00018.npz",
+     "sha256": "854f7c3ca53e82376340134ce67cccb0bce9a79b93491ff1364836140a253d30"
+    },
+    {
+     "path": "motions/manipulation/screwdriver/OHO_Screwdriver_00130.npz",
+     "sha256": "6a115f90aff7909c94732fb67f9aecc4e56df0c82c773e89bd6972c08f705d9d"
+    },
+    {
+     "path": "motions/manipulation/wrench/OHO_Wrench_00079.npz",
+     "sha256": "33c40b59e5b09cc560b71bfeacd247a74bf2c27cf024138b373f92075a4bd3fe"
+    },
+    {
+     "path": "motions/manipulation/wrench/OHO_Wrench_00066.npz",
+     "sha256": "f675799fb1cbf7e344676fb2c4fda75228b62b617ede3ad659dfaa4f10f79dbd"
+    },
+    {
+     "path": "motions/manipulation/wrench/OHO_Wrench_00130.npz",
+     "sha256": "208e7f494be2da9dad11b996ebf792ee4e02d5c628ecef4f4a91209220d6c103"
+    },
+    {
+     "path": "motions/manipulation/wrench/OHO_Wrench_00145.npz",
+     "sha256": "9a48046043a9e1916cf9d467b5f7bf4467848b045d4ca55d05fc0c884630701d"
+    },
+    {
+     "path": "motions/manipulation/wrench/OHO_Wrench_00122.npz",
+     "sha256": "c611b03e42a69a5cd05a08c76c38355a1033877ea130dd2934f6025f26c44c84"
+    },
+    {
+     "path": "motions/manipulation/wrench/OHO_Wrench_00049.npz",
+     "sha256": "09cb4241105f127dc5b7cd7d4dbd083fceb55586d865a1f283eeac6da241fdf4"
+    },
+    {
+     "path": "motions/manipulation/wrench/OHO_Wrench_00111.npz",
+     "sha256": "7dcdf2500a95ad6d444cac0e2071bf25ac7cbcd4c608f7fbdd177bd8e8205327"
+    },
+    {
+     "path": "motions/manipulation/wrench/OHO_Wrench_00047.npz",
+     "sha256": "064e59e9d6e42bcd4a37a58958c54597882c2aa8d8642451e7c1b78924bd0233"
+    },
+    {
+     "path": "motions/manipulation/small_tools/OHO_Small_Tools_00011.npz",
+     "sha256": "8a823507a13f661826db82b0de202fcb83f7c3be63a0e570da8a49a39ccd723e"
+    },
+    {
+     "path": "motions/manipulation/small_tools/OHO_Small_Tools_00015.npz",
+     "sha256": "1f72dab4750a78e42ad8fe8e024d4b513627d2d9b65bf558b198e3ae743f50a0"
+    },
+    {
+     "path": "motions/manipulation/small_tools/OHO_Small_Tools_00005.npz",
+     "sha256": "a81b4e0d4753e4bd4cde2c340d276a2d3b21d73754792c5efc9b7f3d8bbe1ba9"
+    },
+    {
+     "path": "motions/manipulation/small_tools/OHO_Small_Tools_00009.npz",
+     "sha256": "dc252c5999411e38f5789da9bfaa3c6ea2927e7b20b35e80f60e4a5c8cf675c2"
+    },
+    {
+     "path": "motions/manipulation/small_tools/OHO_Small_Tools_00004.npz",
+     "sha256": "e0329f60d3e1c9c804d8dcf17ac856d628e06a32825d1bb040f997e8d846ffcb"
+    },
+    {
+     "path": "motions/manipulation/small_tools/OHO_Small_Tools_00023.npz",
+     "sha256": "a5de01c886cfba05a9057d81af8607e231697c6ce84c3ba763be3426d0454017"
+    },
+    {
+     "path": "motions/manipulation/small_tools/OHO_Small_Tools_00026.npz",
+     "sha256": "eb88395c498b9c8e39e345c99cf6f2cd5034a755aa0dd1b17b91ccd1969fcdd0"
+    },
+    {
+     "path": "motions/manipulation/small_tools/OHO_Small_Tools_00021.npz",
+     "sha256": "3bf8c5c32b5507c798c702879e9b244fa08e3f2fe7ac7590cee9313903cc6149"
+    },
+    {
+     "path": "motions/manipulation/large_tools/OHO_Large_Tools_00001.npz",
+     "sha256": "a287d34edfa777f2a02ddfa6a48418eccc098ca81b94095b7ee8f3112bb88101"
+    },
+    {
+     "path": "motions/manipulation/large_tools/OHO_Large_Tools_00004.npz",
+     "sha256": "1306a632aad177b4152c6eb76929143e1e981efcd740eac1590f4317c02998fb"
+    },
+    {
+     "path": "motions/manipulation/large_tools/OHO_Large_Tools_00002.npz",
+     "sha256": "8fa7d662e99c7f84fe587856fbe1d30ff7949fd4bc551187c66c80d9f9e3f13d"
+    },
+    {
+     "path": "motions/manipulation/large_tools/OHO_Large_Tools_00014.npz",
+     "sha256": "d4506c9ca02f65ddccd0af794bc2cc6bf5667d890693e0389b3d4002c1015fcd"
+    },
+    {
+     "path": "motions/manipulation/large_tools/OHO_Large_Tools_00018.npz",
+     "sha256": "03f1ec388f0a7063d640e514042bae01adf2569c0bd3aec57efded50899ce233"
+    },
+    {
+     "path": "motions/manipulation/large_tools/OHO_Large_Tools_00012.npz",
+     "sha256": "44ac531d94c79aecfc6ebc070bc75a585b829e89269373971918db77cff3cd01"
+    },
+    {
+     "path": "motions/manipulation/large_tools/OHO_Large_Tools_00019.npz",
+     "sha256": "453547b58ecfbe13ad20f3348ddc4ccf3cb55165dd35ad8ffa18dde0d2380292"
+    },
+    {
+     "path": "motions/manipulation/large_tools/OHO_Large_Tools_00022.npz",
+     "sha256": "360bb64f5d7d0a2eba5fb86e4502497678d97327e6ab2ac599184f7569e63acf"
+    },
+    {
+     "path": "motions/manipulation/inserting/OHO_Inserting_Action_00185.npz",
+     "sha256": "ee31e3e000ad94b726c0e8beb091881d28e7e71fd1cf404b732d57866a795564"
+    },
+    {
+     "path": "motions/manipulation/inserting/OHO_Inserting_Action_00200.npz",
+     "sha256": "c785ba6b0f7eeeaed8fd02844d7aad63aed06902e4985dc61cd420a8d27eb209"
+    },
+    {
+     "path": "motions/manipulation/inserting/OHO_Inserting_Action_00055.npz",
+     "sha256": "c30fc5454c8efaa8b97c466235899db7dde73da8276a1c62fcedc71b7f2dd124"
+    },
+    {
+     "path": "motions/manipulation/inserting/OHO_Inserting_Action_00073.npz",
+     "sha256": "6e4b05eeaa3488469ff9e67b0aa2c5dc4e3e3e32a25e7638bd498e2424932895"
+    },
+    {
+     "path": "motions/manipulation/inserting/OHO_Inserting_Action_00030.npz",
+     "sha256": "57b71272bd6cbfd4df8ee9a0be76760b5b83034da0d83a7c4f8811e8ca867be1"
+    },
+    {
+     "path": "motions/manipulation/inserting/OHO_Inserting_Action_00033.npz",
+     "sha256": "d1d083d842959b1d0ace47a74e568841740672bc218ce634e73a0747714e0745"
+    },
+    {
+     "path": "motions/manipulation/inserting/OHO_Inserting_Action_00012.npz",
+     "sha256": "c6145ab162302b9327aa2fd4337475f39ebb88ed2936cbf126e817e8a8679ec4"
+    },
+    {
+     "path": "motions/manipulation/inserting/OHO_Inserting_Action_00106.npz",
+     "sha256": "5d9072b8aa870c217ad5991be72e924b0fd9338cc98fa30df1cae267dcc27b22"
+    },
+    {
+     "path": "motions/manipulation/fine_manipulation/OHO_Fine_Manipulation_00010.npz",
+     "sha256": "91ac3c12aed1edf61928f4f7ea3e739b0f1a3e533b5399cba35cb26d0c6d4e8f"
+    },
+    {
+     "path": "motions/manipulation/fine_manipulation/OHO_Fine_Manipulation_00013.npz",
+     "sha256": "9c540b34c9a1093d51c11cd97ef5e28a82fbba2fea4adfbfc9cb97ddd9c4f384"
+    },
+    {
+     "path": "motions/manipulation/fine_manipulation/OHO_Fine_Manipulation_00015.npz",
+     "sha256": "acaae932b832a308cfba7c4a6ac3c77695bbf44fec0acbd25210167c4ea4bd5c"
+    },
+    {
+     "path": "motions/manipulation/fine_manipulation/OHO_Fine_Manipulation_00001.npz",
+     "sha256": "208684c9ddacf7a8d9b3d96689b2a32cea8b4ee6c24a66b2fca0d0bb0a603583"
+    },
+    {
+     "path": "motions/manipulation/fine_manipulation/OHO_Fine_Manipulation_00005.npz",
+     "sha256": "7967495b00d660a52e7bf003c50ac8c9baafe1cc12c3a187157cc325a6afd2b5"
+    },
+    {
+     "path": "motions/manipulation/fine_manipulation/OHO_Fine_Manipulation_00018.npz",
+     "sha256": "1b79d32b1f5ca9b109066c47a301799cb647f8aa3d04b43a5c442acd13a72d58"
+    },
+    {
+     "path": "motions/manipulation/fine_manipulation/OHO_Fine_Manipulation_00020.npz",
+     "sha256": "3b0364220d43d34c0b94f3d311209731c14f4cefcf2dd951a7e3407c3e556ba7"
+    },
+    {
+     "path": "motions/manipulation/fine_manipulation/OHO_Fine_Manipulation_00023.npz",
+     "sha256": "8fb79ad242bf486feb3e03b96de1a99ecf1498cc35a1b3249cb089465510e76d"
+    }
+   ]
+  },
+  "ground": {
+   "repository": "elijahgalahad/any4hdmi-g1-motiondecode-ground",
+   "revision": "e234795cb78b9042ccb0a0c6fcfb4f6860136074",
+   "count": 60,
+   "motion_list_sha256": "215d38694b2b4572ea063945245f0dcac0ca1546fcd1278e240a525db0a64110",
+   "clips": [
+    {
+     "path": "motions/ground/stand_to_sit/BM_With_Arm_Support_00032.npz",
+     "sha256": "c0adf0aa1ff5a4c711ca57ff695404f375c9dbf81394cfb80c8c8c9efcc1d61c"
+    },
+    {
+     "path": "motions/ground/stand_to_sit/BM_No_Arm_Support_00030.npz",
+     "sha256": "dbc4869798e8141c7f6e271775fc7eb473afb0984567aac2fbf5d40a6efdb0f3"
+    },
+    {
+     "path": "motions/ground/stand_to_sit/BM_No_Arm_Support_00040.npz",
+     "sha256": "5844754b5b22373c1e006bf6ba9fdff62b1728167c6fb05f2a9cf7c1f8858bec"
+    },
+    {
+     "path": "motions/ground/stand_to_sit/BM_No_Arm_Support_00014.npz",
+     "sha256": "9d2da3c0e4a26f4b2d31b691c9be72f2795791a9b6ff5e61b88327722ed1efb0"
+    },
+    {
+     "path": "motions/ground/stand_to_sit/BM_With_Arm_Support_00010.npz",
+     "sha256": "8d282dfa53d3dcddbdf8cb46d9daa566ed435de9f704f67fd091190de205b323"
+    },
+    {
+     "path": "motions/ground/stand_to_sit/BM_With_Arm_Support_00044.npz",
+     "sha256": "f057b836da5272485e1a785390e19042041a3fc3ffd040a656e07312702bd6ca"
+    },
+    {
+     "path": "motions/ground/stand_to_sit/BM_No_Arm_Support_00023.npz",
+     "sha256": "27fb8d6175ca98e25c071309b21cc27b64d8d8433dbe48030435d1f8f7e25dc2"
+    },
+    {
+     "path": "motions/ground/stand_to_sit/BM_With_Arm_Support_00007.npz",
+     "sha256": "0178a70227886e0fd554d9e5ba02ce4dd629e821d941e49b7ce8b83cee55d5b1"
+    },
+    {
+     "path": "motions/ground/stand_to_sit/BM_With_Arm_Support_00036.npz",
+     "sha256": "7b3a20bf82e927da2269509227cedc23c230e9bdebf9a5b0aa3b948c155bd4d6"
+    },
+    {
+     "path": "motions/ground/stand_to_sit/BM_No_Arm_Support_00006.npz",
+     "sha256": "dc0484c54b37576e0c4598a4aa188c1c03773d0ba1afc3943d568cd83b1e8996"
+    },
+    {
+     "path": "motions/ground/sit_to_stand/BM_Sit_to_Stand_00059.npz",
+     "sha256": "e2478a7002f2552eac4130ca66e1691aaec23d19a7d2d97dfa78043b3e181d4c"
+    },
+    {
+     "path": "motions/ground/sit_to_stand/BM_Sit_to_Stand_00091.npz",
+     "sha256": "18c498c0294958461b33e074656595458927375d3f4067dff19bab7289b9f6f4"
+    },
+    {
+     "path": "motions/ground/sit_to_stand/BM_Sit_to_Stand_00051.npz",
+     "sha256": "a485669fa03d396a39c94bcea3b29a6b82a46112caefa6a5fbc1ffbb8d167ec5"
+    },
+    {
+     "path": "motions/ground/sit_to_stand/BM_Sit_to_Stand_00049.npz",
+     "sha256": "2b3e54cef154559209c5ad250be57509dec6505aad73138d5f5e07d0df3767a9"
+    },
+    {
+     "path": "motions/ground/sit_to_stand/BM_Sit_to_Stand_00035.npz",
+     "sha256": "7e3c18e017c391de3beccae54a01956304f4330c9a577750434da8d20deb9694"
+    },
+    {
+     "path": "motions/ground/sit_to_stand/BM_Sit_to_Stand_00064.npz",
+     "sha256": "1a8584caac411b6d106c8e5069f23e282108762596857c5dc154676677a87b65"
+    },
+    {
+     "path": "motions/ground/sit_to_stand/BM_Sit_to_Stand_00039.npz",
+     "sha256": "dfc87b8e151547f8732add2f8c27dcba9bfb765257f2325a925aacc3870da45a"
+    },
+    {
+     "path": "motions/ground/sit_to_stand/BM_Sit_to_Stand_00027.npz",
+     "sha256": "aba924187956ce356e3a1c1e249d68150d1eb43f30b0af95ef30b1550f956b69"
+    },
+    {
+     "path": "motions/ground/sit_to_stand/BM_Sit_to_Stand_00018.npz",
+     "sha256": "fdb3f60db6e0671b40f29bb502f8c21a076ac8685f53e3fa087ed125891c7d02"
+    },
+    {
+     "path": "motions/ground/sit_to_stand/BM_Sit_to_Stand_00009.npz",
+     "sha256": "8fa61bdafb5e6cd7ca58f30ca1f2d79061c108b03ff5470992433f94b048f787"
+    },
+    {
+     "path": "motions/ground/stand_to_prone/BM_Stand_to_Prone_00011.npz",
+     "sha256": "4869624a82f345969e11e89f46c6661ca0c4425cb7b9fa3f5ecdbf3a2e98ad65"
+    },
+    {
+     "path": "motions/ground/stand_to_prone/BM_Stand_to_Prone_00014.npz",
+     "sha256": "c9a535827251bd6c2741b41621eb5ce91b0a4dec3616ea9b582c2aa57f5f67d9"
+    },
+    {
+     "path": "motions/ground/stand_to_prone/BM_Stand_to_Prone_00024.npz",
+     "sha256": "4295da9f7e14924aaf871847524cfafa304496f232c96b49dc027a423f0abe38"
+    },
+    {
+     "path": "motions/ground/stand_to_prone/BM_Stand_to_Prone_00043.npz",
+     "sha256": "592853bdc0ca4bdd2a991e3376efe3044697646e0a6e95f1d2d69039d292db19"
+    },
+    {
+     "path": "motions/ground/stand_to_prone/BM_Stand_to_Prone_00041.npz",
+     "sha256": "d874d6e59d7fed6831bd55fa5fae626dcbc24303be481f8421fdb2c78d1c35c1"
+    },
+    {
+     "path": "motions/ground/stand_to_prone/BM_Stand_to_Prone_00018.npz",
+     "sha256": "b83ec02a9472689e0775b673c34fa75d4e78bb1a9eb5b0f15ef6e1bef75ec762"
+    },
+    {
+     "path": "motions/ground/stand_to_prone/BM_Stand_to_Prone_00020.npz",
+     "sha256": "bb0d3199027a774cf6ab24b152ab1ea6a0ee5be431ab64f6823788f010c2aa0b"
+    },
+    {
+     "path": "motions/ground/stand_to_prone/BM_Stand_to_Prone_00005.npz",
+     "sha256": "12d607f89ef99714fcfffb933c2f7898ca179766fe5f91458c962daee7bd2594"
+    },
+    {
+     "path": "motions/ground/stand_to_prone/BM_Stand_to_Prone_00033.npz",
+     "sha256": "e37e5ed2ecd880eab8d757d37950d4b430f0ba99a07c459e8e9bf65fab425d3e"
+    },
+    {
+     "path": "motions/ground/stand_to_prone/BM_Stand_to_Prone_00029.npz",
+     "sha256": "b8a7cc183ed197f69359cd5e0a5b9f29c8a7e2737306f54f5919169fdb6ed0fb"
+    },
+    {
+     "path": "motions/ground/prone_to_stand/BM_Prone_Lying_00043.npz",
+     "sha256": "a4731d7d6ea90278d8151ce657c270775e0fd0d9245e79d5accb19ad35efd41f"
+    },
+    {
+     "path": "motions/ground/prone_to_stand/BM_Multiple_Limb_Combinations_00046.npz",
+     "sha256": "24c07d6146578732efa01c1ce0d6006f1db33269bde40466e41b5bb2613f2ffd"
+    },
+    {
+     "path": "motions/ground/prone_to_stand/BM_Side_Prone_Lying_00041.npz",
+     "sha256": "a7331011590e119a09c624f8c55b3d48b32553006ad44a1e69192d97501583fe"
+    },
+    {
+     "path": "motions/ground/prone_to_stand/BM_Multiple_Limb_Combinations_00099.npz",
+     "sha256": "bbeab5f67fbde2bff80ba5694e208c77a367d91356e747da88b1b448cdc00e5e"
+    },
+    {
+     "path": "motions/ground/prone_to_stand/BM_Prone_Lying_00028.npz",
+     "sha256": "e2407047729a71ff52efc96cca36945e396515559135d10d0537223515882557"
+    },
+    {
+     "path": "motions/ground/prone_to_stand/BM_Prone_Lying_00005.npz",
+     "sha256": "9e3f93ed7b158c17348349db4b00bae146c345d5ad1c19e7e4a537a69291ad96"
+    },
+    {
+     "path": "motions/ground/prone_to_stand/BM_Multiple_Limb_Combinations_00029.npz",
+     "sha256": "ce070a0e84f7c0c7db5d5b898c1447aad5f9788090c386bb66125ff158aea34a"
+    },
+    {
+     "path": "motions/ground/prone_to_stand/BM_Multiple_Limb_Combinations_00087.npz",
+     "sha256": "dc8d5191db52d88ce8bb471184693a8a6608459b82851899f96f46f9ded632a0"
+    },
+    {
+     "path": "motions/ground/prone_to_stand/BM_Multiple_Limb_Combinations_00015.npz",
+     "sha256": "fe1548a2fbd76037be484fc6e6e8add46c50c25aba78c97a0e4fbddb2aa0a487"
+    },
+    {
+     "path": "motions/ground/prone_to_stand/BM_Side_Prone_Lying_00021.npz",
+     "sha256": "a3753b354f80c48d922e6bcd43c31c6a2c3c5e1c75fca57540e3a832ebc2e1ec"
+    },
+    {
+     "path": "motions/ground/stand_to_lie/BM_Standing_to_Sitting_to_Lying_Flat_00013.npz",
+     "sha256": "ac2bf5edf683e5daeb6f0e434e3b3b5969c613badb09bdb2da473382393aa457"
+    },
+    {
+     "path": "motions/ground/stand_to_lie/BM_Standing_to_Sitting_to_Lying_Flat_00227.npz",
+     "sha256": "51dab1a37ca6d5b6e7033fb509d3c606269c4a9165e158dd7db2681c18653f83"
+    },
+    {
+     "path": "motions/ground/stand_to_lie/BM_Standing_to_Sitting_to_Lying_Flat_00239.npz",
+     "sha256": "0a415cf50a57e28107dcf85fd507ece893d928a3aa17247909a48e8cef88d1be"
+    },
+    {
+     "path": "motions/ground/stand_to_lie/BM_Standing_to_Sitting_to_Lying_Flat_00061.npz",
+     "sha256": "cd9c800541bd81c555ca1cf9ad607d10569c95c23fa349ad627f526b89e049cf"
+    },
+    {
+     "path": "motions/ground/stand_to_lie/BM_Standing_to_Sitting_to_Lying_Flat_00121.npz",
+     "sha256": "f96323b0c0fbaace3a1a62df459b4df6d1e306d995f10c03c53568ddfa4351ed"
+    },
+    {
+     "path": "motions/ground/stand_to_lie/BM_Standing_to_Sitting_to_Lying_Flat_00084.npz",
+     "sha256": "97bf8c31d05c3a5ea35dfd5cd61efc4f83fa5b7618cee5dbcfd211d61e0cd217"
+    },
+    {
+     "path": "motions/ground/stand_to_lie/BM_Standing_to_Sitting_to_Lying_Flat_00146.npz",
+     "sha256": "8d3bf8e078053ec3bdad8d4948c136205b4b9938e521d427d0df2aee24225a22"
+    },
+    {
+     "path": "motions/ground/stand_to_lie/BM_Standing_to_Sitting_to_Lying_Flat_00156.npz",
+     "sha256": "84e4502915f0f859a751f784ff2f2d0be1e66634b6b532d1c80cf22d12fdc47a"
+    },
+    {
+     "path": "motions/ground/stand_to_lie/BM_Standing_to_Sitting_to_Lying_Flat_00103.npz",
+     "sha256": "6ec91d755939eede84477c5e014fbd9d8ec4bbc5dbf10f3c79d8af5ee1cf1a14"
+    },
+    {
+     "path": "motions/ground/stand_to_lie/BM_Standing_to_Sitting_to_Lying_Flat_00163.npz",
+     "sha256": "4dfc96cbef348a93464636ca82382808d91b7d169dac29d418dd8914d5ac6d2a"
+    },
+    {
+     "path": "motions/ground/lie_to_stand/BM_Multiple_Limb_Combinations_to_Sitting_to_Standing_00043.npz",
+     "sha256": "1ff738a7ed7e71c80f04f73a4be7e720a22c2abdaff0e999ad61134585996e73"
+    },
+    {
+     "path": "motions/ground/lie_to_stand/BM_Lying_Flat_to_Sitting_to_Standing_00014.npz",
+     "sha256": "7c583c5edc89778be5d9efcaedd09e351f6bf7d5420b6699eeebc7c62a09216b"
+    },
+    {
+     "path": "motions/ground/lie_to_stand/BM_Side_Reclining_to_Sitting_to_Standing_00010.npz",
+     "sha256": "5005e60bd1a202ec1cd8fdb6a8d31e00d5d308e635f2edfdad6c5d6a30ef9b75"
+    },
+    {
+     "path": "motions/ground/lie_to_stand/BM_Side_Lying_to_Sitting_to_Standing_00013.npz",
+     "sha256": "3d11f1ba8e8381200852fc7d7c8c93dc63d11e8ede6bfc18b392df82cdbdfa25"
+    },
+    {
+     "path": "motions/ground/lie_to_stand/BM_Lying_Flat_to_Sitting_to_Standing_00039.npz",
+     "sha256": "4b8d931aed36b73a31cbbd5b033ea400fd03253ba32d5b369464085c15bd8880"
+    },
+    {
+     "path": "motions/ground/lie_to_stand/BM_Lying_Flat_to_Sitting_to_Standing_00027.npz",
+     "sha256": "0c8eddcb031c18eba8fb08bf36bf6bc6ff841f4e2913a384bd26dcbb7d7f82c4"
+    },
+    {
+     "path": "motions/ground/lie_to_stand/BM_Side_Reclining_to_Sitting_to_Standing_00016.npz",
+     "sha256": "41089efe59589b56fe173ef5b0f98c90e5b4e513e04698e1ec20a55eb63c27f7"
+    },
+    {
+     "path": "motions/ground/lie_to_stand/BM_Side_Lying_to_Sitting_to_Standing_00045.npz",
+     "sha256": "58325046935058468a03575eedb9e208db3719b2fd8c8252c0f4cd8d34cee3f1"
+    },
+    {
+     "path": "motions/ground/lie_to_stand/BM_Lying_Flat_to_Sitting_to_Standing_00023.npz",
+     "sha256": "eb01164d714a3767a1e79ae1f6328bf6bbc32f3c6ee0e8afb4e8e2ad91c432e2"
+    },
+    {
+     "path": "motions/ground/lie_to_stand/BM_Side_Lying_to_Sitting_to_Standing_00017.npz",
+     "sha256": "54155a8533a46fccef24f9b6ce41cb2f5f05b2a0204970b1d51bdf9a2434f122"
+    }
+   ]
+  },
+  "dance": {
+   "repository": "elijahgalahad/any4hdmi-g1-motiondecode-dance",
+   "revision": "f4df763cf0ab4ddf7b8cf16750214a61d6cdb7a2",
+   "count": 40,
+   "motion_list_sha256": "ce3d115033242aa516155bb31fe212c2cc8e2aa233f4ec264ca6d775d95fff0d",
+   "clips": [
+    {
+     "path": "motions/dance/20260108/DAN_urban_moliere.npz",
+     "sha256": "61536e9ec68621ebcf5fde83df7666c4eeb39154318586e13540b9e423eda548"
+    },
+    {
+     "path": "motions/dance/20260108/DAN_nonono.npz",
+     "sha256": "774f18d3d70a020b8cccd16d17ef811205ac3ef51f24013b3954abebeb4dde14"
+    },
+    {
+     "path": "motions/dance/20260108/DAN_havana.npz",
+     "sha256": "baffe848871613cc97a80c11d8164848fdb5c9bf2e940f815cc6ec81753fe847"
+    },
+    {
+     "path": "motions/dance/20260108/DAN_waiting_for_a_thousand_years.npz",
+     "sha256": "b3434d08dabc88125bcb2e2bbe3e1bb740ff3af3b9a0fd3125e125124c0cff18"
+    },
+    {
+     "path": "motions/dance/20260108/DAN_peach_blossom_love_song.npz",
+     "sha256": "c3101e59a983c621ac1e8d21f157b558b63b63a35984263e149e58bbb994db5f"
+    },
+    {
+     "path": "motions/dance/20260109/DAN_moon.npz",
+     "sha256": "290d730bab70b702acf80ae242f6bbaef53ca479aff77370402b979750838028"
+    },
+    {
+     "path": "motions/dance/20260109/DAN_announcing_spring.npz",
+     "sha256": "6dea11e2a4c18ce639bdf2cf853210587eab7d0633581285ddc44bc858a85f13"
+    },
+    {
+     "path": "motions/dance/20260109/DAN_idol.npz",
+     "sha256": "a3317b062ca64f097afa1b2be6d520376fc45c5d646beda7a8cf90905e8a43b8"
+    },
+    {
+     "path": "motions/dance/20260109/DAN_unknowing_drunkenness.npz",
+     "sha256": "1b5ce27abd597f83a2b036d751652504199eeb8b8aacf30cc3987c60fc6ce27d"
+    },
+    {
+     "path": "motions/dance/20260109/DAN_immediate_wealth.npz",
+     "sha256": "136b43292227f472db0268ba11308cbd4e3c3ee90ab148fb36ff86991a1d10d7"
+    },
+    {
+     "path": "motions/dance/20260327/DAN_latata.npz",
+     "sha256": "f33dac80a2d332a7cbcc3995629e588839e4b86e862cc8a25ef3148d7e3ab6e3"
+    },
+    {
+     "path": "motions/dance/20260327/DAN_locked_wind_chant.npz",
+     "sha256": "3b07a68a6bc784c6583b3f0372f114775513503abf6880261165e4772a11785c"
+    },
+    {
+     "path": "motions/dance/20260327/DAN_breakdance.npz",
+     "sha256": "6a187ee754089f0bc60c8257aeb8b6766c23b092c2156d3307b3c5f541f7818b"
+    },
+    {
+     "path": "motions/dance/20260327/DAN_rhythm_ta.npz",
+     "sha256": "56bab134e3ffb35faa75e44c945bbb71f9a198de2d03c1c1bc8d576c0c06ae25"
+    },
+    {
+     "path": "motions/dance/20260327/DAN_anhe_bridge.npz",
+     "sha256": "47bc950ca8181c21d37c64ae7abc90035f75be3fa9706b5eb23808bbae93b3cd"
+    },
+    {
+     "path": "motions/dance/20260330/DAN_confession.npz",
+     "sha256": "a844c17258795eba65fbd9e5245f59d829f1cee206940264098168f13ed41517"
+    },
+    {
+     "path": "motions/dance/20260330/DAN_lover.npz",
+     "sha256": "2542bfca97c93818fea7e15cc9fd597648369556eaacbe928523ad877f89285e"
+    },
+    {
+     "path": "motions/dance/20260330/DAN_smooth_criminal.npz",
+     "sha256": "ad9ad0c1f4e30b093d0bd4c828d4b86238e7a04f2bb4c73e432697d02a452289"
+    },
+    {
+     "path": "motions/dance/20260330/DAN_mermaid.npz",
+     "sha256": "693b7f9695205f1e18450bbfb99b59b803657987f64bdbd43620a22ff4e5ac90"
+    },
+    {
+     "path": "motions/dance/20260330/DAN_honey_baby.npz",
+     "sha256": "aa4f25bc055334acd9e4b91fa7f2eda92f45710608f7b70f499dca8b7a33f43f"
+    },
+    {
+     "path": "motions/dance/20260409/DAN_axe_gang.npz",
+     "sha256": "5111a1004c140a879e0bbc83b3d991c9ba28bab0ffe50da8bbbb9ea9de2a4ce7"
+    },
+    {
+     "path": "motions/dance/20260409/DAN_cant_stop_the_feeling.npz",
+     "sha256": "615b0beb57780e7e693f47b46795e43b7fd4e030aff52adac831e6952bbbd81b"
+    },
+    {
+     "path": "motions/dance/20260409/DAN_never_gonna_give_you_up.npz",
+     "sha256": "cb4978f288eb26adf2dbe8135704268925d898a2c6c2cf53806f8b549c468c70"
+    },
+    {
+     "path": "motions/dance/20260409/DAN_mood.npz",
+     "sha256": "289aff0ac9fa2258db165fa5d76c1c63afc1a1d0e939909cbaaa5e02fd189b6f"
+    },
+    {
+     "path": "motions/dance/20260409/DAN_not_afraid_not_afraid.npz",
+     "sha256": "ba9d78cf8844faa02d93032696e7e5dd192dfc746efac88335535b4157c99a4b"
+    },
+    {
+     "path": "motions/dance/D0324/DAN_fast_cars_super_stars.npz",
+     "sha256": "267f58c3373808a07d55c83a1bfd9213254f04cc6b2e81c9085716ff22c9fea8"
+    },
+    {
+     "path": "motions/dance/D0324/DAN_jun_hui_sakura.npz",
+     "sha256": "4bbca5010c97fbcc9be9d0fdf82d8361efbc9dc8c80b1b8f2c9d2336f34796e5"
+    },
+    {
+     "path": "motions/dance/D0324/DAN_lasso_pole.npz",
+     "sha256": "35246a7583514523ebea2f22b929c6749eec5a32fba8dc1dee3c749895c930e0"
+    },
+    {
+     "path": "motions/dance/D0324/DAN_bohu_says_dj_version.npz",
+     "sha256": "d345a4f4bcd1b49eb4dfbfbf918a25892bfa835bab0cbbe15e49f2e689abacaf"
+    },
+    {
+     "path": "motions/dance/D0324/DAN_heartbeat_free_dance.npz",
+     "sha256": "2da4e4be678addd3b3c528c4b1fd7d0a5ff495b378d07482c954b2cb9fba612f"
+    },
+    {
+     "path": "motions/dance/D0325/DAN_agora_hills_doja_cat.npz",
+     "sha256": "8737ec2d22fd046d885deb3308ab7716d8f768e8a02025fbdfa1aac50b2f67ef"
+    },
+    {
+     "path": "motions/dance/D0325/DAN_anxiety_kills.npz",
+     "sha256": "7d7bd43ff4ee1f131eee81a29e0a40df4724e5f34d2d6f6cabfad3fd6ff8984c"
+    },
+    {
+     "path": "motions/dance/D0325/DAN_bala_the_little_fairy.npz",
+     "sha256": "93cd52dd9b707a4fa6fa1fc88942d64abed97abf3bdb79d7ba25c736bcceedc0"
+    },
+    {
+     "path": "motions/dance/D0325/DAN_love_ya_love_ya.npz",
+     "sha256": "7d4a27f972d44893e47b8c0205e1f4956111ea111b0917a9c68f6325236cb2df"
+    },
+    {
+     "path": "motions/dance/D0325/DAN_baddie.npz",
+     "sha256": "fd05553a38d28ca66778d70a19fad2342983b945bb09604cb2930ef55dcfc985"
+    },
+    {
+     "path": "motions/dance/D0403/DAN_legend_of_the_wolf.npz",
+     "sha256": "0cccad0024207bdea06d27f378f28b438e663d4c2a07a7df87fd46fbd4d8f350"
+    },
+    {
+     "path": "motions/dance/D0403/DAN_half_heart_dj.npz",
+     "sha256": "f870846fdfa8479fd994016ebaa02a05e2ecee8271c4929a8b790cfdc74d0c6c"
+    },
+    {
+     "path": "motions/dance/D0403/DAN_dangerous_party.npz",
+     "sha256": "c09bc0a5117a0817ea0d00df7d750f1e64bb0756a983ed16cb99d92e48169aa8"
+    },
+    {
+     "path": "motions/dance/D0403/DAN_badromance.npz",
+     "sha256": "95ca96c43f16bb8bdfa1ae41654deed39ca1b8e95f0d0947f31701eee215c498"
+    },
+    {
+     "path": "motions/dance/D0403/DAN_give_you_a_bottle_of_magic_element.npz",
+     "sha256": "f8876e31de1d26edeba9eafaef25ff6e439bf7a59f635a4e8c109601ba5a821d"
+    }
+   ]
+  }
+ }
+}

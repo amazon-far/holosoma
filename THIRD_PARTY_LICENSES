@@ -1283,6 +1283,26 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 ========================================================================
+HumanTracker
+Original Source: https://github.com/GalaxyGeneralRobotics/HumanTracker
+Used in: src/holosoma_tracker/holosoma_tracker/eval/humantracker/humantracker_79d637da.patch (a patch against
+commit 79d637da5e07b8e2c588ca613d3254f9d8acc0f7; it modifies upstream files and adds backends modelled on the
+upstream backends; the modified files are listed in the patch header)
+========================================================================
+Copyright 2026 Galbot
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+========================================================================
 ONNX Runtime
 Original Source: https://github.com/microsoft/onnxruntime (NuGet package Microsoft.ML.OnnxRuntime)
 Used in: downloaded at build time by src/holosoma_inference/holosoma_cpp (version 1.30.0, CPU build, not
