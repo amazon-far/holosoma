@@ -1222,6 +1222,67 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ========================================================================
+GMR (General Motion Retargeting)
+Original Source: https://github.com/YanjieZe/GMR
+Used in: src/holosoma_retargeting/holosoma_retargeting/cascaded_retargeting/gmr.py (the IK solve, adapted from
+general_motion_retargeting/motion_retarget.py at commit bb1bbe40774794fceb2a7c579a3464a28e68c844)
+========================================================================
+MIT License
+
+Copyright 2025 Yanjieze
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+========================================================================
+mink
+Original Source: https://github.com/kevinzakka/mink
+Used in: src/holosoma_retargeting/holosoma_retargeting/cascaded_retargeting/gmr.py (the collision limit adapts
+mink.CollisionAvoidanceLimit of mink 1.1.0 by Kevin Zakka)
+========================================================================
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+========================================================================
+NVIDIA soma-retargeter
+Original Source: https://github.com/NVIDIA/soma-retargeter
+Used by: src/holosoma_retargeting/holosoma_retargeting/cascaded_retargeting/soma_assets.py, which reads the G1 IK
+map and the human-to-G1 scaler from an unmodified checkout at commit b3ef2708d84bfd1314ddb52d0db6c9c211df1f57, and
+src/holosoma_retargeting/holosoma_retargeting/cascaded_retargeting/zero_pose_frames.py, which holds joint frames
+computed from that commit's zero-pose file (soma_retargeter/configs/soma/soma_zero_frame0.bvh). soma-retargeter is
+not included: the user fetches it under its own license (cascaded_retargeting/setup_soma.sh).
+========================================================================
+Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+========================================================================
 ONNX Runtime
 Original Source: https://github.com/microsoft/onnxruntime (NuGet package Microsoft.ML.OnnxRuntime)
 Used in: downloaded at build time by src/holosoma_inference/holosoma_cpp (version 1.30.0, CPU build, not
