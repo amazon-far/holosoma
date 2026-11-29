@@ -1,0 +1,71 @@
+# Unitree G1 Model 15 (mode_machine 15): the plant every Holosoma tracker trains, evaluates and deploys with.
+#
+# Model 15 has the 22.5-ratio hip pitch motors, N5010 wrist pitch/yaw motors, and N5020 motors driving the ankles
+# and the waist roll/pitch through the two-motor linkage. Ranges, effort and velocity limits follow Unitree's
+# g1_29dof_mode_15 URDF; the armatures are the reflected rotor and gear inertias of each motor.
+#
+# Gains follow one convention for every joint:
+#   kp = armature * (2*pi*natural_freq_hz)^2
+#   kd = 2 * damping_ratio * armature * (2*pi*natural_freq_hz)
+#   action_scale = action_scale_factor * effort_limit / kp   (rad per unit action)
+# Joints are listed in MuJoCo / URDF serial order; the right side mirrors the roll/yaw ranges and negates the
+# shoulder-roll default. holosoma_tracker.robots.g1_model15 re-derives every kp, kd and action_scale on load.
+schema_version: 1
+name: g1_default_model_15
+unitree_mode_machine: 15
+
+gain_convention:
+  natural_freq_hz: 10.0
+  damping_ratio: 2.0
+  action_scale_factor: 0.25
+
+simulation:
+  physics_hz: 200
+  policy_hz: 50
+  soft_dof_pos_limit_train: 0.9
+  soft_dof_pos_limit_eval: 0.95
+  action_clip: 20.0
+  torque_clip: effort_limit
+  joint_friction: 0.0
+
+# Reflected armature (kg*m^2) = J2 + J1*i2^2 + Jr*(i1*i2)^2 from the rotor and
+# gear inertias; "x2" = two motors driving one joint pair through the linkage.
+motors:
+  N7520-22.5: {armature: 0.025101925}
+  N7520-14.3: {armature: 0.01017752}
+  N5020-16: {armature: 0.003609725}
+  N5020-16x2: {armature: 0.00721945}
+  # Unitree's motor documentation rates it 10 Nm (torque-speed knee 9.5 Nm at
+  # 27 rad/s); the mode-15 URDF lists 13.4 Nm. We use 10 Nm.
+  N5010-16: {armature: 0.0021812}
+
+joints:
+  - {name: left_hip_pitch_joint, motor: N7520-22.5, range: [-2.5307, 2.8798], default: -0.312, effort_limit: 139.0, velocity_limit: 20.0, armature: 0.025101925, kp: 99.098428, kd: 6.308802, action_scale: 0.350661}
+  - {name: left_hip_roll_joint, motor: N7520-22.5, range: [-0.5236, 2.9671], default: 0.0, effort_limit: 139.0, velocity_limit: 20.0, armature: 0.025101925, kp: 99.098428, kd: 6.308802, action_scale: 0.350661}
+  - {name: left_hip_yaw_joint, motor: N7520-14.3, range: [-2.7576, 2.7576], default: 0.0, effort_limit: 88.0, velocity_limit: 32.0, armature: 0.01017752, kp: 40.179238, kd: 2.55789, action_scale: 0.547546}
+  - {name: left_knee_joint, motor: N7520-22.5, range: [-0.087267, 2.8798], default: 0.669, effort_limit: 139.0, velocity_limit: 20.0, armature: 0.025101925, kp: 99.098428, kd: 6.308802, action_scale: 0.350661}
+  - {name: left_ankle_pitch_joint, motor: N5020-16x2, range: [-0.87267, 0.5236], default: -0.363, effort_limit: 35.0, velocity_limit: 30.0, armature: 0.00721945, kp: 28.501246, kd: 1.814446, action_scale: 0.307004}
+  - {name: left_ankle_roll_joint, motor: N5020-16x2, range: [-0.2618, 0.2618], default: 0.0, effort_limit: 35.0, velocity_limit: 30.0, armature: 0.00721945, kp: 28.501246, kd: 1.814446, action_scale: 0.307004}
+  - {name: right_hip_pitch_joint, motor: N7520-22.5, range: [-2.5307, 2.8798], default: -0.312, effort_limit: 139.0, velocity_limit: 20.0, armature: 0.025101925, kp: 99.098428, kd: 6.308802, action_scale: 0.350661}
+  - {name: right_hip_roll_joint, motor: N7520-22.5, range: [-2.9671, 0.5236], default: 0.0, effort_limit: 139.0, velocity_limit: 20.0, armature: 0.025101925, kp: 99.098428, kd: 6.308802, action_scale: 0.350661}
+  - {name: right_hip_yaw_joint, motor: N7520-14.3, range: [-2.7576, 2.7576], default: 0.0, effort_limit: 88.0, velocity_limit: 32.0, armature: 0.01017752, kp: 40.179238, kd: 2.55789, action_scale: 0.547546}
+  - {name: right_knee_joint, motor: N7520-22.5, range: [-0.087267, 2.8798], default: 0.669, effort_limit: 139.0, velocity_limit: 20.0, armature: 0.025101925, kp: 99.098428, kd: 6.308802, action_scale: 0.350661}
+  - {name: right_ankle_pitch_joint, motor: N5020-16x2, range: [-0.87267, 0.5236], default: -0.363, effort_limit: 35.0, velocity_limit: 30.0, armature: 0.00721945, kp: 28.501246, kd: 1.814446, action_scale: 0.307004}
+  - {name: right_ankle_roll_joint, motor: N5020-16x2, range: [-0.2618, 0.2618], default: 0.0, effort_limit: 35.0, velocity_limit: 30.0, armature: 0.00721945, kp: 28.501246, kd: 1.814446, action_scale: 0.307004}
+  - {name: waist_yaw_joint, motor: N7520-14.3, range: [-2.618, 2.618], default: 0.0, effort_limit: 88.0, velocity_limit: 32.0, armature: 0.01017752, kp: 40.179238, kd: 2.55789, action_scale: 0.547546}
+  - {name: waist_roll_joint, motor: N5020-16x2, range: [-0.52, 0.52], default: 0.0, effort_limit: 35.0, velocity_limit: 30.0, armature: 0.00721945, kp: 28.501246, kd: 1.814446, action_scale: 0.307004}
+  - {name: waist_pitch_joint, motor: N5020-16x2, range: [-0.52, 0.52], default: 0.0, effort_limit: 35.0, velocity_limit: 30.0, armature: 0.00721945, kp: 28.501246, kd: 1.814446, action_scale: 0.307004}
+  - {name: left_shoulder_pitch_joint, motor: N5020-16, range: [-3.0892, 2.6704], default: 0.2, effort_limit: 25.0, velocity_limit: 37.0, armature: 0.003609725, kp: 14.250623, kd: 0.907223, action_scale: 0.438577}
+  - {name: left_shoulder_roll_joint, motor: N5020-16, range: [-1.5882, 2.2515], default: 0.2, effort_limit: 25.0, velocity_limit: 37.0, armature: 0.003609725, kp: 14.250623, kd: 0.907223, action_scale: 0.438577}
+  - {name: left_shoulder_yaw_joint, motor: N5020-16, range: [-2.618, 2.618], default: 0.0, effort_limit: 25.0, velocity_limit: 37.0, armature: 0.003609725, kp: 14.250623, kd: 0.907223, action_scale: 0.438577}
+  - {name: left_elbow_joint, motor: N5020-16, range: [-1.0472, 2.0944], default: 0.6, effort_limit: 25.0, velocity_limit: 37.0, armature: 0.003609725, kp: 14.250623, kd: 0.907223, action_scale: 0.438577}
+  - {name: left_wrist_roll_joint, motor: N5020-16, range: [-1.972222054, 1.972222054], default: 0.0, effort_limit: 25.0, velocity_limit: 37.0, armature: 0.003609725, kp: 14.250623, kd: 0.907223, action_scale: 0.438577}
+  - {name: left_wrist_pitch_joint, motor: N5010-16, range: [-1.61443, 1.61443], default: 0.0, effort_limit: 10.0, velocity_limit: 27.0, armature: 0.0021812, kp: 8.611032, kd: 0.548195, action_scale: 0.290325}
+  - {name: left_wrist_yaw_joint, motor: N5010-16, range: [-1.61443, 1.61443], default: 0.0, effort_limit: 10.0, velocity_limit: 27.0, armature: 0.0021812, kp: 8.611032, kd: 0.548195, action_scale: 0.290325}
+  - {name: right_shoulder_pitch_joint, motor: N5020-16, range: [-3.0892, 2.6704], default: 0.2, effort_limit: 25.0, velocity_limit: 37.0, armature: 0.003609725, kp: 14.250623, kd: 0.907223, action_scale: 0.438577}
+  - {name: right_shoulder_roll_joint, motor: N5020-16, range: [-2.2515, 1.5882], default: -0.2, effort_limit: 25.0, velocity_limit: 37.0, armature: 0.003609725, kp: 14.250623, kd: 0.907223, action_scale: 0.438577}
+  - {name: right_shoulder_yaw_joint, motor: N5020-16, range: [-2.618, 2.618], default: 0.0, effort_limit: 25.0, velocity_limit: 37.0, armature: 0.003609725, kp: 14.250623, kd: 0.907223, action_scale: 0.438577}
+  - {name: right_elbow_joint, motor: N5020-16, range: [-1.0472, 2.0944], default: 0.6, effort_limit: 25.0, velocity_limit: 37.0, armature: 0.003609725, kp: 14.250623, kd: 0.907223, action_scale: 0.438577}
+  - {name: right_wrist_roll_joint, motor: N5020-16, range: [-1.972222054, 1.972222054], default: 0.0, effort_limit: 25.0, velocity_limit: 37.0, armature: 0.003609725, kp: 14.250623, kd: 0.907223, action_scale: 0.438577}
+  - {name: right_wrist_pitch_joint, motor: N5010-16, range: [-1.61443, 1.61443], default: 0.0, effort_limit: 10.0, velocity_limit: 27.0, armature: 0.0021812, kp: 8.611032, kd: 0.548195, action_scale: 0.290325}
+  - {name: right_wrist_yaw_joint, motor: N5010-16, range: [-1.61443, 1.61443], default: 0.0, effort_limit: 10.0, velocity_limit: 27.0, armature: 0.0021812, kp: 8.611032, kd: 0.548195, action_scale: 0.290325}

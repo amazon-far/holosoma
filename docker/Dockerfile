@@ -45,7 +45,7 @@ ENV ONNXRUNTIME_ROOT=/opt/onnxruntime
 WORKDIR /workspace/holosoma
 COPY scripts/setup_all.sh scripts/setup_inference.sh \
     scripts/setup_isaacsim.sh scripts/setup_isaacsim_delta.sh scripts/setup_mujoco.sh \
-    scripts/setup_retargeting.sh scripts/source_common.sh scripts/versions.sh \
+    scripts/setup_retargeting.sh scripts/setup_tracker.sh scripts/source_common.sh scripts/versions.sh \
     scripts/isaacsim_constraints.txt ./scripts/
 COPY src/holosoma/pyproject.toml src/holosoma/README.md ./src/holosoma/
 COPY src/holosoma_inference/pyproject.toml src/holosoma_inference/README.md \
@@ -53,12 +53,15 @@ COPY src/holosoma_inference/pyproject.toml src/holosoma_inference/README.md \
 COPY src/holosoma_inference/holosoma_cpp ./src/holosoma_inference/holosoma_cpp
 COPY src/holosoma_retargeting/pyproject.toml src/holosoma_retargeting/README.md \
     ./src/holosoma_retargeting/
+COPY src/holosoma_tracker/pyproject.toml src/holosoma_tracker/README.md ./src/holosoma_tracker/
 RUN mkdir -p \
       src/holosoma/holosoma \
+      src/holosoma_tracker/holosoma_tracker \
       src/holosoma_inference/holosoma_inference \
       src/holosoma_retargeting/holosoma_retargeting && \
     touch \
       src/holosoma/holosoma/__init__.py \
+      src/holosoma_tracker/holosoma_tracker/__init__.py \
       src/holosoma_inference/holosoma_inference/__init__.py \
       src/holosoma_retargeting/holosoma_retargeting/__init__.py
 

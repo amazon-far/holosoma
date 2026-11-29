@@ -136,6 +136,7 @@ isaacsim_install_delta() {
   python -m pip install --upgrade pip
   python -m pip install -c "$ISAACSIM_RUNTIME_CONSTRAINTS" \
     -e "$ISAACSIM_ROOT_DIR/src/holosoma[unitree,booster]"
+  bash "$ISAACSIM_ROOT_DIR/scripts/setup_tracker.sh" -c "$ISAACSIM_RUNTIME_CONSTRAINTS"
 
   if [[ -n ${ISAACSIM_ROOT_PATH:-} ]]; then
     # Isaac Lab 2.3.2 pins URDF importer 2.4.31; the native image bundles 2.4.30.

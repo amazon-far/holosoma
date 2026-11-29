@@ -157,6 +157,8 @@ if [[ ! -f $SENTINEL_FILE ]]; then
     fi
     uv pip install -e "$ROOT_DIR/src/holosoma"
   fi
+  # holosoma-inference and holosoma-tracker, as setup_mujoco.sh installs them
+  bash "$ROOT_DIR/scripts/setup_tracker.sh"
 
   # Pin numpy <2: mujoco-warp transitive deps can pull numpy 2.x, which breaks
   # binary compatibility with system packages (pinocchio, ROS2 Humble, etc.)
