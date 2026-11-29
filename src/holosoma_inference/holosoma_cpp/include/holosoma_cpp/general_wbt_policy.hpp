@@ -14,6 +14,7 @@ struct ReferenceFrame {
   std::vector<double> q;
   std::vector<double> dq;
   std::array<double, 4> quat{1, 0, 0, 0};  // wxyz
+  std::array<double, 3> pos{0, 0, 0};      // anchor world position, read by a global tracker only
 };
 
 // Offset-major, canonical joint order. The caller keeps this alive until it is replaced.
@@ -24,6 +25,7 @@ struct ReferenceWindow {
   std::vector<double> dq;
   std::vector<std::array<double, 4>> quat;
   std::optional<ReferenceFrame> current;
+  std::vector<std::array<double, 3>> pos;  // per slot, as ReferenceFrame::pos (empty: not supplied)
 };
 
 // The public policy adapter uses the same metadata-driven implementation as live inference.
@@ -44,7 +46,6 @@ class GeneralWBTPolicy : public BasePolicy {
   void on_policy_switched() override;
   std::vector<double> rl_inference(const RobotState& state) override;
 
- private:
   const ReferenceWindow* reference_ = nullptr;
   std::vector<std::unique_ptr<live::WbtPolicy>> cores_;
 };
