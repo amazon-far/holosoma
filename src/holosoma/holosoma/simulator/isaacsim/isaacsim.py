@@ -44,6 +44,7 @@ from holosoma.simulator.isaacsim.isaaclab_viewpoint_camera_controller import Vie
 from holosoma.simulator.isaacsim.isaacsim_articulation_cfg import (
     build_contact_sensor_cfg,
     build_robot_articulation_cfg,
+    build_robot_articulation_cfg_with_drive,
 )
 from holosoma.simulator.isaacsim.object_spawner import (
     build_standalone_rigid_object,
@@ -267,7 +268,10 @@ class IsaacSim(BaseSimulator):
     def _setup_scene(self) -> None:
         self._load_scene_config()
 
-        robot_articulation_config = build_robot_articulation_cfg(self.robot_config)
+        if self.joint_drive is None:
+            robot_articulation_config = build_robot_articulation_cfg(self.robot_config)
+        else:
+            robot_articulation_config = build_robot_articulation_cfg_with_drive(self.robot_config, self.joint_drive)
         contact_sensor_config = build_contact_sensor_cfg(self.debug_viz_enabled)
 
         self._robot = Articulation(robot_articulation_config)
@@ -629,6 +633,14 @@ class IsaacSim(BaseSimulator):
         """Sensor forces in robot body order, (num_envs, num_bodies, 3). The contact sensor's body
         ordering differs from the robot's, so every reader must go through this gather."""
         return self.contact_sensor.data.net_forces_w[:, self._contact_to_robot_body_ids]
+
+    def apply_position_targets_at_dof(self, position_targets: torch.Tensor) -> None:
+        """Set the native PD drive's joint-position targets (``control_mode="implicit_position_target"``)."""
+        self._robot.set_joint_position_target(position_targets, joint_ids=self.dof_ids)
+
+    def get_applied_torques_at_dof(self) -> torch.Tensor:
+        """Torques the native PD drive applied in the last physics step, ``[num_envs, num_dof]``."""
+        return self._robot.data.applied_torque[:, self.dof_ids]
 
     def apply_torques_at_dof(self, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
         # set_joint_effort_target writes only the given joint_ids without clobbering the rest, so a

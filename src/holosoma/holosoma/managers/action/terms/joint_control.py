@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
+from holosoma.hooks import Phase
 from holosoma.managers.action.base import ActionTermBase
 
 if TYPE_CHECKING:
@@ -25,6 +26,9 @@ class JointPositionActionTerm(ActionTermBase):
     - Torque clipping
     """
 
+    required_control_mode = "explicit_torque"
+    """``JointControllerCfg.control_mode`` this term drives; a mismatch is a configuration error."""
+
     def __init__(self, cfg: ActionTermCfg, env: Any):
         """Initialize joint position action term.
 
@@ -36,6 +40,11 @@ class JointPositionActionTerm(ActionTermBase):
         if cfg.controller is None:
             raise ValueError("JointPositionActionTerm requires ActionTermCfg.controller.")
         self.controller = cfg.controller
+        if self.controller.control_mode != self.required_control_mode:
+            raise ValueError(
+                f"{type(self).__name__} requires controller.control_mode='{self.required_control_mode}', "
+                f"got '{self.controller.control_mode}'"
+            )
 
         # Get action dimension from environment
         self._action_dim: int = env.num_dof
@@ -372,3 +381,40 @@ class JointPositionActionTerm(ActionTermBase):
                 f"{feature} requires finite simulator effort limits; unbounded DOFs: {invalid}. "
                 "Set dof_effort_limits or disable this feature."
             )
+
+
+class JointPositionTargetActionTerm(JointPositionActionTerm):
+    """Joint position control through the simulator's native (implicit) PD drive.
+
+    Actions are scaled, clipped and delayed exactly as in :class:`JointPositionActionTerm`, but the resulting joint
+    targets go to the simulator, which applies its own PD drive with the robot's stiffness and damping inside the
+    physics step. The torques it applied are read back after every physics step for rewards and logging. Requires
+    ``controller.control_mode="implicit_position_target"``.
+    """
+
+    required_control_mode = "implicit_position_target"
+
+    def setup(self) -> None:
+        super().setup()
+        self.env.hooks.add(
+            Phase.POST_STEP,
+            self._capture_applied_torques,
+            name="joint_position_target.capture_applied_torques",
+        )
+
+    def apply_actions(self) -> None:
+        """Record the pre-step joint state and send the joint-position targets to the native drive."""
+        if self._randomize_torque_rfi:
+            raise RuntimeError("Torque RFI is not supported with simulator-native implicit actuators")
+
+        self.dof_pos_substep[:, self._substep_idx] = self.env.simulator.dof_pos
+        self.dof_vel_substep[:, self._substep_idx] = self.env.simulator.dof_vel
+
+        position_targets = self._actions_after_delay * self.action_scales + self.env.default_dof_pos
+        self.env.simulator.apply_position_targets_at_dof(position_targets)
+
+    def _capture_applied_torques(self) -> None:
+        """Record the torques the native drive applied in the physics step that just ran."""
+        self.torques[:] = self.env.simulator.get_applied_torques_at_dof()
+        self.torques_substep[:, self._substep_idx] = self.torques
+        self._substep_idx += 1

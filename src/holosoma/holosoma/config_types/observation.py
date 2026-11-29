@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import field
-from typing import Any
+from typing import Any, Literal
 
 from pydantic.dataclasses import dataclass
 
@@ -48,6 +48,12 @@ class ObsGroupCfg:
 
     history_length: int = 1
     """Number of timesteps to retain for history stacking (``1`` disables history)."""
+
+    history_initialization: Literal["zero", "repeat_first"] = "zero"
+    """How the history of a freshly reset environment is filled before it holds ``history_length`` frames.
+    ``"zero"`` pads the missing frames with zeros; ``"repeat_first"`` fills the whole history with the first
+    frame observed after the reset, as the inference runtime does by default
+    (``task.wbt_history_initialization="repeat_first_valid_obs"``)."""
 
 
 @dataclass(frozen=True)

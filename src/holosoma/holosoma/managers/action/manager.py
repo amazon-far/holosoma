@@ -9,6 +9,7 @@ from typing import Any, cast
 import torch
 
 from holosoma.config_types.action import ActionManagerCfg
+from holosoma.utils.torch_utils import raise_if_non_finite
 
 from .base import ActionTermBase
 
@@ -173,6 +174,10 @@ class ActionManager:
         ValueError
             If action dimension doesn't match expected
         """
+        if getattr(self.cfg, "record_processed_actions", False):
+            self._process_and_record_actions(actions)
+            return
+
         # Validate action dimension
         if actions.shape[1] != self._total_action_dim:
             raise ValueError(
@@ -190,6 +195,35 @@ class ActionManager:
             term_actions = actions[:, idx : idx + term.action_dim]
             term.process_actions(term_actions)
             idx += term.action_dim
+
+    def _process_and_record_actions(self, actions: torch.Tensor) -> None:
+        """``process_actions`` with ``record_processed_actions``: the history holds the terms' processed actions."""
+        expected_shape = (self.env.num_envs, self._total_action_dim)
+        if actions.shape != expected_shape:
+            raise ValueError(f"Invalid action shape. Expected: {expected_shape}, received: {tuple(actions.shape)}")
+
+        actions = actions.to(self.device)
+        raise_if_non_finite(actions, "Raw actions")
+
+        idx = 0
+        processed_actions = []
+        for term_name in self._term_names:
+            term = self._term_instances[term_name]
+            term_actions = actions[:, idx : idx + term.action_dim]
+            term.process_actions(term_actions)
+            processed = term.processed_actions
+            if processed.shape != term_actions.shape:
+                raise ValueError(
+                    f"Action term '{term_name}' returned wrong processed-action shape. "
+                    f"Expected {tuple(term_actions.shape)}, got {tuple(processed.shape)}"
+                )
+            raise_if_non_finite(processed, f"Processed actions from term '{term_name}'")
+            processed_actions.append(processed)
+            idx += term.action_dim
+
+        # The history advances only after every term has processed its actions.
+        self._prev_action[:] = self._action
+        self._action[:] = torch.cat(processed_actions, dim=1) if processed_actions else actions
 
     def apply_actions(self) -> None:
         """Apply processed actions to the environment.
