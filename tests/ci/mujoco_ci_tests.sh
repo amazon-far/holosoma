@@ -13,6 +13,7 @@ export MUJOCO_GL=egl
 
 source scripts/source_mujoco_setup.sh
 pip install -e 'src/holosoma[unitree,booster]'
+pip install -e src/holosoma_inference -e 'src/holosoma_tracker[data]'
 python -c 'import mujoco, mujoco_warp, warp'
 
 # Runs both MuJoCo backends: mujoco_warp cells use the GPU, mujoco_classic cells run on CPU

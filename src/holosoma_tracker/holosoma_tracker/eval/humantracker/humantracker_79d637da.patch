@@ -1,0 +1,1563 @@
+Holosoma backends for the HumanTracker evaluation harness, as a patch against the pinned upstream commit.
+
+Upstream: https://github.com/GalaxyGeneralRobotics/HumanTracker
+Commit:   79d637da5e07b8e2c588ca613d3254f9d8acc0f7
+License:  Apache License 2.0 (the LICENSE file of the upstream repository). HumanTracker is the work of its
+          authors. We changed the modified files listed below; the added backends holosoma_local.py and
+          holosoma_global.py are adapted from the upstream backends sonic.py and twist2.py and remain
+          under Apache-2.0. Per Apache-2.0 section 4(b), the modified upstream files are listed here as changed
+          by us.
+
+Modified upstream files:
+  src/humantracker/eval/backends/__init__.py           register the holosoma_local and holosoma_global backends
+  src/humantracker/eval/backends/sonic.py              CPU-only import guard for the nvidia wheels and one ORT
+                                                       thread per rollout worker on CPU
+Added files:
+  src/humantracker/eval/backends/holosoma_contract.py  reads the policy contract of a Holosoma ONNX (the tracker
+                                                       contract or training metadata); identical to
+                                                       holosoma_tracker/eval/humantracker/holosoma_contract.py
+  src/humantracker/eval/backends/holosoma_local.py     Holosoma-Local backend (obs 2267; one- or two-input
+                                                       graphs; future-offset check), --plant
+  src/humantracker/eval/backends/holosoma_global.py    Holosoma-Global backend (obs 1501, or 1502 with the
+                                                       pose-validity flag), --root_source, --tracking_mode
+                                                       (full body only), --history_init
+  run_holosoma_benchmark.py                            runner: one entry per policy, pinned test.json sha256,
+                                                       CPU invocation
+
+Apply to a clean checkout of the commit above (setup_humantracker.sh does this):
+
+  git clone https://github.com/GalaxyGeneralRobotics/HumanTracker && cd HumanTracker
+  git checkout 79d637da5e07b8e2c588ca613d3254f9d8acc0f7
+  git apply <path>/humantracker_79d637da.patch
+
+diff --git a/run_holosoma_benchmark.py b/run_holosoma_benchmark.py
+new file mode 100644
+index 0000000..cf35935
+--- /dev/null
++++ b/run_holosoma_benchmark.py
+@@ -0,0 +1,110 @@
++#!/usr/bin/env python3
++"""Run the HumanTracker 2,500-clip test split for a list of policies on one CPU machine.
++
++POLICIES (env or --policies) is a whitespace-separated list of
++
++    <label>=<tracker>:<checkpoint>[:<extra flag>,<extra flag>,...]
++
++  tracker    sonic | holosoma_local | holosoma_global (any registered backend)
++  checkpoint sonic: a directory holding model_encoder.onnx + model_decoder.onnx
++             holosoma_local / holosoma_global: a local ONNX path
++  extras     passed through verbatim, e.g. --root_source=global,--tracking_mode=dense_29dof
++
++Examples:
++    sonic_v1_1=sonic:checkpoints/sonic/v1_1
++    holosoma_local=holosoma_local:checkpoints/holosoma_local.onnx
++    holosoma_global_mocap=holosoma_global:checkpoints/holosoma_global_mocap.onnx:--root_source=global,--tracking_mode=dense_29dof
++
++Invocation matches the published protocol: --termination_metric whole_body, CPU (bit
++reproducible), --max_trajs 0. Each label writes <label>.json, <label>.log and
++<label>_SUCCESS.json (checkpoint sha256, command, overall summary) under --out.
++"""
++from __future__ import annotations
++
++import argparse
++import hashlib
++import json
++import os
++import subprocess
++import sys
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parent
++TEST_JSON_SHA256 = "fdfb77ef7fce280658f61070722c1a241df1d84ec214a58a4dcb006a743364d2"
++TEST_SPLIT_SIZE = 2500
++
++
++def sha256(path: Path) -> str:
++    digest = hashlib.sha256()
++    with path.open("rb") as stream:
++        while chunk := stream.read(8 << 20):
++            digest.update(chunk)
++    return digest.hexdigest()
++
++
++def parse_entry(entry: str) -> tuple[str, str, str, list[str]]:
++    label, separator, spec = entry.partition("=")
++    tracker, _, rest = spec.partition(":")
++    if not separator or not label or not tracker or not rest:
++        raise SystemExit(f"malformed policy entry {entry!r}: expected <label>=<tracker>:<checkpoint>[:<flags>]")
++    checkpoint, *extras = rest.split(":")
++    return label, tracker, checkpoint, [flag for group in extras for flag in group.split(",") if flag]
++
++
++def main() -> None:
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument("--policies", default=os.environ.get("POLICIES", ""))
++    ap.add_argument("--motions", default=os.environ.get("HT_MOTIONS", str(ROOT / "ht_data" / "motions")))
++    ap.add_argument("--out", default=os.environ.get("HT_OUT", str(ROOT / "outputs" / "holosoma_benchmark")))
++    ap.add_argument("--workers", type=int, default=int(os.environ.get("HT_WORKERS", max(1, (os.cpu_count() or 8) - 2))))
++    a = ap.parse_args()
++
++    motions = Path(a.motions)
++    test_json = motions / "test.json"
++    if sha256(test_json) != TEST_JSON_SHA256:
++        raise SystemExit(f"test.json sha256 mismatch: {test_json}")
++    out = Path(a.out)
++    out.mkdir(parents=True, exist_ok=True)
++    if not a.policies.split():
++        raise SystemExit("no policies given (--policies or POLICIES)")
++
++    for entry in a.policies.split():
++        label, tracker, ckpt, extras = parse_entry(entry)
++        receipt_path = out / f"{label}_SUCCESS.json"
++        if receipt_path.is_file():
++            print(f"[skip] {label}", flush=True)
++            continue
++        if tracker == "sonic":
++            files = {"encoder": Path(ckpt) / "model_encoder.onnx", "decoder": Path(ckpt) / "model_decoder.onnx"}
++            flags = ["--encoder", str(files["encoder"]), "--decoder", str(files["decoder"])]
++        else:
++            files = {"policy": Path(ckpt)}
++            flags = ["--policy", ckpt]
++        checkpoint = {"path": ckpt, "sha256": {k: sha256(v) for k, v in files.items()}}
++        result = out / f"{label}.json"
++        log = out / f"{label}.log"
++        command = [sys.executable, "-m", "humantracker.eval.eval_parallel_tracker",
++                   "--tracker", tracker, *flags, *[x for e in extras for x in e.split("=", 1)],
++                   "--mocap_path", str(motions), "--test_json", str(test_json),
++                   "--termination_metric", "whole_body", "--device", "cpu", "--rm_device", "cpu",
++                   "--workers", str(a.workers), "--max_trajs", "0", "--output_json", str(result)]
++        print(f"[eval] {label}: {' '.join(command[3:])}", flush=True)
++        env = {**os.environ, "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
++        with log.open("w") as stream:
++            code = subprocess.run(command, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT, env=env).returncode
++        if code != 0 or not result.is_file():
++            print(f"[FAIL] {label} exit={code} (see {log})", flush=True)
++            continue
++        overall = json.loads(result.read_text())["overall_summary"]
++        receipt = {"status": "SUCCEEDED" if overall.get("total") == TEST_SPLIT_SIZE else "INCOMPLETE",
++                   "label": label, "tracker": tracker, "extras": extras, "checkpoint": checkpoint,
++                   "command": command[3:], "test_json_sha256": TEST_JSON_SHA256, "workers": a.workers,
++                   "overall": overall}
++        receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
++        print(f"[done] {label} {receipt['status']} succ={overall.get('success_rate')} "
++              f"mpjpe={overall.get('MPJPE')} score={overall.get('score')}", flush=True)
++    print("[COMPLETE]", flush=True)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/humantracker/eval/backends/__init__.py b/src/humantracker/eval/backends/__init__.py
+index 4b2556b..64e8c2c 100644
+--- a/src/humantracker/eval/backends/__init__.py
++++ b/src/humantracker/eval/backends/__init__.py
+@@ -34,6 +34,8 @@ import numpy as np
+ BACKEND_MODULES = {
+     "gmt": "humantracker.eval.backends.gmt",
+     "hgpt": "humantracker.eval.backends.hgpt",
++    "holosoma_global": "humantracker.eval.backends.holosoma_global",
++    "holosoma_local": "humantracker.eval.backends.holosoma_local",
+     "sonic": "humantracker.eval.backends.sonic",
+     "twist2": "humantracker.eval.backends.twist2",
+ }
+diff --git a/src/humantracker/eval/backends/holosoma_contract.py b/src/humantracker/eval/backends/holosoma_contract.py
+new file mode 100644
+index 0000000..f3bd703
+--- /dev/null
++++ b/src/humantracker/eval/backends/holosoma_contract.py
+@@ -0,0 +1,165 @@
++"""The policy contract of a Holosoma tracker ONNX, as the HumanTracker backends read it.
++
++The ``holosoma_local`` and ``holosoma_global`` backends read the Holosoma tracker contract of the released checkpoints
++(``holosoma_tracker_*`` keys plus ``dof_names``, ``kp``, ``kd``, ``action_scale``, ``default_joint_pos`` and
++``observation_names``); ``holosoma_local.onnx`` has one ``obs`` input, the Holosoma-Global files have ``obs`` and an
++unused ``time_step``. The reference frames, the Global kind, variant and tracking modes come from the tracker contract
++alone; the effort limits, default pose, history initialization and anchor body come from training metadata
++(``experiment_config`` and the exporter's own keys) when a file carries it, otherwise from the tracker contract, which
++gives the same values. ``humantracker_79d637da.patch`` adds an identical copy of this file to the harness as
++``humantracker/eval/backends/holosoma_contract.py``; it needs only numpy.
++"""
++
++from __future__ import annotations
++
++import json
++from collections.abc import Mapping, Sequence
++from typing import Any
++
++import numpy as np
++
++OBS_INPUT = "obs"
++TIME_STEP_INPUT = "time_step"
++
++# Effort limits (N m) of the plant the released trackers were trained on (the Unitree G1 Model 15 limits of
++# holosoma_tracker/robots/g1_model15.yaml); training metadata carries the same table in its experiment config.
++G1_EFFORT_LIMITS = {
++    "left_hip_pitch_joint": 139.0,
++    "left_hip_roll_joint": 139.0,
++    "left_hip_yaw_joint": 88.0,
++    "left_knee_joint": 139.0,
++    "left_ankle_pitch_joint": 35.0,
++    "left_ankle_roll_joint": 35.0,
++    "right_hip_pitch_joint": 139.0,
++    "right_hip_roll_joint": 139.0,
++    "right_hip_yaw_joint": 88.0,
++    "right_knee_joint": 139.0,
++    "right_ankle_pitch_joint": 35.0,
++    "right_ankle_roll_joint": 35.0,
++    "waist_yaw_joint": 88.0,
++    "waist_roll_joint": 35.0,
++    "waist_pitch_joint": 35.0,
++    "left_shoulder_pitch_joint": 25.0,
++    "left_shoulder_roll_joint": 25.0,
++    "left_shoulder_yaw_joint": 25.0,
++    "left_elbow_joint": 25.0,
++    "left_wrist_roll_joint": 25.0,
++    "left_wrist_pitch_joint": 10.0,
++    "left_wrist_yaw_joint": 10.0,
++    "right_shoulder_pitch_joint": 25.0,
++    "right_shoulder_roll_joint": 25.0,
++    "right_shoulder_yaw_joint": 25.0,
++    "right_elbow_joint": 25.0,
++    "right_wrist_roll_joint": 25.0,
++    "right_wrist_pitch_joint": 10.0,
++    "right_wrist_yaw_joint": 10.0,
++}
++
++# Release-contract tracking mode -> the backend's mode name.
++TRACKING_MODE_NAMES = {
++    "full_body": "dense_29dof",
++    "five_point": "five_point",
++    "three_point": "three_point",
++    "two_point": "two_point",
++}
++GLOBAL_VARIANT = "dense_29dof_5pt_3pt_2pt"
++# Frames of the 0.2 s reference horizon at 50 Hz, the schedule of every released tracker.
++REFERENCE_FRAMES = (0, 2, 4, 6, 8)
++
++
++def _robot_config(meta: Mapping[str, str]) -> dict[str, Any] | None:
++    text = meta.get("experiment_config")
++    if not text:
++        return None
++    return json.loads(text)["robot"]
++
++
++def _strip(value: str) -> str:
++    return value.strip().strip('"')
++
++
++def policy_inputs(inputs: Mapping[str, Sequence[Any]]) -> tuple[int, bool]:
++    """``(obs dim, has time_step)`` of a graph whose inputs are ``obs`` and optionally ``time_step``."""
++    names = set(inputs)
++    if OBS_INPUT not in names or not names <= {OBS_INPUT, TIME_STEP_INPUT}:
++        raise ValueError(f"policy inputs {sorted(names)} are neither ['obs'] nor ['obs', 'time_step']")
++    return int(inputs[OBS_INPUT][-1]), TIME_STEP_INPUT in names
++
++
++def feed(obs: np.ndarray, has_time_step: bool) -> dict[str, np.ndarray]:
++    """The session feed: ``obs``, plus a zero ``time_step`` when the graph declares one (the actor ignores it)."""
++    if has_time_step:
++        return {OBS_INPUT: obs, TIME_STEP_INPUT: np.zeros((1, 1), dtype=np.float32)}
++    return {OBS_INPUT: obs}
++
++
++def effort_limits(meta: Mapping[str, str]) -> dict[str, float]:
++    """Per-joint effort limits: the training config's table, else the plant table of the released trackers."""
++    robot = _robot_config(meta)
++    if robot is not None:
++        return dict(zip(robot["dof_names"], [float(v) for v in robot["dof_effort_limit_list"]], strict=True))
++    names = json.loads(meta["dof_names"])
++    missing = sorted(set(names) - set(G1_EFFORT_LIMITS))
++    if missing:
++        raise ValueError(f"no effort limit for {missing}")
++    return {name: G1_EFFORT_LIMITS[name] for name in names}
++
++
++def default_joint_angles(meta: Mapping[str, str]) -> dict[str, float]:
++    """The default pose by joint name, as the training config writes it.
++
++    The release contract stores the default pose as float32 values (-0.31200000643730164); the training config
++    stores the decimals (-0.312). The shortest decimal that rounds to the same float32 recovers the decimals exactly,
++    so both kinds of metadata give the same observation.
++    """
++    robot = _robot_config(meta)
++    if robot is not None:
++        return {name: float(value) for name, value in robot["init_state"]["default_joint_angles"].items()}
++    names = json.loads(meta["dof_names"])
++    values = json.loads(meta["default_joint_pos"])
++    if len(values) != len(names):
++        raise ValueError(f"default_joint_pos has {len(values)} values for {len(names)} joints")
++    return {name: float(str(np.float32(value))) for name, value in zip(names, values, strict=True)}
++
++
++def history_initialization(meta: Mapping[str, str], default: str) -> str:
++    value = meta.get("wbt_history_initialization") or meta.get("holosoma_tracker_history_initialization")
++    return _strip(value) if value else default
++
++
++def anchor_body(meta: Mapping[str, str]) -> str:
++    value = meta.get("anchor_body_name") or meta.get("holosoma_tracker_anchor_body")
++    return _strip(value) if value else "pelvis"
++
++
++def is_global_export(meta: Mapping[str, str]) -> bool:
++    """A Holosoma-Global export: a tracker contract of kind ``global``."""
++    return _strip(meta.get("holosoma_tracker_kind", "")) == "global"
++
++
++def global_variant(meta: Mapping[str, str]) -> str:
++    """The observation variant of a Global export: the 0.2 s variant when its reference frames are the 0.2 s ones."""
++    return GLOBAL_VARIANT if future_frames(meta) == REFERENCE_FRAMES else ""
++
++
++def tracking_modes(meta: Mapping[str, str]) -> list[str]:
++    """The tracking modes of a Global export, in the backend's names (``dense_29dof``, ``five_point``, ...)."""
++    modes = json.loads(meta.get("holosoma_tracker_tracking_modes", "[]"))
++    return [TRACKING_MODE_NAMES[mode] for mode in modes if mode in TRACKING_MODE_NAMES]
++
++
++def future_frames(meta: Mapping[str, str]) -> tuple[int, ...] | None:
++    """The reference frames the actor was trained on, from the tracker contract's observation layout, or None when the
++    metadata has no layout or its layout names no frames."""
++    layout = meta.get("holosoma_tracker_observation_layout")
++    if not layout:
++        return None
++    found = {
++        tuple(int(frame) for frame in term["frames"])
++        for group in json.loads(layout)
++        for term in group["terms"]
++        if "frames" in term
++    }
++    if len(found) > 1:
++        raise ValueError(f"reference terms disagree on their frames: {sorted(found)}")
++    return found.pop() if found else None
+diff --git a/src/humantracker/eval/backends/holosoma_global.py b/src/humantracker/eval/backends/holosoma_global.py
+new file mode 100644
+index 0000000..264d718
+--- /dev/null
++++ b/src/humantracker/eval/backends/holosoma_global.py
+@@ -0,0 +1,638 @@
++"""Holosoma-Global tracker backend for ``eval_parallel_tracker`` (full-body mode).
++
++Runs Holosoma-Global exports (a tracker contract of kind ``global`` with the 0.2 s reference frames): one ONNX graph
++with inputs ``obs`` [1, 1501] (or [1, 1502] with the pose-validity flag) and ``time_step`` [1, 1] (unused; a graph
++without it is accepted), and one action output in the checkpoint's ``dof_names`` order. The plant and layout values
++come from ``holosoma_contract``.
++
++The observation (0.2 s horizon, future offsets 0,2,4,6,8 @50 Hz):
++
++  proprio  96 x 9   [projected_gravity 3 | base_ang_vel 3 | dof_pos 29 | dof_vel 29 |
++                     prev_actions 29 | base_lin_vel 3], term-major, nine raw 50 Hz
++                    frames newest-last (the actor gathers its history taps in-graph);
++                    zero-prefilled, as the export declares
++  dense   335       [joint_pos 29x5 | joint_vel 29x5 | delta_root_pos 3x5 |
++                     anchor rot6d 6x5]; root_source=local zeroes delta_root_pos;
++                    joint velocities zero on terminal held frames
++  sparse  270+30    keypoint targets and visibility masks, zero in the full-body mode
++  select    2       encoder-select bits [dense, sparse]
++  validity  1       1502-D exports only: 1.0 with a world pose (root_source=global), 0.0 without
++                    (root_source=local, where the base linear velocity is dropped too, as in training)
++
++Only the full-body mode (``--tracking_mode dense_29dof``) is released. The exports carry their own deploy kp/kd and
++the training clamps torques at the export's effort table, so this backend overrides the shared SonicMjSim
++gains/limits from the checkpoint instead of inheriting SONIC's.
++"""
++
++import json as _json
++import os
++import sys
++
++os.environ["ORT_LOG_LEVEL"] = "ERROR"
++
++import numpy as np
++import mujoco
++import cv2
++import onnxruntime as ort
++from pathlib import Path
++from typing import Dict, List, Optional
++
++ort.set_default_logger_severity(3)
++
++ROOT = Path(__file__).resolve().parents[4]
++
++from humantracker.eval.core.geometry import get_sensor_data, render_frame, quat_conj, quat_mul
++from humantracker.eval.core.smoothness_metrics import (
++    compute_smoothness_metrics,
++    compute_contact_consistency_from_height,
++)
++from humantracker.eval.core.rollout_export import save_tool_rollout_npz
++from humantracker.eval.core.rm_feature_extractor import (
++    extract_frame_fields,
++    sequence_features_from_history,
++)
++from humantracker.eval.core.rm_scorer import load_reward_model, score_reward_model
++from humantracker.eval.core.summary import (
++    compute_category_summary,
++    compute_overall_summary,
++    print_category_summary,
++    print_overall_summary,
++)
++from humantracker.eval.core.termination_metrics import calculate_trajectory_length
++from humantracker.eval.core.tracking_errors import (
++    calculate_joint_tracking_error,
++    calculate_kpt_mae_error,
++    calculate_root_tracking_error,
++)
++from humantracker.eval.backends import evaluate_uniform, load_ref_traj
++from humantracker.eval.backends.sonic import (
++    CTRL_DT,
++    NUM_JOINTS,
++    SonicMjSim,
++    _calc_heading_quat,
++    _calc_heading_quat_inv,
++    _compute_gravity_dir,
++    _quat_to_rotmat,
++)
++from humantracker.eval.paths import required_file
++from humantracker.eval.backends import holosoma_contract
++
++if sys.platform.startswith("linux"):
++    os.environ["MUJOCO_GL"] = "egl"
++
++
++# ═══════════════════════════════════════════════════════════════════════════
++#   POLICY CONSTANTS
++# ═══════════════════════════════════════════════════════════════════════════
++
++HIST_FRAMES = 9
++FUT_OFFSETS = np.array([0, 2, 4, 6, 8])
++N_FUT = len(FUT_OFFSETS)
++DENSE_DIM = 29 * N_FUT * 2 + 3 * N_FUT + 6 * N_FUT      # 335
++SPARSE_POSE_DIM = 6 * 9 * N_FUT                          # 270
++SPARSE_MASK_DIM = 6 * N_FUT                              # 30
++OBS_DIM = 96 * HIST_FRAMES + DENSE_DIM + SPARSE_POSE_DIM + SPARSE_MASK_DIM + 2  # 1501 (+1 with the validity flag)
++
++# Supported layouts, keyed on the obs dim: the 0.2 s family (variant dense_29dof_5pt_3pt_2pt: 9 raw 50 Hz
++# history frames newest-last -- the actor gathers its 25 Hz taps in-graph -- future 0,2,4,6,8, history init and
++# joint order from the export).
++_LAYOUTS = {
++    1501: dict(hist=9, fut=np.array([0, 2, 4, 6, 8]), variant="dense_29dof_5pt_3pt_2pt"),
++    # 1502 = the 1501 layout plus one trailing actor_targets term, obs4_pose_validity. The policy was trained
++    # with the root pose randomly dropped and told so by this flag: 1.0 = a world pose is available
++    # (root_source=global), 0.0 = none (root_source=local, where delta_root_pos AND the base linear velocity
++    # are dropped together).
++    1502: dict(hist=9, fut=np.array([0, 2, 4, 6, 8]), variant="dense_29dof_5pt_3pt_2pt", validity=True),
++}
++
++CONDITIONABLE_BODIES = (
++    "pelvis",
++    "torso_link",
++    "right_ankle_roll_link",
++    "left_ankle_roll_link",
++    "left_wrist_yaw_link",
++    "right_wrist_yaw_link",
++)
++# Released tracking mode: the full-body (dense) command; the keypoint modes are not released.
++MODE_VISIBLE = {
++    "dense_29dof": (),
++}
++
++# The 29 G1 joints (canonical SDK / URDF order); the policy order comes from dof_names.
++G1_JOINT_NAMES = [
++    "left_hip_pitch_joint", "left_hip_roll_joint", "left_hip_yaw_joint",
++    "left_knee_joint", "left_ankle_pitch_joint", "left_ankle_roll_joint",
++    "right_hip_pitch_joint", "right_hip_roll_joint", "right_hip_yaw_joint",
++    "right_knee_joint", "right_ankle_pitch_joint", "right_ankle_roll_joint",
++    "waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint",
++    "left_shoulder_pitch_joint", "left_shoulder_roll_joint", "left_shoulder_yaw_joint",
++    "left_elbow_joint", "left_wrist_roll_joint", "left_wrist_pitch_joint",
++    "left_wrist_yaw_joint",
++    "right_shoulder_pitch_joint", "right_shoulder_roll_joint", "right_shoulder_yaw_joint",
++    "right_elbow_joint", "right_wrist_roll_joint", "right_wrist_pitch_joint",
++    "right_wrist_yaw_joint",
++]
++
++
++def _mujoco_joint_names(mj_model) -> List[str]:
++    names = []
++    for jid in range(mj_model.njnt):
++        if mj_model.jnt_type[jid] == mujoco.mjtJoint.mjJNT_FREE:
++            continue
++        names.append(mujoco.mj_id2name(mj_model, mujoco.mjtObj.mjOBJ_JOINT, jid))
++    return names
++
++
++def _rot6d(quat_wxyz: np.ndarray) -> np.ndarray:
++    """First two rotation-matrix columns, row-major (3,2) flatten (the training packing)."""
++    return _quat_to_rotmat(quat_wxyz)[:, :2].ravel()
++
++
++def _quat_rotate_inv(quat_wxyz: np.ndarray, vec: np.ndarray) -> np.ndarray:
++    return _quat_to_rotmat(quat_wxyz).T @ vec
++
++
++# ═══════════════════════════════════════════════════════════════════════════
++#   ONNX POLICY (metadata-driven plant + action contract)
++# ═══════════════════════════════════════════════════════════════════════════
++
++class HolosomaGlobalOnnxPolicy:
++    def __init__(self, policy_path: str, tracking_mode: str, device: str = "cpu",
++                 root_source: str = "local", history_init: str = "metadata"):
++        if root_source not in ("local", "global"):
++            raise ValueError(f"root_source must be local or global, got {root_source!r}")
++        self.root_source = root_source
++        if tracking_mode not in MODE_VISIBLE:
++            raise ValueError(f"unknown or unreleased tracking mode {tracking_mode!r}")
++        self.tracking_mode = tracking_mode
++
++        if device == "cpu":
++            providers = ["CPUExecutionProvider"]
++        else:
++            raise ValueError(f"the Holosoma-Global backend is CPU-only, got {device!r}")
++        session_options = ort.SessionOptions()
++        session_options.intra_op_num_threads = 1
++        session_options.inter_op_num_threads = 1
++        self.session = ort.InferenceSession(policy_path, sess_options=session_options,
++                                            providers=providers)
++
++        inputs = {i.name: i.shape for i in self.session.get_inputs()}
++        self.obs_dim, self.has_time_step = holosoma_contract.policy_inputs(inputs)
++        if self.obs_dim not in _LAYOUTS:
++            raise ValueError(f"policy obs {inputs.get('obs')} not in {sorted(_LAYOUTS)}")
++        layout = _LAYOUTS[self.obs_dim]
++        self.hist_frames = layout["hist"]
++        self.fut_offsets = np.asarray(layout["fut"], dtype=int)
++        self.out_name = self.session.get_outputs()[0].name
++        self.has_validity = bool(layout.get("validity", False))
++
++        meta = self.session.get_modelmeta().custom_metadata_map
++        if not holosoma_contract.is_global_export(meta):
++            raise ValueError("policy is not a Holosoma-Global export (no tracker contract of kind 'global')")
++        modes = holosoma_contract.tracking_modes(meta)
++        if tracking_mode not in modes:
++            raise ValueError(f"checkpoint modes {modes} do not include {tracking_mode!r}")
++
++        dof_names = _json.loads(meta["dof_names"])
++        variant = holosoma_contract.global_variant(meta)
++        if variant != layout["variant"]:
++            raise ValueError(f"obs {self.obs_dim} expects variant {layout['variant']!r}, got {variant!r}")
++        if sorted(dof_names) != sorted(G1_JOINT_NAMES):
++            raise ValueError("policy dof_names are not the 29 G1 joints")
++        self.history_init = (holosoma_contract.history_initialization(meta, "zero")
++                             if history_init == "metadata" else history_init)
++        if self.history_init not in ("zero", "repeat_first"):
++            raise ValueError(f"unknown history init {self.history_init!r}")
++        # Policy joint order (the action / proprio / dense-target order).
++        self.joint_names = list(dof_names)
++
++        # Deploy plant contract from metadata (SDK order).
++        self.kp_sdk = np.asarray(_json.loads(meta["kp"]), dtype=np.float64)
++        self.kd_sdk = np.asarray(_json.loads(meta["kd"]), dtype=np.float64)
++        scale = np.asarray(_json.loads(meta["action_scale"]), dtype=np.float64)
++        self.action_scale_sdk = (np.full(NUM_JOINTS, float(scale))
++                                 if scale.ndim == 0 or scale.size == 1 else scale)
++
++        defaults_by_name = holosoma_contract.default_joint_angles(meta)
++        self.default_sdk = np.array([float(defaults_by_name[n]) for n in self.joint_names])
++        effort_by_name = holosoma_contract.effort_limits(meta)
++        self.effort_sdk = np.array([effort_by_name[n] for n in self.joint_names])
++
++        if self.has_validity:
++            names = _json.loads(meta["observation_names"])
++            if names[-1] != "obs4_pose_validity":
++                raise ValueError(f"obs {self.obs_dim} expects observation_names to end with obs4_pose_validity, "
++                                 f"got {names[-1]!r}")
++        self.iteration = meta.get("iteration", "?")
++        print(f"[Policy] Holosoma-Global ({tracking_mode}, {root_source} root): "
++              f"{Path(policy_path).name} iteration={self.iteration} obs={self.obs_dim} "
++              f"history_init={self.history_init} time_step_input={self.has_time_step}")
++
++    def infer(self, obs: np.ndarray) -> np.ndarray:
++        """obs (1, obs_dim) -> action (29,) in the policy joint order."""
++        return self.session.run([self.out_name],
++                                holosoma_contract.feed(obs, self.has_time_step))[0][0]
++
++
++# ═══════════════════════════════════════════════════════════════════════════
++#   OBSERVATION BUILDER
++# ═══════════════════════════════════════════════════════════════════════════
++
++class HolosomaGlobalObsBuilder:
++    """Build the 1501-D (or 1502-D) Holosoma-Global observation from the shared reference format."""
++
++    def __init__(self, ref_traj: Dict, mj_model, policy: "HolosomaGlobalOnnxPolicy"):
++        tracking_mode = policy.tracking_mode
++        self.tracking_mode = tracking_mode
++        self.visible = MODE_VISIBLE[tracking_mode]
++        self.default_sdk = policy.default_sdk
++        self.hist_frames = policy.hist_frames
++        self.fut_offsets = policy.fut_offsets
++        self.n_fut = len(self.fut_offsets)
++        self.obs_dim = policy.obs_dim
++        self.history_init = policy.history_init
++        self.root_source = policy.root_source
++        # validity-flag policies: the flag follows the pose source, and with no pose (local) the base linear
++        # velocity is dropped too, exactly as in training. 1501-D policies keep the original behaviour.
++        self.has_validity = policy.has_validity
++        self.pose_valid = 1.0 if self.root_source == "global" else 0.0
++        self.zero_linvel = self.has_validity and self.root_source == "local"
++
++        muj_names = _mujoco_joint_names(mj_model)
++        # "sdk" arrays below are in the policy joint order (the export's dof_names order).
++        self.sdk_to_muj = np.array([muj_names.index(n) for n in policy.joint_names])
++
++        qpos = ref_traj["qpos"]
++        qvel = ref_traj["qvel"]
++        self.traj_len = len(qpos)
++        self.ref_jpos_sdk = qpos[:, 7:][:, self.sdk_to_muj]
++        self.ref_jvel_sdk = qvel[:, 6:][:, self.sdk_to_muj]
++        self.ref_root_quat = qpos[:, 3:7].copy()   # wxyz
++        self.ref_root_pos = qpos[:, :3].copy()
++
++        # Reference body poses for the sparse keypoints: FK over the reference qpos.
++        self.body_ids = [mujoco.mj_name2id(mj_model, mujoco.mjtObj.mjOBJ_BODY, n)
++                         for n in CONDITIONABLE_BODIES]
++        if any(b < 0 for b in self.body_ids):
++            raise ValueError("scene model is missing a conditionable body")
++        if self.visible:
++            fk_data = mujoco.MjData(mj_model)
++            n_bodies = len(CONDITIONABLE_BODIES)
++            self.ref_body_pos = np.zeros((self.traj_len, n_bodies, 3))
++            self.ref_body_quat = np.zeros((self.traj_len, n_bodies, 4))
++            for f in range(self.traj_len):
++                fk_data.qpos[: qpos.shape[1]] = qpos[f]
++                mujoco.mj_kinematics(mj_model, fk_data)
++                for b, bid in enumerate(self.body_ids):
++                    self.ref_body_pos[f, b] = fk_data.xpos[bid]
++                    self.ref_body_quat[f, b] = fk_data.xquat[bid]
++
++        # Proprio histories (newest last): zero-prefilled, or filled with the first
++        # frame when the export says repeat_first.
++        self.hist = {k: np.zeros((self.hist_frames, d)) for k, d in
++                     (("grav", 3), ("angvel", 3), ("q", NUM_JOINTS),
++                      ("dq", NUM_JOINTS), ("act", NUM_JOINTS), ("linvel", 3))}
++        self._filled = 0
++
++        self.apply_delta = np.array([1.0, 0.0, 0.0, 0.0])
++        self.pos_delta = np.zeros(3)
++        mask = np.zeros(len(CONDITIONABLE_BODIES), dtype=np.float32)
++        for b in self.visible:
++            mask[b] = 1.0
++        self._masks = np.tile(mask, self.n_fut)
++        self._select = np.array(
++            [1.0, 1.0 if self.visible else 0.0], dtype=np.float32)
++
++    def reset(self, base_pos: np.ndarray, base_quat_wxyz: np.ndarray):
++        init_heading = _calc_heading_quat(base_quat_wxyz)
++        data_heading_inv = _calc_heading_quat_inv(self.ref_root_quat[0])
++        self.apply_delta = quat_mul(init_heading, data_heading_inv)
++        rot = _quat_to_rotmat(self.apply_delta)
++        self.pos_delta = np.asarray(base_pos) - rot @ self.ref_root_pos[0]
++        for buf in self.hist.values():
++            buf[:] = 0.0
++        self._filled = 0
++
++    def _push(self, key: str, value: np.ndarray):
++        buf = self.hist[key]
++        if self._filled == 0 and self.history_init == "repeat_first":
++            buf[:] = value
++            return
++        buf[:-1] = buf[1:]
++        buf[-1] = value
++
++    def update_history(self, ang_vel, q_sdk, dq_sdk, last_action_sdk,
++                       base_quat_wxyz, lin_vel_world):
++        self._push("grav", _compute_gravity_dir(base_quat_wxyz))
++        self._push("angvel", ang_vel)
++        self._push("q", q_sdk - self.default_sdk)
++        self._push("dq", dq_sdk)
++        self._push("act", last_action_sdk)
++        self._push("linvel", np.zeros(3) if self.zero_linvel
++                   else _quat_rotate_inv(base_quat_wxyz, lin_vel_world))
++        self._filled = min(self._filled + 1, self.hist_frames)
++
++    def _aligned_quat(self, quat: np.ndarray) -> np.ndarray:
++        return quat_mul(self.apply_delta, quat)
++
++    def _aligned_pos(self, pos: np.ndarray) -> np.ndarray:
++        return _quat_to_rotmat(self.apply_delta) @ pos + self.pos_delta
++
++    def build_obs(self, current_frame: int, mj_data) -> np.ndarray:
++        base_quat = mj_data.qpos[3:7]
++        fidx = np.clip(current_frame + self.fut_offsets, 0, self.traj_len - 1)
++        terminal = (current_frame + self.fut_offsets) >= (self.traj_len - 1)
++
++        # dense
++        jp = self.ref_jpos_sdk[fidx]
++        jv = self.ref_jvel_sdk[fidx].copy()
++        jv[terminal] = 0.0
++        if self.root_source == "global":
++            # Future reference root positions aligned to the robot start pose, minus the
++            # robot's current root position, in the robot's raw root frame (the training
++            # global root source, with the simulator's root state as the pose).
++            base_pos = mj_data.qpos[:3]
++            droot = np.stack([
++                _quat_rotate_inv(base_quat, self._aligned_pos(self.ref_root_pos[f]) - base_pos)
++                for f in fidx
++            ])
++        else:
++            droot = np.zeros((self.n_fut, 3))   # root_source=local
++        anchor = np.stack([
++            _rot6d(quat_mul(quat_conj(base_quat),
++                            self._aligned_quat(self.ref_root_quat[f])))
++            for f in fidx
++        ])
++
++        # sparse keypoints
++        poses = np.zeros((self.n_fut, len(CONDITIONABLE_BODIES), 9))
++        if self.visible:
++            robot_pos = np.stack([mj_data.xpos[b] for b in self.body_ids])
++            robot_quat = np.stack([mj_data.xquat[b] for b in self.body_ids])
++            for k, f in enumerate(fidx):
++                for b in self.visible:
++                    ref_p = self._aligned_pos(self.ref_body_pos[f, b])
++                    ref_q = self._aligned_quat(self.ref_body_quat[f, b])
++                    poses[k, b, :3] = _quat_rotate_inv(robot_quat[b], ref_p - robot_pos[b])
++                    poses[k, b, 3:] = _rot6d(quat_mul(quat_conj(robot_quat[b]), ref_q))
++
++        parts = [
++            self.hist["grav"].ravel(), self.hist["angvel"].ravel(),
++            self.hist["q"].ravel(), self.hist["dq"].ravel(),
++            self.hist["act"].ravel(), self.hist["linvel"].ravel(),
++            jp.ravel(), jv.ravel(), droot.ravel(), anchor.ravel(),
++            poses.ravel(), self._masks, self._select,
++        ]
++        if self.has_validity:
++            parts.append(np.array([self.pose_valid]))
++        obs = np.concatenate([np.asarray(p, dtype=np.float32).reshape(-1) for p in parts])
++        assert obs.shape[0] == self.obs_dim, f"obs dim {obs.shape[0]} != {self.obs_dim}"
++        return np.clip(obs, -100.0, 100.0)[np.newaxis]
++
++
++# ═══════════════════════════════════════════════════════════════════════════
++#   SINGLE TRAJECTORY EVALUATION
++# ═══════════════════════════════════════════════════════════════════════════
++
++def evaluate_single_trajectory(
++    traj_id: int,
++    ref_traj: Dict,
++    file_name: str,
++    policy: HolosomaGlobalOnnxPolicy,
++    reward_model=None,
++    xml_path: str = str(ROOT / "storage" / "assets" / "unitree_g1_5010" / "scene_mjx_track_papergray.xml"),
++    verbose: bool = True,
++    record_video: bool = False,
++    video_path: Optional[str] = None,
++    rollout_dir: Optional[str] = None,
++    rollout_tracker: str = "holosoma_global",
++    rollout_run_id: Optional[str] = None,
++    rollout_group: str = "rlhf_rollout",
++    source_path: Optional[str] = None,
++    category: Optional[str] = None,
++    video_width: int = 3840,
++    video_height: int = 2160,
++    render_only: bool = False,
++    termination_metric: str = "trunk",
++) -> Dict:
++    init_qpos = ref_traj["qpos"][0].copy()
++    init_qpos[:2] = 0.0
++    mj_sim = SonicMjSim(init_qpos=init_qpos, headless=True, xml_path=xml_path)
++
++    # Plant contract of the export: its deploy gains + effort table.
++    obs_builder = HolosomaGlobalObsBuilder(ref_traj, mj_sim.mj_model, policy)
++    sdk_to_muj = obs_builder.sdk_to_muj
++    muj_from_sdk = np.empty(NUM_JOINTS, dtype=int)
++    muj_from_sdk[sdk_to_muj] = np.arange(NUM_JOINTS)
++    mj_sim.kps = policy.kp_sdk[muj_from_sdk].astype(np.float32)
++    mj_sim.kds = policy.kd_sdk[muj_from_sdk].astype(np.float32)
++    mj_sim.torque_limit = policy.effort_sdk[muj_from_sdk].astype(np.float32)
++
++    state = mj_sim.init_state()
++    state = mj_sim.reset(state)
++
++    renderer = None
++    free_cam = None
++    video_writer = None
++    if record_video:
++        if video_path is None:
++            raise ValueError("record_video=True requires video_path")
++        Path(video_path).parent.mkdir(parents=True, exist_ok=True)
++        renderer = mujoco.Renderer(mj_sim.mj_model, height=video_height, width=video_width)
++        free_cam = mujoco.MjvCamera()
++        video_writer = cv2.VideoWriter(
++            video_path, cv2.VideoWriter_fourcc(*"mp4v"), 50, (video_width, video_height)
++        )
++        if not video_writer.isOpened():
++            renderer.close()
++            raise RuntimeError(f"Failed to open video writer: {video_path}")
++
++    obs_builder.reset(state.mj_data.qpos[:3].copy(), state.mj_data.qpos[3:7].copy())
++
++    traj_len = len(ref_traj["qpos"])
++    kpt_pos_errs, kpt_rot_errs = [], []
++    joint_pos_errs, joint_vel_errs = [], []
++    root_pos_errs, root_vel_errs, root_yaw_errs = [], [], []
++    state_history: List[Dict] = []
++    motor_target_history: List[np.ndarray] = []
++    feature_history: List[Dict] = []
++
++    last_action_sdk = np.zeros(NUM_JOINTS, dtype=np.float32)
++
++    for step in range(traj_len):
++        ref_curr = {k: v[step][np.newaxis] for k, v in ref_traj.items()
++                    if isinstance(v, np.ndarray) and len(v) == traj_len}
++        next_idx = min(step + 1, traj_len - 1)
++        ref_next = {k: v[next_idx][np.newaxis] for k, v in ref_traj.items()
++                    if isinstance(v, np.ndarray) and len(v) == traj_len}
++
++        qpos = state.mj_data.qpos.copy()
++        qvel = state.mj_data.qvel.copy()
++        base_quat = qpos[3:7]
++
++        ang_vel = get_sensor_data(mj_sim.mj_model, state.mj_data, "gyro_pelvis")
++        q_sdk = qpos[7:][sdk_to_muj]
++        dq_sdk = qvel[6:][sdk_to_muj]
++        lin_vel_world = qvel[:3]
++
++        obs_builder.update_history(ang_vel, q_sdk, dq_sdk, last_action_sdk,
++                                   base_quat, lin_vel_world)
++        obs = obs_builder.build_obs(step, state.mj_data)
++        nn_action = policy.infer(obs)
++        last_action_sdk = nn_action.copy()
++
++        q_target_sdk = policy.default_sdk + nn_action * policy.action_scale_sdk
++        motor_target = np.empty(NUM_JOINTS)
++        motor_target[sdk_to_muj] = q_target_sdk
++
++        state = mj_sim.step(state, motor_target)
++
++        if renderer is not None:
++            frame = render_frame(renderer, state.mj_data, free_cam)
++            video_writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
++        if render_only:
++            continue
++
++        if "kpt2gv_pose" in ref_traj:
++            kpe, kre = calculate_kpt_mae_error(state, ref_curr, ref_next, mj_sim.mj_model)
++            kpt_pos_errs.append(kpe)
++            kpt_rot_errs.append(kre)
++
++        jpe, jve = calculate_joint_tracking_error(state, ref_curr)
++        joint_pos_errs.append(jpe)
++        joint_vel_errs.append(jve)
++
++        rpe, rve, rye = calculate_root_tracking_error(state, ref_curr)
++        root_pos_errs.append(rpe)
++        root_vel_errs.append(rve)
++        root_yaw_errs.append(rye)
++
++        state_history.append({
++            "qpos": state.mj_data.qpos.copy(),
++            "qvel": state.mj_data.qvel.copy(),
++            "xpos": state.mj_data.xpos.copy(),
++            "xmat": state.mj_data.xmat.copy(),
++            "site_xpos": state.mj_data.site_xpos.copy(),
++        })
++        motor_target_history.append(motor_target.copy())
++        feature_history.append(
++            extract_frame_fields(
++                mj_sim.mj_model, state.mj_data, ref_curr, ref_next, nn_action, motor_target
++            )
++        )
++
++    if renderer is not None:
++        video_writer.release()
++        renderer.close()
++    if render_only:
++        return {"traj_id": traj_id, "file_name": file_name}
++
++    traj_len_ratio, term_step = calculate_trajectory_length(
++        state_history, ref_traj, mj_sim.mj_model, termination_metric
++    )
++
++    result = {
++        "traj_id": traj_id,
++        "file_name": file_name,
++        "length_ratio": traj_len_ratio,
++        "termination_step": term_step,
++        "total_frames": traj_len,
++        "joint_pos_mae": float(np.mean(joint_pos_errs)) if joint_pos_errs else float("inf"),
++        "joint_vel_mae": float(np.mean(joint_vel_errs)) if joint_vel_errs else float("inf"),
++        "root_pos_err_mm": float(np.mean(root_pos_errs)) if root_pos_errs else float("inf"),
++        "root_vel_err_mms": float(np.mean(root_vel_errs)) if root_vel_errs else float("inf"),
++        "root_yaw_err": float(np.mean(root_yaw_errs)) if root_yaw_errs else float("inf"),
++    }
++    if kpt_pos_errs:
++        result["kpt_pos_mae"] = float(np.mean(kpt_pos_errs))
++        result["kpt_rot_mae"] = float(np.mean(kpt_rot_errs))
++    else:
++        result["kpt_pos_mae"] = float("inf")
++        result["kpt_rot_mae"] = float("inf")
++
++    sm = compute_smoothness_metrics(
++        state_history, ctrl_dt=CTRL_DT, action_history=motor_target_history,
++    )
++    result.update(sm)
++    cc = compute_contact_consistency_from_height(
++        state_history, ref_traj, mj_sim.mj_model,
++    )
++    result.update(cc)
++
++    score_prompt_feats, score_traj_feats = sequence_features_from_history(
++        feature_history, fps=int(round(1.0 / CTRL_DT)))
++    result.update(score_reward_model(reward_model, score_prompt_feats, score_traj_feats))
++
++    if rollout_dir:
++        rollout_path, rollout_meta_path = save_tool_rollout_npz(
++            output_root=rollout_dir,
++            tracker_name=rollout_tracker,
++            source_path=source_path or file_name,
++            ref_traj=ref_traj,
++            state_history=state_history,
++            feature_history=feature_history,
++            metrics=result,
++            category=category,
++            fps=int(round(1.0 / CTRL_DT)),
++            ref_start_index=0,
++            run_id=rollout_run_id,
++            group=rollout_group,
++        )
++        result["rollout_path"] = str(rollout_path)
++        result["rollout_meta_path"] = str(rollout_meta_path)
++
++    if verbose:
++        sr_text = "PASS" if traj_len_ratio >= 1.0 else f"FAIL@{term_step}"
++        print(f"  [{traj_id:5d}] {file_name:50s}  "
++              f"len={traj_len_ratio:.2f} ({sr_text})  "
++              f"MPJPE={result['joint_pos_mae']:.4f}"
++              + (f"  RM={result['score']:.3f}" if result['score'] is not None else ""))
++    return result
++
++
++# ═══════════════════════════════════════════════════════════════════════════
++#   EVALUATION BACKEND PROTOCOL
++# ═══════════════════════════════════════════════════════════════════════════
++
++OPTIONS = (
++    ("--policy", {
++        "required": True,
++        "help": "Holosoma-Global ONNX (obs[1,1501] or obs[1,1502] with the pose-validity flag; "
++                "time_step optional)",
++    }),
++    ("--root_source", {
++        "default": "local",
++        "choices": ["local", "global"],
++        "help": "dense delta-root target: local zeroes it; global feeds the reference root "
++                "position relative to the simulated root (global tracking from the sim pose)",
++    }),
++    ("--history_init", {
++        "default": "metadata",
++        "choices": ["metadata", "zero", "repeat_first"],
++        "help": "proprio history fill (default: the export's history initialization)",
++    }),
++    ("--tracking_mode", {
++        "default": "dense_29dof",
++        "choices": sorted(MODE_VISIBLE),
++        "help": "tracking mode; only the full-body (dense) mode is released",
++    }),
++)
++
++
++def validate(args) -> None:
++    required_file(args.policy)
++
++
++def build_context(args, xml_path: str) -> Dict:
++    return {
++        "args": args,
++        "xml_path": xml_path,
++        "policy": HolosomaGlobalOnnxPolicy(required_file(args.policy), args.tracking_mode, args.device,
++                                           args.root_source, args.history_init),
++        "reward_model": load_reward_model(args.rm_checkpoint, args.rm_device),
++        "load_ref_traj": load_ref_traj,
++        "simulate": evaluate_single_trajectory,
++    }
++
++
++evaluate = evaluate_uniform
+diff --git a/src/humantracker/eval/backends/holosoma_local.py b/src/humantracker/eval/backends/holosoma_local.py
+new file mode 100644
+index 0000000..b74a26a
+--- /dev/null
++++ b/src/humantracker/eval/backends/holosoma_local.py
+@@ -0,0 +1,538 @@
++"""Holosoma-Local tracker backend for ``eval_parallel_tracker``.
++
++Runs Holosoma-Local exports: one ONNX graph ``actor(normalizer(obs))`` with an ``obs`` [1, 2267] input and one
++action output. The released ``holosoma_local.onnx`` has only that input; a graph that also declares an unused
++``time_step`` [1, 1] input is fed zeros there. The plant and layout values come from ``holosoma_contract``.
++
++The 2267-D observation (0.2 s horizon) concatenates the export's observation terms in sorted term-name order:
++
++  obs0_projected_gravity    3 x 9 history frames @50 Hz (oldest first)
++  obs1_base_ang_vel         3 x 9
++  obs2_dof_pos             29 x 9   (q - default, policy joint order)
++  obs3_dof_vel             29 x 9
++  obs4_actions             29 x 9   (raw previous policy outputs)
++  obs05_motion_joint_pos_future   29 x 5 future frames (offsets 0,2,4,6,8 @50 Hz)
++  obs06_motion_joint_vel_future   29 x 5
++  obs07_motion_future_ref_ori_b    6 x 5 (rot6d, heading-delta aligned, full-quat base)
++  obs08..obs14 reserved inputs   1107 zeros
++  obs15_encoder_index                3 one-hot [1, 0, 0]
++
++The actor selects its history taps from the nine buffered frames in-graph, so the backend feeds raw 50 Hz frames.
++History warmup is repeat-first, as the export declares. The policy joint order equals the SONIC IsaacLab order, so
++the simulation wrapper and the action-to-motor-target conversion are shared with the ``sonic`` backend; the action
++scale, gains and effort limits come from the export.
++"""
++
++import json as _json
++import os
++import sys
++
++os.environ["ORT_LOG_LEVEL"] = "ERROR"
++
++import numpy as np
++import mujoco
++import cv2
++import onnxruntime as ort
++from pathlib import Path
++from typing import Dict, List, Optional
++
++ort.set_default_logger_severity(3)
++
++ROOT = Path(__file__).resolve().parents[4]
++
++from humantracker.eval.core.geometry import get_sensor_data, render_frame
++from humantracker.eval.core.smoothness_metrics import (
++    compute_smoothness_metrics,
++    compute_contact_consistency_from_height,
++)
++from humantracker.eval.core.rollout_export import save_tool_rollout_npz
++from humantracker.eval.core.rm_feature_extractor import (
++    extract_frame_fields,
++    sequence_features_from_history,
++)
++from humantracker.eval.core.rm_scorer import load_reward_model, score_reward_model
++from humantracker.eval.core.summary import (
++    compute_category_summary,
++    compute_overall_summary,
++    print_category_summary,
++    print_overall_summary,
++)
++from humantracker.eval.core.termination_metrics import calculate_trajectory_length
++from humantracker.eval.core.tracking_errors import (
++    calculate_joint_tracking_error,
++    calculate_kpt_mae_error,
++    calculate_root_tracking_error,
++)
++from humantracker.eval.backends import evaluate_uniform, load_ref_traj
++from humantracker.eval.backends.sonic import (
++    CTRL_DT,
++    DEFAULT_ANGLES_ISAB,
++    DEFAULT_ANGLES_MUJ,
++    ISAB_TO_MUJ,
++    MUJ_TO_ISAB,
++    NUM_JOINTS,
++    SONIC_ACTION_SCALE_MUJ,
++    SONIC_KDS,
++    SONIC_KPS,
++    SONIC_TORQUE_LIMIT,
++    SonicMjSim,
++    _calc_heading_quat,
++    _calc_heading_quat_inv,
++    _compute_gravity_dir,
++    _quat_to_rotmat,
++)
++from humantracker.eval.core.geometry import quat_conj, quat_mul
++from humantracker.eval.paths import required_file
++from humantracker.eval.backends import holosoma_contract
++
++if sys.platform.startswith("linux"):
++    os.environ["MUJOCO_GL"] = "egl"
++
++
++# ═══════════════════════════════════════════════════════════════════════════
++#   POLICY CONSTANTS
++# ═══════════════════════════════════════════════════════════════════════════
++
++HIST_FRAMES = 9                      # consecutive 50 Hz frames buffered; actor strides internally
++FUT_OFFSETS = np.array([0, 2, 4, 6, 8])
++_RESERVED_ZERO_DIM = 240 + 9 + 12 + 6 + 720 + 60 + 60   # 1107, obs08..obs14
++OBS_DIM = 93 * HIST_FRAMES + 64 * len(FUT_OFFSETS) + _RESERVED_ZERO_DIM + 3  # 2267
++
++# The layout is keyed on the obs dim: 2267 = the 0.2 s family (history 0..8 buffered, future 0,2,4,6,8).
++_LAYOUTS = {
++    2267: (9, np.array([0, 2, 4, 6, 8])),
++}
++
++EXPECTED_OBS_NAMES = [
++    "obs0_projected_gravity", "obs1_base_ang_vel", "obs2_dof_pos", "obs3_dof_vel",
++    "obs4_actions", "obs05_motion_joint_pos_future", "obs06_motion_joint_vel_future",
++    "obs07_motion_future_ref_ori_b", "obs08_teleop_lower_body_future",
++    "obs09_teleop_tracker_positions", "obs10_teleop_tracker_quaternions",
++    "obs11_teleop_anchor_rotation", "obs12_smpl_joints_local_future",
++    "obs13_smpl_root_rotation_future", "obs14_smpl_wrist_joint_positions_future",
++    "obs15_encoder_index",
++]
++
++# Policy joint order == SONIC IsaacLab order; asserted against ONNX metadata.
++POLICY_JOINT_NAMES = [
++    "left_hip_pitch_joint", "right_hip_pitch_joint", "waist_yaw_joint",
++    "left_hip_roll_joint", "right_hip_roll_joint", "waist_roll_joint",
++    "left_hip_yaw_joint", "right_hip_yaw_joint", "waist_pitch_joint",
++    "left_knee_joint", "right_knee_joint",
++    "left_shoulder_pitch_joint", "right_shoulder_pitch_joint",
++    "left_ankle_pitch_joint", "right_ankle_pitch_joint",
++    "left_shoulder_roll_joint", "right_shoulder_roll_joint",
++    "left_ankle_roll_joint", "right_ankle_roll_joint",
++    "left_shoulder_yaw_joint", "right_shoulder_yaw_joint",
++    "left_elbow_joint", "right_elbow_joint",
++    "left_wrist_roll_joint", "right_wrist_roll_joint",
++    "left_wrist_pitch_joint", "right_wrist_pitch_joint",
++    "left_wrist_yaw_joint", "right_wrist_yaw_joint",
++]
++
++
++# ═══════════════════════════════════════════════════════════════════════════
++#   OBSERVATION BUILDER
++# ═══════════════════════════════════════════════════════════════════════════
++
++class HolosomaLocalObsBuilder:
++    """Build the 2267-D Holosoma-Local observation from the shared reference format."""
++
++    def __init__(self, ref_traj: Dict, hist_frames: int = HIST_FRAMES, fut_offsets: np.ndarray = FUT_OFFSETS):
++        self.hist_frames = int(hist_frames)
++        self.fut_offsets = np.asarray(fut_offsets, dtype=int)
++        self.obs_dim = 93 * self.hist_frames + 64 * len(self.fut_offsets) + _RESERVED_ZERO_DIM + 3
++        self.traj_len = len(ref_traj["qpos"])
++        qpos = ref_traj["qpos"]
++        qvel = ref_traj["qvel"]
++        # Reference joints in policy (IsaacLab) order
++        self.ref_jpos_isab = qpos[:, 7:][:, ISAB_TO_MUJ]
++        self.ref_jvel_isab = qvel[:, 6:][:, ISAB_TO_MUJ]
++        self.ref_root_quat = qpos[:, 3:7].copy()   # wxyz
++
++        # Repeat-first history buffers (oldest first)
++        self.hist_gravity = np.zeros((self.hist_frames, 3))
++        self.hist_ang_vel = np.zeros((self.hist_frames, 3))
++        self.hist_body_q = np.zeros((self.hist_frames, NUM_JOINTS))
++        self.hist_body_dq = np.zeros((self.hist_frames, NUM_JOINTS))
++        self.hist_action = np.zeros((self.hist_frames, NUM_JOINTS))
++        self._hist_initialized = False
++
++        self.apply_delta = np.array([1.0, 0.0, 0.0, 0.0])
++        self._reserved_zero = np.zeros(_RESERVED_ZERO_DIM, dtype=np.float32)
++        self._encoder_index = np.array([1.0, 0.0, 0.0], dtype=np.float32)
++
++    def reset(self, base_quat_wxyz: np.ndarray):
++        init_heading = _calc_heading_quat(base_quat_wxyz)
++        data_heading_inv = _calc_heading_quat_inv(self.ref_root_quat[0])
++        self.apply_delta = quat_mul(init_heading, data_heading_inv)
++        self._hist_initialized = False
++
++    def _push(self, buf: np.ndarray, value: np.ndarray, first: bool):
++        if first:
++            buf[:] = value
++        else:
++            buf[:-1] = buf[1:]
++            buf[-1] = value
++
++    def update_history(self, ang_vel, body_q_isab, body_dq_isab, last_action, base_quat_wxyz):
++        first = not self._hist_initialized
++        self._push(self.hist_gravity, _compute_gravity_dir(base_quat_wxyz), first)
++        self._push(self.hist_ang_vel, ang_vel, first)
++        self._push(self.hist_body_q, body_q_isab, first)
++        self._push(self.hist_body_dq, body_dq_isab, first)
++        self._push(self.hist_action, last_action, first)
++        self._hist_initialized = True
++
++    def _anchor_ori(self, frame: int, base_quat: np.ndarray) -> np.ndarray:
++        """6-D rot6d of conj(base) * (heading_delta * ref_quat), first 2 columns row-major."""
++        new_ref = quat_mul(self.apply_delta, self.ref_root_quat[frame])
++        base_to_ref = quat_mul(quat_conj(base_quat), new_ref)
++        return _quat_to_rotmat(base_to_ref)[:, :2].ravel()
++
++    def build_obs(self, current_frame: int, base_quat_wxyz: np.ndarray) -> np.ndarray:
++        fidx = np.clip(current_frame + self.fut_offsets, 0, self.traj_len - 1)
++        parts = [
++            self.hist_gravity.ravel(),                   # obs0   27
++            self.hist_ang_vel.ravel(),                   # obs1   27
++            self.hist_body_q.ravel(),                    # obs2  261
++            self.hist_body_dq.ravel(),                   # obs3  261
++            self.hist_action.ravel(),                    # obs4  261
++            self.ref_jpos_isab[fidx].ravel(),            # obs05 145
++            self.ref_jvel_isab[fidx].ravel(),            # obs06 145
++            np.concatenate([self._anchor_ori(f, base_quat_wxyz) for f in fidx]),  # obs07 30
++            self._reserved_zero,                         # obs08..14 1107
++            self._encoder_index,                         # obs15   3
++        ]
++        obs = np.concatenate([np.asarray(p, dtype=np.float32).reshape(-1) for p in parts])
++        assert obs.shape[0] == self.obs_dim, f"obs dim {obs.shape[0]} != {self.obs_dim}"
++        return obs[np.newaxis]
++
++
++# ═══════════════════════════════════════════════════════════════════════════
++#   ONNX INFERENCE WRAPPER
++# ═══════════════════════════════════════════════════════════════════════════
++
++class HolosomaLocalOnnxPolicy:
++    def __init__(self, policy_path: str, device: str = "cpu", plant: str = "auto"):
++        if device == "cpu":
++            providers = ["CPUExecutionProvider"]
++        elif device.startswith("cuda"):
++            if "CUDAExecutionProvider" not in ort.get_available_providers():
++                raise RuntimeError("CUDAExecutionProvider is unavailable for the Holosoma-Local policy")
++            providers = ["CUDAExecutionProvider"]
++        else:
++            raise ValueError(f"Unsupported Holosoma-Local device: {device}")
++
++        session_options = ort.SessionOptions()
++        session_options.intra_op_num_threads = 1
++        session_options.inter_op_num_threads = 1
++        self.session = ort.InferenceSession(
++            policy_path, sess_options=session_options, providers=providers
++        )
++
++        inputs = {i.name: i.shape for i in self.session.get_inputs()}
++        outputs = [o.name for o in self.session.get_outputs()]
++        meta = self.session.get_modelmeta().custom_metadata_map
++        # The released checkpoint has the single obs input; an unused time_step input is accepted too.
++        self.obs_dim, self.has_time_step = holosoma_contract.policy_inputs(inputs)
++        if self.obs_dim not in _LAYOUTS:
++            raise ValueError(
++                f"policy obs dim {inputs['obs']} not in supported layouts {sorted(_LAYOUTS)}"
++            )
++        self.hist_frames, self.fut_offsets = _LAYOUTS[self.obs_dim]
++        # Future-offset check: the frames the export was trained on must be the layout's frames.
++        trained = holosoma_contract.future_frames(meta)
++        if trained is not None and tuple(trained) != tuple(int(v) for v in self.fut_offsets):
++            raise ValueError(f"obs dim {self.obs_dim} maps to offsets {[int(v) for v in self.fut_offsets]} but "
++                             f"the export was trained on {list(trained)}; refusing to feed frames from other times")
++        if len(outputs) != 1:
++            raise ValueError(f"policy has {len(outputs)} outputs, expected 1")
++        self.out_name = outputs[0]
++
++        obs_names = _json.loads(meta["observation_names"])
++        if obs_names != EXPECTED_OBS_NAMES:
++            raise ValueError(f"policy observation_names mismatch: {obs_names}")
++        dof_names = _json.loads(meta["dof_names"])
++        if list(dof_names) != POLICY_JOINT_NAMES:
++            raise ValueError(f"policy dof_names mismatch: {dof_names}")
++        anchor = holosoma_contract.anchor_body(meta)
++        if anchor != "pelvis":
++            raise ValueError(f"policy anchor {anchor} != pelvis")
++        hist_init = holosoma_contract.history_initialization(meta, "repeat_first")
++        if hist_init != "repeat_first":
++            raise ValueError(f"policy history init {hist_init} != repeat_first")
++        # Metadata action scale is authoritative (policy order -> MuJoCo order).
++        meta_scale = np.asarray(_json.loads(meta["action_scale"]), dtype=np.float64)
++        self.action_scale_muj = meta_scale[MUJ_TO_ISAB]
++        if not np.allclose(self.action_scale_muj, SONIC_ACTION_SCALE_MUJ, atol=1e-4):
++            print(f"[Policy] action_scale deviates from the SONIC formula (using metadata): "
++                  f"max diff {np.max(np.abs(self.action_scale_muj - SONIC_ACTION_SCALE_MUJ)):.4f}")
++        # PD plant. Exports that carry SONIC's gains run on the shared SONIC plant (SonicMjSim gains + torque
++        # table), exactly like the sonic row. Exports trained on another plant (the G1 Model 15: 5010 wrists,
++        # 35 Nm ankles/waist) keep their native kp/kd/effort from the export; the scene MJCF is never changed.
++        kp_muj = np.asarray(_json.loads(meta["kp"]), dtype=np.float64)[MUJ_TO_ISAB]
++        kd_muj = np.asarray(_json.loads(meta["kd"]), dtype=np.float64)[MUJ_TO_ISAB]
++        effort_by_name = holosoma_contract.effort_limits(meta)
++        effort_muj = np.array([effort_by_name[POLICY_JOINT_NAMES[i]] for i in MUJ_TO_ISAB])
++        sonic_gains = np.allclose(kp_muj, SONIC_KPS, atol=1e-3) and np.allclose(kd_muj, SONIC_KDS, atol=1e-3)
++        if plant == "auto":
++            plant = "sonic" if sonic_gains else "metadata"
++        if plant not in ("sonic", "metadata"):
++            raise ValueError(f"unknown plant {plant!r}")
++        self.plant = plant
++        self.kp_muj, self.kd_muj, self.effort_muj = kp_muj, kd_muj, effort_muj
++
++        self.iteration = meta.get("iteration", "?")
++        print(f"[Policy] Holosoma-Local policy: {Path(policy_path).name} "
++              f"iteration={self.iteration} obs={self.obs_dim} plant={self.plant} "
++              f"(sonic_gains={sonic_gains}) fut_offsets={[int(v) for v in self.fut_offsets]} "
++              f"time_step_input={self.has_time_step} providers={self.session.get_providers()}")
++
++    def infer(self, obs: np.ndarray) -> np.ndarray:
++        """obs (1, 2267) -> action (29,) in policy (IsaacLab) order."""
++        return self.session.run(
++            [self.out_name], holosoma_contract.feed(obs, self.has_time_step)
++        )[0][0]
++
++
++def action_to_motor_targets(nn_action_isab: np.ndarray, action_scale_muj: np.ndarray) -> np.ndarray:
++    q_target = DEFAULT_ANGLES_MUJ.copy()
++    q_target += nn_action_isab[MUJ_TO_ISAB] * action_scale_muj
++    return q_target
++
++
++# ═══════════════════════════════════════════════════════════════════════════
++#   SINGLE TRAJECTORY EVALUATION
++# ═══════════════════════════════════════════════════════════════════════════
++
++def evaluate_single_trajectory(
++    traj_id: int,
++    ref_traj: Dict,
++    file_name: str,
++    policy: HolosomaLocalOnnxPolicy,
++    reward_model=None,
++    xml_path: str = str(ROOT / "storage" / "assets" / "unitree_g1_5010" / "scene_mjx_track_papergray.xml"),
++    verbose: bool = True,
++    record_video: bool = False,
++    video_path: Optional[str] = None,
++    rollout_dir: Optional[str] = None,
++    rollout_tracker: str = "holosoma_local",
++    rollout_run_id: Optional[str] = None,
++    rollout_group: str = "rlhf_rollout",
++    source_path: Optional[str] = None,
++    category: Optional[str] = None,
++    video_width: int = 3840,
++    video_height: int = 2160,
++    render_only: bool = False,
++    termination_metric: str = "trunk",
++) -> Dict:
++    """Run one trajectory and return metrics dict."""
++    init_qpos = ref_traj["qpos"][0].copy()
++    init_qpos[:2] = 0.0
++    mj_sim = SonicMjSim(init_qpos=init_qpos, headless=True, xml_path=xml_path)
++    if policy.plant == "metadata":
++        mj_sim.kps = policy.kp_muj.astype(np.float32)
++        mj_sim.kds = policy.kd_muj.astype(np.float32)
++        mj_sim.torque_limit = policy.effort_muj.astype(np.float32)
++    state = mj_sim.init_state()
++    state = mj_sim.reset(state)
++
++    renderer = None
++    free_cam = None
++    video_writer = None
++    if record_video:
++        if video_path is None:
++            raise ValueError("record_video=True requires video_path")
++        Path(video_path).parent.mkdir(parents=True, exist_ok=True)
++        renderer = mujoco.Renderer(mj_sim.mj_model, height=video_height, width=video_width)
++        free_cam = mujoco.MjvCamera()
++        video_writer = cv2.VideoWriter(
++            video_path, cv2.VideoWriter_fourcc(*"mp4v"), 50, (video_width, video_height)
++        )
++        if not video_writer.isOpened():
++            renderer.close()
++            raise RuntimeError(f"Failed to open video writer: {video_path}")
++
++    obs_builder = HolosomaLocalObsBuilder(ref_traj, policy.hist_frames, policy.fut_offsets)
++    base_quat = state.mj_data.qpos[3:7].copy()
++    obs_builder.reset(base_quat)
++
++    traj_len = len(ref_traj["qpos"])
++
++    kpt_pos_errs, kpt_rot_errs = [], []
++    joint_pos_errs, joint_vel_errs = [], []
++    root_pos_errs, root_vel_errs, root_yaw_errs = [], [], []
++    state_history: List[Dict] = []
++    motor_target_history: List[np.ndarray] = []
++    feature_history: List[Dict] = []
++
++    last_nn_action = np.zeros(NUM_JOINTS, dtype=np.float32)
++
++    for step in range(traj_len):
++        ref_curr = {k: v[step][np.newaxis] for k, v in ref_traj.items()
++                    if isinstance(v, np.ndarray) and len(v) == traj_len}
++        next_idx = min(step + 1, traj_len - 1)
++        ref_next = {k: v[next_idx][np.newaxis] for k, v in ref_traj.items()
++                    if isinstance(v, np.ndarray) and len(v) == traj_len}
++
++        qpos = state.mj_data.qpos.copy()
++        qvel = state.mj_data.qvel.copy()
++        base_quat = qpos[3:7]
++
++        ang_vel = get_sensor_data(mj_sim.mj_model, state.mj_data, "gyro_pelvis")
++        joint_pos_muj = qpos[7:]
++        body_q_isab = joint_pos_muj[ISAB_TO_MUJ] - DEFAULT_ANGLES_ISAB
++        body_dq_isab = qvel[6:][ISAB_TO_MUJ]
++
++        obs_builder.update_history(ang_vel, body_q_isab, body_dq_isab,
++                                   last_nn_action, base_quat)
++
++        obs = obs_builder.build_obs(step, base_quat)
++        nn_action = policy.infer(obs)
++        last_nn_action = nn_action.copy()
++
++        motor_target = action_to_motor_targets(nn_action, policy.action_scale_muj)
++
++        state = mj_sim.step(state, motor_target)
++
++        if renderer is not None:
++            frame = render_frame(renderer, state.mj_data, free_cam)
++            video_writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
++        if render_only:
++            continue
++
++        if "kpt2gv_pose" in ref_traj:
++            kpe, kre = calculate_kpt_mae_error(state, ref_curr, ref_next, mj_sim.mj_model)
++            kpt_pos_errs.append(kpe)
++            kpt_rot_errs.append(kre)
++
++        jpe, jve = calculate_joint_tracking_error(state, ref_curr)
++        joint_pos_errs.append(jpe)
++        joint_vel_errs.append(jve)
++
++        rpe, rve, rye = calculate_root_tracking_error(state, ref_curr)
++        root_pos_errs.append(rpe)
++        root_vel_errs.append(rve)
++        root_yaw_errs.append(rye)
++
++        state_history.append({
++            "qpos": state.mj_data.qpos.copy(),
++            "qvel": state.mj_data.qvel.copy(),
++            "xpos": state.mj_data.xpos.copy(),
++            "xmat": state.mj_data.xmat.copy(),
++            "site_xpos": state.mj_data.site_xpos.copy(),
++        })
++        motor_target_history.append(motor_target.copy())
++
++        feature_history.append(
++            extract_frame_fields(
++                mj_sim.mj_model, state.mj_data, ref_curr, ref_next, nn_action, motor_target
++            )
++        )
++
++    if renderer is not None:
++        video_writer.release()
++        renderer.close()
++    if render_only:
++        return {"traj_id": traj_id, "file_name": file_name}
++
++    traj_len_ratio, term_step = calculate_trajectory_length(
++        state_history, ref_traj, mj_sim.mj_model, termination_metric
++    )
++
++    result = {
++        "traj_id": traj_id,
++        "file_name": file_name,
++        "length_ratio": traj_len_ratio,
++        "termination_step": term_step,
++        "total_frames": traj_len,
++        "joint_pos_mae": float(np.mean(joint_pos_errs)) if joint_pos_errs else float("inf"),
++        "joint_vel_mae": float(np.mean(joint_vel_errs)) if joint_vel_errs else float("inf"),
++        "root_pos_err_mm": float(np.mean(root_pos_errs)) if root_pos_errs else float("inf"),
++        "root_vel_err_mms": float(np.mean(root_vel_errs)) if root_vel_errs else float("inf"),
++        "root_yaw_err": float(np.mean(root_yaw_errs)) if root_yaw_errs else float("inf"),
++    }
++
++    if kpt_pos_errs:
++        result["kpt_pos_mae"] = float(np.mean(kpt_pos_errs))
++        result["kpt_rot_mae"] = float(np.mean(kpt_rot_errs))
++    else:
++        result["kpt_pos_mae"] = float("inf")
++        result["kpt_rot_mae"] = float("inf")
++
++    sm = compute_smoothness_metrics(
++        state_history, ctrl_dt=CTRL_DT, action_history=motor_target_history,
++    )
++    result.update(sm)
++    cc = compute_contact_consistency_from_height(
++        state_history, ref_traj, mj_sim.mj_model,
++    )
++    result.update(cc)
++
++    score_prompt_feats, score_traj_feats = sequence_features_from_history(feature_history, fps=int(round(1.0 / CTRL_DT)))
++    result.update(score_reward_model(reward_model, score_prompt_feats, score_traj_feats))
++
++    if rollout_dir:
++        rollout_path, rollout_meta_path = save_tool_rollout_npz(
++            output_root=rollout_dir,
++            tracker_name=rollout_tracker,
++            source_path=source_path or file_name,
++            ref_traj=ref_traj,
++            state_history=state_history,
++            feature_history=feature_history,
++            metrics=result,
++            category=category,
++            fps=int(round(1.0 / CTRL_DT)),
++            ref_start_index=0,
++            run_id=rollout_run_id,
++            group=rollout_group,
++        )
++        result["rollout_path"] = str(rollout_path)
++        result["rollout_meta_path"] = str(rollout_meta_path)
++
++    if verbose:
++        sr_text = "PASS" if traj_len_ratio >= 1.0 else f"FAIL@{term_step}"
++        print(f"  [{traj_id:5d}] {file_name:50s}  "
++              f"len={traj_len_ratio:.2f} ({sr_text})  "
++              f"MPJPE={result['joint_pos_mae']:.4f}  "
++              f"kpt={result['kpt_pos_mae']:.4f}"
++              + (f"  RM={result['score']:.3f}" if result['score'] is not None else ""))
++
++    return result
++
++
++# ═══════════════════════════════════════════════════════════════════════════
++#   EVALUATION BACKEND PROTOCOL
++# ═══════════════════════════════════════════════════════════════════════════
++
++OPTIONS = (
++    ("--policy", {
++        "required": True,
++        "help": "Holosoma-Local tracker ONNX (single graph, obs[1,2267], optionally + time_step)",
++    }),
++    ("--plant", {
++        "default": "auto",
++        "choices": ["auto", "sonic", "metadata"],
++        "help": "PD plant: sonic = shared SONIC gains/torque table; metadata = the export's own "
++                "kp/kd/effort; auto = sonic when the export's gains equal SONIC's",
++    }),
++)
++
++
++def validate(args) -> None:
++    required_file(args.policy)
++
++
++def build_context(args, xml_path: str) -> Dict:
++    return {
++        "args": args,
++        "xml_path": xml_path,
++        "policy": HolosomaLocalOnnxPolicy(required_file(args.policy), args.device, args.plant),
++        "reward_model": load_reward_model(args.rm_checkpoint, args.rm_device),
++        "load_ref_traj": load_ref_traj,
++        "simulate": evaluate_single_trajectory,
++    }
++
++
++evaluate = evaluate_uniform
+diff --git a/src/humantracker/eval/backends/sonic.py b/src/humantracker/eval/backends/sonic.py
+index 05cb394..6c14729 100644
+--- a/src/humantracker/eval/backends/sonic.py
++++ b/src/humantracker/eval/backends/sonic.py
+@@ -10,13 +10,18 @@ os.environ["ORT_LOG_LEVEL"] = "ERROR"
+ # NOTE: We only modify LD_LIBRARY_PATH here instead of using ctypes RTLD_GLOBAL
+ # because RTLD_GLOBAL would expose CUDA 12.8 runtime symbols globally, conflicting
+ # with torch when the NVIDIA driver only supports CUDA ≤12.2.
+-_cudnn_dir = list(__import__("nvidia.cudnn", fromlist=["cudnn"]).__path__)[0] + "/lib"
+-_cuda_rt_dir = list(
+-    __import__("nvidia.cuda_runtime", fromlist=["cuda_runtime"]).__path__
+-)[0] + "/lib"
+-os.environ["LD_LIBRARY_PATH"] = (
+-    _cuda_rt_dir + ":" + _cudnn_dir + ":" + os.environ.get("LD_LIBRARY_PATH", "")
+-)
++try:
++    _cudnn_dir = list(__import__("nvidia.cudnn", fromlist=["cudnn"]).__path__)[0] + "/lib"
++    _cuda_rt_dir = list(
++        __import__("nvidia.cuda_runtime", fromlist=["cuda_runtime"]).__path__
++    )[0] + "/lib"
++    os.environ["LD_LIBRARY_PATH"] = (
++        _cuda_rt_dir + ":" + _cudnn_dir + ":" + os.environ.get("LD_LIBRARY_PATH", "")
++    )
++except ImportError:
++    # CPU-only environment (no nvidia pip wheels): fine for --device cpu; the
++    # CUDA provider path re-checks availability in SonicOnnxPolicy.
++    pass
+ 
+ import warnings
+ import numpy as np
+@@ -449,6 +454,12 @@ class SonicOnnxPolicy:
+             raise ValueError(f"Unsupported SONIC device: {device}")
+ 
+         session_options = ort.SessionOptions()
++        if providers[0] == "CPUExecutionProvider":
++            # One thread per rollout worker: parallelism comes from the worker pool,
++            # and ORT's default per-session threadpool (one thread per core) makes
++            # N workers x cores threads thrash the box.
++            session_options.intra_op_num_threads = 1
++            session_options.inter_op_num_threads = 1
+         if providers[0] != "CPUExecutionProvider":
+             # Refuse a silent downgrade to CPU when a GPU provider was asked for. ORT rejects
+             # this setting when the CPU EP is itself the requested provider, so it is only

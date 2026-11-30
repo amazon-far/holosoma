@@ -220,6 +220,7 @@ EOF
   # Run validation
   python $WORKSPACE_DIR/validate_mujoco.py
 
+  bash "$ROOT_DIR/scripts/setup_tracker.sh"
   touch $SENTINEL_FILE
   echo ""
   echo "=========================================="

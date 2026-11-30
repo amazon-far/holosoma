@@ -11,6 +11,7 @@ import numpy as np
 
 from holosoma_inference.config.config_types.inference import InferenceConfig
 from holosoma_inference.config.config_types.robot import RobotConfig
+from holosoma_inference.config.config_types.task import TaskConfig
 
 
 def get_config(name: str) -> InferenceConfig:
@@ -28,6 +29,10 @@ def _native_config(config: InferenceConfig, *, backend="cpu") -> str:
     # remains available to the transport owner; only the common robot contract
     # crosses the native inference boundary.
     document["robot"] = {field.name: document["robot"][field.name] for field in fields(RobotConfig)}
+    # Likewise for task subclasses, which may name further native fields (the tracker's init ramp; its
+    # reference clip and root source are the Python runner's).
+    task_fields = [field.name for field in fields(TaskConfig)] + list(getattr(config.task, "NATIVE_FIELDS", ()))
+    document["task"] = {name: document["task"][name] for name in task_fields}
     # These transports are serviced by the Python runner, not by the native
     # standalone executable. Preserve the original dataclass for those callers.
     document["secondary"] = None

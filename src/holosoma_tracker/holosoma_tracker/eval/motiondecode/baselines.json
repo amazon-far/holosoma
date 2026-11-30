@@ -1,0 +1,47 @@
+{
+ "schema_version": 1,
+ "drive_folder": "https://drive.google.com/drive/folders/1lrPyiiy7anyG3P4wHNIQQQlydboLPd9e",
+ "drive_download": "https://drive.usercontent.google.com/download?id={id}&export=download&confirm=t",
+ "bundles": {
+  "sonic_release": {
+   "dir": "checkpoints/sonic/release/g1",
+   "files": {
+    "policy.yaml": {
+     "drive_id": "1OJdnlDYrQKG-fKY5dtoPlWD3XB17-k3l",
+     "size": 4642,
+     "sha256": "f6f6d73c488afceaac487f2db7280b37b50193d014b78ce9bea7bb91b70eeb2e"
+    },
+    "policy.onnx": {
+     "drive_id": "1dRMw3SUUXPr4yFI0e8fcO9xGlVKtQxZI",
+     "size": 58173218,
+     "sha256": "3e1914f136a0a85e91d42fa0531ffbfdd2f5999f7019a01bfdb9ff8788992070"
+    }
+   }
+  },
+  "sonic_v1_1": {
+   "dir": "checkpoints/sonic/v1_1/g1",
+   "files": {
+    "policy.yaml": {
+     "drive_id": "1oEkO2onAguWcQXLt3QA7Ls6vVsBKmt_G",
+     "size": 4654,
+     "sha256": "8f9878b70e0271092ee11b10e7a7b26f5313db5d34286c360e811e1aebb08482"
+    },
+    "policy.onnx": {
+     "drive_id": "1l4TrUeujWyvAN8MmsPty_uFlpyz629hl",
+     "size": 199909722,
+     "sha256": "b3c5f4d45f4501181fe6d8a5829aaf49586682cb24343b2e26f149041626d5f9"
+    }
+   }
+  }
+ },
+ "labels": {
+  "sonic_release": [
+   "SONIC",
+   "checkpoints/sonic/release/g1/policy.yaml"
+  ],
+  "sonic_v1_1": [
+   "SONIC v1.1",
+   "checkpoints/sonic/v1_1/g1/policy.yaml"
+  ]
+ }
+}

@@ -18,7 +18,8 @@ Holosoma (Greek: "whole-body") is a comprehensive humanoid robotics framework fo
 src/
 ├── holosoma/              # Core training framework (locomotion & whole-body tracking)
 ├── holosoma_inference/    # Inference and deployment pipeline
-└── holosoma_retargeting/  # Motion retargeting from human motion data to robots
+├── holosoma_retargeting/  # Motion retargeting from human motion data to robots
+└── holosoma_tracker/      # Holosoma motion trackers (Holosoma-Local, Holosoma-FastSAC, Holosoma-Global)
 ```
 
 ## Documentation
@@ -27,6 +28,7 @@ src/
 - **[Inference & Deployment Guide](src/holosoma_inference/README.md)** - Deploy policies to real robots or evaluate in MuJoCo simulation
 - **[Retargeting Guide](src/holosoma_retargeting/holosoma_retargeting/README.md)** - Convert human motion capture data to robot motions
 - **[Robot SDK Bridges](src/holosoma/holosoma/bridge/README.md)** - Choose a bridge and tune sim-to-sim transport performance
+- **[Motion Trackers](src/holosoma_tracker/README.md)** - Train and deploy the Holosoma motion trackers; checkpoints in its [model card](src/holosoma_tracker/MODEL_CARD.md)
 
 ## Quick Start
 

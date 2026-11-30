@@ -5,6 +5,7 @@ from typing import Any
 import numpy as np
 from loguru import logger
 
+from holosoma.config_types.action import ActionManagerCfg, simulator_drive_controller
 from holosoma.config_types.env import EnvConfig
 from holosoma.config_types.full_sim import FullSimConfig
 from holosoma.config_types.randomization import RandomizationManagerCfg
@@ -103,6 +104,7 @@ class BaseTask:
         )
 
         SimulatorClass = get_class(simulator_config._target_)
+        action = getattr(tyro_config, "action", None)
         full_sim_config = FullSimConfig(
             simulator=simulator_config.config,
             robot=robot_config,
@@ -111,6 +113,7 @@ class BaseTask:
             training=training_config,
             logger=tyro_config.logger,
             experiment_dir=str(experiment_dir),
+            joint_drive=simulator_drive_controller(action) if isinstance(action, ActionManagerCfg) else None,
         )
 
         self.num_envs = training_config.num_envs
@@ -120,7 +123,11 @@ class BaseTask:
         # Episodes each environment has started, incremented on reset before the reset DR runs. With
         # dr_base_seed it keys every DR draw as f(seed, term, env, episode), so async per-env resets
         # reproduce. Set before any manager is constructed so setup-stage DR already sees them.
-        self.dr_base_seed = training_config.seed
+        self.dr_base_seed = (
+            get_process_seed(tyro_config)
+            if getattr(training_config, "dr_seed_per_rank", False)
+            else training_config.seed
+        )
         self.episode_count = torch.zeros(self.num_envs, dtype=torch.long, device="cpu")
 
         self.hooks = HookRegistry(base_rates=frame_base_rates(simulator_config.config.sim))

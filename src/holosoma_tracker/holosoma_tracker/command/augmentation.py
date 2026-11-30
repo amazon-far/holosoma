@@ -1,0 +1,263 @@
+"""Load-time motion augmentations and the tracker's velocity convention.
+
+Augmentations edit positions and orientations of a freshly loaded batch of clips; velocities are then derived from
+the edited poses, per clip:
+
+- joint velocities: forward differences, the last frame repeating the second-to-last difference;
+- body linear velocities: central differences (one-sided at the ends), then a Gaussian filter in time;
+- body angular velocities: the rotation between consecutive frames as stored (zero on the last frame), then the same
+  Gaussian filter.
+
+The filter has sigma 2 frames and radius 8 with edge values repeated (``scipy.ndimage.gaussian_filter1d`` defaults).
+"""
+
+from __future__ import annotations
+
+from typing import Any, Protocol
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from holosoma.config_values.robot import g1_29dof
+from holosoma.utils.name_tags import expand_name_spec
+from holosoma.utils.rotations import quat_apply, quat_conjugate, quat_mul
+
+LOWER_BODY_JOINT_NAMES = frozenset(
+    expand_name_spec(["#lower_body"], g1_29dof.joint_tags, g1_29dof.dof_names, kind="joint")
+)
+
+_LOWER_BODY_PREFIXES = (
+    "left_hip_",
+    "left_knee_",
+    "left_ankle_",
+    "left_foot_",
+    "right_hip_",
+    "right_knee_",
+    "right_ankle_",
+    "right_foot_",
+)
+
+
+class ClipFrames(Protocol):
+    """The frame arrays of a loaded batch of clips (``MultiMotionLoader`` storage, in its raw motion order)."""
+
+    _joint_pos: torch.Tensor
+    _joint_vel: torch.Tensor
+    _body_pos_w: torch.Tensor
+    _body_quat_w: torch.Tensor
+    _body_lin_vel_w: torch.Tensor
+    _body_ang_vel_w: torch.Tensor
+    _joint_indexes: torch.Tensor
+    _body_indexes: torch.Tensor
+    motion_ends: torch.Tensor
+    fps: float
+
+    @property
+    def motion_start_idx(self) -> torch.Tensor: ...
+
+    @property
+    def motion_end_idx(self) -> torch.Tensor: ...
+
+
+def is_lower_body(body_name: str) -> bool:
+    return "pelvis" in body_name or body_name.startswith(_LOWER_BODY_PREFIXES)
+
+
+def gaussian_filter_time(values: torch.Tensor) -> torch.Tensor:
+    """Gaussian filter along axis 0 (sigma 2, radius 8, nearest-edge padding)."""
+    if values.shape[0] == 0:
+        return values.clone()
+    sigma = 2.0
+    radius = 8
+    offsets = torch.arange(-radius, radius + 1, dtype=values.dtype, device=values.device)
+    kernel = torch.exp(-0.5 * (offsets / sigma).square())
+    kernel /= kernel.sum()
+    flattened = values.reshape(values.shape[0], -1).transpose(0, 1).unsqueeze(0)
+    channels = flattened.shape[1]
+    weights = kernel.reshape(1, 1, -1).expand(channels, 1, -1)
+    filtered = F.conv1d(F.pad(flattened, (radius, radius), mode="replicate"), weights, groups=channels)
+    return filtered.squeeze(0).transpose(0, 1).reshape_as(values)
+
+
+def joint_velocity(joint_pos: torch.Tensor, fps: float) -> torch.Tensor:
+    if joint_pos.shape[0] < 2:
+        return torch.zeros_like(joint_pos)
+    differences = (joint_pos[1:] - joint_pos[:-1]) * fps
+    terminal = differences[-2:-1] if differences.shape[0] > 1 else differences[-1:]
+    return torch.cat((differences, terminal), dim=0)
+
+
+def linear_velocity(positions: torch.Tensor, fps: float) -> torch.Tensor:
+    velocity = torch.zeros_like(positions)
+    if positions.shape[0] < 2:
+        return velocity
+    velocity[0] = (positions[1] - positions[0]) * fps
+    velocity[-1] = (positions[-1] - positions[-2]) * fps
+    if positions.shape[0] > 2:
+        velocity[1:-1] = (positions[2:] - positions[:-2]) * (fps / 2.0)
+    return gaussian_filter_time(velocity)
+
+
+def angular_velocity(quaternions: torch.Tensor, fps: float) -> torch.Tensor:
+    """From xyzw quaternions as stored, without making consecutive frames sign-continuous."""
+    velocity = torch.zeros((*quaternions.shape[:-1], 3), dtype=quaternions.dtype, device=quaternions.device)
+    if quaternions.shape[0] >= 2:
+        relative = quat_mul(quaternions[1:], quat_conjugate(quaternions[:-1], w_last=True), w_last=True)
+        relative = relative / relative.norm(dim=-1, keepdim=True).clamp_min(torch.finfo(relative.dtype).eps)
+        angle = (2.0 * relative[..., 3].square() - 1.0).clamp(-1.0, 1.0).acos()
+        axis = relative[..., :3] / relative[..., :3].norm(dim=-1, keepdim=True).clamp_min(1.0e-9)
+        velocity[:-1] = axis * angle.unsqueeze(-1) * fps
+    return gaussian_filter_time(velocity)
+
+
+def recompute_velocities(motion: ClipFrames) -> None:
+    """Replace every source clip's joint and body velocities with the tracker's convention, from its current poses.
+
+    Source clips end at the ``motion_ends`` markers, so a file holding several clips is differentiated per clip.
+    """
+    fps = float(motion.fps)
+    clip_ends = (motion.motion_ends.nonzero(as_tuple=False).flatten() + 1).tolist()
+    if not clip_ends or clip_ends[-1] != int(motion._joint_pos.shape[0]):
+        raise ValueError("velocity recomputation needs an end marker on the last frame of every clip")
+    joint_vel = torch.zeros_like(motion._joint_vel)
+    body_lin_vel = torch.zeros_like(motion._body_lin_vel_w)
+    body_ang_vel = torch.zeros_like(motion._body_ang_vel_w)
+    for start, end in zip([0, *clip_ends[:-1]], clip_ends, strict=False):
+        joint_vel[start:end] = joint_velocity(motion._joint_pos[start:end], fps)
+        body_lin_vel[start:end] = linear_velocity(motion._body_pos_w[start:end], fps)
+        body_ang_vel[start:end] = angular_velocity(motion._body_quat_w[start:end], fps)
+    motion._joint_vel = joint_vel
+    motion._body_lin_vel_w = body_lin_vel
+    motion._body_ang_vel_w = body_ang_vel
+
+
+def freeze_frames(motion: ClipFrames, probability: float, *, loader_workers: int = 1) -> list[int | None]:
+    """Freeze each clip with ``probability`` from a uniformly drawn frame to its end; returns the frozen frames.
+
+    The draws come from NumPy's global stream. With ``loader_workers`` > 1 they are those of that many forked loader
+    workers (``freeze_frame_draws``).
+    """
+    starts = motion.motion_start_idx.tolist()
+    ends = motion.motion_end_idx.tolist()
+    lengths = [end - start for start, end in zip(starts, ends, strict=False)]
+    frozen = freeze_frame_draws(lengths, probability, loader_workers=loader_workers)
+    for start, end, local in zip(starts, ends, frozen, strict=False):
+        if local is None:
+            continue
+        index = start + local
+        for name in ("_joint_pos", "_body_pos_w", "_body_quat_w"):
+            values = getattr(motion, name)
+            values[index:end] = values[index].unsqueeze(0)
+    return frozen
+
+
+def freeze_frame_draws(lengths: list[int], probability: float, *, loader_workers: int = 1) -> list[int | None]:
+    """Per clip: the frame its freeze starts at, or None (a Bernoulli draw, then a uniform frame when it hits).
+
+    With ``loader_workers`` workers (and more than 8 of them and more than 128 clips) the clips are split into that many
+    consecutive chunks; the first continues the global stream and every other chunk starts again from the stream's
+    state at the call, as forked workers do, which inherit the parent's NumPy state.
+    """
+    if probability <= 0.0 or not lengths:
+        return [None] * len(lengths)
+    jobs = min(int(loader_workers), len(lengths))
+    if jobs <= 8 or len(lengths) <= 128:
+        jobs = 1
+    chunk_size = -(-len(lengths) // jobs)
+    inherited_state = np.random.get_state()
+    frozen: list[int | None] = [None] * len(lengths)
+    for chunk_start in range(0, len(lengths), chunk_size):
+        if chunk_start == 0:
+            stream: Any = np.random
+        else:
+            stream = np.random.RandomState()
+            stream.set_state(inherited_state)
+        for index in range(chunk_start, min(chunk_start + chunk_size, len(lengths))):
+            if stream.random() < probability:
+                frozen[index] = int(stream.randint(0, lengths[index]))
+    return frozen
+
+
+def matching_frame_indices(donor_frames: int, recipient_frames: int, *, offset_seed: int) -> torch.Tensor:
+    """Donor frames for each recipient frame: a window at a seeded offset, or a ping-pong over a shorter donor."""
+    if donor_frames <= 0 or recipient_frames <= 0:
+        raise ValueError("motion clips must contain at least one frame")
+    if donor_frames >= recipient_frames:
+        start = offset_seed % (donor_frames - recipient_frames + 1)
+        return torch.arange(start, start + recipient_frames, dtype=torch.long)
+    if donor_frames == 1:
+        return torch.zeros(recipient_frames, dtype=torch.long)
+    period = 2 * (donor_frames - 1)
+    phase = torch.arange(recipient_frames, dtype=torch.long).remainder(period)
+    return torch.minimum(phase, period - phase)
+
+
+class UpperBodyReplacer:
+    """Attach a donor clip's upper body (joints and bodies above the pelvis) to a recipient clip's pelvis trajectory."""
+
+    def __init__(self, motion: ClipFrames, robot_joint_names: list[str], robot_body_names: list[str]) -> None:
+        if len(robot_joint_names) != 29 or sum(name in LOWER_BODY_JOINT_NAMES for name in robot_joint_names) != 12:
+            raise ValueError("upper-body replacement needs the 29-DoF G1 joint set")
+        joint_device = motion._joint_pos.device
+        body_device = motion._body_pos_w.device
+        upper_joints = torch.tensor(
+            [index for index, name in enumerate(robot_joint_names) if name not in LOWER_BODY_JOINT_NAMES],
+            dtype=torch.long,
+            device=joint_device,
+        )
+        upper_bodies = torch.tensor(
+            [index for index, name in enumerate(robot_body_names) if not is_lower_body(name)],
+            dtype=torch.long,
+            device=body_device,
+        )
+        self.upper_joint_indices = motion._joint_indexes.to(joint_device).index_select(0, upper_joints)
+        self.upper_body_indices = motion._body_indexes.to(body_device).index_select(0, upper_bodies)
+        self.pelvis_index = int(motion._body_indexes[robot_body_names.index("pelvis")])
+
+    def replace(
+        self, recipient: ClipFrames, recipient_id: int, donor: ClipFrames, donor_id: int, offset_seed: int
+    ) -> None:
+        r_start, r_end = int(recipient.motion_start_idx[recipient_id]), int(recipient.motion_end_idx[recipient_id])
+        d_start, d_end = int(donor.motion_start_idx[donor_id]), int(donor.motion_end_idx[donor_id])
+        frames = matching_frame_indices(d_end - d_start, r_end - r_start, offset_seed=offset_seed)
+        frames = frames.to(donor._joint_pos.device) + d_start
+
+        joints = self.upper_joint_indices
+        recipient._joint_pos[r_start:r_end, joints] = donor._joint_pos.index_select(0, frames)[:, joints]
+
+        bodies = self.upper_body_indices
+        donor_pos = donor._body_pos_w.index_select(0, frames)
+        donor_quat = donor._body_quat_w.index_select(0, frames)
+        donor_pelvis_pos = donor_pos[:, self.pelvis_index]
+        donor_pelvis_quat = donor_quat[:, self.pelvis_index]
+        recipient_pelvis_pos = recipient._body_pos_w[r_start:r_end, self.pelvis_index]
+        recipient_pelvis_quat = recipient._body_quat_w[r_start:r_end, self.pelvis_index]
+
+        count = int(bodies.numel())
+        donor_pelvis_quat = donor_pelvis_quat[:, None, :].expand(-1, count, -1)
+        recipient_pelvis_quat = recipient_pelvis_quat[:, None, :].expand(-1, count, -1)
+        donor_inverse = quat_conjugate(donor_pelvis_quat, w_last=True)
+        local_pos = quat_apply(
+            donor_inverse, donor_pos.index_select(1, bodies) - donor_pelvis_pos[:, None, :], w_last=True
+        )
+        local_quat = quat_mul(donor_inverse, donor_quat.index_select(1, bodies), w_last=True)
+        recipient._body_pos_w[r_start:r_end, bodies] = recipient_pelvis_pos[:, None, :] + quat_apply(
+            recipient_pelvis_quat, local_pos, w_last=True
+        )
+        recipient._body_quat_w[r_start:r_end, bodies] = quat_mul(recipient_pelvis_quat, local_quat, w_last=True)
+
+
+__all__ = [
+    "LOWER_BODY_JOINT_NAMES",
+    "ClipFrames",
+    "UpperBodyReplacer",
+    "angular_velocity",
+    "freeze_frames",
+    "gaussian_filter_time",
+    "is_lower_body",
+    "joint_velocity",
+    "linear_velocity",
+    "matching_frame_indices",
+    "recompute_velocities",
+]

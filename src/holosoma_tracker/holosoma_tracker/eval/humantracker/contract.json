@@ -1,0 +1,144 @@
+{
+ "schema_version": 1,
+ "benchmark": {
+  "name": "HumanTracker",
+  "repo": "https://github.com/GalaxyGeneralRobotics/HumanTracker",
+  "harness_commit": "79d637da5e07b8e2c588ca613d3254f9d8acc0f7",
+  "harness_patch": "humantracker_79d637da.patch",
+  "harness_patch_sha256": "e6053f97899dd1a2b367f2f40ddb78697b00d6dd339e6a044474a940abf5738c",
+  "dataset": "hf://datasets/GalaxyGeneralRobotics/HumanTracker@e93959fe6d898fbe91da0e9000cffd5c71c2c5f0/motions",
+  "scene_mjcf": "storage/assets/unitree_g1_5010/scene_mjx_track_papergray.xml",
+  "scene_mjcf_sha256": "a681dcfe8ca098fc6ede77f452e23e12e6e0ef024b54156cc57dc3f5b2d82d3e",
+  "robot_mjcf": "storage/assets/unitree_g1_5010/g1_mjx_track_papergray.xml",
+  "robot_mjcf_sha256": "330b6f53fb2f4a71c66e436dd1f1475f026bb0b18ec12c73ecc2a59c4a0dfa25",
+  "invocation": [
+   "--termination_metric",
+   "whole_body",
+   "--device",
+   "cpu",
+   "--rm_device",
+   "cpu",
+   "--max_trajs",
+   "0"
+  ],
+  "reward_model": "storage/checkpoints/reward_model/best.pt",
+  "reward_model_sha256": "f1bec3c1a6f8596bda0b5aa2891a8c8e3b90d7f24c1f3eb7068ac760393adca0"
+ },
+ "test_split": {
+  "count": 2500,
+  "test_json": "motions/test.json",
+  "test_json_sha256": "fdfb77ef7fce280658f61070722c1a241df1d84ec214a58a4dcb006a743364d2",
+  "per_category": {
+   "Daily": 974,
+   "Interaction": 1094,
+   "HighlyDynamic": 268,
+   "Ground": 164
+  },
+  "exact_mirror_pairs": 1171,
+  "unpaired_clips": 158
+ },
+ "published_rows": {
+  "SONIC": {
+   "Daily": [
+    93.8,
+    0.102,
+    49.5
+   ],
+   "HighlyDynamic": [
+    82.1,
+    0.118,
+    41.0
+   ],
+   "Interaction": [
+    97.6,
+    0.128,
+    54.6
+   ],
+   "Ground": [
+    20.1,
+    0.231,
+    26.5
+   ]
+  },
+  "SONIC v1.1": {
+   "Daily": [
+    94.4,
+    0.093,
+    43.6
+   ],
+   "HighlyDynamic": [
+    84.7,
+    0.108,
+    38.5
+   ],
+   "Interaction": [
+    97.9,
+    0.111,
+    48.9
+   ],
+   "Ground": [
+    13.4,
+    0.198,
+    33.9
+   ]
+  }
+ },
+ "published_rows_columns": [
+  "succ_pct",
+  "mpjpe_rad",
+  "humanscore"
+ ],
+ "harness_validity_control": {
+  "policy": "sonic_v1_1",
+  "must_match": "published_rows['SONIC v1.1'] per family, within the tolerance of published_checks['sonic_v1_1']"
+ },
+ "published_checks": {
+  "sonic_v1_1": {
+   "published_row": "SONIC v1.1",
+   "tolerance": {
+    "succ_pct": 0.3,
+    "mpjpe_rad": 0.003,
+    "humanscore": 0.5
+   }
+  }
+ },
+ "sonic": {
+  "repo_id": "nvidia/GEAR-SONIC",
+  "revision": "9c0ff22b4ffec27c5392e8e284eb2f2df7a5b4e2",
+  "policies": {
+   "release": {
+    "dir": "",
+    "encoder_sha256": "013ab0287236aa2721e13f1e936d699db982302d0de0bfcdae76d5c3245362d3",
+    "decoder_sha256": "c7241a123eaa36b5d64bad19540efde93cac1ad443bd4572fd12ca99898118ed"
+   },
+   "v1_1": {
+    "dir": "sonic_v1_1",
+    "encoder_sha256": "fb97de22819b2057b41459802128d91723d91a25f0ad73e7bfc41a9cf8365bae",
+    "decoder_sha256": "34bae8570d4a4421a5391a5c2befd745d4a02d182ec539e5f9da44c091c67509"
+   }
+  }
+ },
+ "holosoma": {
+  "holosoma_local": {
+   "tracker": "holosoma_local",
+   "onnx": "holosoma_local.onnx",
+   "sha256": "dca29de543a9b9f5804573531297cca0ffe7523738558064b7d4d62f0e4ba053",
+   "extras": []
+  },
+  "holosoma_local_fastsac": {
+   "tracker": "holosoma_local",
+   "onnx": "holosoma_local_fastsac.onnx",
+   "sha256": "60da9bc2a20e8f3c3f561b7a3e8c36d4e1aaf21b725a3409b9d52b6e416a0aee",
+   "extras": []
+  },
+  "holosoma_global_mocap": {
+   "tracker": "holosoma_global",
+   "onnx": "holosoma_global_mocap.onnx",
+   "sha256": "b056983f8e109903d36f32266ac313c41243299993c9e8285a57f3b82809874a",
+   "extras": [
+    "--root_source=global",
+    "--tracking_mode=dense_29dof"
+   ]
+  }
+ }
+}

@@ -223,6 +223,8 @@ TaskConfig parse_task(const YAML::Node& node, const std::string& path, const std
   r.optional("auto_walk_on_vel_cmd", task.auto_walk_on_vel_cmd);
   r.optional("use_sim_time", task.use_sim_time);
   r.optional("wbt_history_initialization", task.wbt_history_initialization);
+  r.optional("init_ramp_steps", task.init_ramp_steps);
+  r.optional("init_ramp_gains", task.init_ramp_gains);
   r.optional("desired_base_height", task.desired_base_height);
   r.optional("print_observations", task.print_observations);
   r.optional("motion_start_timestep", task.motion_start_timestep);

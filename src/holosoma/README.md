@@ -85,7 +85,8 @@ Native physics settings use `--simulator.config.sim.mujoco.*`, for example `--si
 
 ### Whole-Body Tracking
 
-Train robots to track full-body motion sequences.
+Train robots to track full-body motion sequences. The Holosoma motion trackers and their training recipes are in
+[`holosoma_tracker`](../holosoma_tracker/README.md).
 
 **Note**: Currently only supported for Unitree G1 / IsaacSim.
 
