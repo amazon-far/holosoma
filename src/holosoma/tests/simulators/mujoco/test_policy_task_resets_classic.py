@@ -1,4 +1,4 @@
-"""Native training regression: timeout capture, immediate reset, and action history."""
+"""PolicyTask resets on classic MuJoCo: immediate training resets and explicitly deferred resets."""
 
 from dataclasses import replace
 
@@ -20,10 +20,19 @@ from holosoma.simulator.session import task_session
 pytestmark = pytest.mark.mujoco_classic
 
 
-def test_default_policy_task_still_resets_after_capturing_timeout() -> None:
+class _DeferredResetTask(PolicyTask):
+    def _reset_completed_envs(self, env_ids: torch.Tensor) -> None:
+        self._end_episodes(env_ids[self._episode_open[env_ids]])
+        self._reset_task_managers(env_ids[:0])
+
+    def _capture_timeout_observations(self) -> None:
+        pass
+
+
+def _config(task_class: type[PolicyTask]) -> ExperimentConfig:
     native = simulator.mujoco
-    config = ExperimentConfig(
-        env_class="holosoma.envs.policy_task.PolicyTask",
+    return ExperimentConfig(
+        env_class=f"{task_class.__module__}.{task_class.__qualname__}",
         training=TrainingConfig(num_envs=1, headless=True),
         robot=robot.t1_29dof_waist_wrist,
         simulator=replace(
@@ -55,11 +64,15 @@ def test_default_policy_task_still_resets_after_capturing_timeout() -> None:
         command=CommandManagerCfg(),
         curriculum=CurriculumManagerCfg(),
     )
-    with task_session(get_tyro_env_config(config), PolicyTask) as task:
+
+
+def test_default_policy_task_still_resets_after_capturing_timeout() -> None:
+    with task_session(get_tyro_env_config(_config(PolicyTask)), PolicyTask) as task:
         boundaries = []
         task.hooks.add(Phase.EPISODE_START, lambda ids: boundaries.append(("start", ids.tolist())))
         task.hooks.add(Phase.EPISODE_END, lambda ids: boundaries.append(("end", ids.tolist())))
-        task.reset_all()
+        task.reset_envs_idx()
+        task.compute_reset_observations()
         actions = torch.full_like(task.action_manager.action, 0.2)
         first, _, done, _ = task.step({"actions": actions})
         assert not done.any()
@@ -74,3 +87,27 @@ def test_default_policy_task_still_resets_after_capturing_timeout() -> None:
         assert bool(final[:, -29:].abs().any())
         torch.testing.assert_close(observations["state"], torch.zeros_like(observations["state"]))
         torch.testing.assert_close(task.action_manager.action, torch.zeros_like(actions))
+
+
+def test_deferred_reset_keeps_stepping_until_explicit_reset() -> None:
+    with task_session(get_tyro_env_config(_config(_DeferredResetTask)), _DeferredResetTask) as task:
+        boundaries = []
+        task.hooks.add(Phase.EPISODE_START, lambda ids: boundaries.append(("start", ids.tolist())))
+        task.hooks.add(Phase.EPISODE_END, lambda ids: boundaries.append(("end", ids.tolist())))
+        task.reset_envs_idx()
+        initial = task.compute_reset_observations([0])["state"]
+        actions = torch.full_like(task.action_manager.action, 0.2)
+        for _ in range(5):
+            held, _, done, _ = task.step({"actions": actions})
+        assert done.tolist() == [True]
+        assert task.episode_length_buf.tolist() == [5]
+        assert boundaries == [("start", [0]), ("end", [0])]
+
+        held_snapshot = held["state"].clone()
+        task.reset_envs_idx(torch.tensor([0]))
+        reset = task.compute_reset_observations(torch.tensor([0]))["state"]
+        assert boundaries[-1] == ("start", [0])
+        assert task.episode_length_buf.tolist() == [0]
+        torch.testing.assert_close(held["state"], held_snapshot)
+        assert bool(held_snapshot.abs().any())
+        torch.testing.assert_close(reset, initial)

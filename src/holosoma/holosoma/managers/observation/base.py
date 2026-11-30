@@ -20,7 +20,8 @@ class ObservationTermBase(ABC):
     Subclasses implement :meth:`read` and may override :meth:`reset` and :meth:`generate_noise`.
 
     The manager reads a term once per frame for all envs, and may additionally read it for the
-    envs about to reset to observe their terminal state.
+    envs about to reset to observe their terminal state, or between frames for envs that were
+    explicitly reset.
     """
 
     def __init__(self, cfg: ObsTermCfg, env: Any):

@@ -158,15 +158,31 @@ class PolicyTask(BaseTask):
         return self.compute_reset_observations()
 
     def compute_reset_observations(self, env_ids: torch.Tensor | None = None) -> dict[str, Any]:
-        """Observe reset state without physics; selected rows preserve other rows' observation state."""
+        """Observe reset state without physics; selected rows preserve other rows' observation state.
+
+        Returns a new dict, so observations returned by an earlier ``step()`` are not modified.
+        Rows that have not been observed yet are zero.
+        """
         if env_ids is not None:
-            reset_obs = self.observation_manager.step_reset(env_ids)
-            for group, values in reset_obs.items():
-                if isinstance(values, dict):
-                    for term, value in values.items():
-                        self.obs_buf_dict[group][term][env_ids] = value
+            env_ids = self._ensure_long_tensor(env_ids)
+
+            def _with_rows(previous: torch.Tensor | None, rows: torch.Tensor) -> torch.Tensor:
+                if previous is None:
+                    merged = rows.new_zeros((self.num_envs, *rows.shape[1:]))
                 else:
-                    self.obs_buf_dict[group][env_ids] = values
+                    merged = previous.clone()
+                merged[env_ids] = rows
+                return merged
+
+            obs: dict[str, Any] = {}
+            for group, values in self.observation_manager.step_reset(env_ids).items():
+                previous = self.obs_buf_dict.get(group)
+                if isinstance(values, dict):
+                    previous = previous or {}
+                    obs[group] = {term: _with_rows(previous.get(term), value) for term, value in values.items()}
+                else:
+                    obs[group] = _with_rows(previous, values)
+            self.obs_buf_dict = obs
             return self.obs_buf_dict
         self.observation_manager.new_frame()
         self.obs_buf_dict = self.observation_manager.step()

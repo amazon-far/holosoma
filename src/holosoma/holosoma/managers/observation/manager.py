@@ -137,10 +137,20 @@ class ObservationManager:
         return {group_name: self._compute_group(group_name, env_ids) for group_name in self.cfg.groups}
 
     def step_reset(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
-        """Observe explicitly reset rows without advancing other rows or opening a physics frame.
+        """Observe explicitly reset rows between frames, without advancing other rows.
 
-        Call after reset() and native state synchronization. Selected history rows
-        receive their initial observation in the latest history slot.
+        Call after :meth:`reset` and native state synchronization, outside an open frame. The
+        selected rows' observation becomes the latest frame in their history buffers.
+
+        Parameters
+        ----------
+        env_ids : torch.Tensor
+            Environment IDs that were reset.
+
+        Returns
+        -------
+        dict[str, torch.Tensor | dict[str, torch.Tensor]]
+            As :meth:`step`, with ``len(env_ids)`` rows per tensor.
         """
         if self._frame_ready:
             raise RuntimeError("ObservationManager.step_reset() cannot interrupt an open observation frame.")
@@ -158,7 +168,9 @@ class ObservationManager:
             Name of the observation group to compute.
         env_ids : torch.Tensor or None
             Rows to compute. ``None`` computes all envs and appends to history buffers; otherwise
-            history is read for those rows without being modified.
+            history is read for those rows without being modified, unless ``reset_rows``.
+        reset_rows : bool
+            Write the rows' observation into the latest history frame, as :meth:`step_reset` does.
 
         Returns
         -------
@@ -230,6 +242,9 @@ class ObservationManager:
         env_ids : torch.Tensor or None, optional
             ``None`` appends ``obs`` (all envs) to the buffer. Otherwise ``obs`` holds these rows,
             and their history is read with ``obs`` as the newest frame without modifying the buffer.
+        reset_rows : bool, optional
+            With ``env_ids``, overwrite those rows of the latest buffered frame with ``obs`` (adding a
+            zero frame if the buffer is empty) and read their history from the buffer.
 
         Returns
         -------
