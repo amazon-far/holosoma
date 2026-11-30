@@ -321,6 +321,28 @@ def _check_contact_sensor_config() -> None:
     assert data.current_contact_time is None
 
 
+def _check_native_pd_drive_groups() -> None:
+    from isaaclab.actuators import ImplicitActuatorCfg
+
+    from holosoma.config_values.loco.g1.action import g1_29dof_joint_pos
+    from holosoma.config_values.robot import g1_29dof
+    from holosoma.managers.action.terms.joint_control import native_joint_drive
+    from holosoma.simulator.isaacsim.isaacsim_articulation_cfg import build_actuator_cfgs
+
+    term = g1_29dof_joint_pos.terms["joint_control"]
+    native = dataclasses.replace(
+        term, func="holosoma.managers.action.terms.joint_control:JointPositionTargetActionTerm"
+    )
+    drive = native_joint_drive(dataclasses.replace(g1_29dof_joint_pos, terms={"joint_control": native}), g1_29dof)
+    assert drive is not None
+    groups = build_actuator_cfgs(g1_29dof, drive)
+    assert groups and all(isinstance(group, ImplicitActuatorCfg) for group in groups.values())
+    stiffness = {name: value for group in groups.values() for name, value in group.stiffness.items()}
+    damping = {name: value for group in groups.values() for name, value in group.damping.items()}
+    assert stiffness == drive.stiffness
+    assert damping == drive.damping
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="IsaacSim articulation cfg assertion harness.")
     parser.add_argument("--result-file", default=None, help="write 'OK' here after all checks pass")
@@ -336,6 +358,7 @@ def main() -> int:
         _check_sparse_properties_and_cached_limits()
         _check_fixed_base_weld()
         _check_contact_sensor_config()
+        _check_native_pd_drive_groups()
     except BaseException:
         print("ISAACSIM ARTICULATION CFG ASSERT FAILED:\n" + traceback.format_exc(), flush=True)
         simulation_app.close()

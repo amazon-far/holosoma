@@ -1,16 +1,17 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from loguru import logger
 
-from holosoma.config_types.action import ActionManagerCfg, simulator_drive_controller
+from holosoma.config_types.action import ActionManagerCfg
 from holosoma.config_types.env import EnvConfig
 from holosoma.config_types.full_sim import FullSimConfig
 from holosoma.config_types.randomization import RandomizationManagerCfg
 from holosoma.config_types.termination import TerminationManagerCfg
 from holosoma.hooks import HookRegistry, Phase, frame_base_rates
+from holosoma.managers.action.terms.joint_control import native_joint_drive
 from holosoma.managers.randomization import RandomizationManager
 from holosoma.managers.reset_events.manager import ResetEventManager
 from holosoma.managers.termination import TerminationManager
@@ -25,6 +26,22 @@ from holosoma.utils.rate import RateLimiter
 from holosoma.utils.robot_name_resolver import RobotNameResolver
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.torch_utils import to_torch
+
+if TYPE_CHECKING:
+    from holosoma.config_types.robot import RobotConfig
+    from holosoma.config_types.simulator import JointDriveCfg
+
+
+def _native_joint_drive(config: EnvConfig, robot: RobotConfig) -> JointDriveCfg | None:
+    # Task test doubles build tasks from configs without an action manager config.
+    action = getattr(config, "action", None)
+    return native_joint_drive(action, robot) if isinstance(action, ActionManagerCfg) else None
+
+
+def _dr_base_seed(config: EnvConfig) -> int:
+    """The seed that keys domain randomization: the process seed with ``training.dr_seed_per_rank``, else the seed."""
+    # Task test doubles build tasks from training configs without the field.
+    return get_process_seed(config) if getattr(config.training, "dr_seed_per_rank", False) else config.training.seed
 
 
 # Base class for manager-based simulation tasks.
@@ -104,7 +121,6 @@ class BaseTask:
         )
 
         SimulatorClass = get_class(simulator_config._target_)
-        action = getattr(tyro_config, "action", None)
         full_sim_config = FullSimConfig(
             simulator=simulator_config.config,
             robot=robot_config,
@@ -113,7 +129,7 @@ class BaseTask:
             training=training_config,
             logger=tyro_config.logger,
             experiment_dir=str(experiment_dir),
-            joint_drive=simulator_drive_controller(action) if isinstance(action, ActionManagerCfg) else None,
+            joint_drive=_native_joint_drive(tyro_config, robot_config),
         )
 
         self.num_envs = training_config.num_envs
@@ -123,11 +139,7 @@ class BaseTask:
         # Episodes each environment has started, incremented on reset before the reset DR runs. With
         # dr_base_seed it keys every DR draw as f(seed, term, env, episode), so async per-env resets
         # reproduce. Set before any manager is constructed so setup-stage DR already sees them.
-        self.dr_base_seed = (
-            get_process_seed(tyro_config)
-            if getattr(training_config, "dr_seed_per_rank", False)
-            else training_config.seed
-        )
+        self.dr_base_seed = _dr_base_seed(tyro_config)
         self.episode_count = torch.zeros(self.num_envs, dtype=torch.long, device="cpu")
 
         self.hooks = HookRegistry(base_rates=frame_base_rates(simulator_config.config.sim))

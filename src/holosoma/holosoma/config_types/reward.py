@@ -35,7 +35,3 @@ class RewardManagerCfg:
 
     only_positive_rewards: bool = False
     """If ``True``, clip the total reward to be non-negative."""
-
-    check_finite: bool = False
-    """If ``True``, a non-finite total reward (any non-finite term leaves it non-finite) raises a
-    ``FloatingPointError``."""

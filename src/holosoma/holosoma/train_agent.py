@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import dataclasses
-import json
 import logging
 import os
 import sys
 import traceback
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from loguru import logger
 
@@ -18,6 +17,8 @@ from holosoma.utils.eval_utils import load_checkpoint
 from holosoma.utils.helpers import get_class
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from holosoma.envs.policy_task import PolicyTask
 
 
@@ -130,36 +131,21 @@ def setup_training(tyro_config: ExperimentConfig) -> TrainingSetup:
     return TrainingSetup(distributed_conf, timestamp, experiment_dir)
 
 
-def apply_preprocess_hook(tyro_config: ExperimentConfig) -> ExperimentConfig:
-    """Return ``tyro_config`` rewritten by ``training.preprocess_hook``, or unchanged when no hook is set."""
-    hook_path = getattr(tyro_config.training, "preprocess_hook", None)
-    if not hook_path:
-        return tyro_config
+def train(
+    tyro_config: ExperimentConfig,
+    prepare: Callable[[ExperimentConfig], ExperimentConfig] | None = None,
+) -> None:
+    """Train an agent on the task built from ``tyro_config``.
 
-    from holosoma.managers.utils import resolve_callable
-
-    try:
-        kwargs = json.loads(tyro_config.training.preprocess_hook_kwargs or "{}")
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid JSON in training.preprocess_hook_kwargs: {exc}") from exc
-    if not isinstance(kwargs, dict):
-        raise ValueError("training.preprocess_hook_kwargs must decode to a JSON object")
-
-    hook = resolve_callable(hook_path, context="preprocess_hook")
-    processed = hook(tyro_config, **kwargs)
-    if processed is None:
-        raise TypeError(f"Preprocess hook {hook_path!r} returned None")
-    logger.info(f"Applied preprocess_hook={hook_path!r}")
-    return cast("ExperimentConfig", processed)
-
-
-def train(tyro_config: ExperimentConfig) -> None:
-    """Train an agent on the task built from ``tyro_config``."""
+    ``prepare`` (optional) rewrites the config after the process group and the run's log files are set up, before the
+    task is built.
+    """
     tyro_config = split_envs_across_ranks(tyro_config)
     try:
         # Before the task is built, so construction logs reach the run's log files.
         setup = setup_training(tyro_config)
-        tyro_config = apply_preprocess_hook(tyro_config)
+        if prepare is not None:
+            tyro_config = prepare(tyro_config)
         with tyro_config.create_task() as env:
             train_on_task(tyro_config, env, setup)
     except Exception as e:

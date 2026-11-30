@@ -182,6 +182,11 @@ class MuJoCo(BaseSimulator):
 
     def setup(self) -> None:
         """Initialize simulator parameters and environment."""
+        if self.joint_drive is not None:
+            raise NotImplementedError(
+                "MuJoCo does not implement the native joint drive (JointPositionTargetActionTerm); use "
+                "JointPositionActionTerm, which computes the PD torques in the action term."
+            )
         self.sim_dt = 1.0 / self.simulator_config.sim.fps
 
     def setup_terrain(self) -> None:
@@ -1323,13 +1328,18 @@ class MuJoCo(BaseSimulator):
         if backend is not None:
             backend.close()
 
-    def get_dof_forces(self, env_id: int = 0) -> torch.Tensor:
+    def get_dof_forces(self, env_id: int | None = 0) -> torch.Tensor:
         """Return selected torque-motor efforts as float32 ``[num_dof]`` in canonical DOF order.
 
         Values exclude other authored actuators and precede the joint's combined-force clamp.
+        ``env_id=None`` returns every environment, ``[num_envs, num_dof]``.
         Classic supports only ``env_id=0`` and raises ``RuntimeError`` otherwise.
         Warp raises ``IndexError`` for an environment outside ``[0, num_envs)``.
         """
+        if env_id is None:
+            if isinstance(self.backend, WarpBackend):
+                return self.backend.actuator_force_t[:, self.dof_actuator_ids].float()
+            return self.get_dof_forces(0)[None, :]
         if isinstance(self.backend, WarpBackend):
             if not 0 <= env_id < self.num_envs:
                 raise IndexError(f"Environment {env_id} is outside [0, {self.num_envs}).")

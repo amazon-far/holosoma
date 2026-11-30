@@ -29,7 +29,7 @@ def _env() -> SimpleNamespace:
     )
 
 
-def _manager(env: SimpleNamespace, initialization: Literal["zero", "repeat_first"]) -> ObservationManager:
+def _manager(env: SimpleNamespace, initialization: Literal["zero_pad", "repeat_first_valid_obs"]) -> ObservationManager:
     group = ObsGroupCfg(
         terms={"value": ObsTermCfg(func=f"{_HERE}:env_value")},
         history_length=3,
@@ -48,14 +48,14 @@ def _step(env: SimpleNamespace, manager: ObservationManager, values: list[float]
 
 def test_zero_initialization_pads_missing_frames_with_zeros() -> None:
     env = _env()
-    manager = _manager(env, "zero")
+    manager = _manager(env, "zero_pad")
 
     assert torch.equal(_step(env, manager, [1.0, 2.0]), torch.tensor([[0.0, 0.0, 1.0], [0.0, 0.0, 2.0]]))
 
 
 def test_repeat_first_fills_the_history_with_the_first_frame() -> None:
     env = _env()
-    manager = _manager(env, "repeat_first")
+    manager = _manager(env, "repeat_first_valid_obs")
 
     assert torch.equal(_step(env, manager, [1.0, 2.0]), torch.tensor([[1.0, 1.0, 1.0], [2.0, 2.0, 2.0]]))
     assert torch.equal(_step(env, manager, [3.0, 4.0]), torch.tensor([[1.0, 1.0, 3.0], [2.0, 2.0, 4.0]]))
@@ -63,7 +63,7 @@ def test_repeat_first_fills_the_history_with_the_first_frame() -> None:
 
 def test_repeat_first_applies_to_reset_envs_only() -> None:
     env = _env()
-    manager = _manager(env, "repeat_first")
+    manager = _manager(env, "repeat_first_valid_obs")
     _step(env, manager, [1.0, 2.0])
     _step(env, manager, [3.0, 4.0])
 
@@ -75,7 +75,7 @@ def test_repeat_first_applies_to_reset_envs_only() -> None:
 
 def test_repeat_first_after_a_full_reset_refills_every_env() -> None:
     env = _env()
-    manager = _manager(env, "repeat_first")
+    manager = _manager(env, "repeat_first_valid_obs")
     _step(env, manager, [1.0, 2.0])
 
     manager.reset()
@@ -85,7 +85,7 @@ def test_repeat_first_after_a_full_reset_refills_every_env() -> None:
 
 def test_terminal_read_of_a_pending_env_repeats_its_frame_without_touching_the_buffer() -> None:
     env = _env()
-    manager = _manager(env, "repeat_first")
+    manager = _manager(env, "repeat_first_valid_obs")
     _step(env, manager, [1.0, 2.0])
     manager.reset(torch.tensor([0]))
     _step(env, manager, [3.0, 4.0])

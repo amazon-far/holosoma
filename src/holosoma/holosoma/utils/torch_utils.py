@@ -178,22 +178,3 @@ def get_axis_params(value: float, axis_idx: int, dtype: npt.DTypeLike = np.float
     zs[axis_idx] = 1.0
     params = np.where(zs == 1.0, value, zs)
     return list(params.astype(dtype))
-
-
-def raise_if_non_finite(values: torch.Tensor, description: str) -> None:
-    """Raise a ``FloatingPointError`` if ``values`` (environments first) holds a NaN or inf.
-
-    On CUDA the check is an asynchronous device assert, so it adds no host sync; on CPU the error names up to ten of
-    the environments involved.
-    """
-    invalid = ~torch.isfinite(values)
-    if values.device.type == "cuda":
-        torch._assert_async(~torch.any(invalid), f"{description}: non-finite values")
-        return
-    if not torch.any(invalid):
-        return
-
-    env_ids = torch.where(invalid.reshape(invalid.shape[0], -1).any(dim=1))[0]
-    shown_ids = env_ids[:10].detach().cpu().tolist()
-    suffix = "" if env_ids.numel() <= len(shown_ids) else f" (showing {len(shown_ids)} of {env_ids.numel()})"
-    raise FloatingPointError(f"{description}: non-finite values; env_ids={shown_ids}{suffix}")

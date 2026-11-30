@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import field, fields, replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import ConfigDict, model_validator
+from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
 from holosoma.utils.name_tags import expand_joint_value_map
@@ -33,17 +33,6 @@ class JointControllerCfg:
 
     action_scales_by_effort_limit_over_p_gain: bool = False
     """Multiply the action scale by ``effort_limit / stiffness`` per controlled DOF."""
-
-    control_mode: Literal["explicit_torque", "implicit_position_target"] = "explicit_torque"
-    """How joint commands reach the plant. ``"explicit_torque"`` computes PD torques in the action term every physics
-    step; ``"implicit_position_target"`` sends position targets to the simulator's own PD drive, which integrates the
-    drive implicitly with the stiffness and damping above (requires ``control_type="P"``)."""
-
-    @model_validator(mode="after")
-    def _validate_control_mode(self) -> JointControllerCfg:
-        if self.control_mode == "implicit_position_target" and self.control_type != "P":
-            raise ValueError("implicit_position_target requires position control (control_type='P')")
-        return self
 
     def resolve_gains(
         self,
@@ -112,27 +101,8 @@ class ActionManagerCfg:
     """Mapping of action term name to configuration."""
 
     record_processed_actions: bool = False
-    """If ``True``, ``ActionManager.action`` and ``prev_action`` (read by observations and the action-rate penalty)
-    hold each term's processed (e.g. clipped) actions instead of the raw policy actions, and non-finite raw or
-    processed actions raise a ``FloatingPointError``."""
-
-
-def simulator_drive_controller(action: ActionManagerCfg | None) -> JointControllerCfg | None:
-    """The controller of the action terms that drive the simulator's native PD drive, or ``None``.
-
-    Simulators build their joint actuators from it: ``None`` (no such term, or no action config, as in sim-to-sim)
-    keeps torque-driven joints. Every term with ``control_mode="implicit_position_target"`` must share one controller.
-    """
-    if action is None:
-        return None
-    controllers = [
-        term.controller
-        for term in action.terms.values()
-        if term.controller is not None and term.controller.control_mode == "implicit_position_target"
-    ]
-    if any(controller != controllers[0] for controller in controllers[1:]):
-        raise ValueError("Action terms driving the simulator's native PD drive must share one controller.")
-    return controllers[0] if controllers else None
+    """If ``True``, ``ActionManager.action`` and ``prev_action`` hold each term's processed (e.g. clipped) actions
+    instead of the raw policy actions."""
 
 
 def replace_action_term(action: ActionManagerCfg, name: str, **changes: Any) -> ActionManagerCfg:

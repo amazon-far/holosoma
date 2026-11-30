@@ -109,6 +109,13 @@ def _load_config_from_checkpoint(checkpoint_path: Path) -> tuple[ExperimentConfi
     return _experiment_config_from_saved(config_data), checkpoint_contents.get("wandb_run_path")
 
 
+_LEGACY_HISTORY_INITIALIZATION = {"zero": "zero_pad", "repeat_first": "repeat_first_valid_obs"}
+"""Earlier spellings of ``ObsGroupCfg.history_initialization`` in saved configs."""
+
+_LEGACY_FIELDS = {"training": ("preprocess_hook", "preprocess_hook_kwargs"), "reward": ("check_finite",)}
+"""Fields earlier saved configs carry that no longer exist; the action terms' ``controller.control_mode`` is dropped too
+(the term class selects the joint drive)."""
+
 _LOCOMOTION_CLASS = "holosoma.envs.locomotion.locomotion_manager.LeggedRobotLocomotionManager"
 _WBT_CLASS = "holosoma.envs.wbt.wbt_manager.WholeBodyTrackingManager"
 _POLICY_TASK_CLASS = "holosoma.envs.policy_task.PolicyTask"
@@ -171,25 +178,42 @@ def _experiment_config_from_saved(config_data: dict[str, Any]) -> ExperimentConf
         if "gravity" in extra and extra["gravity"] != gravity:
             raise ValueError("Saved config has conflicting sim.mujoco.gravity and sim.mujoco.extra.gravity")
         extra["gravity"] = gravity
-    return _trainer_algo_config(ExperimentConfig(**data), data.get("algo"))
+    _migrate_legacy_fields(data)
+    return _trainer_algo_config(ExperimentConfig(**data), data.get("algo", {}).get("config", {}))
 
 
-def _trainer_algo_config(experiment: ExperimentConfig, saved_algo: Any) -> ExperimentConfig:
-    """Validate the saved algorithm config as the config type its trainer declares.
+def _migrate_legacy_fields(data: dict[str, Any]) -> None:
+    """Rewrite the earlier history-initialization spellings and drop the removed fields of a saved config."""
+    for section, names in _LEGACY_FIELDS.items():
+        values = data.get(section)
+        if isinstance(values, dict):
+            for name in names:
+                values.pop(name, None)
+    for term in ((data.get("action") or {}).get("terms") or {}).values():
+        controller = term.get("controller")
+        if isinstance(controller, dict):
+            controller.pop("control_mode", None)
+    for group in ((data.get("observation") or {}).get("groups") or {}).values():
+        mode = group.get("history_initialization")
+        if mode in _LEGACY_HISTORY_INITIALIZATION:
+            group["history_initialization"] = _LEGACY_HISTORY_INITIALIZATION[mode]
 
-    ``ExperimentConfig.algo`` knows only the core config types, so a trainer's config subclass (the ``config``
-    annotation of the ``_target_`` class) would lose its own fields on reload; they are restored from the saved values.
+
+def _trainer_algo_config(experiment: ExperimentConfig, saved_config: dict[str, Any]) -> ExperimentConfig:
+    """Reload the saved ``algo.config`` as the type the trainer's ``config`` attribute declares.
+
+    Raises ``ValueError`` if the saved config has fields that type does not define.
     """
-    if not isinstance(saved_algo, dict) or not isinstance(saved_algo.get("config"), dict):
-        return experiment
-    try:
-        config_type = typing.get_type_hints(get_class(experiment.algo._target_)).get("config")
-    except (AttributeError, ImportError, NameError):
-        return experiment
-    current = type(experiment.algo.config)
-    if not isinstance(config_type, type) or config_type is current or not issubclass(config_type, current):
-        return experiment
-    config: Any = TypeAdapter(config_type).validate_python(saved_algo["config"])
+    config: Any = experiment.algo.config
+    declared = typing.get_type_hints(get_class(experiment.algo._target_)).get("config")
+    if isinstance(declared, type) and declared is not type(config) and issubclass(declared, type(config)):
+        config = TypeAdapter(declared).validate_python(saved_config)
+    unknown = sorted(set(saved_config) - {f.name for f in dataclasses.fields(config)})
+    if unknown:
+        raise ValueError(
+            f"Saved algo.config has fields {type(config).__name__} does not define: {unknown}. "
+            "Install the package that defines this run's trainer."
+        )
     algo: Any = experiment.algo
     return dataclasses.replace(experiment, algo=dataclasses.replace(algo, config=config))
 

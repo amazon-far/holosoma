@@ -630,13 +630,12 @@ class IsaacSim(BaseSimulator):
         ordering differs from the robot's, so every reader must go through this gather."""
         return self.contact_sensor.data.net_forces_w[:, self._contact_to_robot_body_ids]
 
-    def apply_position_targets_at_dof(self, position_targets: torch.Tensor) -> None:
-        """Set the native PD drive's joint-position targets (``control_mode="implicit_position_target"``)."""
-        self._robot.set_joint_position_target(position_targets, joint_ids=self.dof_ids)
-
-    def get_applied_torques_at_dof(self) -> torch.Tensor:
-        """Torques the native PD drive applied in the last physics step, ``[num_envs, num_dof]``."""
-        return self._robot.data.applied_torque[:, self.dof_ids]
+    def apply_position_targets_at_dof(
+        self, position_targets: torch.Tensor, dof_indices: list[int] | None = None
+    ) -> None:
+        # Like apply_torques_at_dof: a subset (dof_indices) leaves the other joints' targets to their owner.
+        joint_ids = self.dof_ids if dof_indices is None else [self.dof_ids[i] for i in dof_indices]
+        self._robot.set_joint_position_target(position_targets, joint_ids=joint_ids)
 
     def apply_torques_at_dof(self, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
         # set_joint_effort_target writes only the given joint_ids without clobbering the rest, so a
@@ -897,7 +896,7 @@ class IsaacSim(BaseSimulator):
         """The IsaacSim simulation clock in seconds (used by ``time()`` outside kinematic mode)."""
         return float(self.sim.current_time)
 
-    def get_dof_forces(self, env_id: int = 0) -> torch.Tensor:
+    def get_dof_forces(self, env_id: int | None = 0) -> torch.Tensor:
         """Get DOF forces for a specific environment.
 
         This method provides access to measured joint forces. For IsaacSim,
@@ -905,10 +904,11 @@ class IsaacSim(BaseSimulator):
         sensing is not available.
 
         Args:
-            env_id: Environment index (default: 0)
+            env_id: Environment index (default: 0); ``None`` for every environment
 
         Returns:
-            torch.Tensor: Tensor of shape [num_dof] with computed joint forces
+            torch.Tensor: Tensor of shape [num_dof] (``[num_envs, num_dof]`` for ``env_id=None``) with computed
+            joint forces
 
         Note:
             IsaacSim has no DOF force sensor infrastructure.
@@ -923,9 +923,12 @@ class IsaacSim(BaseSimulator):
                 "DOF forces not directly available in IsaacSim. "
                 "Returning zeros. For force feedback, the bridge will use commanded torques."
             )
-            return torch.zeros(self.num_dof, device=self.sim_device)
+            shape = (self.num_dof,) if env_id is not None else (self.num_envs, self.num_dof)
+            return torch.zeros(shape, device=self.sim_device)
 
         # Get applied torques which represent the forces being applied to joints
+        if env_id is None:
+            return self._robot.data.applied_torque[:, self.dof_ids]
         applied_torques = self._robot.data.applied_torque[env_id, self.dof_ids]
         return applied_torques
 

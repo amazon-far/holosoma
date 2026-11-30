@@ -20,8 +20,8 @@ from holosoma.utils.path import resolve_asset_path
 from holosoma.utils.robot_properties import resolve_dof_properties
 
 if TYPE_CHECKING:
-    from holosoma.config_types.action import JointControllerCfg
     from holosoma.config_types.robot import RobotConfig
+    from holosoma.config_types.simulator import JointDriveCfg
 
 ARTICULATION_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
@@ -118,7 +118,7 @@ ARTICULATION_CFG = ArticulationCfg(
 
 
 def build_actuator_cfgs(
-    robot_config: RobotConfig, joint_drive: JointControllerCfg | None = None
+    robot_config: RobotConfig, joint_drive: JointDriveCfg | None = None
 ) -> dict[str, IdealPDActuatorCfg | ImplicitActuatorCfg]:
     """Actuator groups covering every DOF, each with the configured properties of its DOFs.
 
@@ -138,11 +138,6 @@ def build_actuator_cfgs(
     for name in robot_config.dof_names:
         supplied = tuple(name in values for values in property_sources.values())
         groups.setdefault(supplied, []).append(name)
-    stiffness: dict[str, float] = {}
-    damping: dict[str, float] = {}
-    if joint_drive is not None:
-        kp, kd = joint_drive.resolve_gains(robot_config)
-        stiffness, damping = dict(zip(robot_config.dof_names, kp)), dict(zip(robot_config.dof_names, kd))
     actuators: dict[str, IdealPDActuatorCfg | ImplicitActuatorCfg] = {}
     for index, (supplied, names) in enumerate(groups.items()):
         expressions = {name: re.escape(name) for name in names}
@@ -161,15 +156,15 @@ def build_actuator_cfgs(
             parameters["velocity_limit_sim"] = parameters.pop("velocity_limit")
             actuators[key] = ImplicitActuatorCfg(
                 joint_names_expr=list(expressions.values()),
-                stiffness={expressions[name]: stiffness[name] for name in names},
-                damping={expressions[name]: damping[name] for name in names},
+                stiffness={expressions[name]: joint_drive.stiffness[name] for name in names},
+                damping={expressions[name]: joint_drive.damping[name] for name in names},
                 **parameters,
             )
     return actuators
 
 
 def build_robot_articulation_cfg(
-    robot_config: RobotConfig, joint_drive: JointControllerCfg | None = None
+    robot_config: RobotConfig, joint_drive: JointDriveCfg | None = None
 ) -> ArticulationCfg:
     """Assemble the robot ``ArticulationCfg`` from ``robot_config``.
 
@@ -179,7 +174,7 @@ def build_robot_articulation_cfg(
     :data:`ARTICULATION_CFG`. Pure config -> cfg: the caller instantiates the ``Articulation``.
 
     Without ``joint_drive`` the actuators are ``IdealPDActuatorCfg`` with zero gains (the action term computes the PD
-    torque). ``joint_drive`` (the controller of the native PD drive, ``FullSimConfig.joint_drive``) builds
+    torque). ``joint_drive`` (the gains of the native PD drive, ``FullSimConfig.joint_drive``) builds
     ``ImplicitActuatorCfg`` groups carrying its stiffness and damping, so PhysX integrates the drive inside the solver.
     """
     robot_asset_cfg = robot_config.asset

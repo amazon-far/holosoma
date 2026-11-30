@@ -210,6 +210,7 @@ class BaseSimulator:
         self.scene_config = tyro_config.scene
         self.sensor_config = tyro_config.sensors
         self.robot_config = tyro_config.robot
+        # Simulator test doubles build simulators from configs without the drive field.
         self.joint_drive = getattr(tyro_config, "joint_drive", None)
         self.video_config = tyro_config.logger.video
         self.sim_device = device
@@ -652,19 +653,20 @@ class BaseSimulator:
         ]
         self.apply_torques_at_dof(torch.stack(columns, dim=-1), dof_indices=self.dof_indices(list(torques)))
 
-    def apply_position_targets_at_dof(self, position_targets: torch.Tensor) -> None:
-        """Send joint-position targets to the simulator's native PD drive (``control_mode="implicit_position_target"``).
+    def apply_position_targets_at_dof(
+        self, position_targets: torch.Tensor, dof_indices: list[int] | None = None
+    ) -> None:
+        """Send joint-position targets to the simulator's native PD drive (``FullSimConfig.joint_drive``).
 
         Parameters
         ----------
         position_targets : torch.Tensor
-            Target joint positions ``[num_envs, num_dof]`` in the simulator's DOF order.
+            Target joint positions ``[num_envs, num_dof]`` in the simulator's DOF order, or ``[num_envs, k]`` aligned
+            with ``dof_indices``.
+        dof_indices : list[int] | None
+            Subset of DOFs to write; ``None`` writes every DOF.
         """
-        raise NotImplementedError(f"{type(self).__name__} does not implement simulator-native joint-position targets")
-
-    def get_applied_torques_at_dof(self) -> torch.Tensor:
-        """Return the joint torques the native PD drive applied in the last physics step, ``[num_envs, num_dof]``."""
-        raise NotImplementedError(f"{type(self).__name__} does not expose applied actuator torques")
+        raise NotImplementedError(f"{type(self).__name__} does not implement the native joint drive")
 
     def simulate_at_each_physics_step(self) -> None:
         """Advance the simulation by a single step, emitting ``PRE_STEP`` before it and ``POST_STEP`` after.
@@ -749,7 +751,7 @@ class BaseSimulator:
         """The backend's native physics clock (seconds). Implemented per backend."""
         raise NotImplementedError("The '_physics_time' method must be implemented in subclasses.")
 
-    def get_dof_forces(self, env_id: int = 0) -> torch.Tensor:
+    def get_dof_forces(self, env_id: int | None = 0) -> torch.Tensor:
         """Get DOF forces for a specific environment (simulator-agnostic interface).
 
         This method provides a unified interface for accessing joint forces across
@@ -757,13 +759,14 @@ class BaseSimulator:
 
         Parameters
         ----------
-        env_id : int, default=0
-            Environment index to query forces for.
+        env_id : int | None, default=0
+            Environment index to query forces for; ``None`` queries every environment.
 
         Returns
         -------
         torch.Tensor
-            Tensor of shape [num_dof] with measured joint forces, dtype torch.float32.
+            Tensor of shape [num_dof] (``[num_envs, num_dof]`` for ``env_id=None``) with measured joint forces, dtype
+            torch.float32.
 
         Raises
         ------

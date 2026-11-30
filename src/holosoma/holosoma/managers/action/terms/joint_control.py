@@ -7,30 +7,21 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
+from holosoma.config_types.simulator import JointDriveCfg
 from holosoma.hooks import Phase
 from holosoma.managers.action.base import ActionTermBase
+from holosoma.managers.utils import resolve_callable
 
 if TYPE_CHECKING:
-    from holosoma.config_types.action import ActionTermCfg
+    from holosoma.config_types.action import ActionManagerCfg, ActionTermCfg
+    from holosoma.config_types.robot import RobotConfig
 
 
-class JointPositionActionTerm(ActionTermBase):
-    """Action term for joint position control with PD controller.
-
-    This term processes raw actions as joint position targets and computes
-    torques using a PD controller. Supports:
-    - Action scaling
-    - Action clipping
-    - Action delay (if configured)
-    - Torque randomization (if configured)
-    - Torque clipping
-    """
-
-    required_control_mode = "explicit_torque"
-    """``JointControllerCfg.control_mode`` this term drives; a mismatch is a configuration error."""
+class JointPositionActionTermBase(ActionTermBase):
+    """Joint position control: action scaling, clipping, delay and the PD target. Subclasses apply the target."""
 
     def __init__(self, cfg: ActionTermCfg, env: Any):
-        """Initialize joint position action term.
+        """Initialize the joint position action term.
 
         Args:
             cfg: Configuration for this action term
@@ -38,13 +29,8 @@ class JointPositionActionTerm(ActionTermBase):
         """
         super().__init__(cfg, env)
         if cfg.controller is None:
-            raise ValueError("JointPositionActionTerm requires ActionTermCfg.controller.")
+            raise ValueError(f"{type(self).__name__} requires ActionTermCfg.controller.")
         self.controller = cfg.controller
-        if self.controller.control_mode != self.required_control_mode:
-            raise ValueError(
-                f"{type(self).__name__} requires controller.control_mode='{self.required_control_mode}', "
-                f"got '{self.controller.control_mode}'"
-            )
 
         # Get action dimension from environment
         self._action_dim: int = env.num_dof
@@ -59,16 +45,6 @@ class JointPositionActionTerm(ActionTermBase):
 
         # Sub-step torque history: [num_envs, decimation, num_dof], allocated in setup().
         self._substep_idx: int = 0
-
-        # Cache previous DOF velocities for derivative control
-        self._prev_dof_vel = torch.zeros(env.num_envs, env.num_dof, device=env.device)
-
-        # Default actuator scaling (may be overridden by randomization terms)
-        self._kp_scale = torch.ones(env.num_envs, self._action_dim, device=env.device)
-        self._kd_scale = torch.ones_like(self._kp_scale)
-        self._rfi_lim_scale = torch.ones_like(self._kp_scale)
-        self._rfi_lim: float = 0.0
-        self._randomize_torque_rfi: bool = False
 
         # PD gains and action scales
         self.p_gains = torch.zeros(self._action_dim, dtype=torch.float, device=env.device)
@@ -92,8 +68,6 @@ class JointPositionActionTerm(ActionTermBase):
         # Per-frame PD terms, set by process_actions()
         self._actions_scaled = torch.zeros_like(self._actions_after_delay)
         self._pd_target = torch.zeros_like(self._actions_after_delay)
-        self._kp = torch.zeros_like(self._actions_after_delay)
-        self._kd = torch.zeros_like(self._actions_after_delay)
 
     def setup(self) -> None:
         """Setup action term after all managers are initialized.
@@ -112,15 +86,6 @@ class JointPositionActionTerm(ActionTermBase):
         self.torques_substep = torch.zeros(self.env.num_envs, decimation, self._action_dim, device=self.env.device)
         self.dof_pos_substep = torch.zeros(self.env.num_envs, decimation, self._action_dim, device=self.env.device)
         self.dof_vel_substep = torch.zeros(self.env.num_envs, decimation, self._action_dim, device=self.env.device)
-
-        # Randomization setup runs before the action manager's setup and creates these buffers.
-        # Once we reach setup(), try attaching any pre-created actuator scales.
-        self._attach_actuator_randomizer_scales()
-
-        enabled, rfi_lim = self.env._pending_torque_rfi
-        self.configure_torque_rfi(enabled=enabled, rfi_lim=rfi_lim)
-        self.env._pending_torque_rfi = (False, 0.0)
-        self._update_pd_terms()
 
     @property
     def action_dim(self) -> int:
@@ -178,12 +143,128 @@ class JointPositionActionTerm(ActionTermBase):
     def _update_pd_terms(self) -> None:
         """Compute the PD terms that stay fixed across the frame's substeps."""
         self._actions_scaled = self._actions_after_delay * self.action_scales
-        control_type = self.controller.control_type
-        if control_type in ("P", "V"):
+        if self.controller.control_type == "P":
+            self._pd_target = self._actions_scaled + self.env.default_dof_pos
+
+    def reset(self, env_ids: torch.Tensor | None = None) -> None:
+        """Reset action term state.
+
+        Args:
+            env_ids: Environment IDs to reset. If None, reset all.
+        """
+        super().reset(env_ids)
+
+        # Reset action delay queue if applicable
+        if self.action_queue is not None:
+            if env_ids is None:
+                self.action_queue.zero_()
+            else:
+                self.action_queue[env_ids] = 0.0
+
+        # Reset torques
+        if env_ids is None:
+            self.torques.zero_()
+        else:
+            self.torques[env_ids] = 0.0
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+
+    def _configure_pd_gains(self, env: Any) -> None:
+        robot_config = env.robot_config
+        # Resolve exact-name or tag assignments and require coverage of the controlled DOFs.
+        stiffness, damping = self.controller.resolve_gains(robot_config)
+        p_by_name = dict(zip(robot_config.dof_names, stiffness, strict=False))
+        d_by_name = dict(zip(robot_config.dof_names, damping, strict=False))
+
+        for i, name in enumerate(env.dof_names):
+            if name not in p_by_name:
+                raise ValueError(f"Simulator DOF '{name}' is not in robot_config.dof_names.")
+            self.p_gains[i] = p_by_name[name]
+            self.d_gains[i] = d_by_name[name]
+            self.i_gains[i] = 0.0
+
+    def _configure_action_scales(self, env: Any) -> None:
+        configured = self.cfg.scale
+        if isinstance(configured, tuple):
+            if len(configured) != self._action_dim:
+                raise ValueError(f"ActionTermCfg.scale has {len(configured)} entries, expected {self._action_dim}.")
+            base_scales = torch.tensor(configured, dtype=torch.float, device=env.device)
+        else:
+            if not math.isfinite(configured):
+                raise ValueError(f"ActionTermCfg.scale must be finite, got {configured!r}.")
+            base_scales = torch.full((self._action_dim,), configured, dtype=torch.float, device=env.device)
+        if not bool(torch.isfinite(base_scales).all()):
+            raise ValueError(f"ActionTermCfg.scale entries must be finite, got {configured!r}.")
+
+        if self.controller.action_scales_by_effort_limit_over_p_gain:
+            invalid = [
+                env.dof_names[i]
+                for i, effort in enumerate(env.torque_limits.tolist())
+                if self.p_gains[i] != 0.0 and not math.isfinite(effort)
+            ]
+            if invalid:
+                raise ValueError(
+                    "action_scales_by_effort_limit_over_p_gain requires finite simulator effort limits for "
+                    f"DOFs with nonzero P gain; unbounded DOFs: {invalid}. Set dof_effort_limits or disable "
+                    "effort-derived action scales."
+                )
+            for i, effort in enumerate(env.torque_limits.tolist()):
+                stiffness = self.p_gains[i]
+                if stiffness == 0.0:
+                    self.action_scales[i] = 0.0
+                else:
+                    self.action_scales[i] = base_scales[i] * effort / stiffness
+        else:
+            self.action_scales[:] = base_scales
+
+
+class JointPositionActionTerm(JointPositionActionTermBase):
+    """Action term for joint position control with PD controller.
+
+    This term processes raw actions as joint position targets and computes
+    torques using a PD controller. Supports:
+    - Action scaling
+    - Action clipping
+    - Action delay (if configured)
+    - Torque randomization (if configured)
+    - Torque clipping
+    """
+
+    def __init__(self, cfg: ActionTermCfg, env: Any):
+        super().__init__(cfg, env)
+
+        # Cache previous DOF velocities for derivative control
+        self._prev_dof_vel = torch.zeros(env.num_envs, env.num_dof, device=env.device)
+
+        # Default actuator scaling (may be overridden by randomization terms)
+        self._kp_scale = torch.ones(env.num_envs, self._action_dim, device=env.device)
+        self._kd_scale = torch.ones_like(self._kp_scale)
+        self._rfi_lim_scale = torch.ones_like(self._kp_scale)
+        self._rfi_lim: float = 0.0
+        self._randomize_torque_rfi: bool = False
+
+        # Per-frame PD gains, set by process_actions()
+        self._kp = torch.zeros_like(self._actions_after_delay)
+        self._kd = torch.zeros_like(self._actions_after_delay)
+
+    def setup(self) -> None:
+        super().setup()
+
+        # Randomization setup runs before the action manager's setup and creates these buffers.
+        # Once we reach setup(), try attaching any pre-created actuator scales.
+        self._attach_actuator_randomizer_scales()
+
+        enabled, rfi_lim = self.env._pending_torque_rfi
+        self.configure_torque_rfi(enabled=enabled, rfi_lim=rfi_lim)
+        self.env._pending_torque_rfi = (False, 0.0)
+        self._update_pd_terms()
+
+    def _update_pd_terms(self) -> None:
+        super()._update_pd_terms()
+        if self.controller.control_type in ("P", "V"):
             self._kp = self._kp_scale * self.p_gains
             self._kd = self._kd_scale * self.d_gains
-        if control_type == "P":
-            self._pd_target = self._actions_scaled + self.env.default_dof_pos
 
     def apply_actions(self) -> None:
         """Apply processed actions by computing and applying torques."""
@@ -237,25 +318,7 @@ class JointPositionActionTerm(ActionTermBase):
         return torques
 
     def reset(self, env_ids: torch.Tensor | None = None) -> None:
-        """Reset action term state.
-
-        Args:
-            env_ids: Environment IDs to reset. If None, reset all.
-        """
         super().reset(env_ids)
-
-        # Reset action delay queue if applicable
-        if self.action_queue is not None:
-            if env_ids is None:
-                self.action_queue.zero_()
-            else:
-                self.action_queue[env_ids] = 0.0
-
-        # Reset torques
-        if env_ids is None:
-            self.torques.zero_()
-        else:
-            self.torques[env_ids] = 0.0
 
         # Reset cached velocities
         if env_ids is None:
@@ -322,54 +385,6 @@ class JointPositionActionTerm(ActionTermBase):
 
         self.attach_actuator_scales(state.kp_scale_tensor, state.kd_scale_tensor, state.rfi_lim_scale_tensor)
 
-    def _configure_pd_gains(self, env: Any) -> None:
-        robot_config = env.robot_config
-        # Resolve exact-name or tag assignments and require coverage of the controlled DOFs.
-        stiffness, damping = self.controller.resolve_gains(robot_config)
-        p_by_name = dict(zip(robot_config.dof_names, stiffness, strict=False))
-        d_by_name = dict(zip(robot_config.dof_names, damping, strict=False))
-
-        for i, name in enumerate(env.dof_names):
-            if name not in p_by_name:
-                raise ValueError(f"Simulator DOF '{name}' is not in robot_config.dof_names.")
-            self.p_gains[i] = p_by_name[name]
-            self.d_gains[i] = d_by_name[name]
-            self.i_gains[i] = 0.0
-
-    def _configure_action_scales(self, env: Any) -> None:
-        configured = self.cfg.scale
-        if isinstance(configured, tuple):
-            if len(configured) != self._action_dim:
-                raise ValueError(f"ActionTermCfg.scale has {len(configured)} entries, expected {self._action_dim}.")
-            base_scales = torch.tensor(configured, dtype=torch.float, device=env.device)
-        else:
-            if not math.isfinite(configured):
-                raise ValueError(f"ActionTermCfg.scale must be finite, got {configured!r}.")
-            base_scales = torch.full((self._action_dim,), configured, dtype=torch.float, device=env.device)
-        if not bool(torch.isfinite(base_scales).all()):
-            raise ValueError(f"ActionTermCfg.scale entries must be finite, got {configured!r}.")
-
-        if self.controller.action_scales_by_effort_limit_over_p_gain:
-            invalid = [
-                env.dof_names[i]
-                for i, effort in enumerate(env.torque_limits.tolist())
-                if self.p_gains[i] != 0.0 and not math.isfinite(effort)
-            ]
-            if invalid:
-                raise ValueError(
-                    "action_scales_by_effort_limit_over_p_gain requires finite simulator effort limits for "
-                    f"DOFs with nonzero P gain; unbounded DOFs: {invalid}. Set dof_effort_limits or disable "
-                    "effort-derived action scales."
-                )
-            for i, effort in enumerate(env.torque_limits.tolist()):
-                stiffness = self.p_gains[i]
-                if stiffness == 0.0:
-                    self.action_scales[i] = 0.0
-                else:
-                    self.action_scales[i] = base_scales[i] * effort / stiffness
-        else:
-            self.action_scales[:] = base_scales
-
     def _require_finite_torque_limits(self, feature: str) -> None:
         invalid = [
             self.env.dof_names[i]
@@ -383,42 +398,58 @@ class JointPositionActionTerm(ActionTermBase):
             )
 
 
-class JointPositionTargetActionTerm(JointPositionActionTerm):
-    """Joint position control through the simulator's native (implicit) PD drive.
+class JointPositionTargetActionTerm(JointPositionActionTermBase):
+    """PD target sent to the simulator's native drive, which integrates it inside the physics step with the
+    controller's gains (``native_joint_drive``). Reported torques are the simulator's estimate.
 
-    Actions are scaled, clipped and delayed exactly as in :class:`JointPositionActionTerm`, but the resulting joint
-    targets go to the simulator, which applies its own PD drive with the robot's stiffness and damping inside the
-    physics step. The torques it applied are read back after every physics step for rewards and logging. Requires
-    ``controller.control_mode="implicit_position_target"``.
+    Explicit-torque features (PD-gain and RFI randomization, ``ActuatorRandomizerState``) need
+    :class:`JointPositionActionTerm` and raise with this term.
     """
-
-    required_control_mode = "implicit_position_target"
 
     def setup(self) -> None:
         super().setup()
-        self.env.hooks.add(
-            Phase.POST_STEP,
-            self._capture_applied_torques,
-            name="joint_position_target.capture_applied_torques",
-        )
+        rand_manager = getattr(self.env, "randomization_manager", None)
+        if rand_manager is not None and rand_manager.get_state("actuator_randomizer_state") is not None:
+            raise ValueError(f"ActuatorRandomizerState needs JointPositionActionTerm, not {type(self).__name__}")
+        if self.env._pending_torque_rfi[0]:
+            raise ValueError(f"Torque RFI needs JointPositionActionTerm, not {type(self).__name__}")
+        self._update_pd_terms()
+        self.env.hooks.add(Phase.POST_STEP, self._record_drive_torques, name="joint_position_target.drive_torques")
 
     def apply_actions(self) -> None:
-        """Record the pre-step joint state and send the joint-position targets to the native drive.
+        """Record the pre-step joint state and send the frame's PD target to the native drive.
 
-        Replaces the parent's ``apply_actions`` instead of extending it: the native drive computes the PD torque
-        inside the physics step, so also applying the parent's explicit PD torque would drive the joints twice.
+        No torque is computed here: the simulator's drive produces it inside the physics step.
         """
-        if self._randomize_torque_rfi:
-            raise RuntimeError("Torque RFI is not supported with simulator-native implicit actuators")
-
         self.dof_pos_substep[:, self._substep_idx] = self.env.simulator.dof_pos
         self.dof_vel_substep[:, self._substep_idx] = self.env.simulator.dof_vel
+        self.env.simulator.apply_position_targets_at_dof(self._pd_target)
 
-        position_targets = self._actions_after_delay * self.action_scales + self.env.default_dof_pos
-        self.env.simulator.apply_position_targets_at_dof(position_targets)
-
-    def _capture_applied_torques(self) -> None:
+    def _record_drive_torques(self) -> None:
         """Record the torques the native drive applied in the physics step that just ran."""
-        self.torques[:] = self.env.simulator.get_applied_torques_at_dof()
+        self.torques[:] = self.env.simulator.get_dof_forces(env_id=None)
         self.torques_substep[:, self._substep_idx] = self.torques
         self._substep_idx += 1
+
+
+def native_joint_drive(action: ActionManagerCfg | None, robot: RobotConfig) -> JointDriveCfg | None:
+    """Gains for the simulator's native joint drive, if an action term uses it, else ``None``."""
+    if action is None:
+        return None
+    terms = [t for t in action.terms.values() if _is_native_drive_term(resolve_callable(t.func))]
+    if not terms:
+        return None
+    if len(terms) > 1:
+        raise ValueError("At most one action term may use the simulator's native joint drive")
+    controller = terms[0].controller
+    if controller is None or controller.control_type != "P" or not controller.clip_torques:
+        raise ValueError("JointPositionTargetActionTerm needs a position (P) controller with clip_torques=True")
+    stiffness, damping = controller.resolve_gains(robot)
+    return JointDriveCfg(
+        stiffness=dict(zip(robot.dof_names, stiffness, strict=True)),
+        damping=dict(zip(robot.dof_names, damping, strict=True)),
+    )
+
+
+def _is_native_drive_term(term_class: Any) -> bool:
+    return isinstance(term_class, type) and issubclass(term_class, JointPositionTargetActionTerm)

@@ -43,7 +43,7 @@ class ObservationManager:
         # History buffers: group_name -> term_name -> deque
         self._history_buffers: dict[str, dict[str, deque[torch.Tensor]]] = {}
 
-        # history_initialization="repeat_first" groups: group_name -> envs whose history awaits its first frame
+        # history_initialization="repeat_first_valid_obs": group_name -> envs whose history awaits its first frame
         self._history_pending: dict[str, torch.Tensor] = {}
 
         # Dedicated noise stream, so observation noise never shifts the global RNG. Seeded from the global
@@ -77,7 +77,7 @@ class ObservationManager:
                 if group_cfg.history_length > 1:
                     self._history_buffers[group_name][term_name] = deque(maxlen=group_cfg.history_length)
 
-            if group_cfg.history_length > 1 and group_cfg.history_initialization == "repeat_first":
+            if group_cfg.history_length > 1 and group_cfg.history_initialization == "repeat_first_valid_obs":
                 self._history_pending[group_name] = torch.ones(self.env.num_envs, dtype=torch.bool, device=self.device)
 
     def new_frame(self) -> None:
@@ -255,7 +255,7 @@ class ObservationManager:
         # Stack along time dimension: [num_rows, history_length, obs_dim]
         stacked = torch.stack(history, dim=1)
 
-        # repeat_first: a reset env's first frame stands in for its whole history, in the read and in the buffer
+        # repeat_first_valid_obs: a reset env's first frame stands in for its whole history, in the read and the buffer
         pending = self._history_pending.get(group_name)
         if pending is not None:
             rows = pending if env_ids is None else pending[env_ids]
@@ -324,10 +324,6 @@ class ObservationManager:
         for group_terms in self._terms.values():
             for term in group_terms.values():
                 term.reset(env_ids_tensor)
-
-    def get_term(self, group_name: str, term_name: str) -> ObservationTermBase:
-        """The term instance ``term_name`` of group ``group_name`` (e.g. to read a stateful term's state)."""
-        return self._terms[group_name][term_name]
 
     def term_shape(self, group_name: str, term_name: str) -> tuple[int, ...]:
         """Per-env output shape of one term, measured without advancing it.

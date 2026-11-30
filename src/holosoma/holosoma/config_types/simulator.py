@@ -31,6 +31,14 @@ class MujocoBackend(str, Enum):
 
 
 @dataclass(frozen=True)
+class JointDriveCfg:
+    """Per-DOF gains of the simulator's native PD drive."""
+
+    stiffness: dict[str, float]
+    damping: dict[str, float]
+
+
+@dataclass(frozen=True)
 class ResetManagerConfig:
     """Configuration for the reset event manager."""
 
