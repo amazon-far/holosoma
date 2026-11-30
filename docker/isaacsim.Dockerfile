@@ -34,11 +34,14 @@ RUN echo ". $CONDA_ROOT/etc/profile.d/conda.sh" >> ~/.bashrc && \
 # Install editable package metadata at the final source path. The runtime
 # stage supplies the implementation without rerunning package installation.
 WORKDIR /workspace/holosoma
-COPY scripts/setup_isaacsim_delta.sh scripts/source_common.sh scripts/versions.sh \
+COPY scripts/setup_isaacsim_delta.sh scripts/setup_tracker.sh scripts/source_common.sh scripts/versions.sh \
     scripts/isaacsim_constraints.txt ./scripts/
 COPY src/holosoma/pyproject.toml src/holosoma/README.md ./src/holosoma/
-RUN mkdir -p src/holosoma/holosoma && \
-    touch src/holosoma/holosoma/__init__.py
+COPY src/holosoma_inference/pyproject.toml src/holosoma_inference/README.md ./src/holosoma_inference/
+COPY src/holosoma_tracker/pyproject.toml src/holosoma_tracker/README.md ./src/holosoma_tracker/
+RUN mkdir -p src/holosoma/holosoma src/holosoma_inference/holosoma_inference src/holosoma_tracker/holosoma_tracker && \
+    touch src/holosoma/holosoma/__init__.py src/holosoma_inference/holosoma_inference/__init__.py \
+          src/holosoma_tracker/holosoma_tracker/__init__.py
 
 RUN --mount=type=cache,target=/root/.cache/pip \
     --mount=type=cache,target=/root/.cache/uv \

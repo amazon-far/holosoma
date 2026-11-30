@@ -9,5 +9,6 @@ cd /workspace/holosoma
 source scripts/source_isaacsim_setup.sh
 python -m pip install -e 'src/holosoma[unitree,booster]'
 python -m pip install -e src/holosoma_inference
+python -m pip install -e 'src/holosoma_tracker[data]'
 
 python -m pytest -s --strict-markers -m "no_sim" --ignore=thirdparty --ignore=src/holosoma_inference

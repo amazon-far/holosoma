@@ -4,6 +4,11 @@ This repository provides tools for retargeting human motion data to humanoid rob
 
 **Data Requirements**: The retargeting pipeline requires motion data in world joint positions. For custom data, you need to prepare world joint positions in shape `(T, J, 3)` where T is the number of frames and J is the number of joints, and modify `demo_joints` and `joints_mapping` defined in `config_types/data_type.py`.
 
+**Cascaded retargeting at corpus scale**: `holosoma_retargeting/cascaded_retargeting/` retargets BVH motion packages
+with GMR, smoothing, bounded repairs and admission gates, with the settings of the Holosoma-Local training corpus as
+defaults; we used it to retarget HiPHI for that corpus. See
+[`holosoma_retargeting/cascaded_retargeting/README.md`](holosoma_retargeting/cascaded_retargeting/README.md).
+
 ## Single Sequence Motion Retargeting
 
 ```bash

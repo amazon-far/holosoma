@@ -20,6 +20,7 @@ from holosoma.utils.path import resolve_asset_path
 from holosoma.utils.robot_properties import resolve_dof_properties
 
 if TYPE_CHECKING:
+    from holosoma.config_types.action import JointControllerCfg
     from holosoma.config_types.robot import RobotConfig
 
 ARTICULATION_CFG = ArticulationCfg(
@@ -116,15 +117,71 @@ ARTICULATION_CFG = ArticulationCfg(
 )
 
 
-def build_robot_articulation_cfg(robot_config: RobotConfig) -> ArticulationCfg:
+def build_actuator_cfgs(
+    robot_config: RobotConfig, joint_drive: JointControllerCfg | None = None
+) -> dict[str, IdealPDActuatorCfg | ImplicitActuatorCfg]:
+    """Actuator groups covering every DOF, each with the configured properties of its DOFs.
+
+    Without ``joint_drive`` they are ``IdealPDActuatorCfg`` with zero gains (the action term computes the PD torque);
+    with it, ``ImplicitActuatorCfg`` carrying its stiffness and damping.
+    """
+    overrides = resolve_dof_properties(robot_config)
+    # Group DOFs by their configured properties so each actuator parameter covers the complete group.
+    # Unspecified parameters retain asset values.
+    property_sources = {
+        "effort_limit": overrides.effort,
+        "velocity_limit": overrides.velocity,
+        "armature": overrides.armature,
+        "friction": overrides.friction,
+    }
+    groups: dict[tuple[bool, ...], list[str]] = {}
+    for name in robot_config.dof_names:
+        supplied = tuple(name in values for values in property_sources.values())
+        groups.setdefault(supplied, []).append(name)
+    stiffness: dict[str, float] = {}
+    damping: dict[str, float] = {}
+    if joint_drive is not None:
+        kp, kd = joint_drive.resolve_gains(robot_config)
+        stiffness, damping = dict(zip(robot_config.dof_names, kp)), dict(zip(robot_config.dof_names, kd))
+    actuators: dict[str, IdealPDActuatorCfg | ImplicitActuatorCfg] = {}
+    for index, (supplied, names) in enumerate(groups.items()):
+        expressions = {name: re.escape(name) for name in names}
+        parameters = {
+            prop: {expressions[name]: values[name] for name in names} if present else None
+            for (prop, values), present in zip(property_sources.items(), supplied)
+        }
+        key = "all_dofs" if len(groups) == 1 else f"dofs_{index}"
+        if joint_drive is None:
+            parameters["velocity_limit_sim"] = parameters["velocity_limit"]
+            actuators[key] = IdealPDActuatorCfg(
+                joint_names_expr=list(expressions.values()), stiffness=0.0, damping=0.0, **parameters
+            )
+        else:
+            parameters["effort_limit_sim"] = parameters.pop("effort_limit")
+            parameters["velocity_limit_sim"] = parameters.pop("velocity_limit")
+            actuators[key] = ImplicitActuatorCfg(
+                joint_names_expr=list(expressions.values()),
+                stiffness={expressions[name]: stiffness[name] for name in names},
+                damping={expressions[name]: damping[name] for name in names},
+                **parameters,
+            )
+    return actuators
+
+
+def build_robot_articulation_cfg(
+    robot_config: RobotConfig, joint_drive: JointControllerCfg | None = None
+) -> ArticulationCfg:
     """Assemble the robot ``ArticulationCfg`` from ``robot_config``.
 
     Resolves the asset root, maps the shared ``link_physics`` onto IsaacLab rigid/collision/mass
     props (via the same converters scene objects use), builds the URDF-convert or USD spawn cfg,
     the initial-state cfg, and actuator groups with consistent property coverage, then overrides the template
     :data:`ARTICULATION_CFG`. Pure config -> cfg: the caller instantiates the ``Articulation``.
+
+    Without ``joint_drive`` the actuators are ``IdealPDActuatorCfg`` with zero gains (the action term computes the PD
+    torque). ``joint_drive`` (the controller of the native PD drive, ``FullSimConfig.joint_drive``) builds
+    ``ImplicitActuatorCfg`` groups carrying its stiffness and damping, so PhysX integrates the drive inside the solver.
     """
-    overrides = resolve_dof_properties(robot_config)
     robot_asset_cfg = robot_config.asset
 
     # PhysX solver knobs (damping, velocity caps) come from the shared link_physics.physx via the
@@ -191,7 +248,7 @@ def build_robot_articulation_cfg(robot_config: RobotConfig) -> ArticulationCfg:
                     stiffness=0,
                     damping=0,
                 ),
-                target_type="none",
+                target_type="none" if joint_drive is None else "position",
             ),
             activate_contact_sensors=True,
             rigid_props=robot_rigid_props,
@@ -217,30 +274,7 @@ def build_robot_articulation_cfg(robot_config: RobotConfig) -> ArticulationCfg:
         joint_vel={".*": 0.0},
     )
 
-    # Group DOFs by their configured properties so each actuator parameter covers the complete group.
-    # Unspecified parameters retain asset values.
-    property_sources = {
-        "effort_limit": overrides.effort,
-        "velocity_limit": overrides.velocity,
-        "armature": overrides.armature,
-        "friction": overrides.friction,
-    }
-    groups: dict[tuple[bool, ...], list[str]] = {}
-    for name in robot_config.dof_names:
-        supplied = tuple(name in values for values in property_sources.values())
-        groups.setdefault(supplied, []).append(name)
-    actuators = {}
-    for index, (supplied, names) in enumerate(groups.items()):
-        expressions = {name: re.escape(name) for name in names}
-        parameters = {
-            prop: {expressions[name]: values[name] for name in names} if present else None
-            for (prop, values), present in zip(property_sources.items(), supplied)
-        }
-        parameters["velocity_limit_sim"] = parameters["velocity_limit"]
-        key = "all_dofs" if len(groups) == 1 else f"dofs_{index}"
-        actuators[key] = IdealPDActuatorCfg(
-            joint_names_expr=list(expressions.values()), stiffness=0.0, damping=0.0, **parameters
-        )
+    actuators = build_actuator_cfgs(robot_config, joint_drive)
 
     return ARTICULATION_CFG.replace(
         prim_path="/World/envs/env_.*/Robot", spawn=spawn, init_state=init_state, actuators=actuators

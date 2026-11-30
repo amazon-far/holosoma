@@ -1,0 +1,58 @@
+{
+  "description": "The settings the HiPHI clips of the Holosoma-Local training corpus were retargeted with, in the field names of PipelineConfig. PipelineConfig() equals them field by field (tests/test_corpus_settings.py).",
+  "pipeline": {
+    "gmr": {
+      "initialization_steps": 10,
+      "max_iterations": 10,
+      "damping": 0.5,
+      "solver": "daqp",
+      "pelvis_position_scale": 0.1,
+      "core_orientation_scale": 1.0,
+      "feet_orientation_scale": 0.3,
+      "hand_orientation_scale": 0.0,
+      "posture_weight": 0.05,
+      "collision_gain": 0.85,
+      "collision_min_distance_m": 0.002,
+      "collision_detection_distance_m": 0.05,
+      "initialization_detection_distance_m": 1.0,
+      "ground_avoidance": true
+    },
+    "smoothing": {
+      "enabled": true,
+      "mincutoff_hz": 1.2,
+      "beta": 0.4,
+      "dcutoff_hz": 1.0,
+      "guard": false
+    },
+    "repair": {
+      "spike_repair": true,
+      "spike_repair_max_extension_frames": 12,
+      "ground_clearance_m": 0.003,
+      "airborne_clearance_m": 0.05,
+      "max_root_z_correction_m": 0.25,
+      "max_root_z_correction_speed_m_s": 3.0,
+      "max_root_z_correction_acceleration_m_s2": 150.0
+    },
+    "gates": {
+      "max_nonfoot_ground_depth_m": 0.005,
+      "min_foot_ground_z_m": -0.005,
+      "max_self_collision_depth_m": 0.03,
+      "self_collision_report_depth_m": 0.01,
+      "max_self_collision_report_fraction": 0.01,
+      "max_joint_limit_violation_rad": 1e-05,
+      "floating_foot_height_m": 0.05,
+      "max_floating_contact_fraction": 0.05,
+      "max_floating_consecutive_frames": 5,
+      "max_root_linear_speed_m_s": 12.0,
+      "max_root_angular_speed_rad_s": 20.0,
+      "max_actuated_joint_speed_rad_s": 25.0,
+      "max_root_linear_acceleration_m_s2": 120.0,
+      "max_root_angular_acceleration_rad_s2": 250.0,
+      "max_actuated_joint_acceleration_rad_s2": 500.0,
+      "max_accel_sign_flip_fraction": 0.25,
+      "accel_sign_flip_deadband_rad_s2": 1.0,
+      "max_actuated_joint_jerk_p99_rad_s3": 0.0,
+      "max_repaired_frame_fraction": 0.1
+    }
+  }
+}

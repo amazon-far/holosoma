@@ -1,0 +1,210 @@
+{
+ "schema_version": 1,
+ "units": {
+  "body_mm": "mm",
+  "wrist_mm": "mm",
+  "root_m": "m",
+  "succ_pct": "%"
+ },
+ "table_precision": {
+  "body_mm": 0.005,
+  "wrist_mm": 0.005,
+  "root_m": 0.0005,
+  "succ_pct": 0.05,
+  "md_ground": {
+   "body_mm": 0.05,
+   "wrist_mm": 0.05
+  }
+ },
+ "exact_rel_tol": 1e-09,
+ "rows": {
+  "holosoma_local": {
+   "name": "Holosoma-Local",
+   "suites": {
+    "md_locomotion": {
+     "n": 80,
+     "body_mm": 26.81481388863176,
+     "wrist_mm": 27.477377257309854,
+     "succ_pct": 100.0,
+     "root_m": 0.7494647402152981
+    },
+    "md_manipulation": {
+     "n": 48,
+     "body_mm": 33.8497100941216,
+     "wrist_mm": 41.88172697710494,
+     "succ_pct": 100.0
+    },
+    "md_ground": {
+     "n": 60,
+     "body_mm": 75.1389903947711,
+     "wrist_mm": 82.82255747665963,
+     "succ_pct": 78.33333333333333
+    },
+    "md_dance": {
+     "n": 40,
+     "body_mm": 43.39037723839283,
+     "wrist_mm": 52.92835533618927,
+     "succ_pct": 95.0
+    }
+   },
+   "md168": {
+    "n": 168,
+    "body_mm": 32.771346935381494,
+    "wrist_mm": 37.65266243412736,
+    "succ_pct": 98.80952380952381
+   }
+  },
+  "holosoma_local_fastsac": {
+   "name": "Holosoma-FastSAC",
+   "suites": {
+    "md_locomotion": {
+     "n": 80,
+     "body_mm": 36.714635766111314,
+     "wrist_mm": 37.686109833884984,
+     "succ_pct": 93.75,
+     "root_m": 2.5806069023975624
+    },
+    "md_manipulation": {
+     "n": 48,
+     "body_mm": 41.33839284380277,
+     "wrist_mm": 52.600268623791635,
+     "succ_pct": 97.91666666666666
+    },
+    "md_ground": {
+     "n": 60,
+     "body_mm": 149.11445379257202,
+     "wrist_mm": 174.3321484575669,
+     "succ_pct": 0.0
+    },
+    "md_dance": {
+     "n": 40,
+     "body_mm": 49.33350645005703,
+     "wrist_mm": 61.63100618869066,
+     "succ_pct": 37.5
+    }
+   },
+   "md168": {
+    "n": 168,
+    "body_mm": 41.04020223686738,
+    "wrist_mm": 47.64846385833586,
+    "succ_pct": 81.54761904761905
+   }
+  },
+  "holosoma_global_mocap": {
+   "name": "Holosoma-Global (motion capture, full body)",
+   "suites": {
+    "md_locomotion": {
+     "n": 80,
+     "body_mm": 27.88344225846231,
+     "wrist_mm": 33.23912397027016,
+     "succ_pct": 100.0,
+     "root_m": 0.029584321659875717
+    },
+    "md_manipulation": {
+     "n": 48,
+     "body_mm": 28.5406627614672,
+     "wrist_mm": 32.40840408640603,
+     "succ_pct": 100.0
+    },
+    "md_ground": {
+     "n": 60,
+     "body_mm": 69.20976179341474,
+     "wrist_mm": 80.05644995719194,
+     "succ_pct": 86.66666666666667
+    },
+    "md_dance": {
+     "n": 40,
+     "body_mm": 43.17310908809304,
+     "wrist_mm": 55.694367084652185,
+     "succ_pct": 92.5
+    }
+   },
+   "md168": {
+    "n": 168,
+    "body_mm": 31.71161640923293,
+    "wrist_mm": 38.34826188782851,
+    "succ_pct": 98.21428571428571
+   }
+  },
+  "sonic_release": {
+   "name": "SONIC",
+   "suites": {
+    "md_locomotion": {
+     "n": 80,
+     "body_mm": 29.726650868542492,
+     "wrist_mm": 30.610935110598803,
+     "succ_pct": 100.0,
+     "root_m": 0.5272827744732214
+    },
+    "md_manipulation": {
+     "n": 48,
+     "body_mm": 45.62303082396587,
+     "wrist_mm": 56.77933187689632,
+     "succ_pct": 100.0
+    },
+    "md_ground": {
+     "n": 60,
+     "body_mm": 78.18033440659443,
+     "wrist_mm": 89.57787367204826,
+     "succ_pct": 66.66666666666667
+    },
+    "md_dance": {
+     "n": 40,
+     "body_mm": 48.51626306772232,
+     "wrist_mm": 63.45567088574171,
+     "succ_pct": 97.5
+    }
+   },
+   "md168": {
+    "n": 168,
+    "body_mm": 38.74219090323008,
+    "wrist_mm": 45.907795085527354,
+    "succ_pct": 99.40476190476191
+   }
+  },
+  "sonic_v1_1": {
+   "name": "SONIC v1.1",
+   "suites": {
+    "md_locomotion": {
+     "n": 80,
+     "body_mm": 30.415488383732736,
+     "wrist_mm": 32.46507731964812,
+     "succ_pct": 100.0,
+     "root_m": 0.6909843674486155
+    },
+    "md_manipulation": {
+     "n": 48,
+     "body_mm": 40.70617456454784,
+     "wrist_mm": 44.853283829676606,
+     "succ_pct": 100.0
+    },
+    "md_ground": {
+     "n": 60,
+     "body_mm": 124.32388824721177,
+     "wrist_mm": 140.90077355504036,
+     "succ_pct": 19.999999999999996
+    },
+    "md_dance": {
+     "n": 40,
+     "body_mm": 52.8797997161746,
+     "wrist_mm": 70.72176178917289,
+     "succ_pct": 95.0
+    }
+   },
+   "md168": {
+    "n": 168,
+    "body_mm": 38.70432999073749,
+    "wrist_mm": 45.113299291447866,
+    "succ_pct": 98.80952380952381
+   }
+  }
+ },
+ "controls": {
+  "sonic_release_md_body_mm": {
+   "md_locomotion": 29.726650868542492,
+   "md_manipulation": 45.62303082396587,
+   "md_ground": 78.18033440659443,
+   "md_dance": 48.51626306772232
+  }
+ }
+}

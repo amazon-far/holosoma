@@ -108,6 +108,8 @@ class BasePolicy {
   virtual std::vector<double> rl_inference(const RobotState& state);
   virtual std::optional<ManualCommand> manual_command(const RobotState& state);
   virtual std::vector<double> init_target(const RobotState& state);
+  // Adjusts the init-ramp gain overrides (unset: the model's gains) after robot.interp_gain_scale.
+  virtual void init_gains(std::optional<std::vector<double>>& /*kp*/, std::optional<std::vector<double>>& /*kd*/) {}
 
   void activate_policy(int index, bool announce);
   // Builds actor_obs for this tick into last_obs_ (updates history).

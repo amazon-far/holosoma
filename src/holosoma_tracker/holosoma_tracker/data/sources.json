@@ -1,0 +1,108 @@
+{
+  "schema": "holosoma-tracker-corpus-sources-v1",
+  "sources": {
+    "amass": {
+      "title": "AMASS",
+      "upstream": "AMASS SMPL-X fits (stageii), https://amass.is.tue.mpg.de/",
+      "retargeting": "G1 retargets of AMASS SMPL-X fits, cut into windows named __<start>_<end>, from public G1 retargets.",
+      "source_fps": 50,
+      "license": "LicenseRef-AMASS-NC",
+      "license_url": "https://amass.is.tue.mpg.de/license.html",
+      "attribution": "Cite AMASS (Mahmood et al., ICCV 2019) and the AMASS sub-dataset of each clip (the first token of the clip name); some sub-datasets carry their own terms.",
+      "rebuild": {
+        "method": "robot-qpos",
+        "repository": "https://amass.is.tue.mpg.de/",
+        "revision": "",
+        "qpos_slice": 0,
+        "names": "relpath"
+      }
+    },
+    "amass_hard": {
+      "title": "AMASS (CMU)",
+      "upstream": "AMASS fits of CMU motions, https://amass.is.tue.mpg.de/",
+      "retargeting": "G1 retargets of AMASS fits of CMU motions from public G1 retargets.",
+      "source_fps": 50,
+      "license": "LicenseRef-AMASS-NC",
+      "license_url": "https://amass.is.tue.mpg.de/license.html",
+      "attribution": "Cite AMASS (Mahmood et al., ICCV 2019) and the CMU Graphics Lab Motion Capture Database.",
+      "rebuild": {
+        "method": "robot-qpos",
+        "repository": "https://amass.is.tue.mpg.de/",
+        "revision": "",
+        "qpos_slice": 0,
+        "names": "basename"
+      }
+    },
+    "bones": {
+      "title": "Bones-seed",
+      "upstream": "BONES-SEED motion capture by Bones Studio, https://bones.studio/",
+      "retargeting": "Robot-filtered G1 retargets of the SONIC release (GR00T-WholeBodyControl at c374bae5b9039cd0ee71377e654d11ce1bc69e1d), forward kinematics re-run with the release's interpolation to 50 Hz; names ending in _M are the mirrored takes",
+      "source_fps": 50,
+      "license": "LicenseRef-BONES-SEED",
+      "license_url": "https://bones.studio/info/seed-license",
+      "attribution": "Motion Data by Bones Studio (https://bones.studio/). Models trained on it must state: Training data includes Motion Data by Bones Studio (https://bones.studio/). Use of the underlying dataset is subject to the BONES Motion Capture Dataset License Agreement.",
+      "rebuild": {
+        "method": "groot-wbc-release",
+        "repository": "https://github.com/NVlabs/GR00T-WholeBodyControl",
+        "revision": "c374bae5b9039cd0ee71377e654d11ce1bc69e1d",
+        "mjcf": "gear_sonic/data/assets/robot_description/mjcf/g1_29dof_rev_1_0.xml",
+        "files": {
+          "gear_sonic/data/assets/robot_description/mjcf/g1_29dof_rev_1_0.xml": "15a330f1dbff68cdbeb8284be6162a857bdcd21a858f65a8617fb32d5115f209",
+          "gear_sonic/isaac_utils/maths.py": "6664aca11cf24e78d749a6c415422566a8c1c29ddd7b8221732874a423ce5bce",
+          "gear_sonic/isaac_utils/rotations.py": "b800cc97757ea452e04c12b16b70a2847b5cb08c041b521e32e7347b05479d99",
+          "gear_sonic/trl/utils/torch_transform.py": "4d40e3ac765cb2541aacd8af60f1162914e4ce97b4cc8fadc871a7c6a2fe7b41",
+          "gear_sonic/utils/motion_lib/torch_humanoid_batch.py": "41e5d4a44497547784a1f22fb968d112039f0a7b0eb85e166022e6ac3c4988d1"
+        }
+      }
+    },
+    "hiphi": {
+      "title": "HiPHI",
+      "upstream": "HiPHI by Noitom Robotics, https://huggingface.co/datasets/noitomrobotics/HiPHI at revision 58f3b6d",
+      "retargeting": "Retargeted with the Holosoma retargeting pipeline (GMR kinematic retargeting, smoothing and quality control; a clip that failed the quality gate was re-solved by a SoMA-based fallback solver and kept if it passed, which gave 1,029 of the 30,652 clips, listed in hiphi_soma_clips.txt); names ending in __mirror are HiPHI's own left-right mirrors",
+      "source_fps": 50,
+      "license": "LicenseRef-ModalityNet-Open-Research-License-1.0",
+      "license_url": "https://modalitynet.com/Open-Research-License",
+      "attribution": "HiPHI (version of revision 58f3b6d), source Noitom Robotics, https://huggingface.co/datasets/noitomrobotics/HiPHI, under the ModalityNet Open Research License v1.0.",
+      "rebuild": {
+        "method": "holosoma-retargeting",
+        "repository": "https://huggingface.co/datasets/noitomrobotics/HiPHI",
+        "revision": "58f3b6d655d2c4c4b67a287b02577733dc5104d6",
+        "fallback_clips": "hiphi_soma_clips.txt",
+        "known_differences": "hiphi_gmr_differences.tsv",
+        "known_rejections": "hiphi_gmr_rejected.tsv"
+      }
+    },
+    "hundredstyle": {
+      "title": "100STYLE",
+      "upstream": "The 100STYLE Dataset, https://www.ianxmason.com/100style/",
+      "retargeting": "G1 retargets of the 100STYLE motions from public G1 retargets.",
+      "source_fps": 50,
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "attribution": "The 100STYLE Dataset - Ian Mason (Mason et al., Real-Time Style Modelling of Human Locomotion via Feature-Wise Transformations and Local Motion Phases, 2022). Changed: retargeted to the Unitree G1.",
+      "rebuild": {
+        "method": "robot-qpos",
+        "repository": "https://www.ianxmason.com/100style/",
+        "revision": "",
+        "qpos_slice": 0,
+        "names": "basename"
+      }
+    },
+    "omomo_suitcase": {
+      "title": "OMOMO",
+      "upstream": "OMOMO: Object Motion Guided Human Motion Synthesis (SIGGRAPH Asia 2023), suitcase sequences, robot only",
+      "retargeting": "G1 retargets of the OMOMO suitcase sequences (robot only), resampled from 30 to 50 Hz, from public G1 retargets.",
+      "source_fps": 30,
+      "license": "LicenseRef-OMOMO-no-data-license",
+      "license_url": "https://github.com/lijiaman/omomo_release",
+      "attribution": "Cite OMOMO (SIGGRAPH Asia 2023).",
+      "rebuild": {
+        "method": "robot-qpos",
+        "repository": "https://github.com/lijiaman/omomo_release",
+        "revision": "",
+        "qpos_slice": 36,
+        "names": "basename"
+      }
+    }
+  }
+}

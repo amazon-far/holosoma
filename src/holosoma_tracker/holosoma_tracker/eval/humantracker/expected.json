@@ -1,0 +1,241 @@
+{
+ "schema_version": 1,
+ "units": {
+  "succ_pct": "%",
+  "mpjpe_rad": "rad",
+  "humanscore": "0-100"
+ },
+ "table_precision": {
+  "succ_pct": 0.05,
+  "mpjpe_rad": 0.0005,
+  "humanscore": 0.05
+ },
+ "exact_rel_tol": 1e-09,
+ "rows": {
+  "holosoma_local": {
+   "name": "Holosoma-Local",
+   "groups": {
+    "Daily": {
+     "total": 974,
+     "valid": 974,
+     "success_count": 938,
+     "succ_pct": 96.30390143737166,
+     "mpjpe_rad": 0.0674874133513625,
+     "humanscore": 48.03713606875394
+    },
+    "HighlyDynamic": {
+     "total": 268,
+     "valid": 267,
+     "success_count": 227,
+     "succ_pct": 84.70149253731343,
+     "mpjpe_rad": 0.08163125276419432,
+     "humanscore": 43.716381107813206
+    },
+    "Interaction": {
+     "total": 1094,
+     "valid": 1092,
+     "success_count": 1061,
+     "succ_pct": 96.9835466179159,
+     "mpjpe_rad": 0.07614549159827097,
+     "humanscore": 59.4432737793903
+    },
+    "Ground": {
+     "total": 164,
+     "valid": 164,
+     "success_count": 31,
+     "succ_pct": 18.902439024390244,
+     "mpjpe_rad": 0.19617754073295607,
+     "humanscore": 32.79785458125957
+    },
+    "Overall": {
+     "total": 2500,
+     "valid": 2497,
+     "success_count": 2257,
+     "succ_pct": 90.28,
+     "mpjpe_rad": 0.07533688020985513,
+     "humanscore": 51.19881715547381
+    }
+   }
+  },
+  "holosoma_local_fastsac": {
+   "name": "Holosoma-FastSAC",
+   "groups": {
+    "Daily": {
+     "total": 974,
+     "valid": 974,
+     "success_count": 796,
+     "succ_pct": 81.72484599589322,
+     "mpjpe_rad": 0.13836824181159915,
+     "humanscore": 36.12082351466562
+    },
+    "HighlyDynamic": {
+     "total": 268,
+     "valid": 268,
+     "success_count": 133,
+     "succ_pct": 49.62686567164179,
+     "mpjpe_rad": 0.20685561259405671,
+     "humanscore": 33.613313570292455
+    },
+    "Interaction": {
+     "total": 1094,
+     "valid": 1094,
+     "success_count": 1033,
+     "succ_pct": 94.42413162705667,
+     "mpjpe_rad": 0.16317433334512632,
+     "humanscore": 49.59294277896017
+    },
+    "Ground": {
+     "total": 164,
+     "valid": 164,
+     "success_count": 7,
+     "succ_pct": 4.2682926829268295,
+     "mpjpe_rad": 0.35248722567480484,
+     "humanscore": 31.893403646407517
+    },
+    "Overall": {
+     "total": 2500,
+     "valid": 2500,
+     "success_count": 1969,
+     "succ_pct": 78.76,
+     "mpjpe_rad": 0.15777865671111463,
+     "humanscore": 40.56302019698663
+    }
+   }
+  },
+  "holosoma_global_mocap": {
+   "name": "Holosoma-Global (motion capture, full body)",
+   "groups": {
+    "Daily": {
+     "total": 974,
+     "valid": 974,
+     "success_count": 848,
+     "succ_pct": 87.06365503080082,
+     "mpjpe_rad": 0.07292801815387578,
+     "humanscore": 23.109893284716986
+    },
+    "HighlyDynamic": {
+     "total": 268,
+     "valid": 268,
+     "success_count": 143,
+     "succ_pct": 53.35820895522389,
+     "mpjpe_rad": 0.09536512162450789,
+     "humanscore": 28.12055638341841
+    },
+    "Interaction": {
+     "total": 1094,
+     "valid": 1094,
+     "success_count": 1052,
+     "succ_pct": 96.16087751371116,
+     "mpjpe_rad": 0.07314860569577336,
+     "humanscore": 42.97638124015278
+    },
+    "Ground": {
+     "total": 164,
+     "valid": 164,
+     "success_count": 30,
+     "succ_pct": 18.29268292682927,
+     "mpjpe_rad": 0.17231223975257717,
+     "humanscore": 21.650485925504828
+    },
+    "Overall": {
+     "total": 2500,
+     "valid": 2500,
+     "success_count": 2073,
+     "succ_pct": 82.92,
+     "mpjpe_rad": 0.07741989527767676,
+     "humanscore": 30.32840006063246
+    }
+   }
+  },
+  "sonic_release": {
+   "name": "SONIC",
+   "groups": {
+    "Daily": {
+     "total": 974,
+     "valid": 974,
+     "success_count": 912,
+     "succ_pct": 93.63449691991786,
+     "mpjpe_rad": 0.10259933630557924,
+     "humanscore": 49.49246568372563
+    },
+    "HighlyDynamic": {
+     "total": 268,
+     "valid": 268,
+     "success_count": 225,
+     "succ_pct": 83.95522388059702,
+     "mpjpe_rad": 0.11838134135049473,
+     "humanscore": 40.80041441597152
+    },
+    "Interaction": {
+     "total": 1094,
+     "valid": 1094,
+     "success_count": 1067,
+     "succ_pct": 97.53199268738574,
+     "mpjpe_rad": 0.12614648185726068,
+     "humanscore": 54.87064886433396
+    },
+    "Ground": {
+     "total": 164,
+     "valid": 164,
+     "success_count": 32,
+     "succ_pct": 19.51219512195122,
+     "mpjpe_rad": 0.231916975615186,
+     "humanscore": 27.128796221803153
+    },
+    "Overall": {
+     "total": 2500,
+     "valid": 2500,
+     "success_count": 2236,
+     "succ_pct": 89.44,
+     "mpjpe_rad": 0.1157969083401188,
+     "humanscore": 50.166830242010775
+    }
+   }
+  },
+  "sonic_v1_1": {
+   "name": "SONIC v1.1",
+   "groups": {
+    "Daily": {
+     "total": 974,
+     "valid": 974,
+     "success_count": 917,
+     "succ_pct": 94.14784394250513,
+     "mpjpe_rad": 0.0932997409770707,
+     "humanscore": 43.709251403699845
+    },
+    "HighlyDynamic": {
+     "total": 268,
+     "valid": 268,
+     "success_count": 227,
+     "succ_pct": 84.70149253731343,
+     "mpjpe_rad": 0.10789963549374762,
+     "humanscore": 38.556792640140955
+    },
+    "Interaction": {
+     "total": 1094,
+     "valid": 1094,
+     "success_count": 1071,
+     "succ_pct": 97.89762340036563,
+     "mpjpe_rad": 0.10881670848440717,
+     "humanscore": 48.77310942017646
+    },
+    "Ground": {
+     "total": 164,
+     "valid": 164,
+     "success_count": 22,
+     "succ_pct": 13.414634146341465,
+     "mpjpe_rad": 0.198464669471378,
+     "humanscore": 34.07551485114362
+    },
+    "Overall": {
+     "total": 2500,
+     "valid": 2500,
+     "success_count": 2237,
+     "succ_pct": 89.48,
+     "mpjpe_rad": 0.10286454025910612,
+     "humanscore": 44.878641251518474
+    }
+   }
+  }
+ }
+}

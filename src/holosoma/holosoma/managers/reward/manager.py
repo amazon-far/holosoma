@@ -8,6 +8,7 @@ from typing import Any
 import torch
 
 from holosoma.config_types.reward import RewardManagerCfg, RewardTermCfg
+from holosoma.utils.torch_utils import raise_if_non_finite
 
 from .base import RewardTermBase
 
@@ -183,6 +184,9 @@ class RewardManager:
         # Track episodic sums
         if rews_scaled:
             self._episode_sums_buf += torch.stack(rews_scaled + rews_raw).view_as(self._episode_sums_buf)
+
+        if getattr(self.cfg, "check_finite", False):
+            raise_if_non_finite(self._reward_buf, "Total reward")
 
         # Optionally clip to positive
         if self.cfg.only_positive_rewards:

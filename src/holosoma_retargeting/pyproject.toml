@@ -43,6 +43,13 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["mypy", "ruff", "pytest"]
+# Cascaded retargeting (holosoma_retargeting.cascaded_retargeting): the IK stack the Holosoma-Local corpus was made with
+# (MuJoCo 3.6.0; an unpinned install resolves a newer MuJoCo, which changes float32 rounding). Its GMR solve also reads
+# NVIDIA soma-retargeter's G1 tables from an upstream checkout (cascaded_retargeting/setup_soma.sh).
+cascaded = ["mujoco==3.6.0", "mink==1.1.0", "qpsolvers==4.8.1", "daqp==0.7.2", "scipy>=1.14"]
+
+[project.scripts]
+holosoma-retarget-cascaded = "holosoma_retargeting.cascaded_retargeting.cli:main"
 
 # uv_build packaging. FLAT layout (the holosoma_retargeting/ module lives at the
 # project root, not under src/), so module-root = "". README.md now sits at the
@@ -68,4 +75,6 @@ source-include = [
     "holosoma_retargeting/**/*.pt",
     "holosoma_retargeting/**/*.pkl",
     "holosoma_retargeting/**/*.md",
+    "holosoma_retargeting/**/*.sh",
+    "holosoma_retargeting/cascaded_retargeting/settings/*.json",
 ]
