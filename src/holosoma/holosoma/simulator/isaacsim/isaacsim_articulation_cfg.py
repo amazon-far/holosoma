@@ -168,21 +168,15 @@ def build_actuator_cfgs(
     return actuators
 
 
-def build_robot_articulation_cfg(robot_config: RobotConfig) -> ArticulationCfg:
+def build_robot_articulation_cfg(
+    robot_config: RobotConfig, joint_drive: JointControllerCfg | None = None
+) -> ArticulationCfg:
     """Assemble the robot ``ArticulationCfg`` from ``robot_config``.
 
     Resolves the asset root, maps the shared ``link_physics`` onto IsaacLab rigid/collision/mass
     props (via the same converters scene objects use), builds the URDF-convert or USD spawn cfg,
     the initial-state cfg, and actuator groups with consistent property coverage, then overrides the template
     :data:`ARTICULATION_CFG`. Pure config -> cfg: the caller instantiates the ``Articulation``.
-    """
-    return build_robot_articulation_cfg_with_drive(robot_config, None)
-
-
-def build_robot_articulation_cfg_with_drive(
-    robot_config: RobotConfig, joint_drive: JointControllerCfg | None
-) -> ArticulationCfg:
-    """:func:`build_robot_articulation_cfg`, with the actuators of the simulator's native PD drive.
 
     Without ``joint_drive`` the actuators are ``IdealPDActuatorCfg`` with zero gains (the action term computes the PD
     torque). ``joint_drive`` (the controller of the native PD drive, ``FullSimConfig.joint_drive``) builds

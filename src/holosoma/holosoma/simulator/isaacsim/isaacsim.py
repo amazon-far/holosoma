@@ -44,7 +44,6 @@ from holosoma.simulator.isaacsim.isaaclab_viewpoint_camera_controller import Vie
 from holosoma.simulator.isaacsim.isaacsim_articulation_cfg import (
     build_contact_sensor_cfg,
     build_robot_articulation_cfg,
-    build_robot_articulation_cfg_with_drive,
 )
 from holosoma.simulator.isaacsim.object_spawner import (
     build_standalone_rigid_object,
@@ -268,10 +267,7 @@ class IsaacSim(BaseSimulator):
     def _setup_scene(self) -> None:
         self._load_scene_config()
 
-        if self.joint_drive is None:
-            robot_articulation_config = build_robot_articulation_cfg(self.robot_config)
-        else:
-            robot_articulation_config = build_robot_articulation_cfg_with_drive(self.robot_config, self.joint_drive)
+        robot_articulation_config = build_robot_articulation_cfg(self.robot_config, self.joint_drive)
         contact_sensor_config = build_contact_sensor_cfg(self.debug_viz_enabled)
 
         self._robot = Articulation(robot_articulation_config)

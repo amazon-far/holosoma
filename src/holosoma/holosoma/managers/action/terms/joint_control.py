@@ -403,7 +403,11 @@ class JointPositionTargetActionTerm(JointPositionActionTerm):
         )
 
     def apply_actions(self) -> None:
-        """Record the pre-step joint state and send the joint-position targets to the native drive."""
+        """Record the pre-step joint state and send the joint-position targets to the native drive.
+
+        Replaces the parent's ``apply_actions`` instead of extending it: the native drive computes the PD torque
+        inside the physics step, so also applying the parent's explicit PD torque would drive the joints twice.
+        """
         if self._randomize_torque_rfi:
             raise RuntimeError("Torque RFI is not supported with simulator-native implicit actuators")
 
