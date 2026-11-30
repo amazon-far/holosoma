@@ -210,6 +210,7 @@ class BaseSimulator:
         self.scene_config = tyro_config.scene
         self.sensor_config = tyro_config.sensors
         self.robot_config = tyro_config.robot
+        self.joint_drive = getattr(tyro_config, "joint_drive", None)
         self.video_config = tyro_config.logger.video
         self.sim_device = device
         self.headless = False
@@ -650,6 +651,20 @@ class BaseSimulator:
             for value in torques.values()
         ]
         self.apply_torques_at_dof(torch.stack(columns, dim=-1), dof_indices=self.dof_indices(list(torques)))
+
+    def apply_position_targets_at_dof(self, position_targets: torch.Tensor) -> None:
+        """Send joint-position targets to the simulator's native PD drive (``control_mode="implicit_position_target"``).
+
+        Parameters
+        ----------
+        position_targets : torch.Tensor
+            Target joint positions ``[num_envs, num_dof]`` in the simulator's DOF order.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not implement simulator-native joint-position targets")
+
+    def get_applied_torques_at_dof(self) -> torch.Tensor:
+        """Return the joint torques the native PD drive applied in the last physics step, ``[num_envs, num_dof]``."""
+        raise NotImplementedError(f"{type(self).__name__} does not expose applied actuator torques")
 
     def simulate_at_each_physics_step(self) -> None:
         """Advance the simulation by a single step, emitting ``PRE_STEP`` before it and ``POST_STEP`` after.

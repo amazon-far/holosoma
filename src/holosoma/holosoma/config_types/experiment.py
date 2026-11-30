@@ -110,6 +110,20 @@ class TrainingConfig:
     export_onnx: bool = True
     """Export policy as ONNX model."""
 
+    preprocess_hook: str | None = None
+    """Optional ``module:callable`` that training applies to the experiment config after the process group and
+    the run's log files are set up and before the task is built. Signature
+    ``(config: ExperimentConfig, **preprocess_hook_kwargs) -> ExperimentConfig``. Application-specific
+    preparation, e.g. resolving or downloading data, per-rank settings or backend flags, belongs here."""
+
+    preprocess_hook_kwargs: str = "{}"
+    """JSON object forwarded to ``preprocess_hook`` as keyword arguments. A string, so the frozen config stays
+    hashable and round-trips through saved experiment configs unchanged."""
+
+    dr_seed_per_rank: bool = False
+    """Key domain randomization on the process seed (``seed`` plus the global rank) instead of ``seed``, so ranks draw
+    different randomizations for the same environment index."""
+
 
 @dataclass(frozen=True)
 class EvalOverridesConfig:
