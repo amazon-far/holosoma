@@ -53,6 +53,8 @@ class ObservationManager:
         self._frame_ready = False
         self._terminal_ran = False
         self._terminal_rows = torch.zeros(env.num_envs, dtype=torch.bool, device=device)
+        # Rows reset since the last step, which step_reset may observe once.
+        self._reset_rows = torch.zeros(env.num_envs, dtype=torch.bool, device=device)
 
         # Initialize groups
         self._initialize_groups()
@@ -110,6 +112,7 @@ class ObservationManager:
             )
         self._frame_ready = False
         self._terminal_ran = False
+        self._reset_rows[:] = False
         return {group_name: self._compute_group(group_name, None) for group_name in self.cfg.groups}
 
     def step_terminal(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
@@ -136,7 +139,33 @@ class ObservationManager:
         self._terminal_rows[env_ids] = True
         return {group_name: self._compute_group(group_name, env_ids) for group_name in self.cfg.groups}
 
-    def _compute_group(self, group_name: str, env_ids: torch.Tensor | None) -> torch.Tensor | dict[str, torch.Tensor]:
+    def step_reset(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
+        """Observe explicitly reset rows between frames, without advancing other rows.
+
+        Call once after :meth:`reset` and native state synchronization, outside an open frame. The
+        selected rows' observation becomes the latest frame in their history buffers.
+
+        Parameters
+        ----------
+        env_ids : torch.Tensor
+            Environment IDs that were reset.
+
+        Returns
+        -------
+        dict[str, torch.Tensor | dict[str, torch.Tensor]]
+            As :meth:`step`, with ``len(env_ids)`` rows per tensor.
+        """
+        if self._frame_ready:
+            raise RuntimeError("ObservationManager.step_reset() cannot interrupt an open observation frame.")
+        env_ids = env_ids.to(device=self.device, dtype=torch.long)
+        if not bool(self._reset_rows[env_ids].all()):
+            raise RuntimeError("ObservationManager.step_reset() requires rows reset since the last step or step_reset.")
+        self._reset_rows[env_ids] = False
+        return {name: self._compute_group(name, env_ids, reset_rows=True) for name in self.cfg.groups}
+
+    def _compute_group(
+        self, group_name: str, env_ids: torch.Tensor | None, *, reset_rows: bool = False
+    ) -> torch.Tensor | dict[str, torch.Tensor]:
         """Compute one group for all envs (``env_ids=None``, advancing history) or for ``env_ids``.
 
         Parameters
@@ -145,7 +174,9 @@ class ObservationManager:
             Name of the observation group to compute.
         env_ids : torch.Tensor or None
             Rows to compute. ``None`` computes all envs and appends to history buffers; otherwise
-            history is read for those rows without being modified.
+            history is read for those rows without being modified, unless ``reset_rows``.
+        reset_rows : bool
+            Write the rows' observation into the latest history frame, as :meth:`step_reset` does.
 
         Returns
         -------
@@ -170,7 +201,7 @@ class ObservationManager:
                 # Terms don't know their config names; add them so the message says which entry failed.
                 raise ValueError(f"Observation term '{term_name}' in group '{group_name}': {err}") from err
             if group_cfg.history_length > 1:
-                obs = self._apply_history(group_name, term_name, obs, group_cfg, env_ids=env_ids)
+                obs = self._apply_history(group_name, term_name, obs, group_cfg, env_ids=env_ids, reset_rows=reset_rows)
 
             obs_tensors[term_name] = obs
 
@@ -197,6 +228,7 @@ class ObservationManager:
         group_cfg: ObsGroupCfg,
         *,
         env_ids: torch.Tensor | None = None,
+        reset_rows: bool = False,
     ) -> torch.Tensor:
         """Apply history buffering to an observation term.
 
@@ -216,6 +248,9 @@ class ObservationManager:
         env_ids : torch.Tensor or None, optional
             ``None`` appends ``obs`` (all envs) to the buffer. Otherwise ``obs`` holds these rows,
             and their history is read with ``obs`` as the newest frame without modifying the buffer.
+        reset_rows : bool, optional
+            With ``env_ids``, overwrite those rows of the latest buffered frame with ``obs`` (adding a
+            zero frame if the buffer is empty) and read their history from the buffer.
 
         Returns
         -------
@@ -228,6 +263,12 @@ class ObservationManager:
             # Add current observation to buffer
             buffer.append(obs)
             history = list(buffer)
+        elif reset_rows:
+            assert env_ids is not None
+            if not buffer:
+                buffer.append(torch.zeros(self.env.num_envs, obs.shape[1], device=obs.device, dtype=obs.dtype))
+            buffer[-1][env_ids] = obs
+            history = [frame[env_ids] for frame in buffer]
         else:
             # Don't modify buffer - create temporary history with current obs
             history = [frame[env_ids] for frame in buffer] + [obs]
@@ -270,8 +311,10 @@ class ObservationManager:
 
         if env_ids_tensor is None:
             self._terminal_rows[:] = False
+            self._reset_rows[:] = True
         else:
             self._terminal_rows[env_ids_tensor] = False
+            self._reset_rows[env_ids_tensor] = True
 
         # Reset or clear history buffers
         for group_buffers in self._history_buffers.values():

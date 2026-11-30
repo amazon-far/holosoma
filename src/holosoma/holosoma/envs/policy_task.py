@@ -157,8 +157,33 @@ class PolicyTask(BaseTask):
         super().reset_all()
         return self.compute_reset_observations()
 
-    def compute_reset_observations(self) -> dict[str, Any]:
-        """Compute observations of the current state after a reset, without advancing physics."""
+    def compute_reset_observations(self, env_ids: torch.Tensor | None = None) -> dict[str, Any]:
+        """Observe reset state without physics; selected rows preserve other rows' observation state.
+
+        Returns a new dict, so observations returned by an earlier ``step()`` are not modified.
+        Rows that have not been observed yet are zero.
+        """
+        if env_ids is not None:
+            env_ids = self._ensure_long_tensor(env_ids)
+
+            def _with_rows(previous: torch.Tensor | None, rows: torch.Tensor) -> torch.Tensor:
+                if previous is None:
+                    merged = rows.new_zeros((self.num_envs, *rows.shape[1:]))
+                else:
+                    merged = previous.clone()
+                merged[env_ids] = rows
+                return merged
+
+            obs: dict[str, Any] = {}
+            for group, values in self.observation_manager.step_reset(env_ids).items():
+                previous = self.obs_buf_dict.get(group)
+                if isinstance(values, dict):
+                    previous = previous or {}
+                    obs[group] = {term: _with_rows(previous.get(term), value) for term, value in values.items()}
+                else:
+                    obs[group] = _with_rows(previous, values)
+            self.obs_buf_dict = obs
+            return self.obs_buf_dict
         self.observation_manager.new_frame()
         self.obs_buf_dict = self.observation_manager.step()
         return self.obs_buf_dict
@@ -184,6 +209,15 @@ class PolicyTask(BaseTask):
         self._pre_compute_observations_callback()
         self._compute_reward()
         self._update_log_dict()
+        self._capture_timeout_observations()
+
+    def _capture_timeout_observations(self) -> None:
+        """Capture observations for bootstrapping before the ordinary immediate reset.
+
+        Tasks that keep terminal state until an explicit reset override this operation.
+        Their ordinary observation_manager.step() returns the terminal frame and
+        advances history once, without the reset-dependent step_terminal() path.
+        """
         # Time-outs are a subset of resets; only they are bootstrapped from a terminal observation.
         timeout_ids = self.time_out_buf.nonzero(as_tuple=False).flatten()
         if timeout_ids.numel() > 0:
