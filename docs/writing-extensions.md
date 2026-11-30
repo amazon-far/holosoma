@@ -342,6 +342,7 @@ The ordinary observation step then returns terminal observations and advances hi
 The default operation keeps training's terminal observations for bootstrapping before immediate reset.
 
 After an explicit reset, call `compute_reset_observations(env_ids)` for the selected rows.
-This operation refreshes their reset sensors and observations without advancing other rows' observation terms or history.
+This operation observes their reset state without advancing other rows' observation terms or history.
+Sensors show the reset state when `sim.num_rerenders_on_reset` is above 0, because `reset_envs_idx()` re-renders the starting rows.
 Call it between control frames, after `reset_envs_idx()` completes native synchronization.
 Use `compute_reset_observations()` without an argument for the existing full-frame behavior.

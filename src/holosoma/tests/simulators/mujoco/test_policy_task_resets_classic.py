@@ -14,7 +14,7 @@ from holosoma.config_types.reward import RewardManagerCfg
 from holosoma.config_types.termination import TerminationManagerCfg, TerminationTermCfg
 from holosoma.config_values import action, robot, simulator
 from holosoma.envs.policy_task import PolicyTask
-from holosoma.simulator.base_simulator.hooks import Phase
+from holosoma.hooks import Phase
 from holosoma.simulator.session import task_session
 
 pytestmark = pytest.mark.mujoco_classic

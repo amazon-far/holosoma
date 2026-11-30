@@ -145,8 +145,6 @@ class ObservationManager:
         if self._frame_ready:
             raise RuntimeError("ObservationManager.step_reset() cannot interrupt an open observation frame.")
         env_ids = env_ids.to(device=self.device, dtype=torch.long)
-        if self._has_rerenders:
-            self._rerender_reset_rows()
         return {name: self._compute_group(name, env_ids, reset_rows=True) for name in self.cfg.groups}
 
     def _compute_group(
