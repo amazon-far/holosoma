@@ -348,7 +348,9 @@ class ExternallyResetTask(PolicyTask):
 Termination is re-evaluated every frame, so filtering on `_episode_open` emits each `EPISODE_END` once.
 The empty-row `_reset_task_managers()` call keeps the per-frame manager reset that refreshes `extras["episode"]`.
 The default implementation calls `reset_envs_idx(env_ids)`, which keeps automatic training resets.
-A completion flag does not freeze physics: completed rows keep stepping until the application resets them.
+A completion flag does not freeze the row: it runs every part of `step()` until the application resets it.
+`done` is recomputed each frame and can clear for terminations other than timeouts, so the application must latch completions itself.
+Command terms keep stepping too, and a motion command that reaches its clip end restarts the clip without an `EPISODE_START`.
 
 `_capture_timeout_observations()` must also be overridden to defer timeouts.
 The default observes timed-out rows with `step_terminal()`, which requires those rows to reset before the next observation step.
@@ -358,6 +360,7 @@ After an explicit reset, call `compute_reset_observations(env_ids)` for the sele
 It observes their reset state without advancing other rows' observation terms or history, and returns a new dict.
 Sensors show the reset state when `sim.num_rerenders_on_reset` is above 0, because `reset_envs_idx()` re-renders the starting rows.
 Call it between control frames, after `reset_envs_idx()` returns.
+Read the reset rows' episode sums from `task.extras["episode"]` right after `reset_envs_idx()`, because the next `step()` replaces them.
 Use `compute_reset_observations()` without an argument for the existing full-frame behavior.
 
 Some per-episode values cover the frames between completion and the explicit reset.

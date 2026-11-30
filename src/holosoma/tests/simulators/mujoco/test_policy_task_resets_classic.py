@@ -10,7 +10,7 @@ from holosoma.config_types.curriculum import CurriculumManagerCfg
 from holosoma.config_types.env import get_tyro_env_config
 from holosoma.config_types.experiment import ExperimentConfig, TrainingConfig
 from holosoma.config_types.observation import ObservationManagerCfg, ObsGroupCfg, ObsTermCfg
-from holosoma.config_types.reward import RewardManagerCfg
+from holosoma.config_types.reward import RewardManagerCfg, RewardTermCfg
 from holosoma.config_types.termination import TerminationManagerCfg, TerminationTermCfg
 from holosoma.config_values import action, robot, simulator
 from holosoma.envs.policy_task import PolicyTask
@@ -53,7 +53,13 @@ def _config(task_class: type[PolicyTask]) -> ExperimentConfig:
                 )
             }
         ),
-        reward=RewardManagerCfg(),
+        reward=RewardManagerCfg(
+            terms={
+                "action_rate": RewardTermCfg(
+                    func="holosoma.managers.reward.terms.common:penalty_action_rate", weight=-1.0
+                )
+            }
+        ),
         termination=TerminationManagerCfg(
             terms={
                 "timeout": TerminationTermCfg(
@@ -105,6 +111,7 @@ def test_deferred_reset_keeps_stepping_until_explicit_reset() -> None:
 
         held_snapshot = held["state"].clone()
         task.reset_envs_idx(torch.tensor([0]))
+        assert bool(task.extras["episode"]["rew_action_rate"].ne(0).all())
         reset = task.compute_reset_observations(torch.tensor([0]))["state"]
         assert boundaries[-1] == ("start", [0])
         assert task.episode_length_buf.tolist() == [0]

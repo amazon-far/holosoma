@@ -53,6 +53,8 @@ class ObservationManager:
         self._frame_ready = False
         self._terminal_ran = False
         self._terminal_rows = torch.zeros(env.num_envs, dtype=torch.bool, device=device)
+        # Rows reset since the last step, which step_reset may observe once.
+        self._reset_rows = torch.zeros(env.num_envs, dtype=torch.bool, device=device)
 
         # Initialize groups
         self._initialize_groups()
@@ -110,6 +112,7 @@ class ObservationManager:
             )
         self._frame_ready = False
         self._terminal_ran = False
+        self._reset_rows[:] = False
         return {group_name: self._compute_group(group_name, None) for group_name in self.cfg.groups}
 
     def step_terminal(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
@@ -139,7 +142,7 @@ class ObservationManager:
     def step_reset(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
         """Observe explicitly reset rows between frames, without advancing other rows.
 
-        Call after :meth:`reset` and native state synchronization, outside an open frame. The
+        Call once after :meth:`reset` and native state synchronization, outside an open frame. The
         selected rows' observation becomes the latest frame in their history buffers.
 
         Parameters
@@ -155,6 +158,9 @@ class ObservationManager:
         if self._frame_ready:
             raise RuntimeError("ObservationManager.step_reset() cannot interrupt an open observation frame.")
         env_ids = env_ids.to(device=self.device, dtype=torch.long)
+        if not bool(self._reset_rows[env_ids].all()):
+            raise RuntimeError("ObservationManager.step_reset() requires rows reset since the last step or step_reset.")
+        self._reset_rows[env_ids] = False
         return {name: self._compute_group(name, env_ids, reset_rows=True) for name in self.cfg.groups}
 
     def _compute_group(
@@ -305,8 +311,10 @@ class ObservationManager:
 
         if env_ids_tensor is None:
             self._terminal_rows[:] = False
+            self._reset_rows[:] = True
         else:
             self._terminal_rows[env_ids_tensor] = False
+            self._reset_rows[env_ids_tensor] = True
 
         # Reset or clear history buffers
         for group_buffers in self._history_buffers.values():

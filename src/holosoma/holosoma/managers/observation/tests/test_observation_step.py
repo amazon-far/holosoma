@@ -99,6 +99,16 @@ def test_explicit_reset_cannot_interrupt_an_open_frame() -> None:
         manager.step_reset(torch.tensor([0]))
 
 
+def test_explicit_reset_observes_only_rows_reset_since_the_last_step() -> None:
+    manager = _manager(_env())
+    manager.reset(torch.tensor([0]))
+    with pytest.raises(RuntimeError, match="requires rows reset"):
+        manager.step_reset(torch.tensor([1]))
+    manager.step_reset(torch.tensor([0]))
+    with pytest.raises(RuntimeError, match="requires rows reset"):
+        manager.step_reset(torch.tensor([0]))
+
+
 def test_second_step_in_a_frame_raises() -> None:
     manager = _manager(_env())
     _step(manager)
