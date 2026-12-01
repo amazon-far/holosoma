@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from holosoma.config_types.env import EnvConfig
-from holosoma.envs.base_task.base_task import BaseTask
+from holosoma.envs.base_task.base_task import BaseTask, _skip_empty
 from holosoma.envs.base_task.task_hooks import TaskHook
 from holosoma.managers.action import ActionManager
 from holosoma.managers.command import CommandManager
@@ -92,11 +92,6 @@ class PolicyTask(BaseTask):
         self._pending_episode_lengths[env_ids] = self.episode_length_buf[env_ids]
         self._pending_episode_update_mask[env_ids] = True
 
-    def _start_episodes(self, env_ids: torch.Tensor) -> None:
-        # After the EPISODE_START hooks, so terms reset against re-rendered sensors.
-        super()._start_episodes(env_ids)
-        self.observation_manager.reset(env_ids)
-
     def _frame_end_steps(self) -> list[tuple[TaskHook, Callable[[], None]]]:
         base = dict(super()._frame_end_steps())
         return [
@@ -130,6 +125,11 @@ class PolicyTask(BaseTask):
             (TaskHook.MANAGERS_RESET, base[TaskHook.MANAGERS_RESET]),
             (TaskHook.REFRESH, base[TaskHook.REFRESH]),
             (TaskHook.AFTER_RESET_SYNC, base[TaskHook.AFTER_RESET_SYNC]),
+            (TaskHook.RESET_CONTACTS, base[TaskHook.RESET_CONTACTS]),
+            (TaskHook.SENSOR_RERENDER, base[TaskHook.SENSOR_RERENDER]),
+            (TaskHook.REANCHOR_GANTRY, base[TaskHook.REANCHOR_GANTRY]),
+            # Last, so stateful terms reset against the written state and re-rendered sensors.
+            (TaskHook.OBSERVATION_RESET, _skip_empty(lambda env_ids: self.observation_manager.reset(env_ids))),
         ]
 
     def _reset_reward(self, env_ids: torch.Tensor) -> None:

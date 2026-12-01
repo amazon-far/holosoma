@@ -362,6 +362,9 @@ def test_episode_start_hooks_run_after_the_reset_steps() -> None:
     task.randomization_manager = cast("RandomizationManager", SimpleNamespace(reset=record("reset randomization")))
     task.termination_manager = cast("TerminationManager", SimpleNamespace(reset=record("reset termination")))
     task._refresh_envs_after_reset = record("forward kinematics")  # type: ignore[method-assign]
+    sim.sensor_manager = SimpleNamespace(reset_contacts=record("reset contacts"))  # type: ignore[attr-defined]
+    task._rerender_sensors = record("re-render")  # type: ignore[method-assign]
+    task._reanchor_gantry = record("re-anchor gantry")  # type: ignore[method-assign]
     task._register_step_hooks()
     task.hooks.add(Phase.EPISODE_START, record("episode start"), name="t.start")
 
@@ -372,5 +375,8 @@ def test_episode_start_hooks_run_after_the_reset_steps() -> None:
         "reset randomization",
         "reset termination",
         "forward kinematics",
+        "reset contacts",
+        "re-render",
+        "re-anchor gantry",
         "episode start",
     ]

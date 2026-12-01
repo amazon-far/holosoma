@@ -44,3 +44,7 @@ class TaskHook(Enum):
     MANAGERS_RESET = auto()
     REFRESH = auto()
     AFTER_RESET_SYNC = auto()
+    RESET_CONTACTS = auto()
+    SENSOR_RERENDER = auto()
+    REANCHOR_GANTRY = auto()
+    OBSERVATION_RESET = auto()  # policy

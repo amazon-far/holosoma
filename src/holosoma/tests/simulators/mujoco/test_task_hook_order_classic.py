@@ -46,6 +46,10 @@ RESET = (
     "curriculum.reset",
     "task.refresh",
     "task.after_reset_sync",
+    "task.reset_contacts",
+    "task.sensor_rerender",
+    "task.reanchor_gantry",
+    "task.observation_reset",
 )
 
 

@@ -230,7 +230,20 @@ class BaseTask:
             (TaskHook.MANAGERS_RESET, lambda _env_ids: None),
             (TaskHook.REFRESH, _skip_empty(lambda env_ids: self._refresh_envs_after_reset(env_ids))),
             (TaskHook.AFTER_RESET_SYNC, _skip_empty(lambda env_ids: self._after_reset_synchronization(env_ids))),
+            (
+                TaskHook.RESET_CONTACTS,
+                _skip_empty(lambda env_ids: self.simulator.sensor_manager.reset_contacts(env_ids)),
+            ),
+            (TaskHook.SENSOR_RERENDER, _skip_empty(lambda env_ids: self._rerender_sensors(env_ids))),
+            (TaskHook.REANCHOR_GANTRY, _skip_empty(lambda env_ids: self._reanchor_gantry(env_ids))),
         ]
+
+    def _rerender_sensors(self, env_ids: torch.Tensor) -> None:
+        self.simulator.render_sensors(env_ids, self.simulator.simulator_config.sim.num_rerenders_on_reset)
+
+    def _reanchor_gantry(self, env_ids: torch.Tensor) -> None:
+        if self.simulator.virtual_gantry is not None:
+            self.simulator.virtual_gantry.on_episode_start(env_ids)
 
     def _install_plugins(self) -> None:
         """Construct each configured plugin as ``cls(cfg, task)`` once the task is fully built."""

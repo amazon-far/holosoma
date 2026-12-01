@@ -116,7 +116,6 @@ class VirtualGantry:
         not reactively after.
         """
         hooks.add(Phase.PRE_STEP, self.step, name="virtual_gantry.step")
-        hooks.add(Phase.EPISODE_START, self.on_episode_start, name="virtual_gantry.on_episode_start")
 
     @property
     def enabled(self) -> bool:

@@ -276,7 +276,7 @@ A plugin's hooks attach to lifecycle phases via `add(phase, callback, *, name=No
 | `POST_STEP` | simulator | after each physics substep (freshest sim time) | — | physics `fps` |
 | `FRAME_END` | task | after the frame's last substep (read state here) | — | control rate |
 | `EPISODE_START` / `EPISODE_END` | task (motion playback also emits them at clip boundaries) | on reset boundaries, once per batch of envs | `env_ids` (long tensor) | per batch |
-| `RESET` | task | on every reset call, between `EPISODE_END` and `EPISODE_START`; the task's state writes, manager resets and kinematics refresh run in it; `env_ids` is empty on frames with no reset | `env_ids` (long tensor) | every frame, plus each explicit reset |
+| `RESET` | task | on every reset call, between `EPISODE_END` and `EPISODE_START`; the task's state writes, manager resets, kinematics refresh, contact reset, sensor re-render, gantry re-anchor and observation reset run in it; `env_ids` is empty on frames with no reset | `env_ids` (long tensor) | every frame, plus each explicit reset |
 | `CLOSE` | task | teardown (release resources); `before`/`after` describe execution here too, and ties go to the latest registered | — | once |
 
 ### Ordering
@@ -312,7 +312,7 @@ Take the slot through your own config, as sensor routes do; slot keys belong to 
 
 ### Ordering against the task's steps
 
-The task runs its own work as hooks published under the reserved slot `"task"` (`TASK_SLOT`), keyed by `TaskHook`: applying actions first on `PRE_STEP`; on `FRAME_END`, after the phase's other hooks, termination, reward, the reset, the manager steps, metrics and observations; and on `RESET` the state writes, each manager's reset and the kinematics refresh. `TaskHook` lists them in run order, and `task.hooks.names(phase)` shows the resolved order of a running task.
+The task runs its own work as hooks published under the reserved slot `"task"` (`TASK_SLOT`), keyed by `TaskHook`: applying actions first on `PRE_STEP`; on `FRAME_END`, after the phase's other hooks, termination, reward, the reset, the manager steps, metrics and observations; and on `RESET` the state writes, each manager's reset, the kinematics refresh, then the contact reset, sensor re-render, gantry re-anchor and observation reset. `TaskHook` lists them in run order, and `task.hooks.names(phase)` shows the resolved order of a running task.
 
 Order against a step with a `HookRef`. One edge only places your hook somewhere after (or before) the step, and among hooks that are free to run, the task's earlier-registered steps go first, so a hook that declares only `after=` a `FRAME_END` step runs after the rest of the task's steps. To run right after a step, also name the next one:
 
@@ -323,7 +323,7 @@ task.hooks.add(
 )
 ```
 
-`RESET` fires on every reset call, with empty `env_ids` on frames where nothing resets; a scene reset that writes state goes `before=HookRef(TASK_SLOT, TaskHook.REFRESH)` and skips an empty batch.
+`RESET` fires on every reset call, with empty `env_ids` on frames where nothing resets. A scene reset that writes state goes `before=HookRef(TASK_SLOT, TaskHook.REFRESH)` and skips an empty batch; a hook that changes only what sensors see (lighting, materials) goes `before=HookRef(TASK_SLOT, TaskHook.SENSOR_RERENDER)`, so the first observation of the episode shows it. `EPISODE_START` and `EPISODE_END` announce episode boundaries and run after the reset work, so a change made there is not seen until the next frame's render.
 
 ### Cadence
 
