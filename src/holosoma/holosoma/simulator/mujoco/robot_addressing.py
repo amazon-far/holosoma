@@ -219,9 +219,9 @@ def convert_dof_motors_to_servos(
     """Turn each DOF's torque motor into a position servo with ``joint_drive``'s gains.
 
     ``ctrl`` then carries the target position, so the ctrl range is lifted to keep targets unclamped. The motor's
-    ctrl range and the joint's actuator force range are folded into the actuator force range, so the effort
-    limit is unchanged and ``actuator_force`` is the effort the joint receives. Call before creating backend
-    model copies.
+    ctrl and force ranges and the joint's actuator force range become one symmetric actuator force range, the
+    effort limit of :func:`_effective_effort`, so ``actuator_force`` is the effort the joint receives. Call before
+    creating backend model copies.
     """
     actuator_ids = validate_dof_actuators(model, meta, dof_names, clean_to_prefixed)
     for dof, actuator_id in zip(dof_names, actuator_ids, strict=True):
@@ -236,8 +236,9 @@ def convert_dof_motors_to_servos(
             # validate_dof_actuators treats a limited [0, 0] range as unset.
             if limited and (value[0] != 0.0 or value[1] != 0.0):
                 low, high = max(low, float(value[0])), min(high, float(value[1]))
-        if low != -float("inf") or high != float("inf"):
-            model.actuator_forcerange[actuator_id] = (low, high)
+        effort = min(-low, high)
+        if effort != float("inf"):
+            model.actuator_forcerange[actuator_id] = (-effort, effort)
             model.actuator_forcelimited[actuator_id] = 1
         model.actuator_gainprm[actuator_id, 0] = kp
         model.actuator_biastype[actuator_id] = mujoco.mjtBias.mjBIAS_AFFINE

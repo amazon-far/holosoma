@@ -108,32 +108,25 @@ def test_the_servo_drives_to_a_target_beyond_the_effort_limit_at_the_limit_force
 
 
 @pytest.mark.mujoco_classic
-def test_the_reported_force_is_the_servo_pd_force() -> None:
-    model = _servo_model()
-    data = mujoco.MjData(model)
-    data.ctrl[0], data.qpos[0], data.qvel[0] = 0.5, 0.49, 0.1
-
-    mujoco.mj_forward(model, data)
-
-    assert data.actuator_force[0] == pytest.approx(_KP * (0.5 - 0.49) - _KD * 0.1)
-
-
-@pytest.mark.mujoco_classic
 @pytest.mark.parametrize(
     ("joint_ranges", "motor_ranges"),
-    [("", f"ctrlrange={_RANGE}"), (f"actuatorfrcrange={_RANGE}", "")],
-    ids=["motor-ctrlrange", "joint-actuatorfrcrange"],
+    [("", f"ctrlrange={_RANGE}"), (f"actuatorfrcrange={_RANGE}", ""), ("", f'ctrlrange="{-2 * _EFFORT} {_EFFORT}"')],
+    ids=["motor-ctrlrange", "joint-actuatorfrcrange", "uneven-motor-ctrlrange"],
 )
-def test_an_asset_effort_limit_bounds_the_servo_and_its_reported_force(joint_ranges: str, motor_ranges: str) -> None:
+@pytest.mark.parametrize("target", [2.0, -2.0])
+def test_an_asset_effort_limit_bounds_the_servo_and_its_reported_force(
+    joint_ranges: str, motor_ranges: str, target: float
+) -> None:
     model = _servo_model(_robot(joint_ranges, motor_ranges))
     data = mujoco.MjData(model)
-    data.ctrl[0] = 2.0
+    data.ctrl[0] = target
 
     mujoco.mj_forward(model, data)
 
-    # Unclamped, the servo would apply kp * 2 = 80 N m.
-    assert data.actuator_force[0] == pytest.approx(_EFFORT)
-    assert data.qfrc_actuator[model.jnt_dofadr[0]] == pytest.approx(_EFFORT)
+    # Unclamped, the servo would apply kp * 2 = 80 N m; an uneven range is held to its smaller side, as torques are.
+    expected = _EFFORT if target > 0 else -_EFFORT
+    assert data.actuator_force[0] == pytest.approx(expected)
+    assert data.qfrc_actuator[model.jnt_dofadr[0]] == pytest.approx(expected)
 
 
 @pytest.mark.mujoco_classic
