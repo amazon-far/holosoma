@@ -289,6 +289,24 @@ bool WbtPolicy::ParseMetadata(std::string &error) {
       return false;
     }
 
+    stage = "parsing wbt_joint_order";
+    // A canonical export reorders between canonical SDK order (dof_names) and its training order inside the graph.
+    std::vector<std::string> source_dof_names;
+    const auto joint_order = metadata.find("wbt_joint_order");
+    if (joint_order != metadata.end() && joint_order->second == "canonical_sdk") {
+      const auto source = metadata.find("wbt_canonical_wrapper_source_order");
+      if (source == metadata.end()) {
+        error = "canonical_sdk export is missing wbt_canonical_wrapper_source_order";
+        return false;
+      }
+      try {
+        source_dof_names = json::parse(source->second).get<std::vector<std::string>>();
+      } catch (const std::exception &e) {
+        error = std::string("cannot parse wbt_canonical_wrapper_source_order: ") + e.what();
+        return false;
+      }
+    }
+
     stage = "parsing gains and action scale";
     if (!JsonFloatArray(metadata, "kp", kp_, error) || !JsonFloatArray(metadata, "kd", kd_, error) ||
         !JsonFloatArray(metadata, "action_scale", action_scale_, error))
@@ -387,7 +405,7 @@ bool WbtPolicy::ParseMetadata(std::string &error) {
     }
 
     stage = "resolving default joint positions";
-    const auto defaults = holosoma::ResolveDefaultDofPositions(robot, joint_names_);
+    const auto defaults = holosoma::ResolveDefaultDofPositions(robot, joint_names_, source_dof_names);
     std::copy(defaults.begin(), defaults.end(), default_dof_pos_.begin());
 
     stage = "parsing motion_config.body_name_ref";
