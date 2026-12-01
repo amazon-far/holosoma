@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 from loguru import logger
 
-from holosoma.config_types.action import ActionManagerCfg
 from holosoma.config_types.env import EnvConfig
 from holosoma.config_types.full_sim import FullSimConfig
 from holosoma.config_types.randomization import RandomizationManagerCfg
@@ -27,21 +26,10 @@ from holosoma.utils.robot_name_resolver import RobotNameResolver
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.torch_utils import to_torch
 
-if TYPE_CHECKING:
-    from holosoma.config_types.robot import RobotConfig
-    from holosoma.config_types.simulator import JointDriveCfg
-
-
-def _native_joint_drive(config: EnvConfig, robot: RobotConfig) -> JointDriveCfg | None:
-    # Task test doubles build tasks from configs without an action manager config.
-    action = getattr(config, "action", None)
-    return native_joint_drive(action, robot) if isinstance(action, ActionManagerCfg) else None
-
 
 def _dr_base_seed(config: EnvConfig) -> int:
     """The seed that keys domain randomization: the process seed with ``training.dr_seed_per_rank``, else the seed."""
-    # Task test doubles build tasks from training configs without the field.
-    return get_process_seed(config) if getattr(config.training, "dr_seed_per_rank", False) else config.training.seed
+    return get_process_seed(config) if config.training.dr_seed_per_rank else config.training.seed
 
 
 # Base class for manager-based simulation tasks.
@@ -129,7 +117,7 @@ class BaseTask:
             training=training_config,
             logger=tyro_config.logger,
             experiment_dir=str(experiment_dir),
-            joint_drive=_native_joint_drive(tyro_config, robot_config),
+            joint_drive=native_joint_drive(tyro_config.action, robot_config),
         )
 
         self.num_envs = training_config.num_envs

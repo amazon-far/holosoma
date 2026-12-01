@@ -215,8 +215,7 @@ class BaseSimulator:
         ):
             raise ValueError("Camera and LiDAR name 'contact_sensor' conflicts with Isaac's native robot contact view.")
         self.robot_config = tyro_config.robot
-        # Simulator test doubles build simulators from configs without the drive field.
-        self.joint_drive = getattr(tyro_config, "joint_drive", None)
+        self.joint_drive = tyro_config.joint_drive
         self.video_config = tyro_config.logger.video
         self.sim_device = device
         self.headless = False

@@ -17,8 +17,6 @@ from holosoma.utils.eval_utils import load_checkpoint
 from holosoma.utils.helpers import get_class
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from holosoma.envs.policy_task import PolicyTask
 
 
@@ -131,21 +129,12 @@ def setup_training(tyro_config: ExperimentConfig) -> TrainingSetup:
     return TrainingSetup(distributed_conf, timestamp, experiment_dir)
 
 
-def train(
-    tyro_config: ExperimentConfig,
-    prepare: Callable[[ExperimentConfig], ExperimentConfig] | None = None,
-) -> None:
-    """Train an agent on the task built from ``tyro_config``.
-
-    ``prepare`` (optional) rewrites the config after the process group and the run's log files are set up, before the
-    task is built.
-    """
+def train(tyro_config: ExperimentConfig) -> None:
+    """Train an agent on the task built from ``tyro_config``."""
     tyro_config = split_envs_across_ranks(tyro_config)
     try:
         # Before the task is built, so construction logs reach the run's log files.
         setup = setup_training(tyro_config)
-        if prepare is not None:
-            tyro_config = prepare(tyro_config)
         with tyro_config.create_task() as env:
             train_on_task(tyro_config, env, setup)
     except Exception as e:

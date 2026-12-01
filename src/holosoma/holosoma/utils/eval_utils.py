@@ -109,13 +109,6 @@ def _load_config_from_checkpoint(checkpoint_path: Path) -> tuple[ExperimentConfi
     return _experiment_config_from_saved(config_data), checkpoint_contents.get("wandb_run_path")
 
 
-_LEGACY_HISTORY_INITIALIZATION = {"zero": "zero_pad", "repeat_first": "repeat_first_valid_obs"}
-"""Earlier spellings of ``ObsGroupCfg.history_initialization`` in saved configs."""
-
-_LEGACY_FIELDS = {"training": ("preprocess_hook", "preprocess_hook_kwargs"), "reward": ("check_finite",)}
-"""Fields earlier saved configs carry that no longer exist; the action terms' ``controller.control_mode`` is dropped too
-(the term class selects the joint drive)."""
-
 _LOCOMOTION_CLASS = "holosoma.envs.locomotion.locomotion_manager.LeggedRobotLocomotionManager"
 _WBT_CLASS = "holosoma.envs.wbt.wbt_manager.WholeBodyTrackingManager"
 _POLICY_TASK_CLASS = "holosoma.envs.policy_task.PolicyTask"
@@ -178,25 +171,7 @@ def _experiment_config_from_saved(config_data: dict[str, Any]) -> ExperimentConf
         if "gravity" in extra and extra["gravity"] != gravity:
             raise ValueError("Saved config has conflicting sim.mujoco.gravity and sim.mujoco.extra.gravity")
         extra["gravity"] = gravity
-    _migrate_legacy_fields(data)
     return _trainer_algo_config(ExperimentConfig(**data), data.get("algo", {}).get("config", {}))
-
-
-def _migrate_legacy_fields(data: dict[str, Any]) -> None:
-    """Rewrite the earlier history-initialization spellings and drop the removed fields of a saved config."""
-    for section, names in _LEGACY_FIELDS.items():
-        values = data.get(section)
-        if isinstance(values, dict):
-            for name in names:
-                values.pop(name, None)
-    for term in ((data.get("action") or {}).get("terms") or {}).values():
-        controller = term.get("controller")
-        if isinstance(controller, dict):
-            controller.pop("control_mode", None)
-    for group in ((data.get("observation") or {}).get("groups") or {}).values():
-        mode = group.get("history_initialization")
-        if mode in _LEGACY_HISTORY_INITIALIZATION:
-            group["history_initialization"] = _LEGACY_HISTORY_INITIALIZATION[mode]
 
 
 def _trainer_algo_config(experiment: ExperimentConfig, saved_config: dict[str, Any]) -> ExperimentConfig:

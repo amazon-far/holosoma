@@ -53,6 +53,7 @@ def _mujoco_simulator() -> MuJoCo:
         robot=SimpleNamespace(),
         logger=SimpleNamespace(video=VideoConfig(enabled=False), headless_recording=False),
         experiment_dir=None,
+        joint_drive=None,
     )
     return MuJoCo(tyro_config, terrain_manager=SimpleNamespace(), device="cpu", hooks=HookRegistry())  # type: ignore[arg-type]
 

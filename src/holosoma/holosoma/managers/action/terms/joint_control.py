@@ -402,15 +402,23 @@ class JointPositionTargetActionTerm(JointPositionActionTermBase):
     """PD target sent to the simulator's native drive, which integrates it inside the physics step with the
     controller's gains (``native_joint_drive``). Reported torques are the simulator's estimate.
 
-    Explicit-torque features (PD-gain and RFI randomization, ``ActuatorRandomizerState``) need
-    :class:`JointPositionActionTerm` and raise with this term.
+    Explicit-torque features (PD-gain and RFI randomization, ``ActuatorRandomizerState`` with ``enable_pd_gain`` or
+    ``enable_rfi_lim``) need :class:`JointPositionActionTerm` and raise with this term.
     """
 
     def setup(self) -> None:
         super().setup()
+        if self.env.simulator.joint_drive is None:
+            raise ValueError(
+                f"{type(self).__name__} needs the simulator's native joint drive (FullSimConfig.joint_drive)"
+            )
         rand_manager = getattr(self.env, "randomization_manager", None)
-        if rand_manager is not None and rand_manager.get_state("actuator_randomizer_state") is not None:
-            raise ValueError(f"ActuatorRandomizerState needs JointPositionActionTerm, not {type(self).__name__}")
+        state = rand_manager.get_state("actuator_randomizer_state") if rand_manager is not None else None
+        if state is not None and (state.enable_pd_gain or state.enable_rfi_lim):
+            raise ValueError(
+                f"ActuatorRandomizerState with enable_pd_gain or enable_rfi_lim needs JointPositionActionTerm, not "
+                f"{type(self).__name__}; turn both off"
+            )
         if self.env._pending_torque_rfi[0]:
             raise ValueError(f"Torque RFI needs JointPositionActionTerm, not {type(self).__name__}")
         self._update_pd_terms()

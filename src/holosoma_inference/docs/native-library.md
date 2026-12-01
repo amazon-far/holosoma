@@ -93,7 +93,7 @@ History initialization is a runtime setting, `task.wbt_history_initialization` (
 
 Live WBT clips raw actions to `[-20, 20]` (`kWbtActionCeiling`) before scaling and action-history feedback. Joint and driver limits bound the scaled targets.
 
-Current checkpoints specify bounds through `experiment_config.action.terms.<joint-term>.clip` for their `JointPositionActionTerm`. Bounds must be finite, ordered, and overlap the runtime interval. The library intersects valid bounds with `[-20, 20]`, including asymmetric bounds. A null clip keeps the runtime interval.
+Current checkpoints specify bounds through `experiment_config.action.terms.<joint-term>.clip` for their `JointPositionActionTerm` or `JointPositionTargetActionTerm`. Bounds must be finite, ordered, and overlap the runtime interval. The library intersects valid bounds with `[-20, 20]`, including asymmetric bounds. A null clip keeps the runtime interval.
 
 Legacy `experiment_config.robot.control` takes precedence when present. Its `clip_actions` flag defaults to `true`. A finite positive `action_clip_value` below 20 restricts the symmetric bound when clipping is enabled. Missing values, larger values, and disabled clipping keep the ceiling. The library validates declared values even when clipping is disabled. Invalid values and nonboolean flags fail initialization.
 
