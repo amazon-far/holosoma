@@ -41,6 +41,7 @@ class PolicyTask(BaseTask):
 
         self.observation_manager = ObservationManager(config.observation, self, self.device)
         self.action_manager = ActionManager(config.action, self, self.device)
+        self.dim_actions = self.action_manager.total_action_dim
         self.reward_manager = RewardManager(config.reward, self, self.device)
         self.command_manager = CommandManager(config.command, self, self.device)
         self.curriculum_manager = CurriculumManager(config.curriculum, self, self.device)

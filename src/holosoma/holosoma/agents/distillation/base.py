@@ -163,7 +163,7 @@ class DistillationBase(BaseAlgo):
                     f"got {obs_dims[group]!r} from observation_manager.get_obs_dims()."
                 )
 
-        self.num_act = len(self.env.robot_config.dof_names)
+        self.num_act = self.env.dim_actions
         self.actor_obs_dim = cast("int", obs_dims[ACTOR_GROUP])
         self.teacher_obs_dim = cast("int", obs_dims[TEACHER_GROUP])
         if self.uses_critic:

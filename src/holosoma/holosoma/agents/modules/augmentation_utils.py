@@ -34,6 +34,12 @@ class SymmetryUtils:
         symmetry : JointSymmetryConfig
             Left/right joint pairs and sign-flip joints, as names or ``#tag`` references.
         """
+        action_manager = getattr(env, "action_manager", None)
+        if action_manager is not None and not action_manager.joint_aligned:
+            raise ValueError(
+                "Symmetry augmentation mirrors actions by DOF, but this task's action terms include command terms; "
+                "disable use_symmetry."
+            )
         self.env = env
         self.symmetry = symmetry
 

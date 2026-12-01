@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from holosoma.utils.safe_torch_import import torch
 
@@ -23,6 +23,11 @@ class ActionTermBase(ABC):
 
     Each action term manages its own action dimension and processing logic.
     """
+
+    command_term: ClassVar[bool] = False
+    """True when this term's action values are commands, such as a controller's inputs, rather than one value per
+    robot DOF. A task's action terms must be all command terms or all per-DOF terms; with command terms, actions
+    are not aligned with ``robot.dof_names`` and each term applies its commands to the simulator itself."""
 
     _raw_actions: torch.Tensor | None = None
     _processed_actions: torch.Tensor | None = None
