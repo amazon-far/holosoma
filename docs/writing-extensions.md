@@ -327,3 +327,45 @@ for ep in entry_points(group="holosoma.config.inference"): all_defaults[ep.name]
 ```
 
 `module.DEFAULTS` / `get_defaults()` still work but warn. Use an entry point, or `.add()` / `--import-file`.
+
+## Tasks with explicit episode resets
+
+An external application can control episode resets through a `PolicyTask` subclass.
+The task still uses `step()` for the ordinary action, physics, reward, and observation sequence.
+The application calls `reset_envs_idx(env_ids)` when it requests a reset.
+
+To defer the resets of completed episodes, override both hooks:
+
+```python
+class ExternallyResetTask(PolicyTask):
+    def _reset_completed_envs(self, env_ids: torch.Tensor) -> None:
+        self._end_episodes(env_ids[self._episode_open[env_ids]])
+        self._reset_task_managers(env_ids[:0])
+
+    def _capture_timeout_observations(self) -> None:
+        pass
+```
+
+`_reset_completed_envs(env_ids)` ends the completed episodes once, without resetting native state.
+Termination is re-evaluated every frame, so filtering on `_episode_open` emits each `EPISODE_END` once.
+The empty-row `_reset_task_managers()` call keeps the per-frame manager reset that refreshes `extras["episode"]`.
+The default implementation calls `reset_envs_idx(env_ids)`, which keeps automatic training resets.
+A completion flag does not freeze the row: it runs every part of `step()` until the application resets it.
+`done` is recomputed each frame and can clear for terminations other than timeouts, so the application must latch completions itself.
+Command terms keep stepping too, and a motion command that reaches its clip end restarts the clip without an `EPISODE_START`.
+
+`_capture_timeout_observations()` must also be overridden to defer timeouts.
+The default observes timed-out rows with `step_terminal()`, which requires those rows to reset before the next observation step.
+With the empty override, the ordinary observation step returns the terminal frame and advances history once.
+
+After an explicit reset, call `compute_reset_observations(env_ids)` for the selected rows.
+It observes their reset state without advancing other rows' observation terms or history, and returns a new dict.
+Sensors show the reset state when `sim.num_rerenders_on_reset` is above 0, because `reset_envs_idx()` re-renders the starting rows.
+Call it between control frames, after `reset_envs_idx()` returns.
+Read the reset rows' episode sums from `task.extras["episode"]` right after `reset_envs_idx()`, because the next `step()` replaces them.
+Use `compute_reset_observations()` without an argument for the existing full-frame behavior.
+
+Some per-episode values cover the frames between completion and the explicit reset.
+These include the episode length recorded for curriculum, the episode reward sums, and the time step at which a whole-body tracking command records a failure.
+The command manager is not stepped between the reset and `compute_reset_observations(env_ids)`.
+A motion command is therefore observed at its reset frame, one frame earlier than after an automatic reset.

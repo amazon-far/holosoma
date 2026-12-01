@@ -458,8 +458,17 @@ class BaseTask:
         self._check_termination()
         env_ids = self.reset_buf.nonzero(as_tuple=False).flatten()
         self._evaluate_frame(env_ids)
-        self.reset_envs_idx(env_ids)
+        self._reset_completed_envs(env_ids)
         self._step_managers()
+
+    def _reset_completed_envs(self, env_ids: torch.Tensor) -> None:
+        """Reset completed rows after evaluation, including the ordinary empty-row manager reset.
+
+        Tasks with externally controlled episodes can override this operation to end
+        episodes without changing their native state. Explicit resets still use
+        reset_envs_idx().
+        """
+        self.reset_envs_idx(env_ids)
 
     def _evaluate_frame(self, env_ids: torch.Tensor) -> None:
         """Evaluate the frame on the state ``env_ids``' episodes ended in, before they reset."""
