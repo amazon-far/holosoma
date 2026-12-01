@@ -114,12 +114,12 @@ def validate_dof_actuators(
     clean_to_prefixed: Mapping[str, str],
     joint_drive: JointDriveCfg | None = None,
 ) -> list[int]:
-    """Return the selected torque-motor IDs in ``dof_names`` order.
+    """Return the selected DOF actuator IDs in ``dof_names`` order.
 
-    Each motor must target its named joint with fixed unit gain, unit gear, no bias and no activation
-    dynamics. With ``joint_drive``, each must instead be the position servo
-    :func:`convert_dof_motors_to_servos` builds. Missing or incompatible motors raise ``ValueError``.
-    Other authored drives remain active outside this selection. Commands and force feedback use these IDs.
+    Each actuator must target its named joint with unit gear and no activation dynamics: a torque motor with
+    fixed unit gain and no bias, or with ``joint_drive`` the position servo :func:`convert_dof_motors_to_servos`
+    builds. Missing or incompatible actuators raise ``ValueError``. Other authored drives remain active outside
+    this selection. Commands and force feedback use these IDs.
     """
     hint = "Define one pure torque <motor name=J joint=J/> per DOF."
     robot = f"{meta.prefix}{meta.root_body}"
@@ -159,17 +159,19 @@ def validate_dof_actuators(
         else:
             kp, kd = joint_drive.stiffness[dof], joint_drive.damping[dof]
             bias = tuple(float(v) for v in model.actuator_biasprm[actuator_id, :3])
+            ctrllimited = bool(model.actuator_ctrllimited[actuator_id])
             if (
                 gaintype != mujoco.mjtGain.mjGAIN_FIXED
                 or gain != kp
                 or biastype != mujoco.mjtBias.mjBIAS_AFFINE
                 or bias != (0.0, -kp, -kd)
+                or ctrllimited
             ):
                 raise ValueError(
                     f"Actuator '{prefixed}' (id {actuator_id}) must be the joint drive's position servo "
-                    f"(gainprm[0]={kp}, affine biasprm=(0, {-kp}, {-kd})); got gaintype="
+                    f"(gainprm[0]={kp}, affine biasprm=(0, {-kp}, {-kd}), no ctrl range); got gaintype="
                     f"{mujoco.mjtGain(gaintype).name} gainprm[0]={gain} biastype={mujoco.mjtBias(biastype).name} "
-                    f"biasprm={bias}."
+                    f"biasprm={bias} ctrllimited={ctrllimited}."
                 )
         dyntype = int(model.actuator_dyntype[actuator_id])
         if dyntype != mujoco.mjtDyn.mjDYN_NONE:
@@ -216,13 +218,27 @@ def convert_dof_motors_to_servos(
 ) -> None:
     """Turn each DOF's torque motor into a position servo with ``joint_drive``'s gains.
 
-    ``ctrl`` then carries the target position. The ctrl range is lifted so targets are not clamped to the
-    effort limit; the actuator force and joint ranges keep bounding the effort. Call before creating backend
+    ``ctrl`` then carries the target position, so the ctrl range is lifted to keep targets unclamped. The motor's
+    ctrl range and the joint's actuator force range are folded into the actuator force range, so the effort
+    limit is unchanged and ``actuator_force`` is the effort the joint receives. Call before creating backend
     model copies.
     """
     actuator_ids = validate_dof_actuators(model, meta, dof_names, clean_to_prefixed)
     for dof, actuator_id in zip(dof_names, actuator_ids, strict=True):
         kp, kd = joint_drive.stiffness[dof], joint_drive.damping[dof]
+        joint_id = int(model.actuator_trnid[actuator_id, 0])
+        low, high = -float("inf"), float("inf")
+        for limited, value in (
+            (model.actuator_ctrllimited[actuator_id], model.actuator_ctrlrange[actuator_id]),
+            (model.actuator_forcelimited[actuator_id], model.actuator_forcerange[actuator_id]),
+            (model.jnt_actfrclimited[joint_id], model.jnt_actfrcrange[joint_id]),
+        ):
+            # validate_dof_actuators treats a limited [0, 0] range as unset.
+            if limited and (value[0] != 0.0 or value[1] != 0.0):
+                low, high = max(low, float(value[0])), min(high, float(value[1]))
+        if low != -float("inf") or high != float("inf"):
+            model.actuator_forcerange[actuator_id] = (low, high)
+            model.actuator_forcelimited[actuator_id] = 1
         model.actuator_gainprm[actuator_id, 0] = kp
         model.actuator_biastype[actuator_id] = mujoco.mjtBias.mjBIAS_AFFINE
         model.actuator_biasprm[actuator_id, :3] = (0.0, -kp, -kd)

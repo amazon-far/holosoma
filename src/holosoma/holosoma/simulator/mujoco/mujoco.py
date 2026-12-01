@@ -441,10 +441,11 @@ class MuJoCo(BaseSimulator):
         Root (freejoint) addressing is handled uniformly for all actors in
         _set_object_addressing; this covers only the robot-specific DOF joints.
 
-        Then enforces the articulation contract the state views and torque paths rely on:
-        distinct DOF qpos/qvel addresses and one pure torque motor per DOF,
-        resolved by name into ``dof_actuator_ids`` (the ctrl columns ``apply_torques_at_dof``
-        writes; see ``robot_addressing``).
+        Then enforces the articulation contract the state views and command paths rely on:
+        distinct DOF qpos/qvel addresses and one actuator per DOF (a pure torque motor, or with
+        ``joint_drive`` the native drive's position servo), resolved by name into ``dof_actuator_ids``
+        (the ctrl columns ``apply_torques_at_dof`` and ``apply_position_targets_at_dof`` write; see
+        ``robot_addressing``).
         """
         logger.info("=== Setting up robot DOF joint addressing ===")
         assert self.root_model
@@ -456,13 +457,6 @@ class MuJoCo(BaseSimulator):
         assert meta is not None, "robot_spec_meta must be captured in scene_manager.add_robot"
         self.dof_actuator_ids = validate_dof_actuators(
             self.root_model, meta, self.dof_names, self.joint_name_map, self.joint_drive
-        )
-        # Warp ctrl column index for the full-width write; None when the DOF actuators are ctrl's columns in
-        # order (every shipped robot), where the write is a plain slice assignment.
-        self._dof_actuator_ids_t: torch.Tensor | None = (
-            None
-            if self.dof_actuator_ids == list(range(self.root_model.nu))
-            else torch.tensor(self.dof_actuator_ids, dtype=torch.long, device=self.sim_device)
         )
         self._dof_actuator_ids = self.dof_actuator_ids
         self._dof_actuator_ids_t = torch.tensor(self._dof_actuator_ids, dtype=torch.long, device=self.sim_device)
@@ -871,11 +865,17 @@ class MuJoCo(BaseSimulator):
         else:
             state.register(body_names, self.backend.refresh_rigid_body_states)
 
+    @property
+    def accepts_dof_torques(self) -> bool:
+        """``False`` with ``joint_drive``, whose position servos own the DOF actuators."""
+        return self.joint_drive is None
+
     def apply_torques_at_dof(self, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
         """Write efforts in canonical DOF order, or in ``dof_indices`` order for a subset.
 
         Unselected actuator controls are preserved, including actuators outside the robot.
         ClassicBackend raises ``ValueError`` if the effort count differs from the selected DOF count.
+        Raises ``RuntimeError`` with ``joint_drive`` set, where the DOF actuators are position servos.
         """
         if self.joint_drive is not None:
             raise RuntimeError("The DOF actuators are joint_drive position servos; use apply_position_targets_at_dof")
@@ -1359,21 +1359,21 @@ class MuJoCo(BaseSimulator):
     def get_dof_forces(self, env_id: int | None = 0) -> torch.Tensor:
         """Return the selected DOF actuators' efforts as float32 ``[num_dof]`` in canonical DOF order.
 
-        With ``joint_drive`` these are the forces the position servos applied in the last step.
-
-        Values exclude other authored actuators and precede the joint's combined-force clamp.
+        Values exclude other authored actuators and precede the joint's combined-force clamp. With
+        ``joint_drive`` they are the position servos' forces, whose range already includes the joint's
+        actuator force range.
         ``env_id=None`` returns every environment, ``[num_envs, num_dof]``.
         Classic supports only ``env_id=0`` and raises ``RuntimeError`` otherwise.
         Warp raises ``IndexError`` for an environment outside ``[0, num_envs)``.
         """
         if env_id is None:
             if isinstance(self.backend, WarpBackend):
-                return self.backend.actuator_force_t[:, self.dof_actuator_ids].float()
+                return self.backend.actuator_force_t[:, self._dof_actuator_ids_t].float()
             return self.get_dof_forces(0)[None, :]
         if isinstance(self.backend, WarpBackend):
             if not 0 <= env_id < self.num_envs:
                 raise IndexError(f"Environment {env_id} is outside [0, {self.num_envs}).")
-            return self.backend.actuator_force_t[env_id, self.dof_actuator_ids].float()
+            return self.backend.actuator_force_t[env_id, self._dof_actuator_ids_t].float()
 
         if env_id != 0:
             raise RuntimeError(f"MuJoCo classic currently only supports single environment (env_id=0), got {env_id}")

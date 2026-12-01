@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -10,6 +11,8 @@ import pytest
 
 if TYPE_CHECKING:
     import mujoco
+
+    from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta
 else:
     mujoco = pytest.importorskip("mujoco")
 
@@ -21,21 +24,25 @@ from holosoma.simulator.mujoco.robot_addressing import (
 )
 from holosoma.simulator.mujoco.tests._robot_spec import compile_robot_spec
 
-pytestmark = pytest.mark.no_sim
-
 _KP, _KD, _EFFORT = 40.0, 2.0, 1.0
 _DRIVE = JointDriveCfg(stiffness={"j0": _KP}, damping={"j0": _KD})
+_RANGE = f'"{-_EFFORT} {_EFFORT}"'
 
-# A fixed-base pendulum without gravity, so the servo settles exactly at its target. The motor's ranges are
-# the effort limit as dof_effort_limits sets it (actuator ctrl/force range and joint actuator force range).
-_ROBOT = f"""<mujoco>
+
+def _robot(joint_ranges: str = f"actuatorfrcrange={_RANGE}", motor_ranges: str | None = None) -> str:
+    """A fixed-base pendulum; by default its ranges are the effort limit as ``dof_effort_limits`` sets them."""
+    if motor_ranges is None:
+        motor_ranges = f"ctrlrange={_RANGE} forcerange={_RANGE}"
+    return f"""<mujoco>
   <worldbody><body name="base"><geom size="0.05"/>
-    <body name="link0"><joint name="j0" type="hinge" axis="0 1 0" actuatorfrcrange="{-_EFFORT} {_EFFORT}"/>
+    <body name="link0"><joint name="j0" type="hinge" axis="0 1 0" {joint_ranges}/>
       <geom type="capsule" fromto="0 0 0 0 0 -0.3" size="0.03" mass="1"/></body>
   </body></worldbody>
-  <actuator><motor name="j0" joint="j0" ctrlrange="{-_EFFORT} {_EFFORT}" forcerange="{-_EFFORT} {_EFFORT}"/></actuator>
+  <actuator><motor name="j0" joint="j0" {motor_ranges}/></actuator>
 </mujoco>"""
 
+
+_CLASSIC = pytest.param("classic", marks=pytest.mark.mujoco_classic)
 _WARP = pytest.param(
     "warp",
     marks=[
@@ -45,14 +52,19 @@ _WARP = pytest.param(
 )
 
 
-def _servo_model(actuators: str | None = None) -> tuple[mujoco.MjModel, list[int]]:
-    xml = _ROBOT if actuators is None else _ROBOT.split("<actuator>")[0] + f"<actuator>{actuators}</actuator></mujoco>"
+def _compile(xml: str) -> tuple[mujoco.MjModel, ActorSpecMeta, Mapping[str, str]]:
+    """Compile ``xml`` without gravity, so the servo settles exactly at its target."""
     model, meta = compile_robot_spec(mujoco.MjSpec.from_string(xml))
     model.opt.gravity[:] = 0.0
     clean_to_prefixed, _ = build_name_maps(meta)
-    if actuators is None:
-        convert_dof_motors_to_servos(model, meta, ["j0"], clean_to_prefixed, _DRIVE)
-    return model, validate_dof_actuators(model, meta, ["j0"], clean_to_prefixed, _DRIVE)
+    return model, meta, clean_to_prefixed
+
+
+def _servo_model(xml: str | None = None) -> mujoco.MjModel:
+    model, meta, clean_to_prefixed = _compile(_robot() if xml is None else xml)
+    convert_dof_motors_to_servos(model, meta, ["j0"], clean_to_prefixed, _DRIVE)
+    validate_dof_actuators(model, meta, ["j0"], clean_to_prefixed, _DRIVE)
+    return model
 
 
 def _simulate(model: mujoco.MjModel, backend: str, target: float, steps: int) -> tuple[float, float, float]:
@@ -83,9 +95,9 @@ def _simulate(model: mujoco.MjModel, backend: str, target: float, steps: int) ->
     return float(first_forces[0]), float(positions[0]), float(forces[0])
 
 
-@pytest.mark.parametrize("backend", ["classic", _WARP])
+@pytest.mark.parametrize("backend", [_CLASSIC, _WARP])
 def test_the_servo_drives_to_a_target_beyond_the_effort_limit_at_the_limit_force(backend: str) -> None:
-    model, _ = _servo_model()
+    model = _servo_model()
 
     first_force, position, final_force = _simulate(model, backend, target=2.0, steps=5000)
 
@@ -95,8 +107,9 @@ def test_the_servo_drives_to_a_target_beyond_the_effort_limit_at_the_limit_force
     assert final_force == pytest.approx(0.0, abs=1e-2)
 
 
+@pytest.mark.mujoco_classic
 def test_the_reported_force_is_the_servo_pd_force() -> None:
-    model, _ = _servo_model()
+    model = _servo_model()
     data = mujoco.MjData(model)
     data.ctrl[0], data.qpos[0], data.qvel[0] = 0.5, 0.49, 0.1
 
@@ -105,11 +118,37 @@ def test_the_reported_force_is_the_servo_pd_force() -> None:
     assert data.actuator_force[0] == pytest.approx(_KP * (0.5 - 0.49) - _KD * 0.1)
 
 
-def test_a_joint_drive_accepts_only_the_servo_with_its_gains() -> None:
-    _, actuator_ids = _servo_model()
-    assert actuator_ids == [0]
+@pytest.mark.mujoco_classic
+@pytest.mark.parametrize(
+    ("joint_ranges", "motor_ranges"),
+    [("", f"ctrlrange={_RANGE}"), (f"actuatorfrcrange={_RANGE}", "")],
+    ids=["motor-ctrlrange", "joint-actuatorfrcrange"],
+)
+def test_an_asset_effort_limit_bounds_the_servo_and_its_reported_force(joint_ranges: str, motor_ranges: str) -> None:
+    model = _servo_model(_robot(joint_ranges, motor_ranges))
+    data = mujoco.MjData(model)
+    data.ctrl[0] = 2.0
 
-    with pytest.raises(ValueError, match="joint drive's position servo"):
-        _servo_model('<position name="j0" joint="j0" kp="10" kv="1"/>')
-    with pytest.raises(ValueError, match="joint drive's position servo"):
-        _servo_model('<motor name="j0" joint="j0"/>')
+    mujoco.mj_forward(model, data)
+
+    # Unclamped, the servo would apply kp * 2 = 80 N m.
+    assert data.actuator_force[0] == pytest.approx(_EFFORT)
+    assert data.qfrc_actuator[model.jnt_dofadr[0]] == pytest.approx(_EFFORT)
+
+
+@pytest.mark.mujoco_classic
+def test_a_joint_drive_accepts_only_the_servo_with_its_gains_and_no_ctrl_range() -> None:
+    _servo_model()
+
+    for actuator in ('<position name="j0" joint="j0" kp="10" kv="1"/>', '<motor name="j0" joint="j0"/>'):
+        model, meta, clean_to_prefixed = _compile(
+            _robot().split("<actuator>")[0] + f"<actuator>{actuator}</actuator></mujoco>"
+        )
+        with pytest.raises(ValueError, match="joint drive's position servo"):
+            validate_dof_actuators(model, meta, ["j0"], clean_to_prefixed, _DRIVE)
+
+    model, meta, clean_to_prefixed = _compile(_robot())
+    convert_dof_motors_to_servos(model, meta, ["j0"], clean_to_prefixed, _DRIVE)
+    model.actuator_ctrllimited[0] = 1
+    with pytest.raises(ValueError, match="no ctrl range"):
+        validate_dof_actuators(model, meta, ["j0"], clean_to_prefixed, _DRIVE)
