@@ -303,6 +303,7 @@ void BasePolicy::policy_action(const RobotState& state) {
         for (auto& v : *kp_override) v *= scale;
         for (auto& v : *kd_override) v *= scale;
       }
+      init_gains(kp_override, kd_override);
     } else if (!use_policy) {
       if (auto manual = manual_command(state)) {
         q_target = std::move(manual->q);
