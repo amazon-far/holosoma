@@ -227,7 +227,14 @@ def test_every_exit_path_holds_damping_before_the_runner_closes(tmp_path, checkp
     before = signal.getsignal(signal.SIGTERM)
     if name == "SIGTERM" and before != signal.SIG_DFL:
         pytest.skip("the test process already handles SIGTERM")
-    sent, result = _run_until(tmp_path, checkpoint, end)
+    # Ctrl-C reaches the runner as KeyboardInterrupt, from Python's default SIGINT handler; a process started with
+    # SIGINT ignored (a CI job, a background shell) has none, and the signal would be dropped.
+    sigint = signal.signal(signal.SIGINT, signal.default_int_handler) if name == "SIGINT" else None
+    try:
+        sent, result = _run_until(tmp_path, checkpoint, end)
+    finally:
+        if sigint is not None:
+            signal.signal(signal.SIGINT, sigint)
     assert result == outcome
     _assert_exit_damping(sent)
     assert signal.getsignal(signal.SIGTERM) == before, "the runner restores the SIGTERM handler"
