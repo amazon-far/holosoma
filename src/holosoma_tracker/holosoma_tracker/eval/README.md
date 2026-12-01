@@ -13,12 +13,12 @@ expected numbers ([Expected numbers and tolerances](#expected-numbers-and-tolera
 
 ## Checkpoints
 
-| Model | File | sha256 | MD | HT |
-|---|---|---|---|---|
-| Holosoma-Local | `holosoma_local.onnx` | `dca29de543a9b9f5804573531297cca0ffe7523738558064b7d4d62f0e4ba053` | yes | yes |
-| Holosoma-FastSAC | `holosoma_local_fastsac.onnx` | `60da9bc2a20e8f3c3f561b7a3e8c36d4e1aaf21b725a3409b9d52b6e416a0aee` | yes | yes |
-| Holosoma-Global, motion capture | `holosoma_global_mocap.onnx` | `b056983f8e109903d36f32266ac313c41243299993c9e8285a57f3b82809874a` | yes (full body) | yes (full body) |
-| Holosoma-Global, Super Odometry | `holosoma_global_superodom.onnx` | `12fbe3ce71a911f2781051596d6aa4a777eac3f550b169c9a0886784e81d038e` | hardware only | hardware only |
+| Model | File | MD | HT |
+|---|---|---|---|
+| Holosoma-Local | `holosoma_local.onnx` | yes | yes |
+| Holosoma-FastSAC | `holosoma_local_fastsac.onnx` | yes | yes |
+| Holosoma-Global, motion capture | `holosoma_global_mocap.onnx` | yes (full body) | yes (full body) |
+| Holosoma-Global, Super Odometry | `holosoma_global_superodom.onnx` | hardware only | hardware only |
 
 Download them with `holosoma-tracker-fetch-checkpoints` ([model card](../../MODEL_CARD.md#download)); every command
 below takes a local path. The kit runs the dense (full-body) mode of Holosoma-Global.

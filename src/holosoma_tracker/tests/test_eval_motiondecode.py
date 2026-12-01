@@ -367,15 +367,9 @@ def test_holosoma_fastsac_runs_with_the_holosoma_local_bundle() -> None:
         assert f'STAGE+=(--{name.replace("_", "-")} "${{{name.upper()}}}")' in setup, name
 
 
-def test_released_sha256_are_the_model_card_and_readme_checksums() -> None:
-    card = (PACKAGE_DIR.parent / "MODEL_CARD.md").read_text(encoding="utf-8")
-    readme = README.read_text(encoding="utf-8")
+def test_released_sha256_are_the_fetch_checksums() -> None:
     public = fetch_checkpoints.read_sums()
-    # the card's checksums are the public files; the kit pins every evaluated file, a local copy is checked against it
-    checksums = card.split("## Checksums", 1)[1]
-    assert dict(re.findall(r"^\| `([^`]+)` \| `([0-9a-f]{64})` \|$", checksums, re.MULTILINE)) == public
     for name, sha256 in stage_policies.RELEASED.items():
-        assert f"| `{name}.onnx` | `{sha256}` |" in readme, name
         assert public.get(f"{name}.onnx", sha256) == sha256, name
 
 

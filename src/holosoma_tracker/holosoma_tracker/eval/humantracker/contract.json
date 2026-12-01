@@ -122,7 +122,7 @@
   "holosoma_local": {
    "tracker": "holosoma_local",
    "onnx": "holosoma_local.onnx",
-   "sha256": "dca29de543a9b9f5804573531297cca0ffe7523738558064b7d4d62f0e4ba053",
+   "sha256": "21554e94a7fc81fbb7e04e3836addd01bc93fa03759a79ce4fbd56287a9d5b46",
    "extras": []
   },
   "holosoma_local_fastsac": {

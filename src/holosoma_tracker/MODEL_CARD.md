@@ -18,8 +18,8 @@ The files are assets of the GitHub release `holosoma-tracker-v1.0`. With holosom
 
     holosoma-tracker-fetch-checkpoints all --dest checkpoints   # or: holosoma_local holosoma_global_mocap ...
 
-Each file is checked against the sha256 in [Checksums](#checksums). `--tag` / `HOLOSOMA_CHECKPOINTS_TAG` and
-`--base-url` / `HOLOSOMA_CHECKPOINTS_BASE_URL` select another release or a mirror.
+`--tag` / `HOLOSOMA_CHECKPOINTS_TAG` and `--base-url` / `HOLOSOMA_CHECKPOINTS_BASE_URL` select another release or a
+mirror.
 
 ## Models
 
@@ -64,12 +64,3 @@ motion data whose terms also apply:
 - AMASS (https://amass.is.tue.mpg.de/), non-commercial research use only.
 - The 100STYLE Dataset by Ian Mason (https://www.ianxmason.com/100style/), CC BY 4.0; retargeted to the G1.
 - OMOMO (SIGGRAPH Asia 2023, https://github.com/lijiaman/omomo_release).
-
-## Checksums
-
-| File | sha256 |
-|---|---|
-| `holosoma_local.onnx` | `dca29de543a9b9f5804573531297cca0ffe7523738558064b7d4d62f0e4ba053` |
-| `holosoma_local_fastsac.onnx` | `60da9bc2a20e8f3c3f561b7a3e8c36d4e1aaf21b725a3409b9d52b6e416a0aee` |
-| `holosoma_global_mocap.onnx` | `b056983f8e109903d36f32266ac313c41243299993c9e8285a57f3b82809874a` |
-| `holosoma_global_superodom.onnx` | `12fbe3ce71a911f2781051596d6aa4a777eac3f550b169c9a0886784e81d038e` |

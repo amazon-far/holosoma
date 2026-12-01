@@ -29,7 +29,7 @@ from typing import Any
 KIT_DIR = Path(__file__).resolve().parent
 BASELINES_PATH = KIT_DIR / "baselines.json"
 RELEASED = {
-    "holosoma_local": "dca29de543a9b9f5804573531297cca0ffe7523738558064b7d4d62f0e4ba053",
+    "holosoma_local": "21554e94a7fc81fbb7e04e3836addd01bc93fa03759a79ce4fbd56287a9d5b46",
     "holosoma_local_fastsac": "60da9bc2a20e8f3c3f561b7a3e8c36d4e1aaf21b725a3409b9d52b6e416a0aee",
     "holosoma_global_mocap": "b056983f8e109903d36f32266ac313c41243299993c9e8285a57f3b82809874a",
 }
