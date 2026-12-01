@@ -53,8 +53,9 @@ class ActionManager:
 
         # Total action dimension
         self._total_action_dim = sum(self._term_dims)
+        self._joint_aligned = not any(term.command_term for term in self._term_instances.values())
         expected_dim = len(self.env.robot_config.dof_names)
-        if self._total_action_dim != expected_dim:
+        if self._joint_aligned and self._total_action_dim != expected_dim:
             raise ValueError(
                 f"Action terms total {self._total_action_dim} dimensions, "
                 f"but robot.dof_names has {expected_dim} entries."
@@ -125,6 +126,11 @@ class ActionManager:
     def total_action_dim(self) -> int:
         """Total dimension of the action space."""
         return self._total_action_dim
+
+    @property
+    def joint_aligned(self) -> bool:
+        """True when no term is a command term, so actions are one value per DOF in ``robot.dof_names`` order."""
+        return self._joint_aligned
 
     @property
     def action(self) -> torch.Tensor:

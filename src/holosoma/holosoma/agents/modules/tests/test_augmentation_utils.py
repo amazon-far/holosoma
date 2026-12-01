@@ -555,3 +555,9 @@ def test_mirror_obs_phase_rejects_a_width_that_is_not_two_legs(mock_env_with_his
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_symmetry_refuses_command_action_terms() -> None:
+    env = SimpleNamespace(action_manager=SimpleNamespace(joint_aligned=False))
+    with pytest.raises(ValueError, match="command terms"):
+        SymmetryUtils(env, JointSymmetryConfig())
