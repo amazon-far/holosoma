@@ -153,6 +153,18 @@ TEST(RobotConfigDefaults, ResolvesNestedTagsWithZeroForUnspecifiedJoints) {
   EXPECT_THROW(holosoma::ResolveDefaultDofPositions(robot, {"b", "a", "c"}), std::invalid_argument);
 }
 
+TEST(RobotConfigDefaults, CanonicalExportResolvesItsSourceOrderByName) {
+  const nlohmann::json robot{{"dof_names", {"b", "a", "c"}},
+                             {"init_state", {{"default_joint_angles", {{"a", 0.5f}, {"b", 0.25f}, {"c", 0.0f}}}}}};
+  EXPECT_EQ(holosoma::ResolveDefaultDofPositions(robot, {"a", "b", "c"}, {"b", "a", "c"}),
+            (std::vector<float>{0.5f, 0.25f, 0.0f}));
+  // Without the declaration the same permutation is still rejected.
+  EXPECT_THROW(holosoma::ResolveDefaultDofPositions(robot, {"a", "b", "c"}), std::invalid_argument);
+  // The declared source order must be the saved order and a permutation of the ONNX order.
+  EXPECT_THROW(holosoma::ResolveDefaultDofPositions(robot, {"a", "b", "c"}, {"a", "b", "c"}), std::invalid_argument);
+  EXPECT_THROW(holosoma::ResolveDefaultDofPositions(robot, {"a", "b", "d"}, {"b", "a", "c"}), std::invalid_argument);
+}
+
 TEST(RobotConfigDefaults, AllUsesCurrentNamesAndDiscardsSavedMembership) {
   const nlohmann::json robot{{"dof_names", {"b", "added", "a"}},
                              {"joint_tags", {{"#all", {"obsolete"}}, {"#whole", {"#all"}}}},
