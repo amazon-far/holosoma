@@ -84,20 +84,6 @@ since deleting one thing can orphan what it called. Public interfaces that exten
 rely on need a deprecation decision rather than silent deletion. Also delete new code that nothing
 calls.
 
-## Before you push
-
-Run what CI runs (`.github/workflows/static-checks.yaml`), in the MuJoCo environment
-(`source scripts/source_mujoco_setup.sh`), on your branch merged with the latest `main`:
-
-```bash
-pre-commit run --files <changed files>
-mypy .
-```
-
-`mypy .` covers the whole tree, tests included, and only runs in CI, not in the hooks. Then run the
-tests for the packages you touched (see `tests/ci/`). If a check fails on code you did not change,
-report it rather than widening your diff to fix it.
-
 ## Reviewing a contribution
 
 Assume the author knows their research well and the codebase less well. Review against the sections
