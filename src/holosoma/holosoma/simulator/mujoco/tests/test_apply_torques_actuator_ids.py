@@ -66,11 +66,7 @@ class _Stub:
         # Resolve the ids exactly as _set_robot_joint_addressing does (no prefix in this minimal model).
         meta = ActorSpecMeta(prefix="", root_body="b0", dof_joint_names=list(_DOFS))
         self._dof_actuator_ids = validate_dof_actuators(self.root_model, meta, self.dof_names, {})
-        self._dof_actuator_ids_t = (
-            None
-            if self._dof_actuator_ids == list(range(self.root_model.nu))
-            else torch.tensor(self._dof_actuator_ids, dtype=torch.long)
-        )
+        self._dof_actuator_ids_t = torch.tensor(self._dof_actuator_ids, dtype=torch.long)
         self._ctrl = ctrl
         self.backend = type("B", (), {"get_ctrl_tensor": staticmethod(lambda: self._ctrl)})()
 

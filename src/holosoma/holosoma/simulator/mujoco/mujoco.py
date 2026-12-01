@@ -902,7 +902,6 @@ class MuJoCo(BaseSimulator):
         ctrl_tensor = self.backend.get_ctrl_tensor()
 
         if ctrl_tensor is not None:
-            assert self._dof_actuator_ids_t is not None
             # Fast path: Direct zero-copy write (WarpBackend). ctrl is [num_envs, nu].
             if dof_indices is None:
                 ctrl_tensor[:, self._dof_actuator_ids_t] = values.to(ctrl_tensor.dtype)
