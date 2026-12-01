@@ -40,10 +40,21 @@ std::set<std::string> Expand(const std::string &entry, const json &tags, const s
 
 }  // namespace
 
-std::vector<float> ResolveDefaultDofPositions(const json &robot, const std::vector<std::string> &metadata_dof_names) {
+std::vector<float> ResolveDefaultDofPositions(const json &robot, const std::vector<std::string> &metadata_dof_names,
+                                              const std::vector<std::string> &source_dof_names) {
   const auto saved_names = robot.value("dof_names", std::vector<std::string>{});
-  if (!saved_names.empty() && !metadata_dof_names.empty() && saved_names != metadata_dof_names)
+  if (!source_dof_names.empty()) {
+    if (!saved_names.empty() && saved_names != source_dof_names)
+      throw std::invalid_argument("wbt_canonical_wrapper_source_order and experiment_config.robot.dof_names disagree");
+    auto source_sorted = source_dof_names;
+    auto metadata_sorted = metadata_dof_names;
+    std::sort(source_sorted.begin(), source_sorted.end());
+    std::sort(metadata_sorted.begin(), metadata_sorted.end());
+    if (source_sorted != metadata_sorted)
+      throw std::invalid_argument("wbt_canonical_wrapper_source_order is not a permutation of ONNX dof_names");
+  } else if (!saved_names.empty() && !metadata_dof_names.empty() && saved_names != metadata_dof_names) {
     throw std::invalid_argument("ONNX dof_names and experiment_config.robot.dof_names disagree");
+  }
   const auto &order = metadata_dof_names.empty() ? saved_names : metadata_dof_names;
   const std::set<std::string> names(order.begin(), order.end());
   if (names.size() != order.size()) throw std::invalid_argument("dof_names has duplicate entries");
