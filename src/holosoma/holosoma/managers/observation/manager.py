@@ -214,6 +214,9 @@ class ObservationManager:
         pending = self._history_pending.get(group_name)
         if pending is not None and env_ids is None:
             pending.zero_()
+        elif pending is not None and reset_rows:
+            assert env_ids is not None
+            pending[env_ids] = False
 
         # Concatenate or return dict
         if group_cfg.concatenate:
@@ -303,6 +306,10 @@ class ObservationManager:
             stacked = torch.where(rows[:, None, None], obs[:, None, :], stacked)
             if env_ids is None:
                 self._fill_pending_history(buffer, obs, pending, group_cfg.history_length)
+            elif reset_rows:
+                selected = torch.zeros_like(pending)
+                selected[env_ids] = rows
+                self._fill_pending_history(buffer, buffer[-1].clone(), selected, group_cfg.history_length)
 
         # Flatten to [num_rows, history_length * obs_dim]; explicit, since -1 is ambiguous for zero rows
         return stacked.reshape(num_rows, group_cfg.history_length * obs_dim)

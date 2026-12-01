@@ -83,6 +83,21 @@ def test_repeat_first_after_a_full_reset_refills_every_env() -> None:
     assert torch.equal(_step(env, manager, [3.0, 4.0]), torch.tensor([[3.0, 3.0, 3.0], [4.0, 4.0, 4.0]]))
 
 
+def test_repeat_first_fills_the_history_with_an_explicit_reset_observation() -> None:
+    env = _env()
+    manager = _manager(env, "repeat_first_valid_obs")
+    _step(env, manager, [1.0, 2.0])
+    _step(env, manager, [3.0, 4.0])
+
+    manager.reset(torch.tensor([1]))
+    env.value = torch.tensor([[0.0], [5.0]])
+    observation = manager.step_reset(torch.tensor([1]))["policy"]
+
+    assert isinstance(observation, torch.Tensor)
+    assert torch.equal(observation, torch.tensor([[5.0, 5.0, 5.0]]))
+    assert torch.equal(_step(env, manager, [6.0, 7.0]), torch.tensor([[1.0, 3.0, 6.0], [5.0, 5.0, 7.0]]))
+
+
 def test_terminal_read_of_a_pending_env_repeats_its_frame_without_touching_the_buffer() -> None:
     env = _env()
     manager = _manager(env, "repeat_first_valid_obs")
