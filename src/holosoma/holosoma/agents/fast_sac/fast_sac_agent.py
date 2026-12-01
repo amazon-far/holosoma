@@ -11,7 +11,7 @@ from typing import Any
 import tqdm
 from loguru import logger
 
-from holosoma.agents.base_algo.base_algo import BaseAlgo
+from holosoma.agents.base_algo.base_algo import BaseAlgo, require_joint_aligned_actions
 from holosoma.agents.fast_sac.fast_sac import Actor, CNNActor, CNNCritic, Critic
 from holosoma.agents.fast_sac.fast_sac_utils import (
     EmpiricalNormalization,
@@ -189,6 +189,7 @@ class FastSACAgent(BaseAlgo):
         log_dir: str,
         multi_gpu_cfg: dict[str, Any] | None = None,
     ):
+        require_joint_aligned_actions(env, type(self).__name__)
         wrapped_env = FastSACEnv(env, config.actor_obs_keys, config.critic_obs_keys)
 
         super().__init__(wrapped_env, config, device, multi_gpu_cfg)  # type: ignore[arg-type]
