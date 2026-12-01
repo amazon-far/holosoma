@@ -53,7 +53,13 @@ class ActionManager:
 
         # Total action dimension
         self._total_action_dim = sum(self._term_dims)
-        self._joint_aligned = not any(term.command_term for term in self._term_instances.values())
+        command_terms = [name for name, term in self._term_instances.items() if term.command_term]
+        if command_terms and len(command_terms) != len(self._term_names):
+            raise ValueError(
+                f"Action terms {command_terms} are command terms, so every action term must be one; "
+                f"got per-DOF terms {[name for name in self._term_names if name not in command_terms]}."
+            )
+        self._joint_aligned = not command_terms
         expected_dim = len(self.env.robot_config.dof_names)
         if self._joint_aligned and self._total_action_dim != expected_dim:
             raise ValueError(

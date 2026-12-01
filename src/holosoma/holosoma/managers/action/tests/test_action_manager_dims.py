@@ -62,6 +62,11 @@ def test_command_terms_set_their_own_width(terms_module: str) -> None:
     manager.process_actions(torch.ones(2, 3))
 
 
+def test_command_and_per_dof_terms_cannot_mix(terms_module: str) -> None:
+    with pytest.raises(ValueError, match="every action term must be one"):
+        _manager(terms_module, joints=("Term", 2), gripper=("CommandTerm", 1))
+
+
 def test_per_dof_terms_must_cover_every_dof(terms_module: str) -> None:
     assert _manager(terms_module, joints=("Term", 2)).joint_aligned
     with pytest.raises(ValueError, match="robot.dof_names has 2 entries"):

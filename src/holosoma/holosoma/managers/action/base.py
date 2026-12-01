@@ -26,7 +26,8 @@ class ActionTermBase(ABC):
 
     command_term: ClassVar[bool] = False
     """True when this term's action values are commands, such as a controller's inputs, rather than one value per
-    robot DOF. A task with a command term has actions that are not aligned with ``robot.dof_names``."""
+    robot DOF. A task's action terms must be all command terms or all per-DOF terms; with command terms, actions
+    are not aligned with ``robot.dof_names`` and each term applies its commands to the simulator itself."""
 
     _raw_actions: torch.Tensor | None = None
     _processed_actions: torch.Tensor | None = None
