@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
 import re
 import sys
+import typing
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
 import yaml
 from loguru import logger
 from omegaconf import DictConfig
+from pydantic import TypeAdapter
 from pydantic.dataclasses import dataclass
 from tqdm import tqdm
 
@@ -19,6 +22,7 @@ from holosoma.config_types.experiment import ExperimentConfig
 from holosoma.utils.config_migration import migrate_legacy_experiment_config
 from holosoma.utils.config_utils import CONFIG_NAME
 from holosoma.utils.file_cache import get_cached_file_path
+from holosoma.utils.helpers import get_class
 from holosoma.utils.logging import LoguruLoggingBridge
 from holosoma.utils.path import resolve_path
 from holosoma.utils.safe_torch_import import torch
@@ -167,7 +171,26 @@ def _experiment_config_from_saved(config_data: dict[str, Any]) -> ExperimentConf
         if "gravity" in extra and extra["gravity"] != gravity:
             raise ValueError("Saved config has conflicting sim.mujoco.gravity and sim.mujoco.extra.gravity")
         extra["gravity"] = gravity
-    return ExperimentConfig(**data)
+    return _trainer_algo_config(ExperimentConfig(**data), data.get("algo", {}).get("config", {}))
+
+
+def _trainer_algo_config(experiment: ExperimentConfig, saved_config: dict[str, Any]) -> ExperimentConfig:
+    """Reload the saved ``algo.config`` as the type the trainer's ``config`` attribute declares.
+
+    Raises ``ValueError`` if the saved config has fields that type does not define.
+    """
+    config: Any = experiment.algo.config
+    declared = typing.get_type_hints(get_class(experiment.algo._target_)).get("config")
+    if isinstance(declared, type) and declared is not type(config) and issubclass(declared, type(config)):
+        config = TypeAdapter(declared).validate_python(saved_config)
+    unknown = sorted(set(saved_config) - {f.name for f in dataclasses.fields(config)})
+    if unknown:
+        raise ValueError(
+            f"Saved algo.config has fields {type(config).__name__} does not define: {unknown}. "
+            "Install the package that defines this run's trainer."
+        )
+    algo: Any = experiment.algo
+    return dataclasses.replace(experiment, algo=dataclasses.replace(algo, config=config))
 
 
 class CheckpointMetadata(TypedDict):

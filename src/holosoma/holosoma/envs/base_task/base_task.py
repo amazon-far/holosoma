@@ -10,6 +10,7 @@ from holosoma.config_types.full_sim import FullSimConfig
 from holosoma.config_types.randomization import RandomizationManagerCfg
 from holosoma.config_types.termination import TerminationManagerCfg
 from holosoma.hooks import HookRegistry, Phase, frame_base_rates
+from holosoma.managers.action.terms.joint_control import native_joint_drive
 from holosoma.managers.randomization import RandomizationManager
 from holosoma.managers.reset_events.manager import ResetEventManager
 from holosoma.managers.termination import TerminationManager
@@ -24,6 +25,11 @@ from holosoma.utils.rate import RateLimiter
 from holosoma.utils.robot_name_resolver import RobotNameResolver
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.torch_utils import to_torch
+
+
+def _dr_base_seed(config: EnvConfig) -> int:
+    """The seed that keys domain randomization: the process seed with ``training.dr_seed_per_rank``, else the seed."""
+    return get_process_seed(config) if config.training.dr_seed_per_rank else config.training.seed
 
 
 # Base class for manager-based simulation tasks.
@@ -111,6 +117,7 @@ class BaseTask:
             training=training_config,
             logger=tyro_config.logger,
             experiment_dir=str(experiment_dir),
+            joint_drive=native_joint_drive(tyro_config.action, robot_config),
         )
 
         self.num_envs = training_config.num_envs
@@ -120,7 +127,7 @@ class BaseTask:
         # Episodes each environment has started, incremented on reset before the reset DR runs. With
         # dr_base_seed it keys every DR draw as f(seed, term, env, episode), so async per-env resets
         # reproduce. Set before any manager is constructed so setup-stage DR already sees them.
-        self.dr_base_seed = training_config.seed
+        self.dr_base_seed = _dr_base_seed(tyro_config)
         self.episode_count = torch.zeros(self.num_envs, dtype=torch.long, device="cpu")
 
         self.hooks = HookRegistry(base_rates=frame_base_rates(simulator_config.config.sim))

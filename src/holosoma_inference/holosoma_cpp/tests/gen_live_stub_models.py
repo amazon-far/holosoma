@@ -143,6 +143,7 @@ def _write_model(
     history_initialization: str | None = None,
     control: dict | None = None,
     current_clip: tuple[float, float] | None = None,
+    joint_term: str = "JointPositionActionTerm",
     constant_action: float | None = None,
     action_scale: float = 1.0,
     nonfinite_last_action: bool = False,
@@ -154,7 +155,7 @@ def _write_model(
         experiment["action"] = {
             "terms": {
                 "joint_control": {
-                    "func": "holosoma.managers.action.terms.joint_control:JointPositionActionTerm",
+                    "func": f"holosoma.managers.action.terms.joint_control:{joint_term}",
                     "clip": current_clip,
                 }
             }
@@ -257,6 +258,12 @@ def main() -> None:
         history_initialization="repeat_first",
     )
     _write_model(output / "current_asymmetric_clip.onnx", current_clip=(-5.0, 10.0), constant_action=50.0)
+    _write_model(
+        output / "current_native_drive_clip.onnx",
+        current_clip=(-5.0, 10.0),
+        constant_action=50.0,
+        joint_term="JointPositionTargetActionTerm",
+    )
     _write_model(output / "current_invalid_clip.onnx", current_clip=(10.0, -5.0), constant_action=50.0)
     for value in (5.0, 50.0, 150.0):
         for limit in (None, 10.0, 20.0, 30.0):

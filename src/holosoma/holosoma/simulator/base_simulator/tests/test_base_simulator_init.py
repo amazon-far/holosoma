@@ -54,6 +54,7 @@ class _InitializedFakeSim(BaseSimulator):
             robot=SimpleNamespace(),
             logger=DisabledLoggerConfig(),
             experiment_dir=None,
+            joint_drive=None,
         )
         super().__init__(cast("Any", config), cast("Any", None), "cpu", hooks or HookRegistry())
 

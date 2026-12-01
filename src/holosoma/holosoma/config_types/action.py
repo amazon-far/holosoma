@@ -100,6 +100,10 @@ class ActionManagerCfg:
     terms: dict[str, ActionTermCfg] = field(default_factory=dict)
     """Mapping of action term name to configuration."""
 
+    record_processed_actions: bool = False
+    """If ``True``, ``ActionManager.action`` and ``prev_action`` hold each term's processed (e.g. clipped) actions
+    instead of the raw policy actions."""
+
 
 def replace_action_term(action: ActionManagerCfg, name: str, **changes: Any) -> ActionManagerCfg:
     """Return ``action`` with fields replaced on one existing term.

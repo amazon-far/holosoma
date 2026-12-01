@@ -185,23 +185,30 @@ class ActionManager:
         ValueError
             If action dimension doesn't match expected
         """
-        # Validate action dimension
-        if actions.shape[1] != self._total_action_dim:
-            raise ValueError(
-                f"Invalid action shape. Expected: [*, {self._total_action_dim}], received: {actions.shape}"
-            )
+        expected_shape = (self.env.num_envs, self._total_action_dim)
+        if actions.shape != expected_shape:
+            raise ValueError(f"Invalid action shape. Expected: {expected_shape}, received: {tuple(actions.shape)}")
 
-        # Store action history
-        self._prev_action[:] = self._action
-        self._action[:] = actions.to(self.device)
-
-        # Split actions and process each term
+        actions = actions.to(self.device)
         idx = 0
+        processed_actions: list[torch.Tensor] = []
         for term_name in self._term_names:
             term = self._term_instances[term_name]
             term_actions = actions[:, idx : idx + term.action_dim]
             term.process_actions(term_actions)
+            if self.cfg.record_processed_actions:
+                processed = term.processed_actions
+                if processed.shape != term_actions.shape:
+                    raise ValueError(
+                        f"Action term '{term_name}' returned wrong processed-action shape. "
+                        f"Expected {tuple(term_actions.shape)}, got {tuple(processed.shape)}"
+                    )
+                processed_actions.append(processed)
             idx += term.action_dim
+
+        # The history advances only after every term has processed its actions.
+        self._prev_action[:] = self._action
+        self._action[:] = torch.cat(processed_actions, dim=1) if processed_actions else actions
 
     def apply_actions(self) -> None:
         """Apply processed actions to the environment.

@@ -383,7 +383,9 @@ bool WbtPolicy::ParseMetadata(std::string &error) {
       const json *joint_term = nullptr;
       for (const auto &entry : terms.items()) {
         const auto func = entry.value().value("func", "");
-        if (func.find("JointPositionActionTerm") == std::string::npos) continue;
+        if (func.find("JointPositionActionTerm") == std::string::npos &&
+            func.find("JointPositionTargetActionTerm") == std::string::npos)
+          continue;
         if (joint_term) throw std::invalid_argument("Multiple joint action terms are unsupported");
         joint_term = &entry.value();
       }

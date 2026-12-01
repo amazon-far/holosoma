@@ -9,7 +9,7 @@ from holosoma.config_types.logger import LoggerConfig
 from holosoma.config_types.robot import RobotConfig
 from holosoma.config_types.scene import SceneConfig
 from holosoma.config_types.sensor import SensorConfig
-from holosoma.config_types.simulator import SimulatorInitConfig
+from holosoma.config_types.simulator import JointDriveCfg, SimulatorInitConfig
 
 
 @dataclass(frozen=True)
@@ -30,3 +30,7 @@ class FullSimConfig:
 
     experiment_dir: str | None = None
     """Experiment directory path (computed from logger config in base_task)."""
+
+    joint_drive: JointDriveCfg | None = None
+    """Gains of the simulator's native PD drive (``JointPositionTargetActionTerm``); ``None`` keeps torque-driven
+    joints."""

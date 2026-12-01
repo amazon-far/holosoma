@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any, Literal
 
 import torch
 from loguru import logger
 
 from holosoma.config_types.randomization import BaseComRange
-from holosoma.managers.action.terms.joint_control import JointPositionActionTerm
+from holosoma.managers.action.terms.joint_control import JointPositionActionTerm, JointPositionTargetActionTerm
 from holosoma.managers.randomization.base import RandomizationTermBase
 from holosoma.managers.randomization.exceptions import RandomizerNotSupportedError
 from holosoma.managers.randomization.terms._shared import (
@@ -22,25 +22,34 @@ from holosoma.utils.sampler import DistributionLike, DistributionSpec, TermSampl
 from holosoma.utils.simulator_config import SimulatorType
 
 
-def _get_joint_action_term(env: Any) -> JointPositionActionTerm | None:
-    """Return the joint-position action term registered with the action manager."""
+def _get_joint_action_term(env: Any, feature: str | None = None) -> JointPositionActionTerm | None:
+    """Return the explicit-torque joint action term registered with the action manager, or ``None``.
+
+    With ``feature``, raise if the joint action term uses the simulator's native drive instead.
+    """
     action_manager = getattr(env, "action_manager", None)
     if action_manager is None:
         return None
 
-    get_term = getattr(action_manager, "get_term", None)
-    if callable(get_term):
-        term = get_term("joint_control")
+    for term in _action_terms(action_manager):
+        if feature is not None and isinstance(term, JointPositionTargetActionTerm):
+            raise ValueError(
+                f"{feature} needs JointPositionActionTerm; JointPositionTargetActionTerm uses the native drive"
+            )
         if isinstance(term, JointPositionActionTerm):
             return term
+    return None
 
+
+def _action_terms(action_manager: Any) -> Iterator[Any]:
+    """The ``joint_control`` term first, then every term, in the action manager's order."""
+    get_term = getattr(action_manager, "get_term", None)
+    if callable(get_term):
+        yield get_term("joint_control")
     iter_terms = getattr(action_manager, "iter_terms", None)
     if callable(iter_terms):
         for _, term in iter_terms():
-            if isinstance(term, JointPositionActionTerm):
-                return term
-
-    return None
+            yield term
 
 
 class PushRandomizerState(RandomizationTermBase):
@@ -218,7 +227,8 @@ class ActuatorRandomizerState(RandomizationTermBase):
         self.kd_scale = torch.ones(num_envs, num_dof, dtype=torch.float32, device=device)
         self.rfi_lim_scale = torch.ones(num_envs, num_dof, dtype=torch.float32, device=device)
 
-        term = _get_joint_action_term(env)
+        feature = "ActuatorRandomizerState with enable_pd_gain or enable_rfi_lim"
+        term = _get_joint_action_term(env, feature if self.enable_pd_gain or self.enable_rfi_lim else None)
         if term is not None:
             term.attach_actuator_scales(self.kp_scale, self.kd_scale, self.rfi_lim_scale)
         else:
@@ -314,7 +324,7 @@ def setup_action_delay_buffers(
 
 def setup_torque_rfi(env: Any, sampler: TermSampler, *, enabled: bool = False, rfi_lim: float = 0.1, **_: Any) -> None:
     """Configure torque RFI at startup."""
-    term = _get_joint_action_term(env)
+    term = _get_joint_action_term(env, "Torque RFI" if enabled else None)
     env._pending_torque_rfi = (bool(enabled), float(rfi_lim))
     if term is None:
         return
@@ -446,7 +456,7 @@ def randomize_pd_gains(
     sampler through); otherwise it draws directly.
     """
     state = env.randomization_manager.get_state("actuator_randomizer_state")
-    term = _get_joint_action_term(env)
+    term = _get_joint_action_term(env, "PD-gain randomization" if enabled else None)
     if state is None:
         if term is None:
             logger.warning("JointPositionActionTerm not found; PD gain randomization skipped.")
@@ -488,7 +498,7 @@ def randomize_rfi_limits(
     bound sampler.
     """
     state = env.randomization_manager.get_state("actuator_randomizer_state")
-    term = _get_joint_action_term(env)
+    term = _get_joint_action_term(env, "RFI randomization" if enabled else None)
     if state is None:
         if term is None:
             logger.warning("JointPositionActionTerm not found; RFI randomization skipped.")
@@ -1002,7 +1012,7 @@ def configure_torque_rfi(
     state = env.randomization_manager.get_state("actuator_randomizer_state")
     if state is not None:
         state.enable_rfi_lim = enabled_flag
-    term = _get_joint_action_term(env)
+    term = _get_joint_action_term(env, "Torque RFI" if enabled_flag else None)
     if term is not None:
         term.configure_torque_rfi(enabled=enabled_flag, rfi_lim=rfi_limit)
 

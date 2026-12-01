@@ -110,6 +110,10 @@ class TrainingConfig:
     export_onnx: bool = True
     """Export policy as ONNX model."""
 
+    dr_seed_per_rank: bool = False
+    """Key domain randomization on the process seed (``seed`` plus the global rank) instead of ``seed``, so ranks draw
+    different randomizations for the same environment index."""
+
 
 @dataclass(frozen=True)
 class EvalOverridesConfig:

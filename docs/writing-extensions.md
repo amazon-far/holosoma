@@ -223,6 +223,8 @@ Publish an entry point under the group whose config type matches your preset. Tr
 
 The `plugin` family runs custom per-step behavior — see [Plugins](#plugins) below.
 
+A trainer that extends its algorithm config declares it on the class (`config: MyPPOConfig`); a saved run then reloads its `algo.config` as that type.
+
 **Inference (`holosoma_inference`)** — `robot` `RobotConfig` · `observation` `ObservationConfig` · `task` `TaskConfig` · `inference` `InferenceConfig` (top-level `inference:`)
 
 Group string is `holosoma.config.<family>`, registry var is `<FAMILY>_REGISTRY` (e.g. `holosoma.config.reward` → `REWARD_REGISTRY`).
