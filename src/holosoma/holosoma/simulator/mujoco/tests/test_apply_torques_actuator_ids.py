@@ -54,6 +54,9 @@ class _Stub:
     """Attributes ``apply_torques_at_dof`` / ``get_dof_forces`` read; ``ctrl`` selects the Warp fast path (a tensor)
     or Classic (None)."""
 
+    joint_drive = None
+    _write_dof_ctrl = MuJoCo._write_dof_ctrl
+
     def __init__(self, ctrl: torch.Tensor | None) -> None:
         self.root_model = mujoco.MjModel.from_xml_string(_MJCF)
         self.root_data = mujoco.MjData(self.root_model)

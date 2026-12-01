@@ -33,6 +33,7 @@ from holosoma.simulator.mujoco.robot_addressing import (
     apply_initial_joint_angles,
     build_joint_name_map,
     build_name_maps,
+    convert_dof_motors_to_servos,
     read_dof_limits,
     resolve_actor_addressing,
     resolve_dof_addresses,
@@ -183,11 +184,6 @@ class MuJoCo(BaseSimulator):
 
     def setup(self) -> None:
         """Initialize simulator parameters and environment."""
-        if self.joint_drive is not None:
-            raise NotImplementedError(
-                "MuJoCo does not implement the native joint drive (JointPositionTargetActionTerm); use "
-                "JointPositionActionTerm, which computes the PD torques in the action term."
-            )
         self.sim_dt = 1.0 / self.simulator_config.sim.fps
 
     def setup_terrain(self) -> None:
@@ -288,6 +284,10 @@ class MuJoCo(BaseSimulator):
             # Armature changes the reference inertia and constraint weights. Rebuild these
             # constants before either backend uses them or Warp copies the model to the GPU.
             mujoco.mj_setConst(self.root_model, self.root_data)
+        if self.joint_drive is not None:
+            convert_dof_motors_to_servos(
+                self.root_model, meta, self.dof_names, build_joint_name_map(meta, self.robot_config), self.joint_drive
+            )
 
         # Avoid solving contacts at asset-default poses during startup.
         self._set_robot_initial_state()
@@ -454,7 +454,9 @@ class MuJoCo(BaseSimulator):
         validate_dof_addressing(self.dof_qpos_addrs, self.dof_qvel_addrs)
         meta = self.scene_manager.robot_spec_meta
         assert meta is not None, "robot_spec_meta must be captured in scene_manager.add_robot"
-        self.dof_actuator_ids = validate_dof_actuators(self.root_model, meta, self.dof_names, self.joint_name_map)
+        self.dof_actuator_ids = validate_dof_actuators(
+            self.root_model, meta, self.dof_names, self.joint_name_map, self.joint_drive
+        )
         # Warp ctrl column index for the full-width write; None when the DOF actuators are ctrl's columns in
         # order (every shipped robot), where the write is a plain slice assignment.
         self._dof_actuator_ids_t: torch.Tensor | None = (
@@ -875,6 +877,20 @@ class MuJoCo(BaseSimulator):
         Unselected actuator controls are preserved, including actuators outside the robot.
         ClassicBackend raises ``ValueError`` if the effort count differs from the selected DOF count.
         """
+        if self.joint_drive is not None:
+            raise RuntimeError("The DOF actuators are joint_drive position servos; use apply_position_targets_at_dof")
+        self._write_dof_ctrl(torques, dof_indices, "Torque")
+
+    def apply_position_targets_at_dof(
+        self, position_targets: torch.Tensor, dof_indices: list[int] | None = None
+    ) -> None:
+        """Write the joint drive's position targets, in canonical DOF order or ``dof_indices`` order."""
+        if self.joint_drive is None:
+            raise RuntimeError("apply_position_targets_at_dof needs FullSimConfig.joint_drive")
+        self._write_dof_ctrl(position_targets, dof_indices, "Target")
+
+    def _write_dof_ctrl(self, values: torch.Tensor, dof_indices: list[int] | None, label: str) -> None:
+        """Write the DOF actuators' ctrl columns; unselected actuator controls are preserved."""
         assert self.root_model
         assert self.root_data
 
@@ -889,22 +905,21 @@ class MuJoCo(BaseSimulator):
             assert self._dof_actuator_ids_t is not None
             # Fast path: Direct zero-copy write (WarpBackend). ctrl is [num_envs, nu].
             if dof_indices is None:
-                ctrl_tensor[:, self._dof_actuator_ids_t] = torques.to(ctrl_tensor.dtype)
+                ctrl_tensor[:, self._dof_actuator_ids_t] = values.to(ctrl_tensor.dtype)
             else:
                 idx_t = self._dof_actuator_ids_t[
                     torch.as_tensor(dof_indices, device=ctrl_tensor.device, dtype=torch.long)
                 ]
-                ctrl_tensor[:, idx_t] = torques.reshape(-1, len(dof_indices)).to(ctrl_tensor.dtype)
+                ctrl_tensor[:, idx_t] = values.reshape(-1, len(dof_indices)).to(ctrl_tensor.dtype)
         else:
             # Slow path: addressed NumPy write (ClassicBackend)
-            torques_np = torques.detach().cpu().numpy().flatten()
+            values_np = values.detach().cpu().numpy().flatten()
             target_dofs = list(range(self.num_dof)) if dof_indices is None else dof_indices
 
-            # Verify torque count matches the DOFs being written.
-            if len(torques_np) != len(target_dofs):
-                raise ValueError(f"Torque count mismatch: got {len(torques_np)}, expected {len(target_dofs)}")
+            if len(values_np) != len(target_dofs):
+                raise ValueError(f"{label} count mismatch: got {len(values_np)}, expected {len(target_dofs)}")
 
-            self.root_data.ctrl[[self._dof_actuator_ids[i] for i in target_dofs]] = torques_np
+            self.root_data.ctrl[[self._dof_actuator_ids[i] for i in target_dofs]] = values_np
 
     def draw_debug_viz(self) -> None:
         if self.virtual_gantry:
@@ -1342,7 +1357,9 @@ class MuJoCo(BaseSimulator):
             backend.close()
 
     def get_dof_forces(self, env_id: int | None = 0) -> torch.Tensor:
-        """Return selected torque-motor efforts as float32 ``[num_dof]`` in canonical DOF order.
+        """Return the selected DOF actuators' efforts as float32 ``[num_dof]`` in canonical DOF order.
+
+        With ``joint_drive`` these are the forces the position servos applied in the last step.
 
         Values exclude other authored actuators and precede the joint's combined-force clamp.
         ``env_id=None`` returns every environment, ``[num_envs, num_dof]``.

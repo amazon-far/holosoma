@@ -13,6 +13,7 @@ from holosoma.utils.robot_properties import resolve_dof_properties
 
 if TYPE_CHECKING:
     from holosoma.config_types.robot import RobotConfig
+    from holosoma.config_types.simulator import JointDriveCfg
     from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta, MujocoSceneManager
 
 # Joint types a robot DOF may have: one qpos and one dof address each.
@@ -111,12 +112,14 @@ def validate_dof_actuators(
     meta: ActorSpecMeta,
     dof_names: Sequence[str],
     clean_to_prefixed: Mapping[str, str],
+    joint_drive: JointDriveCfg | None = None,
 ) -> list[int]:
     """Return the selected torque-motor IDs in ``dof_names`` order.
 
     Each motor must target its named joint with fixed unit gain, unit gear, no bias and no activation
-    dynamics. Missing or incompatible motors raise ``ValueError``. Other authored drives remain active
-    outside this selection. Torque commands and force feedback use these IDs.
+    dynamics. With ``joint_drive``, each must instead be the position servo
+    :func:`convert_dof_motors_to_servos` builds. Missing or incompatible motors raise ``ValueError``.
+    Other authored drives remain active outside this selection. Commands and force feedback use these IDs.
     """
     hint = "Define one pure torque <motor name=J joint=J/> per DOF."
     robot = f"{meta.prefix}{meta.root_body}"
@@ -138,20 +141,36 @@ def validate_dof_actuators(
                 f"joint transmission; got trntype={mujoco.mjtTrn(trntype).name} trnid={trnid}. {hint}"
             )
         biastype = int(model.actuator_biastype[actuator_id])
-        if biastype != mujoco.mjtBias.mjBIAS_NONE:
-            raise ValueError(
-                f"Actuator '{prefixed}' (id {actuator_id}) has biastype {mujoco.mjtBias(biastype).name}; only pure "
-                "torque motors are supported, <position>/<velocity> actuators must be removed. Torques are written "
-                "to ctrl."
-            )
-        # Joint effort is written directly to ctrl, so neither gain nor activation dynamics may alter it.
         gaintype = int(model.actuator_gaintype[actuator_id])
         gain = float(model.actuator_gainprm[actuator_id, 0])
-        if gaintype != mujoco.mjtGain.mjGAIN_FIXED or gain != 1.0:
-            raise ValueError(
-                f"Actuator '{prefixed}' (id {actuator_id}) must have fixed unit gain; "
-                f"got gaintype={mujoco.mjtGain(gaintype).name} gainprm[0]={gain}. {hint}"
-            )
+        if joint_drive is None:
+            if biastype != mujoco.mjtBias.mjBIAS_NONE:
+                raise ValueError(
+                    f"Actuator '{prefixed}' (id {actuator_id}) has biastype {mujoco.mjtBias(biastype).name}; only "
+                    "pure torque motors are supported, <position>/<velocity> actuators must be removed. Torques are "
+                    "written to ctrl."
+                )
+            # Joint effort is written directly to ctrl, so neither gain nor activation dynamics may alter it.
+            if gaintype != mujoco.mjtGain.mjGAIN_FIXED or gain != 1.0:
+                raise ValueError(
+                    f"Actuator '{prefixed}' (id {actuator_id}) must have fixed unit gain; "
+                    f"got gaintype={mujoco.mjtGain(gaintype).name} gainprm[0]={gain}. {hint}"
+                )
+        else:
+            kp, kd = joint_drive.stiffness[dof], joint_drive.damping[dof]
+            bias = tuple(float(v) for v in model.actuator_biasprm[actuator_id, :3])
+            if (
+                gaintype != mujoco.mjtGain.mjGAIN_FIXED
+                or gain != kp
+                or biastype != mujoco.mjtBias.mjBIAS_AFFINE
+                or bias != (0.0, -kp, -kd)
+            ):
+                raise ValueError(
+                    f"Actuator '{prefixed}' (id {actuator_id}) must be the joint drive's position servo "
+                    f"(gainprm[0]={kp}, affine biasprm=(0, {-kp}, {-kd})); got gaintype="
+                    f"{mujoco.mjtGain(gaintype).name} gainprm[0]={gain} biastype={mujoco.mjtBias(biastype).name} "
+                    f"biasprm={bias}."
+                )
         dyntype = int(model.actuator_dyntype[actuator_id])
         if dyntype != mujoco.mjtDyn.mjDYN_NONE:
             raise ValueError(
@@ -165,8 +184,14 @@ def validate_dof_actuators(
                 "joint effort directly to ctrl. Fold the gear into the asset's inertial/transmission parameters "
                 f"and define a unit-gear torque motor. {hint}"
             )
+        # A servo's ctrl is a target position, so only its force ranges bound the effort.
+        ctrl_range = (
+            ()
+            if joint_drive is not None
+            else ((model.actuator_ctrllimited[actuator_id], model.actuator_ctrlrange[actuator_id], "ctrlrange"),)
+        )
         for limited, value, label in (
-            (model.actuator_ctrllimited[actuator_id], model.actuator_ctrlrange[actuator_id], "ctrlrange"),
+            *ctrl_range,
             (model.actuator_forcelimited[actuator_id], model.actuator_forcerange[actuator_id], "forcerange"),
             (model.jnt_actfrclimited[joint_id], model.jnt_actfrcrange[joint_id], "joint actuatorfrcrange"),
         ):
@@ -180,6 +205,28 @@ def validate_dof_actuators(
                 )
         actuator_ids.append(actuator_id)
     return actuator_ids
+
+
+def convert_dof_motors_to_servos(
+    model: mujoco.MjModel,
+    meta: ActorSpecMeta,
+    dof_names: Sequence[str],
+    clean_to_prefixed: Mapping[str, str],
+    joint_drive: JointDriveCfg,
+) -> None:
+    """Turn each DOF's torque motor into a position servo with ``joint_drive``'s gains.
+
+    ``ctrl`` then carries the target position. The ctrl range is lifted so targets are not clamped to the
+    effort limit; the actuator force and joint ranges keep bounding the effort. Call before creating backend
+    model copies.
+    """
+    actuator_ids = validate_dof_actuators(model, meta, dof_names, clean_to_prefixed)
+    for dof, actuator_id in zip(dof_names, actuator_ids, strict=True):
+        kp, kd = joint_drive.stiffness[dof], joint_drive.damping[dof]
+        model.actuator_gainprm[actuator_id, 0] = kp
+        model.actuator_biastype[actuator_id] = mujoco.mjtBias.mjBIAS_AFFINE
+        model.actuator_biasprm[actuator_id, :3] = (0.0, -kp, -kd)
+        model.actuator_ctrllimited[actuator_id] = 0
 
 
 def build_name_maps(meta: ActorSpecMeta) -> tuple[dict[str, str], dict[str, str]]:
