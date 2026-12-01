@@ -593,8 +593,9 @@ class BaseSimulator:
 
     @property
     def accepts_dof_torques(self) -> bool:
-        """Whether ``apply_torques_at_dof`` can drive the DOFs; torque writers check it when they install."""
-        return True
+        """Whether torque writers (the SDK bridge, joint-torque plugins) may drive the DOFs; they check it when they
+        install. ``False`` with ``joint_drive``, whose native drive already servos every DOF."""
+        return self.joint_drive is None
 
     def apply_torques_at_dof(self, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
         """

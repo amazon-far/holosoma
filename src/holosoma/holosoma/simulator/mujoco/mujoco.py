@@ -865,11 +865,6 @@ class MuJoCo(BaseSimulator):
         else:
             state.register(body_names, self.backend.refresh_rigid_body_states)
 
-    @property
-    def accepts_dof_torques(self) -> bool:
-        """``False`` with ``joint_drive``, whose position servos own the DOF actuators."""
-        return self.joint_drive is None
-
     def apply_torques_at_dof(self, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
         """Write efforts in canonical DOF order, or in ``dof_indices`` order for a subset.
 
