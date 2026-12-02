@@ -4,7 +4,7 @@ RTX cameras are ``TiledCamera`` sensors created before ``clone_environments`` as
 mount bodies, so the USD transform hierarchy makes them follow those bodies across cloned envs.
 Ray-cast cameras register native scene mesh views and render through the bespoke Warp kernel.
 These module-level functions take the simulator (the ``fields.py`` / MuJoCo
-shared sensor setup convention) and drive that pipeline — prim-path resolution, the FOV->aperture
+shared sensor setup convention) and drive that pipeline — prim-path resolution, the intrinsics->aperture
 pinhole cfg, per-env creation, ``SensorManager`` registration, and the per-control-step render
 read-out. The per-camera ``TiledCamera`` map lives on the simulator as ``sim.tiled_cameras``,
 written before clone and read at render.

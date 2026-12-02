@@ -79,13 +79,13 @@ def test_camera_geometry_warp(request, num_envs):
 
 @pytest.mark.mujoco_classic
 def test_camera_intrinsics_classic(request):
-    _run(request, "camera intrinsics")
+    _run(request, "mujoco/camera-intrinsics")
 
 
 @pytest.mark.mujoco_warp
 @_requires_cuda
 def test_camera_intrinsics_warp(request):
-    _run(request, "camera intrinsics")
+    _run(request, "mjwarp/camera-intrinsics (num_envs=2)")
 
 
 @pytest.mark.mujoco_classic

@@ -142,9 +142,9 @@ def test_camera_info_k_p_layout() -> None:
     info = camera_info_from_intrinsics(intr)
     f = focal_length_px(240, 60.0)
     assert info.width == 320 and info.height == 240
-    # K = [f 0 cx; 0 f cy; 0 0 1]; principal point centered.
+    # K = [f 0 cx; 0 f cy; 0 0 1]; principal point centred, pixel centres at integers.
     assert info.k[0] == pytest.approx(f) and info.k[4] == pytest.approx(f)
-    assert info.k[2] == pytest.approx(160.0) and info.k[5] == pytest.approx(120.0)
+    assert info.k[2] == pytest.approx(159.5) and info.k[5] == pytest.approx(119.5)
     assert info.k[8] == 1.0
     # P = [K | 0]: first 3 cols match K rows, 4th col is zero.
     assert info.p[3] == 0.0 and info.p[7] == 0.0 and info.p[11] == 0.0

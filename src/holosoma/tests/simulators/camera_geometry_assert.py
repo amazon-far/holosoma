@@ -79,10 +79,8 @@ def _check_geometry(img, cam, cam_to_panel_dist, panel_half_size, label):
     if count < 0.02 * h * w:
         return [f"{label}: panel barely visible ({count}/{h * w} red px); cannot assert geometry"]
 
-    # The panel center lies on the optical axis, so it projects to the principal point. Pixel
-    # indices are pixel centres, half a pixel left of and above the continuous coordinate.
-    fx, fy, px, py = cam.pinhole_intrinsics()
-    center_c, center_r = px - 0.5, py - 0.5
+    # The panel center lies on the optical axis, so it projects to the principal point.
+    fx, fy, center_c, center_r = cam.pinhole_intrinsics()
 
     # 1. Centering: silhouette centroid at the principal point within 8% of the dimension.
     cx_tol, cy_tol = 0.08 * w, 0.08 * h
@@ -114,10 +112,10 @@ def _check_geometry(img, cam, cam_to_panel_dist, panel_half_size, label):
     ys, xs = mask.nonzero(as_tuple=True)
     left_m, right_m = float(xs.min()), float(w - 1 - xs.max())
     top_m, bot_m = float(ys.min()), float(h - 1 - ys.max())
-    if abs((left_m - right_m) - (2 * px - w)) > 0.10 * w:
-        fails.append(f"{label}: L/R margins {left_m:.1f}/{right_m:.1f} not symmetric about cx={px:.1f}")
-    if abs((top_m - bot_m) - (2 * py - h)) > 0.10 * h:
-        fails.append(f"{label}: T/B margins {top_m:.1f}/{bot_m:.1f} not symmetric about cy={py:.1f}")
+    if abs((left_m - right_m) - (2 * center_c - (w - 1))) > 0.10 * w:
+        fails.append(f"{label}: L/R margins {left_m:.1f}/{right_m:.1f} not symmetric about cx={center_c:.1f}")
+    if abs((top_m - bot_m) - (2 * center_r - (h - 1))) > 0.10 * h:
+        fails.append(f"{label}: T/B margins {top_m:.1f}/{bot_m:.1f} not symmetric about cy={center_r:.1f}")
     return fails
 
 
@@ -144,9 +142,7 @@ def main() -> int:
         # Isaac Sim renders square pixels only; MuJoCo takes independent focal lengths.
         fy = 55.0 if args.simulator == "isaacsim" else 60.0
         intrinsics = CameraIntrinsicsConfig(fx=55.0, fy=fy, cx=40.0, cy=26.0)
-        sensors = {
-            name: dataclasses.replace(cam, vertical_fov=45.0, intrinsics=intrinsics) for name, cam in sensors.items()
-        }
+        sensors = {name: dataclasses.replace(cam, intrinsics=intrinsics) for name, cam in sensors.items()}
     config = build_run_sim_config(sim_arg, "panel-target", args.robot, args.terrain, sensors=sensors)
     if args.simulator == "mjwarp":
         config = _camera_presets.as_mjwarp(config)

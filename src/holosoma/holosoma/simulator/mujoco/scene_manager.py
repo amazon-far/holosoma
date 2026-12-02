@@ -620,11 +620,11 @@ class MujocoSceneManager:
             )
             if cam.intrinsics is not None:
                 # A nonzero sensor size switches MuJoCo from fovy to intrinsics. With the sensor in pixel
-                # units, MuJoCo's principal point is the sensor centre minus the image-space principal point.
+                # units, MuJoCo's principal point is the image centre minus the image-space principal point.
                 fx, fy, cx, cy = cam.pinhole_intrinsics()
                 camera.sensor_size = [cam.width, cam.height]
                 camera.focal_pixel = [fx, fy]
-                camera.principal_pixel = [cam.width / 2.0 - cx, cam.height / 2.0 - cy]
+                camera.principal_pixel = [(cam.width - 1) / 2.0 - cx, (cam.height - 1) / 2.0 - cy]
             # A site's transform survives fixed-body fusion, including on MuJoCo versions whose
             # camera fusion drops the child-frame transform. Keep a compile-time reference for
             # runtime mount updates in the originally configured link/actor frame.

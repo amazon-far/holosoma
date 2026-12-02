@@ -240,32 +240,26 @@ def test_lidar_range_bounds_must_be_finite_and_ordered(near: float, far: float) 
 @pytest.mark.parametrize(
     ("intrinsics", "expected"),
     [
-        (None, (100.0, 100.0, 100.0, 50.0)),
+        (None, (100.0, 100.0, 99.5, 49.5)),
         (CameraIntrinsicsConfig(fx=90.0, fy=110.0, cx=96.0, cy=55.0), (90.0, 110.0, 96.0, 55.0)),
     ],
 )
-def test_camera_pinhole_intrinsics_from_fov_or_calibration(
+def test_camera_intrinsics_override_vertical_fov(
     intrinsics: CameraIntrinsicsConfig | None, expected: tuple[float, float, float, float]
 ) -> None:
     fov = 2.0 * math.degrees(math.atan(0.5))  # (height / 2) / tan(fov / 2) == 100 px
-    projection: dict[str, Any] = {"vertical_fov": fov} if intrinsics is None else {"intrinsics": intrinsics}
-    camera = CameraSensorConfig(mount=SensorMountConfig(target_kind="world"), width=200, height=100, **projection)
+    camera = CameraSensorConfig(
+        mount=SensorMountConfig(target_kind="world"), width=200, height=100, vertical_fov=fov, intrinsics=intrinsics
+    )
     assert camera.pinhole_intrinsics() == pytest.approx(expected)
 
 
-@pytest.mark.parametrize(
-    ("overrides", "match"),
-    [
-        ({"vertical_fov": 60.0}, "set one"),
-        ({"isaacsim": IsaacSimCameraConfig(projection_type="fisheyePolynomial")}, "projection_type='pinhole'"),
-    ],
-)
-def test_camera_intrinsics_exclude_other_projections(overrides: dict[str, Any], match: str) -> None:
-    with pytest.raises(ValueError, match=match):
+def test_camera_intrinsics_need_pinhole_projection() -> None:
+    with pytest.raises(ValueError, match="projection_type='pinhole'"):
         CameraSensorConfig(
             mount=SensorMountConfig(target_kind="world"),
             intrinsics=CameraIntrinsicsConfig(fx=90.0, fy=90.0, cx=64.0, cy=64.0),
-            **overrides,
+            isaacsim=IsaacSimCameraConfig(projection_type="fisheyePolynomial"),
         )
 
 

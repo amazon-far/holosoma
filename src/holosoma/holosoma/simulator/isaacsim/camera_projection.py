@@ -44,7 +44,7 @@ def camera_spawn_cfg_for(cam: CameraSensorConfig, sim_utils: Any) -> Any:
         vertical_aperture=cam.height * pixel_size,
         horizontal_aperture=cam.width * pixel_size,
         # Offsets in aperture units: +x shifts the image left, +y shifts it down.
-        horizontal_aperture_offset=(cam.width / 2.0 - cx) * pixel_size,
-        vertical_aperture_offset=(cy - cam.height / 2.0) * pixel_size,
+        horizontal_aperture_offset=((cam.width - 1) / 2.0 - cx) * pixel_size,
+        vertical_aperture_offset=(cy - (cam.height - 1) / 2.0) * pixel_size,
         **lens_kwargs,
     )

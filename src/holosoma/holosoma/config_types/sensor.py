@@ -214,9 +214,9 @@ class IsaacSimFisheyeConfig:
 class IsaacSimCameraConfig:
     """Isaac Sim camera renderer, projection, and lens settings.
 
-    With ``projection_type="pinhole"``, :attr:`CameraSensorConfig.vertical_fov` determines the
-    aperture. Native fisheye projections ignore ``CameraSensorConfig.vertical_fov`` and use
-    :attr:`fisheye` for their angular calibration.
+    With ``projection_type="pinhole"``, :meth:`CameraSensorConfig.pinhole_intrinsics` determines the
+    aperture and its offsets. Native fisheye projections ignore ``CameraSensorConfig.vertical_fov`` and
+    use :attr:`fisheye` for their angular calibration.
     """
 
     renderer: IsaacSimCameraRenderer = "rtx"
@@ -239,7 +239,7 @@ class IsaacSimCameraConfig:
 
     focal_length: float = 24.0
     """Lens focal length in Isaac Lab camera units (centimeters). For pinhole, the aperture pair is
-    derived from it to hit ``CameraSensorConfig.vertical_fov``. Defaults to Isaac Lab's 24.0."""
+    derived from it to hit :meth:`CameraSensorConfig.pinhole_intrinsics`. Defaults to Isaac Lab's 24.0."""
 
     f_stop: float = 0.0
     """Aperture f-stop. ``0.0`` disables depth of field; ``>0`` enables defocus blur."""
@@ -290,15 +290,15 @@ class MujocoCameraConfig:
     domain-randomization. ``None`` keeps the renderer default (True). Ignored by classic."""
 
 
-_DEFAULT_VERTICAL_FOV = 45.0
-
-
 @dataclass(frozen=True, config=_FORBID_EXTRA)
 class CameraIntrinsicsConfig:
     """Calibrated pinhole intrinsics in pixels at the camera's ``width`` x ``height``.
 
-    The image origin is the top-left corner of the top-left pixel, ``u`` right and ``v`` down, so a
-    centred camera has ``cx = width / 2`` and ``cy = height / 2``."""
+    Follows the OpenCV and ROS convention: pixel centres sit at integer coordinates, ``u`` right and
+    ``v`` down, so a centred camera has ``cx = (width - 1) / 2`` and ``cy = (height - 1) / 2``.
+
+    Isaac Sim RTX renders square pixels only and rejects ``fx != fy``. Isaac Lab logs that aperture
+    offsets are unsupported, but RTX applies them, so an off-centre principal point still renders."""
 
     fx: float
     """Horizontal focal length in pixels."""
@@ -578,7 +578,7 @@ class IsaacSimLidarConfig:
 class CameraSensorConfig:
     """One mounted camera. The core fields mean the same thing on every backend.
 
-    ``width``/``height``/``vertical_fov``/``near``/``far``/``data_types`` and the ``mount``
+    ``width``/``height``/``vertical_fov``/``intrinsics``/``near``/``far``/``data_types`` and the ``mount``
     are backend-agnostic. The ``isaacsim``/``mujoco`` sub-configs expose additional
     engine-specific controls. All backends use a pinhole projection unless the Isaac Sim config
     selects one of its native fisheye models.
@@ -596,13 +596,12 @@ class CameraSensorConfig:
     height: int = 128
     """Rendered image height in pixels. Defaults to 128."""
 
-    vertical_fov: float = _DEFAULT_VERTICAL_FOV
+    vertical_fov: float = 45.0
     """Pinhole vertical field of view in degrees. Defaults to 45. Used on every backend except
-    when Isaac Sim selects a native fisheye projection. Leave it at its default when ``intrinsics``
-    is set; :meth:`pinhole_intrinsics` gives the projection either way."""
+    when Isaac Sim selects a native fisheye projection. Ignored when ``intrinsics`` is set."""
 
     intrinsics: CameraIntrinsicsConfig | None = None
-    """Calibrated pinhole intrinsics, in place of ``vertical_fov``'s square, centred pinhole.
+    """Calibrated pinhole intrinsics. Overrides ``vertical_fov``'s square, centred pinhole when set.
     ``None`` (default) keeps the ``vertical_fov`` projection."""
 
     near: float = 0.01
@@ -647,13 +646,8 @@ class CameraSensorConfig:
         """Validate resolution, clipping range, modalities, cadence, and mount target."""
         if self.width <= 0 or self.height <= 0:
             raise ValueError(f"CameraSensorConfig needs positive width/height, got {self.width}x{self.height}.")
-        if self.intrinsics is not None:
-            if self.isaacsim.projection_type != "pinhole":
-                raise ValueError("CameraSensorConfig.intrinsics needs isaacsim.projection_type='pinhole'.")
-            if self.vertical_fov != _DEFAULT_VERTICAL_FOV:
-                raise ValueError(
-                    f"CameraSensorConfig sets both vertical_fov={self.vertical_fov} and intrinsics; set one."
-                )
+        if self.intrinsics is not None and self.isaacsim.projection_type != "pinhole":
+            raise ValueError("CameraSensorConfig.intrinsics needs isaacsim.projection_type='pinhole'.")
         if not math.isfinite(self.vertical_fov) or not 0.0 < self.vertical_fov < 180.0:
             raise ValueError(
                 f"CameraSensorConfig.vertical_fov must be finite and in (0, 180), got {self.vertical_fov}."
@@ -685,12 +679,14 @@ class CameraSensorConfig:
         return self
 
     def pinhole_intrinsics(self) -> tuple[float, float, float, float]:
-        """``(fx, fy, cx, cy)`` in pixels: ``intrinsics`` if set, else the square, centred ``vertical_fov`` pinhole."""
+        """``(fx, fy, cx, cy)`` in pixels, in :class:`CameraIntrinsicsConfig`'s convention.
+
+        ``intrinsics`` if set, else the square, centred ``vertical_fov`` pinhole."""
         if self.intrinsics is not None:
             k = self.intrinsics
             return k.fx, k.fy, k.cx, k.cy
         focal = (self.height / 2.0) / math.tan(math.radians(self.vertical_fov) / 2.0)
-        return focal, focal, self.width / 2.0, self.height / 2.0
+        return focal, focal, (self.width - 1) / 2.0, (self.height - 1) / 2.0
 
 
 @dataclass(frozen=True, config=_FORBID_EXTRA_WITH_PATTERN)

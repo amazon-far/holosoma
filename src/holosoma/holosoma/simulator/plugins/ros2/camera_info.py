@@ -134,7 +134,7 @@ def camera_info_from_intrinsics(intr: CameraIntrinsics) -> CameraInfoData:
             fx, fy, cx, cy = intr.pinhole
         else:
             fx = fy = focal_length_px(intr.height, intr.vertical_fov)
-            cx, cy = intr.width / 2.0, intr.height / 2.0
+            cx, cy = (intr.width - 1) / 2.0, (intr.height - 1) / 2.0
         return _camera_info_data(
             width=intr.width,
             height=intr.height,
