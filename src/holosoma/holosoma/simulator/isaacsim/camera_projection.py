@@ -52,7 +52,7 @@ def camera_spawn_cfg_for(cam: CameraSensorConfig, sim_utils: Any) -> Any:
     vertical_offset = (cy - (cam.height - 1) / 2.0) * pixel_size
     if horizontal_offset != 0.0 or vertical_offset != 0.0:
         logger.info(
-            f"Camera principal point ({cx}, {cy}) uses aperture offsets. Isaac Lab warns that they are "
+            f"Camera principal point ({cx}, {cy}) uses aperture offsets. Isaac Lab may warn that they are "
             "unsupported, but RTX applies them."
         )
     return sim_utils.PinholeCameraCfg(

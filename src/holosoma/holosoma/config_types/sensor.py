@@ -299,7 +299,7 @@ class CameraIntrinsicsConfig:
     them at the render size; to scale a calibration by ``s``, use ``f * s`` and ``(c + 0.5) * s - 0.5``.
 
     Isaac Sim RTX renders square pixels: it accepts ``fx`` within 0.1% of ``fy`` and renders both as
-    ``fy``. Isaac Lab logs that aperture offsets are unsupported, but RTX applies them. Isaac Lab's
+    ``fy``. Isaac Lab may log that aperture offsets are unsupported, but RTX applies them. Isaac Lab's
     ``TiledCamera.data.intrinsic_matrices`` keeps a centred principal point, so read the projection
     from :meth:`CameraSensorConfig.pinhole_intrinsics` or ``CameraIntrinsics.pinhole`` instead."""
 
