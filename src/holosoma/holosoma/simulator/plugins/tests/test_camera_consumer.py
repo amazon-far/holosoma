@@ -20,6 +20,7 @@ import pytest
 
 from holosoma.config_types.sensor import (
     CameraDataType,
+    CameraIntrinsicsConfig,
     CameraSensorConfig,
     IsaacSimCameraConfig,
     IsaacSimFisheyeConfig,
@@ -201,6 +202,18 @@ def test_frame_intrinsics_include_active_backend_config() -> None:
         intrinsics = consumer.received[-1].intrinsics
         assert intrinsics.simulator_type is simulator_type
         assert intrinsics.backend_config is backend_config
+
+
+def test_frame_intrinsics_report_the_rendered_pinhole() -> None:
+    intrinsics = CameraIntrinsicsConfig(fx=170.0875, fy=170.0665, cx=60.0, cy=70.5)
+    sim = _FakeSimulator({"head": CameraSensorConfig(mount=_MOUNT, intrinsics=intrinsics)}, {("head", "rgb"): _rgb()})
+    consumer = FakeConsumer(None, sim, streams=[("head", "rgb", 0)])
+
+    sim.sensor_manager.last_due = {"head"}
+    for simulator_type, fx in ((SimulatorType.MUJOCO, 170.0875), (SimulatorType.ISAACSIM, 170.0665)):
+        sim.simulator_type = simulator_type
+        _step(sim)
+        assert consumer.received[-1].intrinsics.pinhole == (fx, 170.0665, 60.0, 70.5)
 
 
 def test_snapshot_gives_each_consumer_its_frame() -> None:

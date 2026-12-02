@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from loguru import logger
+
 from holosoma.config_types.sensor import (
     ISAACSIM_FISHEYE_CONFIG_FIELDS,
     CameraSensorConfig,
@@ -35,10 +37,28 @@ def camera_spawn_cfg_for(cam: CameraSensorConfig, sim_utils: Any) -> Any:
             **fisheye_kwargs,
         )
 
-    v_aperture = 2.0 * isaacsim_cfg.focal_length * math.tan(math.radians(cam.vertical_fov) / 2)
-    h_aperture = v_aperture * (cam.width / cam.height)
+    fx, fy, cx, cy = cam.pinhole_intrinsics()
+    # RTX renders square pixels from the horizontal aperture; it honours aperture offsets.
+    if not math.isclose(fx, fy, rel_tol=1e-3):
+        raise ValueError(
+            f"Isaac Sim pinhole cameras render square pixels and need fx within 0.1% of fy, got fx={fx}, fy={fy}; "
+            "pass the same value for both."
+        )
+    if fx != fy:
+        logger.info(f"Isaac Sim renders fx={fx} as fy={fy} (square pixels): horizontal scale error {fx / fy - 1:.1e}.")
+    pixel_size = isaacsim_cfg.focal_length / fy
+    # Offsets in aperture units: +x shifts the image left, +y shifts it down.
+    horizontal_offset = ((cam.width - 1) / 2.0 - cx) * pixel_size
+    vertical_offset = (cy - (cam.height - 1) / 2.0) * pixel_size
+    if horizontal_offset != 0.0 or vertical_offset != 0.0:
+        logger.info(
+            f"Camera principal point ({cx}, {cy}) uses aperture offsets. Isaac Lab may warn that they are "
+            "unsupported, but RTX applies them."
+        )
     return sim_utils.PinholeCameraCfg(
-        vertical_aperture=v_aperture,
-        horizontal_aperture=h_aperture,
+        vertical_aperture=cam.height * pixel_size,
+        horizontal_aperture=cam.width * pixel_size,
+        horizontal_aperture_offset=horizontal_offset,
+        vertical_aperture_offset=vertical_offset,
         **lens_kwargs,
     )

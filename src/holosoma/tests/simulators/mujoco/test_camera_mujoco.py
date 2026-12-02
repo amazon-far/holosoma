@@ -28,6 +28,8 @@ _requires_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="MuJoC
 _CELLS = {
     "test_camera_geometry_classic": ("camera_geometry_assert", []),
     "test_camera_geometry_warp": ("camera_geometry_assert", ["--num-envs", "{num_envs}"]),
+    "test_camera_intrinsics_classic": ("camera_geometry_assert", ["--intrinsics"]),
+    "test_camera_intrinsics_warp": ("camera_geometry_assert", ["--intrinsics", "--num-envs", "2"]),
     "test_camera_depth_classic": ("depth_assert", []),
     "test_camera_depth_warp": ("depth_assert", []),
     "test_camera_follow_classic": ("camera_follow_assert", []),
@@ -73,6 +75,17 @@ def test_camera_geometry_classic(request):
 def test_camera_geometry_warp(request, num_envs):
     # Co-located envs: every world renders the same geometry in the batched [N,H,W,3] output.
     _run(request, f"mjwarp/camera-geometry (num_envs={num_envs})")
+
+
+@pytest.mark.mujoco_classic
+def test_camera_intrinsics_classic(request):
+    _run(request, "mujoco/camera-intrinsics")
+
+
+@pytest.mark.mujoco_warp
+@_requires_cuda
+def test_camera_intrinsics_warp(request):
+    _run(request, "mjwarp/camera-intrinsics (num_envs=2)")
 
 
 @pytest.mark.mujoco_classic

@@ -75,10 +75,10 @@ def _render_depth_kernel(
     env = env_ids[i]
     origin = cam_pos[env]
     rotation = cam_quat[env]
-    pixel = wp.vec3(float(x) + 0.5, float(y) + 0.5, 1.0)
+    # K uses the OpenCV convention: pixel (x, y) has its centre at (x, y).
+    pixel = wp.vec3(float(x), float(y), 1.0)
     ray = wp.normalize(wp.quat_rotate(rotation, wp.transform_vector(k_inv, pixel)))
-    # K^-1 maps the principal point (width / 2, height / 2) to +Z, so the principal ray is the
-    # camera's +Z axis for any image size.
+    # K^-1 maps the principal point to +Z, so the principal ray is the camera's +Z axis.
     principal = wp.quat_rotate(rotation, wp.vec3(0.0, 0.0, 1.0))
     # Distance along the ray times this cosine is the distance to the image plane.
     cosine = wp.min(wp.max(wp.dot(ray, principal), wp.float32(1.0e-6)), wp.float32(1.0))
@@ -153,10 +153,9 @@ class RayCastDepthCamera:
         self._mount_body = sim.find_rigid_body_indice(cfg.mount.target)
         self._meshes = self.mesh_provider.prepare_meshes()
 
-        # Square pixels; the principal point is the image center.
-        focal = (cfg.height / 2) / math.tan(math.radians(cfg.vertical_fov) / 2)
+        fx, fy, cx, cy = cfg.pinhole_intrinsics()
         intrinsics = np.array(
-            [[focal, 0.0, cfg.width / 2, 0.0], [0.0, focal, cfg.height / 2, 0.0], [0.0, 0.0, 1.0, 0.0], [0, 0, 0, 1]],
+            [[fx, 0.0, cx, 0.0], [0.0, fy, cy, 0.0], [0.0, 0.0, 1.0, 0.0], [0, 0, 0, 1]],
             dtype=np.float32,
         )
         self._k_inv = wp.mat44(*np.linalg.inv(intrinsics).astype(np.float32).flatten().tolist())

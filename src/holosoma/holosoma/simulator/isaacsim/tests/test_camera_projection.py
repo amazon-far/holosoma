@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from types import SimpleNamespace
 from typing import Any
@@ -10,6 +11,7 @@ import pytest
 
 from holosoma.config_types.sensor import (
     ISAACSIM_FISHEYE_PROJECTION_TYPES,
+    CameraIntrinsicsConfig,
     CameraSensorConfig,
     IsaacSimCameraConfig,
     IsaacSimCameraProjectionType,
@@ -91,6 +93,24 @@ def test_pinhole_spawn_config_derives_aperture_from_shared_vertical_fov() -> Non
     assert config.horizontal_aperture == pytest.approx(config.vertical_aperture * 320.0 / 240.0)
     assert not hasattr(config, "fisheye_max_fov")
     assert not hasattr(config, "fisheye_polynomial_b")
+
+
+def test_pinhole_spawn_config_takes_calibrated_intrinsics_as_apertures_and_offsets() -> None:
+    camera = dataclasses.replace(_camera(), intrinsics=CameraIntrinsicsConfig(fx=300.0, fy=300.0, cx=150.0, cy=110.0))
+    config = camera_spawn_cfg_for(camera, _SIM_UTILS)
+
+    pixel_size = 24.0 / 300.0
+    assert config.horizontal_aperture == pytest.approx(320.0 * pixel_size)
+    assert config.vertical_aperture == pytest.approx(240.0 * pixel_size)
+    # RTX moves the image left for a positive horizontal offset and down for a positive vertical one.
+    assert config.horizontal_aperture_offset == pytest.approx((159.5 - 150.0) * pixel_size)
+    assert config.vertical_aperture_offset == pytest.approx((110.0 - 119.5) * pixel_size)
+
+
+def test_pinhole_spawn_config_rejects_non_square_pixels() -> None:
+    camera = dataclasses.replace(_camera(), intrinsics=CameraIntrinsicsConfig(fx=300.0, fy=260.0, cx=160.0, cy=120.0))
+    with pytest.raises(ValueError, match="square pixels"):
+        camera_spawn_cfg_for(camera, _SIM_UTILS)
 
 
 @pytest.mark.parametrize("projection_type", ISAACSIM_FISHEYE_PROJECTION_TYPES)

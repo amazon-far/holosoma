@@ -18,6 +18,7 @@ mujoco = pytest.importorskip("mujoco")
 
 from holosoma.config_types.full_sim import FullSimConfig  # noqa: E402
 from holosoma.config_types.sensor import (  # noqa: E402
+    CameraIntrinsicsConfig,
     CameraSensorConfig,
     ContactSensorConfig,
     CustomLidarRayPatternConfig,
@@ -241,7 +242,22 @@ def test_reset_render_keeps_contacts_cleared_until_the_next_solve(sim: MuJoCo) -
     assert sim.get_contact_data("contacts")[0, 0, 2] > 1
 
 
-def test_rgb_mount_translation_and_rotation_match_projected_landmarks(tmp_path: Path) -> None:
+_LANDMARK_FOCAL = 480 / (2 * math.tan(math.radians(55.0) / 2))
+
+
+# The calibrated case keeps its principal point on whole and half pixels, where the thresholded
+# centroid quantizes to under 0.1 px, so a half-pixel convention slip fails its 0.25 px tolerance.
+@pytest.mark.parametrize(
+    ("intrinsics", "k", "atol"),
+    [
+        (None, (_LANDMARK_FOCAL, _LANDMARK_FOCAL, 319.5, 239.5), 2.0),
+        (CameraIntrinsicsConfig(fx=560.0, fy=600.0, cx=300.0, cy=260.5), (560.0, 600.0, 300.0, 260.5), 0.25),
+    ],
+    ids=["vertical_fov", "intrinsics"],
+)
+def test_rgb_mount_translation_and_rotation_match_projected_landmarks(
+    tmp_path: Path, intrinsics: CameraIntrinsicsConfig | None, k: tuple[float, float, float, float], atol: float
+) -> None:
     """Save actual before/after RGB frames and constrain their translation and roll independently."""
     from PIL import Image
 
@@ -272,6 +288,7 @@ def test_rgb_mount_translation_and_rotation_match_projected_landmarks(tmp_path: 
         width=640,
         height=480,
         vertical_fov=55.0,
+        intrinsics=intrinsics,
         data_types=["rgb"],
     )
     scene.add_cameras({"camera": camera})
@@ -300,14 +317,14 @@ def test_rgb_mount_translation_and_rotation_match_projected_landmarks(tmp_path: 
             centroid = np.array([cols.mean(), rows.mean()])
             c, s = math.cos(angle), math.sin(angle)
             local_xy = np.array([[c, s], [-s, c]]) @ np.array([-0.6 - x, 0.35])
-            focal = camera.height / (2 * math.tan(math.radians(camera.vertical_fov) / 2))
-            expected = np.array([(camera.width - 1) / 2, (camera.height - 1) / 2])
-            expected += focal * local_xy * np.array([1, -1]) / (3.0 - 0.04)
-            np.testing.assert_allclose(centroid, expected, atol=2.0)
+            fx, fy, cx, cy = k
+            expected = np.array([cx, cy]) + np.array([fx, -fy]) * local_xy / (3.0 - 0.04)
+            np.testing.assert_allclose(centroid, expected, atol=atol)
             _, axes = np.linalg.eigh(np.cov(np.stack([cols, rows])))
             axis = axes[:, -1]
             observed_angle = (math.degrees(math.atan2(axis[1], axis[0])) + 90) % 180 - 90
-            assert observed_angle == pytest.approx(angle_deg, abs=1.5)
+            expected_angle = math.degrees(math.atan2(fy * s, fx * c))
+            assert observed_angle == pytest.approx(expected_angle, abs=1.5)
             observations.append(
                 {
                     "frame": f"{label}.png",

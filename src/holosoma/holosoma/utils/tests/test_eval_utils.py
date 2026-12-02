@@ -555,6 +555,7 @@ def test_previous_schema_configs_load_with_backend_settings_intact(
     assert loaded["robot"]["asset"]["link_physics"] == saved["robot"]["asset"]["link_physics"]
     for name, sensor in saved["sensor"].items():
         loaded_sensor = copy.deepcopy(loaded["sensor"][name])
+        assert loaded_sensor.pop("intrinsics") is None
         loaded_isaacsim = loaded_sensor["isaacsim"]
         assert loaded_isaacsim.pop("renderer") == "rtx"
         assert loaded_isaacsim.pop("mesh_prim_paths") is None

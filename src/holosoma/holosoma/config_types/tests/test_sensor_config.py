@@ -16,6 +16,7 @@ import pytest
 
 from holosoma.config_types.sensor import (
     ISAACSIM_FISHEYE_PROJECTION_TYPES,
+    CameraIntrinsicsConfig,
     CameraSensorConfig,
     CustomLidarRayPatternConfig,
     GridLidarRayPatternConfig,
@@ -234,6 +235,47 @@ def test_lidar_range_bounds_must_be_finite_and_ordered(near: float, far: float) 
     # The camera half of that guarantee is covered above; this is the LiDAR half.
     with pytest.raises(ValueError, match="near|far"):
         LidarSensorConfig(mount=SensorMountConfig(target_kind="robot_link", target="pelvis"), near=near, far=far)
+
+
+@pytest.mark.parametrize(
+    ("intrinsics", "expected"),
+    [
+        (None, (100.0, 100.0, 99.5, 49.5)),
+        (CameraIntrinsicsConfig(fx=90.0, fy=110.0, cx=96.0, cy=55.0), (90.0, 110.0, 96.0, 55.0)),
+    ],
+)
+def test_camera_intrinsics_override_vertical_fov(
+    intrinsics: CameraIntrinsicsConfig | None, expected: tuple[float, float, float, float]
+) -> None:
+    fov = 2.0 * math.degrees(math.atan(0.5))  # (height / 2) / tan(fov / 2) == 100 px
+    camera = CameraSensorConfig(
+        mount=SensorMountConfig(target_kind="world"), width=200, height=100, vertical_fov=fov, intrinsics=intrinsics
+    )
+    assert camera.pinhole_intrinsics() == pytest.approx(expected)
+    assert camera.vertical_fov == pytest.approx(math.degrees(2.0 * math.atan(50.0 / expected[1])))
+
+
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"isaacsim": IsaacSimCameraConfig(projection_type="fisheyePolynomial")}, "projection_type='pinhole'"),
+        ({"width": 64}, "outside the 64x128 image"),
+    ],
+)
+def test_camera_intrinsics_need_pinhole_projection_at_render_size(overrides: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        CameraSensorConfig(
+            mount=SensorMountConfig(target_kind="world"),
+            intrinsics=CameraIntrinsicsConfig(fx=90.0, fy=90.0, cx=100.0, cy=64.0),
+            **overrides,
+        )
+
+
+@pytest.mark.parametrize("values", [(0.0, 90.0, 64.0, 64.0), (90.0, -1.0, 64.0, 64.0), (90.0, 90.0, math.nan, 64.0)])
+def test_camera_intrinsics_values_must_be_valid(values: tuple[float, float, float, float]) -> None:
+    fx, fy, cx, cy = values
+    with pytest.raises(ValueError, match="CameraIntrinsicsConfig"):
+        CameraIntrinsicsConfig(fx=fx, fy=fy, cx=cx, cy=cy)
 
 
 @pytest.mark.parametrize("vertical_fov", [0.0, 180.0, -1.0, math.nan, math.inf])

@@ -66,6 +66,10 @@ class CameraIntrinsics:
     """Backend that produced the frame. ``None`` is allowed for manually constructed packets."""
     backend_config: CameraBackendConfig | None = None
     """Complete camera config channel consumed by the active backend."""
+    pinhole: tuple[float, float, float, float] | None = None
+    """``(fx, fy, cx, cy)`` in pixels, with pixel centres at integer coordinates (OpenCV), for a
+    pinhole camera. ``None`` for a fisheye camera; a manually constructed pinhole packet may leave it
+    ``None`` to mean the square, centred ``vertical_fov`` pinhole."""
 
 
 @dataclass
@@ -211,6 +215,10 @@ class CameraConsumerPlugin:
             backend_config: CameraBackendConfig = c.isaacsim
         else:
             backend_config = c.mujoco
+        fisheye = simulator_type == SimulatorType.ISAACSIM and c.isaacsim.projection_type != "pinhole"
+        fx, fy, cx, cy = c.pinhole_intrinsics()
+        if simulator_type == SimulatorType.ISAACSIM and c.isaacsim.renderer == "rtx":
+            fx = fy  # RTX renders square pixels at fy; see camera_spawn_cfg_for.
         return CameraIntrinsics(
             width=c.width,
             height=c.height,
@@ -219,6 +227,7 @@ class CameraConsumerPlugin:
             far=c.far,
             simulator_type=simulator_type,
             backend_config=backend_config,
+            pinhole=None if fisheye else (fx, fy, cx, cy),
         )
 
     def _on_frame_end(self) -> None:

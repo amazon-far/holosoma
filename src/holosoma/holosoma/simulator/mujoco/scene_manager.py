@@ -610,7 +610,7 @@ class MujocoSceneManager:
                     )
             # MjSpec camera: child of the mount body, fovy in degrees, resolution [W,H].
             # pos is the mount-frame offset; quat is the w-first mount orientation as-is.
-            body.add_camera(
+            camera = body.add_camera(
                 name=cam_name,
                 pos=list(mount.position),
                 quat=list(mount.orientation),  # [w,x,y,z], applied directly (MjSpec is w-first)
@@ -618,6 +618,13 @@ class MujocoSceneManager:
                 resolution=[cam.width, cam.height],
                 mode=mujoco.mjtCamLight.mjCAMLIGHT_FIXED,
             )
+            if cam.intrinsics is not None:
+                # A nonzero sensor size switches MuJoCo from fovy to intrinsics. With the sensor in pixel
+                # units, MuJoCo's principal point is the image centre minus the image-space principal point.
+                fx, fy, cx, cy = cam.pinhole_intrinsics()
+                camera.sensor_size = [cam.width, cam.height]
+                camera.focal_pixel = [fx, fy]
+                camera.principal_pixel = [(cam.width - 1) / 2.0 - cx, (cam.height - 1) / 2.0 - cy]
             # A site's transform survives fixed-body fusion, including on MuJoCo versions whose
             # camera fusion drops the child-frame transform. Keep a compile-time reference for
             # runtime mount updates in the originally configured link/actor frame.
