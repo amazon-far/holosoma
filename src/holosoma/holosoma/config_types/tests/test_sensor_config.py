@@ -252,14 +252,22 @@ def test_camera_intrinsics_override_vertical_fov(
         mount=SensorMountConfig(target_kind="world"), width=200, height=100, vertical_fov=fov, intrinsics=intrinsics
     )
     assert camera.pinhole_intrinsics() == pytest.approx(expected)
+    assert camera.vertical_fov == pytest.approx(math.degrees(2.0 * math.atan(50.0 / expected[1])))
 
 
-def test_camera_intrinsics_need_pinhole_projection() -> None:
-    with pytest.raises(ValueError, match="projection_type='pinhole'"):
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"isaacsim": IsaacSimCameraConfig(projection_type="fisheyePolynomial")}, "projection_type='pinhole'"),
+        ({"width": 64}, "outside the 64x128 image"),
+    ],
+)
+def test_camera_intrinsics_need_pinhole_projection_at_render_size(overrides: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
         CameraSensorConfig(
             mount=SensorMountConfig(target_kind="world"),
-            intrinsics=CameraIntrinsicsConfig(fx=90.0, fy=90.0, cx=64.0, cy=64.0),
-            isaacsim=IsaacSimCameraConfig(projection_type="fisheyePolynomial"),
+            intrinsics=CameraIntrinsicsConfig(fx=90.0, fy=90.0, cx=100.0, cy=64.0),
+            **overrides,
         )
 
 

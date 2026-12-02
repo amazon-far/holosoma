@@ -22,7 +22,6 @@ importable without those deps.
 
 from __future__ import annotations
 
-import math
 from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -218,13 +217,10 @@ class CameraConsumerPlugin:
             backend_config = c.mujoco
         fisheye = simulator_type == SimulatorType.ISAACSIM and c.isaacsim.projection_type != "pinhole"
         pinhole = c.pinhole_intrinsics()
-        vertical_fov = c.vertical_fov
-        if c.intrinsics is not None:
-            vertical_fov = math.degrees(2.0 * math.atan(c.height / (2.0 * c.intrinsics.fy)))
         return CameraIntrinsics(
             width=c.width,
             height=c.height,
-            vertical_fov=vertical_fov,
+            vertical_fov=c.vertical_fov,
             near=c.near,
             far=c.far,
             simulator_type=simulator_type,

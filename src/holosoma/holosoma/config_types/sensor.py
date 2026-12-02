@@ -295,10 +295,13 @@ class CameraIntrinsicsConfig:
     """Calibrated pinhole intrinsics in pixels at the camera's ``width`` x ``height``.
 
     Follows the OpenCV and ROS convention: pixel centres sit at integer coordinates, ``u`` right and
-    ``v`` down, so a centred camera has ``cx = (width - 1) / 2`` and ``cy = (height - 1) / 2``.
+    ``v`` down, so a centred camera has ``cx = (width - 1) / 2`` and ``cy = (height - 1) / 2``. Give
+    them at the render size; to scale a calibration by ``s``, use ``f * s`` and ``(c + 0.5) * s - 0.5``.
 
-    Isaac Sim RTX renders square pixels only and rejects ``fx != fy``. Isaac Lab logs that aperture
-    offsets are unsupported, but RTX applies them, so an off-centre principal point still renders."""
+    Isaac Sim RTX renders square pixels: it accepts ``fx`` within 0.1% of ``fy`` and renders both as
+    ``fy``. Isaac Lab logs that aperture offsets are unsupported, but RTX applies them. Isaac Lab's
+    ``TiledCamera.data.intrinsic_matrices`` keeps a centred principal point, so read the projection
+    from :meth:`CameraSensorConfig.pinhole_intrinsics` or ``CameraIntrinsics.pinhole`` instead."""
 
     fx: float
     """Horizontal focal length in pixels."""
@@ -598,7 +601,8 @@ class CameraSensorConfig:
 
     vertical_fov: float = 45.0
     """Pinhole vertical field of view in degrees. Defaults to 45. Used on every backend except
-    when Isaac Sim selects a native fisheye projection. Ignored when ``intrinsics`` is set."""
+    when Isaac Sim selects a native fisheye projection. Derived from ``intrinsics.fy`` when
+    ``intrinsics`` is set."""
 
     intrinsics: CameraIntrinsicsConfig | None = None
     """Calibrated pinhole intrinsics. Overrides ``vertical_fov``'s square, centred pinhole when set.
@@ -646,8 +650,16 @@ class CameraSensorConfig:
         """Validate resolution, clipping range, modalities, cadence, and mount target."""
         if self.width <= 0 or self.height <= 0:
             raise ValueError(f"CameraSensorConfig needs positive width/height, got {self.width}x{self.height}.")
-        if self.intrinsics is not None and self.isaacsim.projection_type != "pinhole":
-            raise ValueError("CameraSensorConfig.intrinsics needs isaacsim.projection_type='pinhole'.")
+        if self.intrinsics is not None:
+            k = self.intrinsics
+            if self.isaacsim.projection_type != "pinhole":
+                raise ValueError("CameraSensorConfig.intrinsics needs isaacsim.projection_type='pinhole'.")
+            if not (0.0 <= k.cx <= self.width - 1 and 0.0 <= k.cy <= self.height - 1):
+                raise ValueError(
+                    f"CameraSensorConfig.intrinsics principal point ({k.cx}, {k.cy}) is outside the "
+                    f"{self.width}x{self.height} image; give the intrinsics at the render size."
+                )
+            object.__setattr__(self, "vertical_fov", math.degrees(2.0 * math.atan(self.height / (2.0 * k.fy))))
         if not math.isfinite(self.vertical_fov) or not 0.0 < self.vertical_fov < 180.0:
             raise ValueError(
                 f"CameraSensorConfig.vertical_fov must be finite and in (0, 180), got {self.vertical_fov}."
