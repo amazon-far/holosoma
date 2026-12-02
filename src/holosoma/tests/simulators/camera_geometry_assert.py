@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from holosoma.config_types.sensor import CameraSensorConfig
 
 SKIP_EXIT_CODE = 77
+_ROLLED_CAM = "front_cam_rolled"
 
 
 def _red_mask(env_img):
@@ -143,7 +144,16 @@ def main() -> int:
         # outside the size and aspect tolerances.
         fx = 55.0 if args.simulator == "isaacsim" else 45.0
         intrinsics = CameraIntrinsicsConfig(fx=fx, fy=55.0 if args.simulator == "isaacsim" else 60.0, cx=40.0, cy=26.0)
-        sensors = {name: dataclasses.replace(cam, intrinsics=intrinsics) for name, cam in sensors.items()}
+        cam = dataclasses.replace(sensors["front_cam"], intrinsics=intrinsics)
+        # Twin rolled 180 deg about the optical axis (camera -Z): its image is the first one rotated
+        # about the rendered principal point.
+        import torch
+
+        from holosoma.utils.rotations import quat_mul
+
+        rolled = quat_mul(torch.tensor(cam.mount.orientation), torch.tensor([0.0, 0.0, 0.0, 1.0]), w_last=False)
+        rolled_mount = dataclasses.replace(cam.mount, orientation=rolled.tolist())
+        sensors = {"front_cam": cam, _ROLLED_CAM: dataclasses.replace(cam, mount=rolled_mount)}
     config = build_run_sim_config(sim_arg, "panel-target", args.robot, args.terrain, sensors=sensors)
     if args.simulator == "mjwarp":
         config = _camera_presets.as_mjwarp(config)
@@ -247,6 +257,22 @@ def main() -> int:
         fails += env_fails
         if not env_fails:
             print(f"[{args.simulator}] env{e}: geometry OK (at the principal point, projection-consistent silhouette)")
+
+    if args.intrinsics:
+        # The mean of the twin centroids is the rendered principal point, wherever the panel sits.
+        _, _, cx, cy = cam.pinhole_intrinsics()
+        # MuJoCo renders the twins exactly; Isaac RTX centroids vary by up to ~0.3 px between runs.
+        tol = 0.4 if args.simulator == "isaacsim" else 0.1
+        rolled_all = sim.get_camera_data(_ROLLED_CAM, "rgb")
+        for e in range(n):
+            _, rc_a, cc_a, _, _ = _measure(_red_mask(img_all[e]))
+            _, rc_b, cc_b, _, _ = _measure(_red_mask(rolled_all[e]))
+            u, v = (cc_a + cc_b) / 2, (rc_a + rc_b) / 2
+            if abs(u - cx) > tol or abs(v - cy) > tol:
+                fails.append(
+                    f"{args.simulator}/env{e}: principal point rendered at ({u:.2f}, {v:.2f}), "
+                    f"configured ({cx}, {cy}), tol {tol} px"
+                )
 
     # Persist the verdict before teardown (it can mask the exit code): "OK" on success per the
     # run_harness convention, else the failure detail.
