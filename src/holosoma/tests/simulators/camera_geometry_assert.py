@@ -269,10 +269,12 @@ def main() -> int:
             _, rc_b, cc_b, _, _ = _measure(_red_mask(rolled_all[e]))
             u, v = (cc_a + cc_b) / 2, (rc_a + rc_b) / 2
             if abs(u - cx) > tol or abs(v - cy) > tol:
-                fails.append(
+                fail = (
                     f"{args.simulator}/env{e}: principal point rendered at ({u:.2f}, {v:.2f}), "
                     f"configured ({cx}, {cy}), tol {tol} px"
                 )
+                print(f"[{args.simulator}] FAIL: {fail}")
+                fails.append(fail)
 
     # Persist the verdict before teardown (it can mask the exit code): "OK" on success per the
     # run_harness convention, else the failure detail.
