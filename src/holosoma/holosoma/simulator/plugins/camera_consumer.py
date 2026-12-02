@@ -22,6 +22,7 @@ importable without those deps.
 
 from __future__ import annotations
 
+import math
 from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -62,6 +63,9 @@ class CameraIntrinsics:
     """Pinhole vertical field of view in degrees; the cross-backend fallback for fisheye cameras."""
     near: float
     far: float
+    pinhole: tuple[float, float, float, float] | None = None
+    """``(fx, fy, cx, cy)`` in pixels for a pinhole camera; ``None`` means the square, centred
+    ``vertical_fov`` pinhole."""
     simulator_type: SimulatorType | None = None
     """Backend that produced the frame. ``None`` is allowed for manually constructed packets."""
     backend_config: CameraBackendConfig | None = None
@@ -211,12 +215,14 @@ class CameraConsumerPlugin:
             backend_config: CameraBackendConfig = c.isaacsim
         else:
             backend_config = c.mujoco
+        fx, fy, cx, cy = c.pinhole_intrinsics()
         return CameraIntrinsics(
             width=c.width,
             height=c.height,
-            vertical_fov=c.vertical_fov,
+            vertical_fov=math.degrees(2.0 * math.atan(c.height / (2.0 * fy))),
             near=c.near,
             far=c.far,
+            pinhole=(fx, fy, cx, cy),
             simulator_type=simulator_type,
             backend_config=backend_config,
         )

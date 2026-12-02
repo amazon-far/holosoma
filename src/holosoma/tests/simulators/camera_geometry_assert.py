@@ -3,13 +3,13 @@
 Verifies the camera's projection is geometrically correct, with numeric thresholds applied
 identically on every backend:
 
-  1. Centering: the panel's silhouette centroid sits at the image center (within tol).
+  1. Centering: the panel's silhouette centroid sits at the principal point (within tol).
   2. Resolution: the frame is exactly W x H.
-  3. Field of view: the panel's measured pixel half-height matches the pinhole projection
-     predicted from ``vertical_fov``, the camera-to-panel distance, and the panel's real size:
-         px_half = (H/2) * (s / d) / tan(fovy/2)
-  4. No distortion: the silhouette is left-right and top-bottom symmetric about the center,
-     and its aspect ratio matches the (square) panel.
+  3. Field of view: the panel's measured pixel extents match the pinhole projection predicted from
+     the camera's intrinsics (``vertical_fov``, or ``intrinsics`` with ``--intrinsics``), the
+     camera-to-panel distance, and the panel's real size: px = f * size / d
+  4. No distortion: the silhouette is symmetric about the principal point, and its aspect ratio
+     is fx / fy for the (square) panel.
 
 The panel is a flat bright-red rectangle of known size at a known distance directly ahead,
 segmentable by R dominance.
@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import math
 import sys
 from typing import TYPE_CHECKING, cast
 
@@ -80,37 +79,45 @@ def _check_geometry(img, cam, cam_to_panel_dist, panel_half_size, label):
     if count < 0.02 * h * w:
         return [f"{label}: panel barely visible ({count}/{h * w} red px); cannot assert geometry"]
 
-    # 1. Centering: silhouette centroid at image center within 8% of the dimension.
-    cx_tol, cy_tol = 0.08 * w, 0.08 * h
-    if abs(cc - (w - 1) / 2) > cx_tol:
-        fails.append(f"{label}: horizontal centroid {cc:.1f} not centered (center {(w - 1) / 2:.1f}, tol {cx_tol:.1f})")
-    if abs(rc - (h - 1) / 2) > cy_tol:
-        fails.append(f"{label}: vertical centroid {rc:.1f} not centered (center {(h - 1) / 2:.1f}, tol {cy_tol:.1f})")
+    # The panel center lies on the optical axis, so it projects to the principal point. Pixel
+    # indices are pixel centres, half a pixel left of and above the continuous coordinate.
+    fx, fy, px, py = cam.pinhole_intrinsics()
+    center_c, center_r = px - 0.5, py - 0.5
 
-    # 3. Field of view: predicted pixel half-height for a pinhole camera.
-    #    full_px_height = H * (panel_full_size) / (2 * d * tan(fovy/2))
-    fovy = math.radians(cam.vertical_fov)
-    predicted_px_height = h * (2 * panel_half_size) / (2 * cam_to_panel_dist * math.tan(fovy / 2))
+    # 1. Centering: silhouette centroid at the principal point within 8% of the dimension.
+    cx_tol, cy_tol = 0.08 * w, 0.08 * h
+    if abs(cc - center_c) > cx_tol:
+        fails.append(f"{label}: horizontal centroid {cc:.1f} not at principal point {center_c:.1f} (tol {cx_tol:.1f})")
+    if abs(rc - center_r) > cy_tol:
+        fails.append(f"{label}: vertical centroid {rc:.1f} not at principal point {center_r:.1f} (tol {cy_tol:.1f})")
+
+    # 3. Field of view: predicted pixel extents for a pinhole camera, f * size / distance.
+    predicted_px_height = fy * (2 * panel_half_size) / cam_to_panel_dist
+    predicted_px_width = fx * (2 * panel_half_size) / cam_to_panel_dist
     # 15% tolerance absorbs per-engine silhouette bleed of ~1-2px/side at 64px.
     if abs(r_ext - predicted_px_height) > 0.15 * predicted_px_height:
         fails.append(
-            f"{label}: panel pixel height {r_ext:.1f} != FOV-predicted {predicted_px_height:.1f} "
-            f"(fovy={cam.vertical_fov}deg, d={cam_to_panel_dist:.2f}m, size={2 * panel_half_size}m); "
-            f"FOV/projection mismatch"
+            f"{label}: panel pixel height {r_ext:.1f} != predicted {predicted_px_height:.1f} "
+            f"(fy={fy:.2f}px, d={cam_to_panel_dist:.2f}m, size={2 * panel_half_size}m); projection mismatch"
+        )
+    if abs(c_ext - predicted_px_width) > 0.15 * predicted_px_width:
+        fails.append(
+            f"{label}: panel pixel width {c_ext:.1f} != predicted {predicted_px_width:.1f} "
+            f"(fx={fx:.2f}px, d={cam_to_panel_dist:.2f}m, size={2 * panel_half_size}m); projection mismatch"
         )
 
-    # 4. No distortion: square panel gives a near-square silhouette; symmetric margins.
-    aspect = c_ext / max(1.0, r_ext)
+    # 4. No distortion: the square panel's silhouette aspect is fx / fy, and its margins are
+    # symmetric about the principal point.
+    aspect = (c_ext / max(1.0, r_ext)) / (fx / fy)
     if not (0.85 <= aspect <= 1.18):
-        fails.append(f"{label}: silhouette aspect {aspect:.2f} not ~1.0 (square panel) -> distortion/shear")
-    # Left vs right margin and top vs bottom margin should match (symmetry about center).
+        fails.append(f"{label}: silhouette aspect {aspect:.2f} of fx/fy not ~1.0 (square panel) -> distortion/shear")
     ys, xs = mask.nonzero(as_tuple=True)
     left_m, right_m = float(xs.min()), float(w - 1 - xs.max())
     top_m, bot_m = float(ys.min()), float(h - 1 - ys.max())
-    if abs(left_m - right_m) > 0.10 * w:
-        fails.append(f"{label}: L/R margins {left_m:.1f}/{right_m:.1f} asymmetric -> off-axis/distortion")
-    if abs(top_m - bot_m) > 0.10 * h:
-        fails.append(f"{label}: T/B margins {top_m:.1f}/{bot_m:.1f} asymmetric -> off-axis/distortion")
+    if abs((left_m - right_m) - (2 * px - w)) > 0.10 * w:
+        fails.append(f"{label}: L/R margins {left_m:.1f}/{right_m:.1f} not symmetric about cx={px:.1f}")
+    if abs((top_m - bot_m) - (2 * py - h)) > 0.10 * h:
+        fails.append(f"{label}: T/B margins {top_m:.1f}/{bot_m:.1f} not symmetric about cy={py:.1f}")
     return fails
 
 
@@ -122,13 +129,25 @@ def main() -> int:
     parser.add_argument("--num-envs", type=int, default=1)
     parser.add_argument("--headless", choices=["true", "false"], default="true")
     parser.add_argument("--result-file", default=None, help="write PASS/FAIL here before teardown")
+    parser.add_argument(
+        "--intrinsics", action="store_true", help="use calibrated intrinsics with an off-centre principal point"
+    )
     args = parser.parse_args()
 
+    from holosoma.config_types.sensor import CameraIntrinsicsConfig
     from tests.simulators import _camera_presets
 
     headless = args.headless == "true"
     sim_arg = "mujoco" if args.simulator == "mjwarp" else args.simulator
-    config = build_run_sim_config(sim_arg, "panel-target", args.robot, args.terrain, sensors=_camera_presets.front_cam)
+    sensors = _camera_presets.front_cam
+    if args.intrinsics:
+        # Isaac Sim renders square pixels only; MuJoCo takes independent focal lengths.
+        fy = 55.0 if args.simulator == "isaacsim" else 60.0
+        intrinsics = CameraIntrinsicsConfig(fx=55.0, fy=fy, cx=40.0, cy=26.0)
+        sensors = {
+            name: dataclasses.replace(cam, vertical_fov=45.0, intrinsics=intrinsics) for name, cam in sensors.items()
+        }
+    config = build_run_sim_config(sim_arg, "panel-target", args.robot, args.terrain, sensors=sensors)
     if args.simulator == "mjwarp":
         config = _camera_presets.as_mjwarp(config)
 
@@ -230,7 +249,7 @@ def main() -> int:
             print(f"[{args.simulator}] FAIL: {f}")
         fails += env_fails
         if not env_fails:
-            print(f"[{args.simulator}] env{e}: geometry OK (centered, square, FOV-consistent silhouette)")
+            print(f"[{args.simulator}] env{e}: geometry OK (at the principal point, projection-consistent silhouette)")
 
     # Persist the verdict before teardown (it can mask the exit code): "OK" on success per the
     # run_harness convention, else the failure detail.

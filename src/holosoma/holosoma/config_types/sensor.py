@@ -290,6 +290,38 @@ class MujocoCameraConfig:
     domain-randomization. ``None`` keeps the renderer default (True). Ignored by classic."""
 
 
+_DEFAULT_VERTICAL_FOV = 45.0
+
+
+@dataclass(frozen=True, config=_FORBID_EXTRA)
+class CameraIntrinsicsConfig:
+    """Calibrated pinhole intrinsics in pixels at the camera's ``width`` x ``height``.
+
+    The image origin is the top-left corner of the top-left pixel, ``u`` right and ``v`` down, so a
+    centred camera has ``cx = width / 2`` and ``cy = height / 2``."""
+
+    fx: float
+    """Horizontal focal length in pixels."""
+
+    fy: float
+    """Vertical focal length in pixels."""
+
+    cx: float
+    """Principal point column in pixels."""
+
+    cy: float
+    """Principal point row in pixels."""
+
+    @model_validator(mode="after")
+    def validate_intrinsics(self) -> CameraIntrinsicsConfig:
+        """Require finite, positive focal lengths and a finite principal point."""
+        if not all(math.isfinite(v) for v in (self.fx, self.fy, self.cx, self.cy)):
+            raise ValueError(f"CameraIntrinsicsConfig values must be finite, got {self}.")
+        if self.fx <= 0.0 or self.fy <= 0.0:
+            raise ValueError(f"CameraIntrinsicsConfig focal lengths must be positive, got fx={self.fx}, fy={self.fy}.")
+        return self
+
+
 @dataclass(frozen=True, config=_FORBID_EXTRA)
 class LidarBodyFilterConfig:
     """Select robot geometry or one body to omit from LiDAR ray queries.
@@ -564,9 +596,14 @@ class CameraSensorConfig:
     height: int = 128
     """Rendered image height in pixels. Defaults to 128."""
 
-    vertical_fov: float = 45.0
+    vertical_fov: float = _DEFAULT_VERTICAL_FOV
     """Pinhole vertical field of view in degrees. Defaults to 45. Used on every backend except
-    when Isaac Sim selects a native fisheye projection."""
+    when Isaac Sim selects a native fisheye projection. Leave it at its default when ``intrinsics``
+    is set; :meth:`pinhole_intrinsics` gives the projection either way."""
+
+    intrinsics: CameraIntrinsicsConfig | None = None
+    """Calibrated pinhole intrinsics, in place of ``vertical_fov``'s square, centred pinhole.
+    ``None`` (default) keeps the ``vertical_fov`` projection."""
 
     near: float = 0.01
     """Near clipping plane in meters. Defaults to 0.01.
@@ -610,6 +647,13 @@ class CameraSensorConfig:
         """Validate resolution, clipping range, modalities, cadence, and mount target."""
         if self.width <= 0 or self.height <= 0:
             raise ValueError(f"CameraSensorConfig needs positive width/height, got {self.width}x{self.height}.")
+        if self.intrinsics is not None:
+            if self.isaacsim.projection_type != "pinhole":
+                raise ValueError("CameraSensorConfig.intrinsics needs isaacsim.projection_type='pinhole'.")
+            if self.vertical_fov != _DEFAULT_VERTICAL_FOV:
+                raise ValueError(
+                    f"CameraSensorConfig sets both vertical_fov={self.vertical_fov} and intrinsics; set one."
+                )
         if not math.isfinite(self.vertical_fov) or not 0.0 < self.vertical_fov < 180.0:
             raise ValueError(
                 f"CameraSensorConfig.vertical_fov must be finite and in (0, 180), got {self.vertical_fov}."
@@ -639,6 +683,14 @@ class CameraSensorConfig:
                 "(name the robot link, e.g. 'pelvis') for the robot."
             )
         return self
+
+    def pinhole_intrinsics(self) -> tuple[float, float, float, float]:
+        """``(fx, fy, cx, cy)`` in pixels: ``intrinsics`` if set, else the square, centred ``vertical_fov`` pinhole."""
+        if self.intrinsics is not None:
+            k = self.intrinsics
+            return k.fx, k.fy, k.cx, k.cy
+        focal = (self.height / 2.0) / math.tan(math.radians(self.vertical_fov) / 2.0)
+        return focal, focal, self.width / 2.0, self.height / 2.0
 
 
 @dataclass(frozen=True, config=_FORBID_EXTRA_WITH_PATTERN)

@@ -153,10 +153,9 @@ class RayCastDepthCamera:
         self._mount_body = sim.find_rigid_body_indice(cfg.mount.target)
         self._meshes = self.mesh_provider.prepare_meshes()
 
-        # Square pixels; the principal point is the image center.
-        focal = (cfg.height / 2) / math.tan(math.radians(cfg.vertical_fov) / 2)
+        fx, fy, cx, cy = cfg.pinhole_intrinsics()
         intrinsics = np.array(
-            [[focal, 0.0, cfg.width / 2, 0.0], [0.0, focal, cfg.height / 2, 0.0], [0.0, 0.0, 1.0, 0.0], [0, 0, 0, 1]],
+            [[fx, 0.0, cx, 0.0], [0.0, fy, cy, 0.0], [0.0, 0.0, 1.0, 0.0], [0, 0, 0, 1]],
             dtype=np.float32,
         )
         self._k_inv = wp.mat44(*np.linalg.inv(intrinsics).astype(np.float32).flatten().tolist())

@@ -35,10 +35,16 @@ def camera_spawn_cfg_for(cam: CameraSensorConfig, sim_utils: Any) -> Any:
             **fisheye_kwargs,
         )
 
-    v_aperture = 2.0 * isaacsim_cfg.focal_length * math.tan(math.radians(cam.vertical_fov) / 2)
-    h_aperture = v_aperture * (cam.width / cam.height)
+    fx, fy, cx, cy = cam.pinhole_intrinsics()
+    # RTX renders square pixels from the horizontal aperture; it honours aperture offsets.
+    if not math.isclose(fx, fy, rel_tol=1e-4):
+        raise ValueError(f"Isaac Sim pinhole cameras need fx == fy (square pixels), got fx={fx}, fy={fy}.")
+    pixel_size = isaacsim_cfg.focal_length / fx
     return sim_utils.PinholeCameraCfg(
-        vertical_aperture=v_aperture,
-        horizontal_aperture=h_aperture,
+        vertical_aperture=cam.height * pixel_size,
+        horizontal_aperture=cam.width * pixel_size,
+        # Offsets in aperture units: +x shifts the image left, +y shifts it down.
+        horizontal_aperture_offset=(cam.width / 2.0 - cx) * pixel_size,
+        vertical_aperture_offset=(cy - cam.height / 2.0) * pixel_size,
         **lens_kwargs,
     )

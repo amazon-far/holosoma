@@ -153,6 +153,14 @@ def test_camera_info_k_p_layout() -> None:
     assert info.d == [0.0, 0.0, 0.0, 0.0, 0.0]
 
 
+def test_camera_info_uses_calibrated_pinhole_intrinsics() -> None:
+    intr = CameraIntrinsics(
+        width=320, height=240, vertical_fov=60.0, near=0.01, far=100.0, pinhole=(300.0, 260.0, 150.0, 110.0)
+    )
+    info = camera_info_from_intrinsics(intr)
+    assert info.k == pytest.approx([300.0, 0.0, 150.0, 0.0, 260.0, 110.0, 0.0, 0.0, 1.0])
+
+
 def test_camera_info_maps_linear_f_theta_to_equidistant_and_scales_intrinsics() -> None:
     intr = CameraIntrinsics(
         width=640,
