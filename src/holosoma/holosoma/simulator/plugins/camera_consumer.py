@@ -216,7 +216,9 @@ class CameraConsumerPlugin:
         else:
             backend_config = c.mujoco
         fisheye = simulator_type == SimulatorType.ISAACSIM and c.isaacsim.projection_type != "pinhole"
-        pinhole = c.pinhole_intrinsics()
+        fx, fy, cx, cy = c.pinhole_intrinsics()
+        if simulator_type == SimulatorType.ISAACSIM and c.isaacsim.renderer == "rtx":
+            fx = fy  # RTX renders square pixels at fy; see camera_spawn_cfg_for.
         return CameraIntrinsics(
             width=c.width,
             height=c.height,
@@ -225,7 +227,7 @@ class CameraConsumerPlugin:
             far=c.far,
             simulator_type=simulator_type,
             backend_config=backend_config,
-            pinhole=None if fisheye else pinhole,
+            pinhole=None if fisheye else (fx, fy, cx, cy),
         )
 
     def _on_frame_end(self) -> None:

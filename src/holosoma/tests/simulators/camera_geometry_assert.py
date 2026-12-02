@@ -139,9 +139,10 @@ def main() -> int:
     sim_arg = "mujoco" if args.simulator == "mjwarp" else args.simulator
     sensors = _camera_presets.front_cam
     if args.intrinsics:
-        # Isaac Sim renders square pixels only; MuJoCo takes independent focal lengths.
-        fy = 55.0 if args.simulator == "isaacsim" else 60.0
-        intrinsics = CameraIntrinsicsConfig(fx=55.0, fy=fy, cx=40.0, cy=26.0)
+        # Isaac Sim renders square pixels only. On MuJoCo, fx/fy = 0.75 puts a square-pixel render
+        # outside the size and aspect tolerances.
+        fx = 55.0 if args.simulator == "isaacsim" else 45.0
+        intrinsics = CameraIntrinsicsConfig(fx=fx, fy=55.0 if args.simulator == "isaacsim" else 60.0, cx=40.0, cy=26.0)
         sensors = {name: dataclasses.replace(cam, intrinsics=intrinsics) for name, cam in sensors.items()}
     config = build_run_sim_config(sim_arg, "panel-target", args.robot, args.terrain, sensors=sensors)
     if args.simulator == "mjwarp":
