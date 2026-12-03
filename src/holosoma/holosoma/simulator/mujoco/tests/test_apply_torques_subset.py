@@ -69,6 +69,9 @@ def _actuator_ids(model: mujoco.MjModel) -> list[int]:
 class _ClassicStub:
     """Attributes ``apply_torques_at_dof`` reads on the ClassicBackend path (ctrl tensor is None)."""
 
+    joint_drive = None
+    _write_dof_ctrl = MuJoCo._write_dof_ctrl
+
     def __init__(self, mjcf: str = _MJCF) -> None:
         self.root_model = mujoco.MjModel.from_xml_string(mjcf)
         self.root_data = mujoco.MjData(self.root_model)
@@ -84,6 +87,9 @@ class _ClassicStub:
 
 class _WarpStub:
     """Attributes for the WarpBackend fast path — a fake zero-copy [num_envs, nu] ctrl tensor."""
+
+    joint_drive = None
+    _write_dof_ctrl = MuJoCo._write_dof_ctrl
 
     def __init__(self, num_envs: int = 2, mjcf: str = _MJCF) -> None:
         self.root_model = mujoco.MjModel.from_xml_string(mjcf)

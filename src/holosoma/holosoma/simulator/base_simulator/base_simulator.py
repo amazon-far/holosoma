@@ -591,6 +591,12 @@ class BaseSimulator:
 
     # ----- Control Application Methods -----
 
+    @property
+    def accepts_dof_torques(self) -> bool:
+        """Whether torque writers (the SDK bridge, joint-torque plugins) may drive the DOFs; they check it when they
+        install. ``False`` with ``joint_drive``, whose native drive already servos every DOF."""
+        return self.joint_drive is None
+
     def apply_torques_at_dof(self, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
         """
         Applies the specified torques to the robot's degrees of freedom (DOF).
@@ -863,6 +869,10 @@ class BaseSimulator:
         if not self.simulator_config.bridge.enabled:
             logger.info("Robot bridge disabled")
             return
+        if not self.accepts_dof_torques:
+            raise ValueError(
+                f"The SDK bridge writes joint torques, which {type(self).__name__}'s native joint drive rejects."
+            )
 
         try:
             # Conditional import to avoid SDK dependencies
