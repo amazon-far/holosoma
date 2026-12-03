@@ -5,6 +5,7 @@
 // the contract names is validated here, before the first inference, and a
 // present-but-malformed optional key is refused rather than read as absent.
 
+#include <deque>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -94,11 +95,16 @@ class VelocityFamily final : public Family {
  public:
   VelocityFamily(std::shared_ptr<OnnxModel> model, const Spec &spec, const Options &options);
 
-  // Clears the action feedback and the command. The fixed-arm side is a held
-  // operator mode and survives a reset, as in the reviewed kernel.
+  // Clears the action feedback, the command and both memories (proprio
+  // history reads zero, the depth memory refills from the next frame), as an
+  // episode start in training. The fixed-arm side is a held operator mode and
+  // survives a reset, as in the reviewed kernel.
   void Reset() override {
     std::fill(last_action_.begin(), last_action_.end(), 0.f);
     command_ = {};
+    history_.clear();
+    depth_memory_.clear();
+    depth_age_ = 0;
   }
   void SetSpeed(int) override { Refuse("speed modes"); }
   void SetCommand(int) override { Refuse("primitive command indices"); }
@@ -164,6 +170,9 @@ class VelocityFamily final : public Family {
   size_t Width(Term term) const;
   void ReadCommandContract(const Contract &c, size_t command_start, float command_scale);
   void ReadDepthContract(const Contract &c);
+  void ReadHistoryContract(const Contract &c, long long declared_dim);
+  void AppendHistory(std::vector<float> &obs);
+  void StackDepth(const std::vector<float> &frame);
 
   Spec spec_;
   std::shared_ptr<OnnxModel> model_;
@@ -181,6 +190,18 @@ class VelocityFamily final : public Family {
   DepthContract depth_contract_;
   int fixed_arm_ = 0, calls_ = 0;
   std::string no_key_;
+  // Proprio history (training's history_augmentation): after the declared
+  // terms, for each offset k (oldest first) the processed values of the
+  // source terms k policy steps ago, zero before the episode had k steps.
+  std::vector<size_t> history_source_;  // indices into the term observation
+  std::vector<int> history_offsets_;
+  size_t history_dim_ = 0;
+  std::deque<std::vector<float>> history_;  // back() = previous step
+  // Depth memory (training's DepthHistory): input = [current, memory...],
+  // memory seeded with copies of the first frame and shifted every stride steps.
+  size_t depth_frames_ = 1;
+  int depth_stride_ = 10, depth_age_ = 0;
+  std::deque<std::vector<float>> depth_memory_;
 };
 
 size_t VelocityFamily::Width(Term term) const {
@@ -338,20 +359,19 @@ VelocityFamily::VelocityFamily(std::shared_ptr<OnnxModel> model, const Spec &spe
     if (const auto *history = c.Optional("actor_observation_history_length"))
       if (c.Integer("actor_observation_history_length", *history) != 1)
         c.Fail("actor_observation_history_length", "must be 1; observation history is not supported");
-    if (const auto *dim = c.Optional("actor_observation_dim"))
-      if (c.Integer("actor_observation_dim", *dim) != static_cast<long long>(proprio_dim_))
-        c.Fail("actor_observation_dim",
-               "does not equal the sum of actor_observation_term_dims (" + std::to_string(proprio_dim_) + ")");
+    long long declared_dim = static_cast<long long>(proprio_dim_);
+    if (const auto *dim = c.Optional("actor_observation_dim")) declared_dim = c.Integer("actor_observation_dim", *dim);
+    ReadHistoryContract(c, declared_dim);
 
     ReadDepthContract(c);
-    input_dim_ = proprio_dim_ + spec_.depth_frame_size();
+    input_dim_ = proprio_dim_ + history_dim_ + depth_frames_ * spec_.depth_frame_size();
     if (const auto *dim = c.Optional("actor_policy_input_dim"))
       if (c.Integer("actor_policy_input_dim", *dim) != static_cast<long long>(input_dim_))
         c.Fail("actor_policy_input_dim",
-               "does not equal observation terms + depth (" + std::to_string(input_dim_) + ")");
+               "does not equal observation terms + history + depth (" + std::to_string(input_dim_) + ")");
     if (input.shape[1] != static_cast<int64_t>(input_dim_))
       c.FailModel("input " + input_name_ + " has " + std::to_string(input.shape[1]) +
-                  " values but observation terms + depth are " + std::to_string(input_dim_));
+                  " values but observation terms + history + depth are " + std::to_string(input_dim_));
     ReadCommandContract(c, command_start, command_scale);
   } catch (const ContractError &) {
     throw;
@@ -363,7 +383,91 @@ VelocityFamily::VelocityFamily(std::shared_ptr<OnnxModel> model, const Spec &spe
   action_.assign(n, 0.f);
   scaled_.assign(n, 0.f);
   depth_shape_ = {spec_.height, spec_.width};
+  if (depth_frames_ > 1) depth_shape_.insert(depth_shape_.begin(), static_cast<int64_t>(depth_frames_));
   Reset();
+}
+
+// actor_observation_dim beyond the declared terms is proprio history. The
+// export does not describe it, so only the one layout training produces is
+// accepted (or the layout given in actor_observation_history, when declared):
+// base_ang_vel, projected_gravity, velocity_command at 90, 80, ..., 10 steps.
+void VelocityFamily::ReadHistoryContract(const Contract &c, long long declared_dim) {
+  const auto base = static_cast<long long>(proprio_dim_);
+  if (declared_dim == base) return;
+  if (declared_dim < base)
+    c.Fail("actor_observation_dim",
+           "is less than the sum of actor_observation_term_dims (" + std::to_string(proprio_dim_) + ")");
+  std::vector<std::string> terms{"base_ang_vel", "projected_gravity", "velocity_command"};
+  std::vector<int> offsets{90, 80, 70, 60, 50, 40, 30, 20, 10};
+  const std::string key = "actor_observation_history";
+  if (const auto *layout = c.Optional(key)) {
+    c.Object(key, *layout);
+    if (!layout->contains("source_terms") || !layout->contains("sample_offsets"))
+      c.Fail(key, "must give source_terms and sample_offsets");
+    terms.clear();
+    offsets.clear();
+    for (const auto &t : layout->at("source_terms")) {
+      if (!t.is_string()) c.Fail(key + ".source_terms", "must be term names");
+      terms.push_back(t.get<std::string>());
+    }
+    for (const auto &o : layout->at("sample_offsets")) offsets.push_back(c.Integer(key + ".sample_offsets", o));
+  }
+  if (terms.empty() || offsets.empty()) c.Fail(key, "must name at least one term and one offset");
+  for (size_t i = 0; i < offsets.size(); ++i)
+    if (offsets[i] <= 0 || (i && offsets[i] >= offsets[i - 1]))
+      c.Fail(key + ".sample_offsets", "must be positive and strictly decreasing (oldest first)");
+  history_source_.clear();
+  for (const auto &name : terms) {
+    size_t start = 0;
+    bool found = false;
+    for (const auto &slot : slots_) {
+      if (slot.name == name) {
+        for (size_t i = 0; i < slot.dim; ++i) history_source_.push_back(start + i);
+        found = true;
+        break;
+      }
+      start += slot.dim;
+    }
+    if (!found) c.Fail(key, "source term " + name + " is not an observation term");
+  }
+  history_offsets_ = offsets;
+  history_dim_ = history_source_.size() * offsets.size();
+  if (static_cast<long long>(history_dim_) != declared_dim - base)
+    c.Fail("actor_observation_dim", "exceeds the terms by " + std::to_string(declared_dim - base) +
+                                        ", which is not the proprio history layout (" + std::to_string(history_dim_) +
+                                        " values)");
+}
+
+void VelocityFamily::AppendHistory(std::vector<float> &obs) {
+  if (!history_dim_) return;
+  const size_t width = history_source_.size();
+  std::vector<float> current(width);
+  for (size_t i = 0; i < width; ++i) current[i] = obs[history_source_[i]];
+  for (int k : history_offsets_) {
+    if (history_.size() >= static_cast<size_t>(k))
+      obs.insert(obs.end(), history_[history_.size() - k].begin(), history_[history_.size() - k].end());
+    else
+      obs.insert(obs.end(), width, 0.f);
+  }
+  history_.push_back(std::move(current));
+  while (history_.size() > static_cast<size_t>(history_offsets_.front())) history_.pop_front();
+}
+
+void VelocityFamily::StackDepth(const std::vector<float> &frame) {
+  if (depth_frames_ == 1) {
+    depth_ = frame;
+    return;
+  }
+  if (depth_memory_.empty()) depth_memory_.assign(depth_frames_ - 1, frame);
+  depth_.clear();
+  depth_.reserve(depth_frames_ * frame.size());
+  depth_.insert(depth_.end(), frame.begin(), frame.end());
+  for (const auto &f : depth_memory_) depth_.insert(depth_.end(), f.begin(), f.end());
+  if (depth_age_ % depth_stride_ == 0) {
+    depth_memory_.push_front(frame);
+    depth_memory_.pop_back();
+  }
+  ++depth_age_;
 }
 
 void VelocityFamily::ReadDepthContract(const Contract &c) {
@@ -373,9 +477,19 @@ void VelocityFamily::ReadDepthContract(const Contract &c) {
       c.Fail("depth_policy_shape_hw", "does not match the configured depth size " + std::to_string(spec_.height) + "x" +
                                           std::to_string(spec_.width));
   }
-  if (const auto *dim = c.Optional("depth_observation_dim"))
-    if (c.Integer("depth_observation_dim", *dim) != static_cast<long long>(spec_.depth_frame_size()))
-      c.Fail("depth_observation_dim", "does not equal depth height x width");
+  // A multiple of the frame is a depth memory of that many frames.
+  if (const auto *dim = c.Optional("depth_observation_dim")) {
+    const auto total = c.Integer("depth_observation_dim", *dim);
+    const auto frame = static_cast<long long>(spec_.depth_frame_size());
+    if (total <= 0 || total % frame != 0)
+      c.Fail("depth_observation_dim", "is not a whole number of depth height x width frames");
+    depth_frames_ = static_cast<size_t>(total / frame);
+  }
+  if (const auto *stride = c.Optional("depth_history_stride_steps")) {
+    const auto v = c.Integer("depth_history_stride_steps", *stride);
+    if (v <= 0 || v > 100000) c.Fail("depth_history_stride_steps", "must be a positive number of policy steps");
+    depth_stride_ = static_cast<int>(v);
+  }
   // The flattened input is the proprioceptive terms, then the depth frame.
   if (const auto *groups = c.Optional("actor_policy_input_groups"))
     if (*groups != Json::array({"actor_obs", "depth_camera"}))
@@ -514,10 +628,10 @@ std::vector<double> VelocityFamily::Target(const State &state, const std::option
   if (depth) {
     if (depth->size() != frame_size) throw std::invalid_argument("depth frame size mismatch");
     Finite(*depth, "depth");
-    depth_ = *depth;
-  } else {
-    depth_.assign(frame_size, 0.f);
   }
+  // Both memories advance only once the inputs are known to be valid.
+  StackDepth(depth ? *depth : std::vector<float>(frame_size, 0.f));
+  AppendHistory(obs);
   obs_ = std::move(obs);
   auto &input = model_->input(input_name_);
   std::copy(obs_.begin(), obs_.end(), input.begin());
