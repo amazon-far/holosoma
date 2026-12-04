@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime
 from collections.abc import Callable
 from typing import Any
 
@@ -33,6 +34,8 @@ def _dr_base_seed(config: EnvConfig) -> int:
     return get_process_seed(config) if config.training.dr_seed_per_rank else config.training.seed
 
 
+# Methods BaseTask does not call; a subclass defining one raises. Delete the check after this date.
+_REMOVED_OVERRIDES_CHECK_REMOVAL_DATE = datetime.date(2027, 3, 1)
 _REMOVED_OVERRIDES = {
     "_prepare_reset": "add a step to _reset_steps() before TaskHook.WRITE_STATE, or hook Phase.EPISODE_END",
     "_reset_task_managers": "add a step to _reset_steps()",
@@ -51,7 +54,10 @@ class BaseTask:
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         for name in sorted(_REMOVED_OVERRIDES.keys() & vars(cls).keys()):
-            raise TypeError(f"{cls.__name__}.{name}: BaseTask does not call it; {_REMOVED_OVERRIDES[name]}.")
+            raise TypeError(
+                f"{cls.__name__}.{name}: BaseTask does not call it; {_REMOVED_OVERRIDES[name]}. "
+                f"This check is removed after {_REMOVED_OVERRIDES_CHECK_REMOVAL_DATE}."
+            )
 
     def __init__(self, tyro_config: EnvConfig) -> None:
         self._closed = False
