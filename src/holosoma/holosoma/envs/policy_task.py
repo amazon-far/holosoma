@@ -126,7 +126,6 @@ class PolicyTask(BaseTask):
             (TaskHook.RESET_PRE_COMPUTE_OBSERVATIONS, lambda _env_ids: self._pre_compute_observations_callback()),
             (TaskHook.RESET_CONTACTS, base[TaskHook.RESET_CONTACTS]),
             (TaskHook.SENSOR_RERENDER, base[TaskHook.SENSOR_RERENDER]),
-            (TaskHook.REANCHOR_GANTRY, base[TaskHook.REANCHOR_GANTRY]),
             # Last, so stateful terms reset against the written state and re-rendered sensors.
             (TaskHook.OBSERVATION_RESET, lambda env_ids: self.observation_manager.reset(env_ids)),
         ]

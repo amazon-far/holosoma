@@ -37,6 +37,7 @@ FRAME_END = (
 )
 RESET = (
     "task.write_state",
+    "virtual_gantry.reanchor",
     "task.count_episode",
     "task.reward_reset",
     "task.randomization_reset",
@@ -47,7 +48,6 @@ RESET = (
     "task.reset_pre_compute_observations",
     "task.reset_contacts",
     "task.sensor_rerender",
-    "task.reanchor_gantry",
     "task.observation_reset",
 )
 

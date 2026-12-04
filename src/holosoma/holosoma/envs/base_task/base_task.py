@@ -231,12 +231,7 @@ class BaseTask:
                     env_ids, self.simulator.simulator_config.sim.num_rerenders_on_reset
                 ),
             ),
-            (TaskHook.REANCHOR_GANTRY, lambda env_ids: self._reanchor_gantry(env_ids)),
         ]
-
-    def _reanchor_gantry(self, env_ids: torch.Tensor) -> None:
-        if self.simulator.virtual_gantry is not None:
-            self.simulator.virtual_gantry.on_episode_start(env_ids)
 
     def _install_plugins(self) -> None:
         """Construct each configured plugin as ``cls(cfg, task)`` once the task is fully built."""

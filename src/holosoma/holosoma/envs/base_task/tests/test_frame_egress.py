@@ -365,7 +365,6 @@ def test_episode_start_hooks_run_after_the_reset_steps() -> None:
     sim.sensor_manager = SimpleNamespace(reset_contacts=record("reset contacts"))  # type: ignore[attr-defined]
     sim.simulator_config = SimpleNamespace(sim=SimpleNamespace(num_rerenders_on_reset=0))  # type: ignore[attr-defined]
     sim.render_sensors = record("re-render")  # type: ignore[attr-defined]
-    task._reanchor_gantry = record("re-anchor gantry")  # type: ignore[method-assign]
     task._register_step_hooks()
     task.hooks.add(Phase.EPISODE_START, record("episode start"), name="t.start")
 
@@ -378,6 +377,5 @@ def test_episode_start_hooks_run_after_the_reset_steps() -> None:
         "forward kinematics",
         "reset contacts",
         "re-render",
-        "re-anchor gantry",
         "episode start",
     ]

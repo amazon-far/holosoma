@@ -45,5 +45,4 @@ class TaskHook(Enum):
     RESET_PRE_COMPUTE_OBSERVATIONS = auto()  # policy
     RESET_CONTACTS = auto()
     SENSOR_RERENDER = auto()
-    REANCHOR_GANTRY = auto()
     OBSERVATION_RESET = auto()  # policy
