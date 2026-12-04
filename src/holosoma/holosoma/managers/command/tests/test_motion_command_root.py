@@ -142,10 +142,10 @@ class _Simulator:
     def write_state_updates(self) -> None:
         roots = self.robot_root_states
         count = len(self._body_list)
-        self._rigid_body_pos = roots[:, None, :3] + self._offsets
-        self._rigid_body_rot = roots[:, None, 3:7].expand(-1, count, -1).clone()
-        self._rigid_body_vel = roots[:, None, 7:10].expand(-1, count, -1).clone()
-        self._rigid_body_ang_vel = roots[:, None, 10:13].expand(-1, count, -1).clone()
+        self.rigid_body_pos_w = roots[:, None, :3] + self._offsets
+        self.rigid_body_quat_w = roots[:, None, 3:7].expand(-1, count, -1).clone()
+        self.rigid_body_lin_vel_w = roots[:, None, 7:10].expand(-1, count, -1).clone()
+        self.rigid_body_ang_vel_w = roots[:, None, 10:13].expand(-1, count, -1).clone()
 
     def forward_kinematics(self) -> None:
         self.root_writes.append(self.robot_root_states.clone())
@@ -239,7 +239,7 @@ def test_clip_end_clears_only_teleported_contacts_and_observation_history_withou
     def render(env_ids: torch.Tensor, count: int) -> None:
         assert env_ids.tolist() == [0]
         assert count == 0
-        torch.testing.assert_close(simulator._rigid_body_pos[:, 2], simulator.robot_root_states[:, :3])
+        torch.testing.assert_close(simulator.rigid_body_pos_w[:, 2], simulator.robot_root_states[:, :3])
         rendered.append(record.buffers["forces"].clone())
 
     simulator.render_sensors = render
