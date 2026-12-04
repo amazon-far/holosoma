@@ -12,6 +12,7 @@ from holosoma.config_types.experiment import ExperimentConfig
 from holosoma.config_types.logger import DisabledLoggerConfig
 from holosoma.config_values import experiment, simulator
 from holosoma.managers.command.terms.wbt import MotionCommand
+from holosoma.managers.curriculum import CurriculumManager
 from holosoma.utils.common import seeding
 from holosoma.utils.name_tags import expand_name_spec
 from holosoma.utils.safe_torch_import import torch
@@ -40,6 +41,12 @@ def _on_mujoco(base: ExperimentConfig, log_root: Path) -> ExperimentConfig:
     )
 
 
+def _install_curriculum(env: Any, config: ExperimentConfig) -> None:
+    """Attach the curriculum the way the training loop does, so ``average_episode_length`` is logged."""
+    assert config.curriculum is not None
+    CurriculumManager(config.curriculum, env).install()
+
+
 def _step_zero_actions(env: Any, steps: int) -> None:
     actions = torch.zeros(_NUM_ENVS, env.dim_actions)
     for _ in range(steps):
@@ -59,6 +66,7 @@ def test_g1_locomotion_resolves_its_tags_and_steps(tmp_path: Path) -> None:
     tyro_config = _on_mujoco(experiment.g1_29dof, tmp_path / "logs")
     robot = tyro_config.robot
     with dataclasses.replace(tyro_config, device="cpu").create_task() as env:
+        _install_curriculum(env, tyro_config)
         assert not env.robot_config.asset.fix_base_link
         assert env.body_names == list(robot.body_names)
         env.reset_envs_idx()
@@ -99,6 +107,7 @@ def test_g1_wbt_motion_command_sets_up_on_the_floating_base_and_steps(tmp_path: 
     assert tyro_config.command is not None
     motion_cfg = tyro_config.command.setup_terms["motion_command"].params["motion_config"]
     with dataclasses.replace(tyro_config, device="cpu").create_task() as env:
+        _install_curriculum(env, tyro_config)
         assert not env.robot_config.asset.fix_base_link
         motion_command = cast("MotionCommand", env.command_manager.get_state("motion_command"))
         assert motion_command is not None

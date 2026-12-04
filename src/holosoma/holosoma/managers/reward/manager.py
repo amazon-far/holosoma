@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import importlib
+from collections.abc import ItemsView
 from typing import Any
 
 import torch
 
 from holosoma.config_types.reward import RewardManagerCfg, RewardTermCfg
+from holosoma.managers.called_terms import CalledTerms
 
 from .base import RewardTermBase
 
@@ -36,84 +37,26 @@ class RewardManager:
         self.device = device
         self.logger = getattr(env, "logger", None)
 
-        # Storage for resolved functions and stateful terms
-        self._term_funcs: dict[str, Any] = {}
-        self._term_instances: dict[str, RewardTermBase] = {}
-        self._term_names: list[str] = []
-        self._term_cfgs: list[RewardTermCfg] = []
-
-        # Initialize terms
-        self._initialize_terms()
+        # Zero-weight terms are left out.
+        active = {name: term_cfg for name, term_cfg in cfg.terms.items() if term_cfg.weight != 0.0}
+        self._terms = CalledTerms(active, env, term_base=RewardTermBase, context="reward term")
 
         # Buffers for reward tracking
         self._reward_buf = torch.zeros(self.env.num_envs, dtype=torch.float, device=self.device)
 
         # Episode sums for each term (for logging): [scaled/raw, term, env]; the dicts hold row views.
-        num_terms = len(self._term_names)
+        num_terms = len(self._terms.cfgs)
         self._episode_sums_buf = torch.zeros(2, num_terms, self.env.num_envs, dtype=torch.float, device=self.device)
         self._episode_sums: dict[str, torch.Tensor] = {}
         self._episode_sums_raw: dict[str, torch.Tensor] = {}
-        for i, term_name in enumerate(self._term_names):
+        for i, term_name in enumerate(self._terms.cfgs):
             self._episode_sums[term_name] = self._episode_sums_buf[0, i]
             self._episode_sums_raw[term_name] = self._episode_sums_buf[1, i]
-
-    def _initialize_terms(self) -> None:
-        """Initialize reward terms and resolve their functions/classes."""
-        for term_name, term_cfg in self.cfg.terms.items():
-            # Skip terms with zero weight
-            if term_cfg.weight == 0.0:
-                continue
-
-            # Resolve function or class
-            func = self._resolve_function(term_cfg.func)
-
-            # Check if it's a class (stateful) or function (stateless)
-            if isinstance(func, type) and issubclass(func, RewardTermBase):
-                # Stateful term - instantiate
-                instance = func(term_cfg, self.env)
-                self._term_instances[term_name] = instance
-            else:
-                # Stateless function
-                self._term_funcs[term_name] = func
-
-            self._term_names.append(term_name)
-            self._term_cfgs.append(term_cfg)
-
-    def _resolve_function(self, func: Any | str) -> Any:
-        """Resolve a reward callable or class from a string specification.
-
-        Parameters
-        ----------
-        func : Any or str
-            Function or class reference, or a string like ``"module:object_name"``.
-
-        Returns
-        -------
-        Any
-            Resolved callable or class.
-
-        Raises
-        ------
-        ValueError
-            If the string path is malformed or the target cannot be imported.
-        """
-        if isinstance(func, str):
-            # Parse string like "module.path:function_name"
-            if ":" not in func:
-                raise ValueError(f"Function string must be in format 'module:function', got: {func}")
-
-            module_path, func_name = func.split(":", 1)
-            try:
-                module = importlib.import_module(module_path)
-                return getattr(module, func_name)
-            except (ImportError, AttributeError) as e:
-                raise ValueError(f"Failed to import function '{func}': {e}") from e
-        return func
 
     @property
     def active_terms(self) -> list[str]:
         """Names of active reward terms."""
-        return self._term_names
+        return list(self._terms.cfgs)
 
     @property
     def episode_sums(self) -> dict[str, torch.Tensor]:
@@ -153,16 +96,8 @@ class RewardManager:
         rews_raw: list[torch.Tensor] = []
 
         # Iterate over all reward terms
-        for term_name, term_cfg in zip(self._term_names, self._term_cfgs, strict=False):
-            # Compute raw reward value
-            if term_name in self._term_instances:
-                # Stateful term
-                instance = self._term_instances[term_name]
-                rew_raw = instance(self.env, **term_cfg.params)
-            else:
-                # Stateless function
-                func = self._term_funcs[term_name]
-                rew_raw = func(self.env, **term_cfg.params)
+        for term_name, term, term_cfg in self._terms:
+            rew_raw = term(self.env, **term_cfg.params)
 
             # Validate shape
             if rew_raw.shape[0] != self.env.num_envs:
@@ -210,13 +145,6 @@ class RewardManager:
                     "raw_episode_all": {...},
                 }
         """
-        extras: dict[str, dict[str, torch.Tensor]] = {
-            "episode": {},
-            "episode_all": {},
-            "raw_episode": {},
-            "raw_episode_all": {},
-        }
-
         # Resolve environment ids to operate on
         if env_ids is None:
             env_ids_tensor: torch.Tensor | None = None
@@ -225,29 +153,39 @@ class RewardManager:
         else:
             env_ids_tensor = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
 
-        # Per-term entries are row views of these stacked [scaled/raw, term, env] tensors.
-        rew_all = self._episode_sums_buf / self.env.max_episode_length_s
+        extras = self.episode_extras(env_ids_tensor)
 
         # Reset episodic sums for the completed environments
         if env_ids_tensor is None:
-            rew_episode = rew_all.clone()
             self._episode_sums_buf.zero_()
-        elif env_ids_tensor.numel() == 0:
-            rew_episode = rew_all[:, :, :0]
-        else:
-            rew_episode = rew_all[:, :, env_ids_tensor]
+        elif env_ids_tensor.numel():
             self._episode_sums_buf[:, :, env_ids_tensor] = 0.0
 
-        for i, term_name in enumerate(self._term_names):
+        # Reset stateful reward terms
+        for instance in self._terms.instances.values():
+            instance.reset(env_ids=env_ids_tensor)
+
+        return extras
+
+    def episode_extras(self, env_ids: torch.Tensor | None) -> dict[str, dict[str, torch.Tensor]]:
+        """Return the episodic sums :meth:`reset` reports for ``env_ids``, without resetting them.
+
+        ``None`` reports every environment as finished; an empty tensor reports none.
+        """
+        # Per-term entries are row views of these stacked [scaled/raw, term, env] tensors.
+        rew_all = self._episode_sums_buf / self.env.max_episode_length_s
+        rew_episode = rew_all if env_ids is None else rew_all[:, :, env_ids]
+        extras: dict[str, dict[str, torch.Tensor]] = {
+            "episode": {},
+            "episode_all": {},
+            "raw_episode": {},
+            "raw_episode_all": {},
+        }
+        for i, term_name in enumerate(self._terms.cfgs):
             extras["episode_all"][f"rew_{term_name}"] = rew_all[0, i]
             extras["episode"][f"rew_{term_name}"] = rew_episode[0, i]
             extras["raw_episode_all"][f"raw_rew_{term_name}"] = rew_all[1, i]
             extras["raw_episode"][f"raw_rew_{term_name}"] = rew_episode[1, i]
-
-        # Reset stateful reward terms
-        for instance in self._term_instances.values():
-            instance.reset(env_ids=env_ids_tensor)
-
         return extras
 
     def get_term(self, name: str) -> Any:
@@ -268,11 +206,13 @@ class RewardManager:
         KeyError
             If the term name is not found.
         """
-        if name in self._term_instances:
-            return self._term_instances[name]
-        if name in self._term_funcs:
-            return self._term_funcs[name]
-        raise KeyError(f"Reward term '{name}' not found")
+        if name not in self._terms.callables:
+            raise KeyError(f"Reward term '{name}' not found")
+        return self._terms.callables[name]
+
+    def iter_terms(self) -> ItemsView[str, RewardTermBase]:
+        """Iterate over ``(name, instance)`` for the class terms."""
+        return self._terms.instances.items()
 
     def get_term_cfg(self, name: str) -> RewardTermCfg:
         """Get reward term configuration by name.
@@ -292,11 +232,9 @@ class RewardManager:
         KeyError
             If the term name is not found.
         """
-        try:
-            idx = self._term_names.index(name)
-            return self._term_cfgs[idx]
-        except ValueError:
+        if name not in self._terms.cfgs:
             raise KeyError(f"Reward term '{name}' not found")
+        return self._terms.cfgs[name]
 
     def set_term_cfg(self, name: str, cfg: RewardTermCfg) -> None:
         """Set reward term configuration by name.
@@ -313,16 +251,14 @@ class RewardManager:
         KeyError
             If the term name is not found.
         """
-        try:
-            idx = self._term_names.index(name)
-            self._term_cfgs[idx] = cfg
-        except ValueError:
+        if name not in self._terms.cfgs:
             raise KeyError(f"Reward term '{name}' not found")
+        self._terms.cfgs[name] = cfg
 
     def __str__(self) -> str:
         """String representation of reward manager."""
-        msg = f"<RewardManager> contains {len(self._term_names)} active terms.\n"
+        msg = f"<RewardManager> contains {len(self._terms.cfgs)} active terms.\n"
         msg += "Terms:\n"
-        for name, cfg in zip(self._term_names, self._term_cfgs, strict=False):
+        for name, cfg in self._terms.cfgs.items():
             msg += f"  - {name}: weight={cfg.weight}\n"
         return msg

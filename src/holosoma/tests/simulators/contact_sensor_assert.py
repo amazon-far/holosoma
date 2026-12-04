@@ -214,7 +214,7 @@ def _assert_contract(sim):
     states[:, 2] = 3
     states[:, 7:] = 0
     sim.set_actor_states(["top"], one, states)
-    sim.hooks.emit(Phase.EPISODE_START, one)
+    sim.sensor_manager.reset_contacts(one)
     sim.render_sensors(one, 1)
     sim.render_sensors()
     assert torch.count_nonzero(sim.get_contact_data("pairs", "force_matrix")[0]) == 0

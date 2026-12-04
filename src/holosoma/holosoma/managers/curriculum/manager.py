@@ -7,14 +7,16 @@ from typing import Any
 
 from loguru import logger
 
-from holosoma.config_types.curriculum import CurriculumManagerCfg, CurriculumTermCfg
-from holosoma.managers.utils import resolve_callable
+from holosoma.config_types.curriculum import CurriculumManagerCfg
+from holosoma.hooks import HookRef, Phase
+from holosoma.managers.staged_terms import StagedTerms
+from holosoma.utils.safe_torch_import import torch
 
 from .base import CurriculumTermBase
 
 
 class CurriculumManager:
-    """Drive curriculum terms at setup, reset, and step boundaries.
+    """Drive curriculum terms at setup, at each episode end, and once per control frame.
 
     Curriculum terms adjust difficulty or scaling factors as training
     progresses. The manager resolves the configured terms, instantiates
@@ -27,163 +29,103 @@ class CurriculumManager:
         Curriculum manager configuration specifying terms and parameters.
     env : Any
         Environment instance operated on by curriculum terms.
-    device : str
-        Device identifier used by stateful terms.
+
+    Every class term gets every call, whichever of ``setup_terms``, ``reset_terms`` and ``step_terms`` lists it.
     """
 
-    def __init__(self, cfg: CurriculumManagerCfg, env: Any, device: str):
+    def __init__(self, cfg: CurriculumManagerCfg, env: Any):
         self.cfg = cfg
         self.env = env
-        self.device = device
-        self.logger = getattr(env, "logger", None)
+        self.staged_terms = StagedTerms(cfg, env, term_base=CurriculumTermBase, context="curriculum term", owner=self)
 
-        # Storage for resolved functions (stateless)
-        self._setup_funcs: dict[str, Any] = {}
-        self._reset_funcs: dict[str, Any] = {}
-        self._step_funcs: dict[str, Any] = {}
+    def install(self) -> None:
+        """Set up the terms and drive them from the task's hooks.
 
-        # Storage for term instances (stateful) - tracked separately for automatic lifecycle calls
-        self._class_instances: list[CurriculumTermBase] = []
-        self._class_terms: dict[str, CurriculumTermBase] = {}
-
-        # Storage for term names and configs
-        self._setup_names: list[str] = []
-        self._reset_names: list[str] = []
-        self._step_names: list[str] = []
-
-        self._setup_cfgs: list[CurriculumTermCfg] = []
-        self._reset_cfgs: list[CurriculumTermCfg] = []
-        self._step_cfgs: list[CurriculumTermCfg] = []
-
-        # Initialize terms
-        self._initialize_terms()
-
-    def _initialize_terms(self) -> None:
-        """Initialize curriculum terms and resolve their functions/classes.
-
-        Notes
-        -----
-        Similar to IsaacLab, class-based terms are instantiated once and tracked
-        separately so their lifecycle methods (``setup``/``reset``/``step``) can
-        be called automatically.
+        ``on_episode_end`` runs on ``Phase.EPISODE_END``, and ``update`` on ``Phase.FRAME_END`` right after
+        the task's reset step; the task also collects this manager's term metrics.
         """
-        for term_name, term_cfg in self.cfg.setup_terms.items():
-            resolved = resolve_callable(term_cfg.func, context="curriculum term")
+        from holosoma.envs.base_task.task_hooks import TASK_SLOT, TaskHook
 
-            # Check if it's a class (stateful) or function (stateless)
-            if isinstance(resolved, type) and issubclass(resolved, CurriculumTermBase):
-                # Stateful term - instantiate (or reuse existing) and track for automatic lifecycle calls
-                instance = self._class_terms.get(term_name)
-                if instance is None:
-                    instance = resolved(term_cfg, self.env)
-                    self._class_terms[term_name] = instance
-                    self._class_instances.append(instance)
-            else:
-                # Stateless function
-                self._setup_funcs[term_name] = resolved
+        for term in self.staged_terms.instances.values():
+            term.setup()
+        for _, func, term_cfg in self.staged_terms.functions("setup"):
+            func(self.env, **(term_cfg.params or {}))
+        self.env.hooks.add(Phase.EPISODE_END, self.on_episode_end, name="curriculum.episode_end")
+        self.env.hooks.add(
+            Phase.FRAME_END,
+            self.update,
+            name="curriculum.update",
+            after=HookRef(TASK_SLOT, TaskHook.RESET),
+            before=HookRef(TASK_SLOT, TaskHook.EPISODE_EXTRAS),
+        )
+        self.env.add_metric_source(self)
 
-            self._setup_names.append(term_name)
-            self._setup_cfgs.append(term_cfg)
+    def on_episode_end(self, env_ids: torch.Tensor) -> None:
+        """Pass the ended episodes to every class term, then run the ``reset_terms`` functions."""
+        lengths = self.env.episode_length_buf[env_ids]
+        for term in self.staged_terms.instances.values():
+            term.on_episode_end(env_ids, lengths)
+        for _, func, term_cfg in self.staged_terms.functions("reset"):
+            func(self.env, env_ids, **(term_cfg.params or {}))
 
-        for term_name, term_cfg in self.cfg.reset_terms.items():
-            resolved = resolve_callable(term_cfg.func, context="curriculum term")
-
-            if isinstance(resolved, type) and issubclass(resolved, CurriculumTermBase):
-                instance = self._class_terms.get(term_name)
-                if instance is None:
-                    instance = resolved(term_cfg, self.env)
-                    self._class_terms[term_name] = instance
-                    self._class_instances.append(instance)
-            else:
-                self._reset_funcs[term_name] = resolved
-
-            self._reset_names.append(term_name)
-            self._reset_cfgs.append(term_cfg)
-
-        for term_name, term_cfg in self.cfg.step_terms.items():
-            resolved = resolve_callable(term_cfg.func, context="curriculum term")
-
-            if isinstance(resolved, type) and issubclass(resolved, CurriculumTermBase):
-                instance = self._class_terms.get(term_name)
-                if instance is None:
-                    instance = resolved(term_cfg, self.env)
-                    self._class_terms[term_name] = instance
-                    self._class_instances.append(instance)
-            else:
-                self._step_funcs[term_name] = resolved
-
-            self._step_names.append(term_name)
-            self._step_cfgs.append(term_cfg)
-
-    def setup(self) -> None:
-        """Run setup hooks.
-
-        Calls setup() on all class-based curriculum terms, then executes setup functions.
-        """
-        self.env._manager_curriculum_cfg = self.cfg
-
-        # First, call setup() on all class-based terms (IsaacLab pattern)
-        for instance in self._class_instances:
-            instance.setup()
-
-        # Then execute stateless setup functions
-        for term_name, term_cfg in zip(self._setup_names, self._setup_cfgs, strict=False):
-            if term_name in self._setup_funcs:
-                func = self._setup_funcs[term_name]
-                func(self.env, **term_cfg.params)
-
-    def reset(self, env_ids: Any) -> None:
-        """Run reset hooks.
-
-        Automatically calls ``reset()`` on all class-based curriculum terms, then executes reset functions.
-
-        Parameters
-        ----------
-        env_ids : Any
-            Environment identifiers selected for reset (matches environment API expectations).
-        """
-        # Automatically call reset() on all class-based terms (IsaacLab pattern)
-        for instance in self._class_instances:
-            instance.reset(env_ids)
-
-        # Then execute stateless reset functions
-        for term_name, term_cfg in zip(self._reset_names, self._reset_cfgs, strict=False):
-            if term_name in self._reset_funcs:
-                func = self._reset_funcs[term_name]
-                func(self.env, env_ids, **term_cfg.params)
-
-    def step(self) -> None:
-        """Run step hooks.
-
-        Automatically calls ``step()`` on all class-based curriculum terms, then executes step functions.
-        """
-        # Automatically call step() on all class-based terms (IsaacLab pattern)
-        for instance in self._class_instances:
-            instance.step()
-
-        # Then execute stateless step functions
-        for term_name, term_cfg in zip(self._step_names, self._step_cfgs, strict=False):
-            if term_name in self._step_funcs:
-                func = self._step_funcs[term_name]
-                func(self.env, **term_cfg.params)
+    def update(self) -> None:
+        """Run ``update()`` on every class term, then the ``step_terms`` functions."""
+        for term in self.staged_terms.instances.values():
+            term.update()
+        for _, func, term_cfg in self.staged_terms.functions("step"):
+            func(self.env, **(term_cfg.params or {}))
 
     def get_term(self, name: str) -> CurriculumTermBase | None:
         """Return the instantiated curriculum term by name, if available."""
-        return self._class_terms.get(name)
+        return self.staged_terms.instances.get(name)
 
     def iter_terms(self) -> ItemsView[str, CurriculumTermBase]:
         """Iterate over registered class-based curriculum terms."""
-        return self._class_terms.items()
+        return self.staged_terms.instances.items()
 
     def state_dict(self) -> dict[str, dict[str, Any]]:
         """Collect checkpoint state from class-based terms by name; terms with no state are left out."""
-        return {name: s for name, term in self._class_terms.items() if (s := term.state_dict())}
+        return {name: s for name, term in self.staged_terms.instances.items() if (s := term.state_dict())}
 
     def load_state_dict(self, state: Mapping[str, dict[str, Any]]) -> None:
         """Restore term state returned by :meth:`state_dict`."""
         for name, term_state in state.items():
-            term = self._class_terms.get(name)
+            term = self.staged_terms.instances.get(name)
             if term is None:
                 logger.warning(f"Checkpoint has curriculum state for unknown term '{name}'; ignoring it.")
                 continue
             term.load_state_dict(term_state)
+
+    def load_checkpoint_state(self, env_state: Mapping[str, Any]) -> None:
+        """Restore the state saved under ``env_state["curriculum"]``, or under the legacy top-level keys."""
+        from holosoma.managers.curriculum.terms.locomotion import convert_legacy_checkpoint_state
+
+        if "curriculum" not in env_state:
+            env_state = convert_legacy_checkpoint_state(self, dict(env_state))
+        state = env_state.get("curriculum")
+        if not state:
+            return
+        self.load_state_dict(state)
+        for name in state:
+            term = self.get_term(name)
+            if term is not None:
+                term.after_checkpoint_load()
+
+    def synchronize(self, *, device: str, world_size: int) -> None:
+        """Broadcast rank 0's curriculum state to every rank."""
+        if world_size <= 1:
+            return
+        if not torch.distributed.is_available() or not torch.distributed.is_initialized():
+            return
+        # Every rank builds the same terms from the same config, so all ranks agree on skipping. A term
+        # whose state is empty depending on runtime data would deadlock here.
+        state = self.state_dict()
+        if not state:
+            return
+        if not getattr(self, "_logged_sync", False):
+            logger.info(f"Multi-GPU curriculum synchronization enabled for terms: {sorted(state)}")
+            self._logged_sync = True
+        payload = [state]
+        torch.distributed.broadcast_object_list(payload, src=0, device=torch.device(device))
+        if torch.distributed.get_rank() != 0:
+            self.load_state_dict(payload[0])
