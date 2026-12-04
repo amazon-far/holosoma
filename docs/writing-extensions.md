@@ -314,7 +314,7 @@ Take the slot through your own config, as sensor routes do; slot keys belong to 
 
 The task runs its own work as hooks published under the reserved slot `"task"` (`TASK_SLOT`), keyed by `TaskHook`: applying actions first on `PRE_STEP`; on `FRAME_END`, after the phase's other hooks, termination, reward, the reset, the manager steps, metrics and observations; and on `RESET` the state writes, each manager's reset, the kinematics refresh, then the contact reset, sensor re-render and observation reset. `TaskHook` lists them in run order, and `task.hooks.names(phase)` shows the resolved order of a running task.
 
-Order against a step with a `HookRef`. One edge only places your hook somewhere after (or before) the step, and among hooks that are free to run, the task's earlier-registered steps go first, so a hook that declares only `after=` a `FRAME_END` step runs after the rest of the task's steps. To run right after a step, also name the next one:
+Order against a step with a `HookRef`. One edge only places your hook somewhere after (or before) the step; among hooks that are free to run, the earliest registered goes first. Plugins register before the task's steps, so a plugin hook that declares only `after=` a step runs right after it, and one that declares only `before=` a step runs as early as the phase allows — on `RESET`, before the task writes state. A hook added once the task is built registers after the task's steps, so with only `after=` it runs after the rest of them. Name both neighbours to fix the position either way:
 
 ```python
 task.hooks.add(
@@ -323,7 +323,7 @@ task.hooks.add(
 )
 ```
 
-A scene reset that writes state goes `RESET` `before=HookRef(TASK_SLOT, TaskHook.REFRESH)`; a hook that changes only what sensors see (lighting, materials) goes `before=HookRef(TASK_SLOT, TaskHook.SENSOR_RERENDER)`, so the first observation of the episode shows it. `EPISODE_START` and `EPISODE_END` announce episode boundaries and run after the reset work, so a change made there is not seen until the next frame's render.
+A scene reset that writes state goes on `RESET` `after=HookRef(TASK_SLOT, TaskHook.WRITE_STATE)` and `before=HookRef(TASK_SLOT, TaskHook.REFRESH)`, so the task's robot and object reset does not overwrite it; a hook that changes only what sensors see (lighting, materials) goes `before=HookRef(TASK_SLOT, TaskHook.SENSOR_RERENDER)`, so the first observation of the episode shows it. `EPISODE_START` and `EPISODE_END` announce episode boundaries and run after the reset work, so a change made there is not seen until the next frame's render.
 
 ### Cadence
 

@@ -119,3 +119,11 @@ def test_task_builds_plugins_last_with_pacing_after_them(monkeypatch: pytest.Mon
     assert events[-1] == "plugins"
     assert events.index("viewer") < events.index("capture") < events.index("managers")
     assert task.hooks.names(Phase.POST_STEP) == ("probe.post_step", "task.viewer")
+
+
+def test_overriding_a_removed_extension_hook_fails_at_class_definition() -> None:
+    with pytest.raises(TypeError, match=r"_reset_task_managers: BaseTask does not call it; add a step to _reset_steps"):
+
+        class _OldTask(BaseTask):
+            def _reset_task_managers(self, env_ids: object) -> None:
+                pass

@@ -33,11 +33,25 @@ def _dr_base_seed(config: EnvConfig) -> int:
     return get_process_seed(config) if config.training.dr_seed_per_rank else config.training.seed
 
 
+_REMOVED_OVERRIDES = {
+    "_prepare_reset": "add a step to _reset_steps() before TaskHook.WRITE_STATE, or hook Phase.EPISODE_END",
+    "_reset_task_managers": "add a step to _reset_steps()",
+    "_after_reset_synchronization": "add a step to _reset_steps() after TaskHook.REFRESH",
+    "_evaluate_frame": "add a step to _frame_end_steps() before TaskHook.RESET",
+    "_step_managers": "add a step to _frame_end_steps() after TaskHook.RESET",
+}
+
+
 # Base class for manager-based simulation tasks.
 class BaseTask:
     p_gains: torch.Tensor
     d_gains: torch.Tensor
     action_scales: torch.Tensor
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        for name in sorted(_REMOVED_OVERRIDES.keys() & vars(cls).keys()):
+            raise TypeError(f"{cls.__name__}.{name}: BaseTask does not call it; {_REMOVED_OVERRIDES[name]}.")
 
     def __init__(self, tyro_config: EnvConfig) -> None:
         self._closed = False
