@@ -55,8 +55,8 @@ def _cfg(
     return SimpleNamespace(setup_terms=setup or {}, reset_terms=reset or {}, step_terms=step or {})
 
 
-def _staged(cfg: SimpleNamespace, **kwargs: Any) -> StagedTerms:
-    return StagedTerms(cfg, env="env", term_base=_Base, context="test term", owner="owner", **kwargs)
+def _staged(cfg: SimpleNamespace) -> StagedTerms:
+    return StagedTerms(cfg, env="env", term_base=_Base, context="test term", owner="owner")
 
 
 @pytest.fixture(autouse=True)
