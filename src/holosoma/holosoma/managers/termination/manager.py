@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import ItemsView
 from typing import Any
 
-from holosoma.config_types.termination import TerminationManagerCfg, TerminationTermCfg
-from holosoma.managers.utils import resolve_callable
+from holosoma.config_types.termination import TerminationManagerCfg
+from holosoma.managers.called_terms import CalledTerms
 from holosoma.utils.safe_torch_import import torch
 
 from .base import TerminationTermBase
@@ -37,11 +37,6 @@ class TerminationManager:
         self.device = device
         self.logger = getattr(env, "logger", None)
 
-        self._term_funcs: dict[str, Any] = {}
-        self._term_instances: dict[str, TerminationTermBase] = {}
-        self._term_names: list[str] = []
-        self._term_cfgs: list[TerminationTermCfg] = []
-
         # Expose non-timeout / timeout termination masks so that downstream
         # consumers (e.g. adaptive motion sampling in MotionCommand) can
         # distinguish failure-triggered resets from timeouts.  This mirrors
@@ -52,24 +47,11 @@ class TerminationManager:
         self.terminated = torch.zeros(self.env.num_envs, dtype=torch.bool, device=self.device)
         self.time_outs = torch.zeros_like(self.terminated)
 
-        self._initialize_terms()
-
-    def _initialize_terms(self) -> None:
-        for term_name, term_cfg in self.cfg.terms.items():
-            func = resolve_callable(term_cfg.func, context="termination term")
-
-            if isinstance(func, type) and issubclass(func, TerminationTermBase):
-                instance = func(term_cfg, self.env)
-                self._term_instances[term_name] = instance
-            else:
-                self._term_funcs[term_name] = func
-
-            self._term_names.append(term_name)
-            self._term_cfgs.append(term_cfg)
+        self._terms = CalledTerms(cfg.terms, env, term_base=TerminationTermBase, context="termination term")
 
     def iter_terms(self) -> ItemsView[str, TerminationTermBase]:
         """Iterate over ``(name, instance)`` for the class terms."""
-        return self._term_instances.items()
+        return self._terms.instances.items()
 
     def check(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Evaluate termination terms.
@@ -82,11 +64,8 @@ class TerminationManager:
         reset_flags = torch.zeros(self.env.num_envs, dtype=torch.bool, device=self.device)
         timeout_flags = torch.zeros_like(reset_flags)
 
-        for term_name, term_cfg in zip(self._term_names, self._term_cfgs, strict=False):
-            if term_name in self._term_instances:
-                result = self._term_instances[term_name](self.env, **term_cfg.params)
-            else:
-                result = self._term_funcs[term_name](self.env, **term_cfg.params)
+        for term_name, term, term_cfg in self._terms:
+            result = term(self.env, **term_cfg.params)
 
             if result.dtype != torch.bool:
                 raise TypeError(
@@ -110,7 +89,7 @@ class TerminationManager:
         env_ids : torch.Tensor or None, optional
             Environment IDs to reset. If ``None``, reset all environments.
         """
-        for instance in self._term_instances.values():
+        for instance in self._terms.instances.values():
             instance.reset(env_ids=env_ids)
 
         if env_ids is None:
