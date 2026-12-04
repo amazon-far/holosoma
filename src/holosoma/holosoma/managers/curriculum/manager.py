@@ -29,24 +29,14 @@ class CurriculumManager:
         Curriculum manager configuration specifying terms and parameters.
     env : Any
         Environment instance operated on by curriculum terms.
-    device : str
-        Device identifier used by stateful terms.
+
+    Every class term gets every call, whichever of ``setup_terms``, ``reset_terms`` and ``step_terms`` lists it.
     """
 
-    def __init__(self, cfg: CurriculumManagerCfg, env: Any, device: str):
+    def __init__(self, cfg: CurriculumManagerCfg, env: Any):
         self.cfg = cfg
         self.env = env
-        self.device = device
-        self.logger = getattr(env, "logger", None)
-
-        self.staged_terms = StagedTerms(
-            cfg,
-            env,
-            term_base=CurriculumTermBase,
-            context="curriculum term",
-            owner=self,
-            class_terms_run_every_stage=True,
-        )
+        self.staged_terms = StagedTerms(cfg, env, term_base=CurriculumTermBase, context="curriculum term", owner=self)
 
     def install(self) -> None:
         """Set up the terms and drive them from the task's hooks.
@@ -56,7 +46,10 @@ class CurriculumManager:
         """
         from holosoma.envs.base_task.task_hooks import TASK_SLOT, TaskHook
 
-        self.staged_terms.run("setup", self.env)
+        for term in self.staged_terms.instances.values():
+            term.setup()
+        for _, func, term_cfg in self.staged_terms.functions("setup"):
+            func(self.env, **(term_cfg.params or {}))
         self.env.hooks.add(Phase.EPISODE_END, self.on_episode_end, name="curriculum.episode_end")
         self.env.hooks.add(
             Phase.FRAME_END,
@@ -70,14 +63,14 @@ class CurriculumManager:
     def on_episode_end(self, env_ids: torch.Tensor) -> None:
         """Pass the ended episodes to every class term, then run the ``reset_terms`` functions."""
         lengths = self.env.episode_length_buf[env_ids]
-        for _, term in self.staged_terms.classes("reset"):
+        for term in self.staged_terms.instances.values():
             term.on_episode_end(env_ids, lengths)
         for _, func, term_cfg in self.staged_terms.functions("reset"):
             func(self.env, env_ids, **(term_cfg.params or {}))
 
     def update(self) -> None:
         """Run ``update()`` on every class term, then the ``step_terms`` functions."""
-        for _, term in self.staged_terms.classes("step"):
+        for term in self.staged_terms.instances.values():
             term.update()
         for _, func, term_cfg in self.staged_terms.functions("step"):
             func(self.env, **(term_cfg.params or {}))

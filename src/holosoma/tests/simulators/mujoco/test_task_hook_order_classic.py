@@ -36,7 +36,6 @@ FRAME_END = (
     "task.observations",
 )
 RESET = (
-    "task.prepare_reset",
     "task.write_state",
     "task.count_episode",
     "task.reward_reset",
@@ -45,7 +44,7 @@ RESET = (
     "task.action_reset",
     "task.command_reset",
     "task.refresh",
-    "task.after_reset_sync",
+    "task.reset_pre_compute_observations",
     "task.reset_contacts",
     "task.sensor_rerender",
     "task.reanchor_gantry",
@@ -63,7 +62,7 @@ def test_policy_task_phases_resolve_in_the_lifecycle_order() -> None:
     with config.create_task() as task:
         # Attached the way the training loop attaches it.
         assert config.curriculum is not None
-        CurriculumManager(config.curriculum, task, task.device).install()
+        CurriculumManager(config.curriculum, task).install()
 
         assert task.hooks.names(Phase.PRE_STEP)[0] == "task.apply_actions"
         assert task.hooks.names(Phase.FRAME_END) == FRAME_END

@@ -74,7 +74,7 @@ def main() -> int:
             failures.append(f"task resolved device {env.device!r}, expected {DEVICE!r}")
         # Attached the way the training loop attaches it.
         assert tyro_config.curriculum is not None
-        curriculum = CurriculumManager(tyro_config.curriculum, env, env.device)
+        curriculum = CurriculumManager(tyro_config.curriculum, env)
         curriculum.install()
         env.reset_envs_idx()
         obs_dict = env.compute_reset_observations()

@@ -44,7 +44,7 @@ def _on_mujoco(base: ExperimentConfig, log_root: Path) -> ExperimentConfig:
 def _install_curriculum(env: Any, config: ExperimentConfig) -> None:
     """Attach the curriculum the way the training loop does, so ``average_episode_length`` is logged."""
     assert config.curriculum is not None
-    CurriculumManager(config.curriculum, env, env.device).install()
+    CurriculumManager(config.curriculum, env).install()
 
 
 def _step_zero_actions(env: Any, steps: int) -> None:

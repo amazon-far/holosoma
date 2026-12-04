@@ -35,7 +35,6 @@ class PolicyTask(BaseTask):
         assert config.action is not None
         assert config.reward is not None
         assert config.command is not None
-        assert config.curriculum is not None
 
         self.observation_manager = ObservationManager(config.observation, self, self.device)
         self.action_manager = ActionManager(config.action, self, self.device)
@@ -116,7 +115,6 @@ class PolicyTask(BaseTask):
     def _reset_steps(self) -> list[tuple[TaskHook, Callable[[torch.Tensor], None]]]:
         base = dict(super()._reset_steps())
         return [
-            (TaskHook.PREPARE_RESET, base[TaskHook.PREPARE_RESET]),
             (TaskHook.WRITE_STATE, base[TaskHook.WRITE_STATE]),
             (TaskHook.COUNT_EPISODE, base[TaskHook.COUNT_EPISODE]),
             (TaskHook.REWARD_RESET, lambda env_ids: self._set_episode_extras(self.reward_manager.reset(env_ids))),
@@ -125,7 +123,7 @@ class PolicyTask(BaseTask):
             (TaskHook.ACTION_RESET, lambda env_ids: self.action_manager.reset(env_ids)),
             (TaskHook.COMMAND_RESET, lambda env_ids: self.command_manager.reset(env_ids)),
             (TaskHook.REFRESH, base[TaskHook.REFRESH]),
-            (TaskHook.AFTER_RESET_SYNC, base[TaskHook.AFTER_RESET_SYNC]),
+            (TaskHook.RESET_PRE_COMPUTE_OBSERVATIONS, lambda _env_ids: self._pre_compute_observations_callback()),
             (TaskHook.RESET_CONTACTS, base[TaskHook.RESET_CONTACTS]),
             (TaskHook.SENSOR_RERENDER, base[TaskHook.SENSOR_RERENDER]),
             (TaskHook.REANCHOR_GANTRY, base[TaskHook.REANCHOR_GANTRY]),
@@ -148,9 +146,6 @@ class PolicyTask(BaseTask):
         self.extras["raw_episode_all"] = reward_extras.get("raw_episode_all", {})
 
         self.extras["time_outs"] = self.time_out_buf
-
-    def _after_reset_synchronization(self, env_ids: torch.Tensor) -> None:
-        self._pre_compute_observations_callback()
 
     def reset_all(self) -> dict[str, Any]:
         super().reset_all()

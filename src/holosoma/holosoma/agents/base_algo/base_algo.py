@@ -53,7 +53,7 @@ class BaseAlgo:
         task = self._unwrap_env()
         self.curriculum: CurriculumManager | None = None
         if task.config.curriculum is not None:
-            self.curriculum = CurriculumManager(task.config.curriculum, task, device)
+            self.curriculum = CurriculumManager(task.config.curriculum, task)
             self.curriculum.install()
 
     def setup(self) -> type[NotImplementedError]:

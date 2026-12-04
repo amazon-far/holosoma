@@ -111,7 +111,7 @@ class _Task:
 class _Curriculum:
     def __init__(self, **cfg_kwargs: Any) -> None:
         self.task = _Task()
-        self.manager = CurriculumManager(_curriculum_cfg(**cfg_kwargs), self.task, "cpu")
+        self.manager = CurriculumManager(_curriculum_cfg(**cfg_kwargs), self.task)
         self.manager.install()
 
     @property
@@ -132,7 +132,7 @@ class _Curriculum:
 
 def _trained(scale: float = 0.8, avg_length: float = 900.0) -> _Curriculum:
     curriculum = _Curriculum()
-    curriculum.tracker.set_average(avg_length, suppress_update=False)
+    curriculum.tracker.average_episode_length = torch.tensor(avg_length)
     curriculum.penalty.load_state_dict({"current_scale": scale})
     return curriculum
 
@@ -155,7 +155,7 @@ def test_checkpoint_round_trip_keeps_the_env_state_layout() -> None:
     _assert_scale_applied(resumed, INITIAL_SCALE)
     BaseAlgo._restore_env_state(resumed.algo(), state)
     _assert_scale_applied(resumed, 0.8)
-    assert float(resumed.tracker.get_average()) == pytest.approx(900.0)
+    assert float(resumed.tracker.average_episode_length) == pytest.approx(900.0)
     assert resumed.task.loaded == state
 
     # The first update after a restore steps the curriculum from the restored scale, not from initial_scale.
@@ -180,7 +180,7 @@ def test_legacy_checkpoint_layout_is_converted(scale: float | torch.Tensor) -> N
     with pytest.warns(FutureWarning, match="old env-state layout"):
         resumed.manager.load_checkpoint_state(legacy)
     _assert_scale_applied(resumed, 0.873)
-    assert float(resumed.tracker.get_average()) == pytest.approx(900.0)
+    assert float(resumed.tracker.average_episode_length) == pytest.approx(900.0)
     assert resumed.tracker._suppress_next_update
 
 
@@ -206,14 +206,14 @@ def test_disabled_penalty_curriculum_saves_nothing() -> None:
 @pytest.mark.parametrize("penalty_key", ["penalty_curriculum", None], ids=["with-penalty", "tracker-only"])
 def test_first_episode_end_after_restore_keeps_tracker_average(penalty_key: str | None) -> None:
     saved = _Curriculum(penalty_key=penalty_key, num_compute_average_epl=1)
-    saved.tracker.set_average(300.0, suppress_update=False)
+    saved.tracker.average_episode_length = torch.tensor(300.0)
     state = saved.manager.state_dict()
 
     resumed = _Curriculum(penalty_key=penalty_key, num_compute_average_epl=1)
     resumed.manager.load_checkpoint_state({"curriculum": state})
     # As after a full reset: every episode ends with zero length.
     resumed.manager.on_episode_end(torch.arange(resumed.task.num_envs))
-    assert float(resumed.tracker.get_average()) == pytest.approx(300.0)
+    assert float(resumed.tracker.average_episode_length) == pytest.approx(300.0)
 
 
 def test_installed_curriculum_records_episode_ends_and_updates_once_per_frame() -> None:
@@ -222,7 +222,7 @@ def test_installed_curriculum_records_episode_ends_and_updates_once_per_frame() 
 
     curriculum.task.episode_length_buf[:] = 800
     curriculum.task.hooks.emit(Phase.EPISODE_END, torch.arange(curriculum.task.num_envs))
-    assert float(curriculum.tracker.get_average()) == pytest.approx(800.0)
+    assert float(curriculum.tracker.average_episode_length) == pytest.approx(800.0)
     _assert_scale_applied(curriculum, INITIAL_SCALE)
 
     curriculum.task.hooks.emit(Phase.FRAME_END)
@@ -240,7 +240,7 @@ def _sync_worker(rank: int, init_file: str, results: Any) -> None:
         results[rank] = (
             trained.penalty.current_scale,
             trained.weight("penalty_action_rate"),
-            float(trained.tracker.get_average()),
+            float(trained.tracker.average_episode_length),
         )
     finally:
         dist.destroy_process_group()

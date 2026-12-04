@@ -77,15 +77,6 @@ def test_class_listed_in_several_stages_is_one_instance_that_runs_only_there_bef
     assert [("class.reset", id(instance), "ids"), ("func", "ids", ("k", 1)), ("class.step", id(instance))] == CALLS
 
 
-def test_run_every_stage_runs_a_class_listed_under_one_stage_in_all_three() -> None:
-    staged = _staged(_cfg(setup={"t": _term(_Term)}), class_terms_run_every_stage=True)
-
-    for stage in ("setup", "reset", "step"):
-        staged.run(stage, "env", "ids")
-
-    assert [call[0] for call in CALLS] == ["class.setup", "class.reset", "class.step"]
-
-
 @pytest.mark.parametrize(
     ("cfg", "error"),
     [

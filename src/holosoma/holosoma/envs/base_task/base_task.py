@@ -219,13 +219,11 @@ class BaseTask:
     def _reset_steps(self) -> list[tuple[TaskHook, Callable[[torch.Tensor], None]]]:
         """The task's ``RESET`` steps in run order. Each looks up its method when it runs."""
         return [
-            (TaskHook.PREPARE_RESET, lambda env_ids: self._prepare_reset(env_ids)),
             (TaskHook.WRITE_STATE, lambda env_ids: self._reset_envs_idx_impl(env_ids, *self._reset_targets)),
             (TaskHook.COUNT_EPISODE, lambda env_ids: self._count_episode(env_ids)),
             (TaskHook.RANDOMIZATION_RESET, lambda env_ids: self.randomization_manager.reset(env_ids)),
             (TaskHook.TERMINATION_RESET, lambda env_ids: self.termination_manager.reset(env_ids)),
             (TaskHook.REFRESH, lambda env_ids: self._refresh_envs_after_reset(env_ids)),
-            (TaskHook.AFTER_RESET_SYNC, lambda env_ids: self._after_reset_synchronization(env_ids)),
             (TaskHook.RESET_CONTACTS, lambda env_ids: self.simulator.sensor_manager.reset_contacts(env_ids)),
             (
                 TaskHook.SENSOR_RERENDER,
@@ -414,9 +412,6 @@ class BaseTask:
     # ------------------------------------------------------------------
     # Reset hooks
 
-    def _prepare_reset(self, env_ids: torch.Tensor) -> None:
-        """Prepare task-specific state before reset callbacks mutate simulator state."""
-
     def _reset_buffers_callback(self, env_ids: torch.Tensor, target_buf: dict[str, Any] | None = None) -> None:
         """Reset environment-specific buffers prior to manager resets.
 
@@ -463,9 +458,6 @@ class BaseTask:
         states[:, :7] = init_poses  # pose
         states[:, 7:] = init_vels  # configured initial velocity
         self.simulator.set_actor_states(object_names, env_ids, states)
-
-    def _after_reset_synchronization(self, env_ids: torch.Tensor) -> None:
-        """Update task state after reset writes have been synchronized."""
 
     ###########################################################################
     # Simulation loop helpers

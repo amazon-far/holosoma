@@ -34,7 +34,6 @@ class TaskHook(Enum):
     OBSERVATIONS = auto()  # policy
 
     # RESET
-    PREPARE_RESET = auto()
     WRITE_STATE = auto()
     COUNT_EPISODE = auto()
     REWARD_RESET = auto()  # policy
@@ -43,7 +42,7 @@ class TaskHook(Enum):
     ACTION_RESET = auto()  # policy
     COMMAND_RESET = auto()  # policy
     REFRESH = auto()
-    AFTER_RESET_SYNC = auto()
+    RESET_PRE_COMPUTE_OBSERVATIONS = auto()  # policy
     RESET_CONTACTS = auto()
     SENSOR_RERENDER = auto()
     REANCHOR_GANTRY = auto()

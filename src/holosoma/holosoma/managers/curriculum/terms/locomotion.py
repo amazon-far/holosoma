@@ -66,22 +66,11 @@ class AverageEpisodeLengthTracker(CurriculumTermBase):
         weight = min(env_ids.numel() / self.num_compute_average_epl, 1.0)
         self.average_episode_length = self.average_episode_length * (1 - weight) + current_average * weight
 
-    def suppress_next_update(self) -> None:
-        self._suppress_next_update = True
-
-    def get_average(self) -> torch.Tensor:
-        return self.average_episode_length
-
     def get_average_value(self) -> float:
-        """``get_average()`` as a Python float; reads the device only after the average changes."""
+        """``average_episode_length`` as a Python float; reads the device only after the average changes."""
         if self._average_value is None:
             self._average_value = float(self._average_episode_length.detach().cpu().item())
         return self._average_value
-
-    def set_average(self, value: float | torch.Tensor, *, suppress_update: bool = True) -> None:
-        self.average_episode_length = torch.as_tensor(float(value), device=self.env.device, dtype=torch.float)
-        if suppress_update:
-            self._suppress_next_update = True
 
     def state_dict(self) -> dict[str, Any]:
         return {
@@ -91,7 +80,7 @@ class AverageEpisodeLengthTracker(CurriculumTermBase):
 
     def after_checkpoint_load(self) -> None:
         # The first episode end after a resume sees episodes restarted at 0; keep the restored average.
-        self.suppress_next_update()
+        self._suppress_next_update = True
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
         avg = state.get("average_episode_length")
@@ -139,7 +128,7 @@ class PenaltyCurriculum(CurriculumTermBase):
 
     def setup(self) -> None:
         """Setup penalty curriculum - identify rewards and apply initial scaling."""
-        if not self.enabled or not hasattr(self.env, "reward_manager"):
+        if not self.enabled:
             return
 
         # Identify penalty rewards by tag using public reward manager APIs
@@ -159,9 +148,6 @@ class PenaltyCurriculum(CurriculumTermBase):
 
         # Store original weights and apply initial scaling
         for name in self.penalty_reward_names:
-            if name not in self.env.reward_manager.active_terms:
-                continue
-
             term_cfg = self.env.reward_manager.get_term_cfg(name)
             # Store original weight
             self.original_weights[name] = float(term_cfg.weight)
@@ -174,10 +160,7 @@ class PenaltyCurriculum(CurriculumTermBase):
 
     def update(self) -> None:
         """Level the penalty scale up or down by ``degree`` from the average episode length."""
-        if not self.enabled or not hasattr(self.env, "reward_manager"):
-            return
-
-        if not self.penalty_reward_names or not self.original_weights:
+        if not self.original_weights:
             return
 
         average_length = average_episode_length(self.manager)
@@ -195,9 +178,7 @@ class PenaltyCurriculum(CurriculumTermBase):
 
     def _apply_weights(self) -> None:
         """Set each tagged penalty weight to ``original_weight * current_scale``."""
-        for name in self.penalty_reward_names:
-            if name not in self.original_weights or name not in self.env.reward_manager.active_terms:
-                continue
+        for name in self.original_weights:
             term_cfg = self.env.reward_manager.get_term_cfg(name)
             scaled_cfg = replace(term_cfg, weight=self.original_weights[name] * self.current_scale)
             self.env.reward_manager.set_term_cfg(name, scaled_cfg)

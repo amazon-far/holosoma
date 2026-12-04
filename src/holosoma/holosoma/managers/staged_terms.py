@@ -37,8 +37,6 @@ class StagedTerms:
         Term kind named in error messages, e.g. ``"command term"``.
     owner : Any
         Manager assigned to each class term's ``manager`` attribute.
-    class_terms_run_every_stage : bool, optional
-        Run each class term in all three stages, not only the stages it is listed under.
 
     Raises
     ------
@@ -56,12 +54,10 @@ class StagedTerms:
         term_base: type[Any],
         context: str,
         owner: Any,
-        class_terms_run_every_stage: bool = False,
     ) -> None:
         self._class_terms: dict[str, _ClassTerm] = {}
         self._functions: dict[Stage, list[tuple[str, Callable[..., Any], Any]]] = {stage: [] for stage in STAGES}
         self._function_names: set[str] = set()
-        self._run_every_stage = class_terms_run_every_stage
         self.instances: dict[str, Any] = {}
         """Class terms by name, in the order they were first listed."""
 
@@ -110,16 +106,12 @@ class StagedTerms:
     def classes(self, stage: Stage) -> Iterator[tuple[str, Any]]:
         """Yield ``(name, instance)`` for the class terms that run in ``stage``."""
         for name, entry in self._class_terms.items():
-            if self._run_every_stage or stage in entry.stages:
+            if stage in entry.stages:
                 yield name, entry.instance
 
     def functions(self, stage: Stage) -> list[tuple[str, Callable[..., Any], Any]]:
         """Return ``(name, function, term_cfg)`` for the function terms listed under ``stage``."""
         return self._functions[stage]
-
-    def names(self, stage: Stage) -> list[str]:
-        """Return the names listed under ``stage``: class terms first, then functions."""
-        return [name for name, _ in self.classes(stage)] + [name for name, _, _ in self.functions(stage)]
 
     def run(self, stage: Stage, env: Any, env_ids: Any = None) -> None:
         """Run ``stage`` with the plain calling convention.
