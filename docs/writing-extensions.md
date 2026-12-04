@@ -276,7 +276,7 @@ A plugin's hooks attach to lifecycle phases via `add(phase, callback, *, name=No
 | `POST_STEP` | simulator | after each physics substep (freshest sim time) | — | physics `fps` |
 | `FRAME_END` | task | after the frame's last substep (read state here) | — | control rate |
 | `EPISODE_START` / `EPISODE_END` | task (motion playback also emits them at clip boundaries) | on reset boundaries, once per batch of envs | `env_ids` (long tensor) | per batch |
-| `RESET` | task | on every reset call, between `EPISODE_END` and `EPISODE_START`; the task's state writes, manager resets, kinematics refresh, contact reset, sensor re-render, gantry re-anchor and observation reset run in it; `env_ids` is empty on frames with no reset | `env_ids` (long tensor) | every frame, plus each explicit reset |
+| `RESET` | task | when environments reset, between `EPISODE_END` and `EPISODE_START`; the task's state writes, manager resets, kinematics refresh, contact reset, sensor re-render, gantry re-anchor and observation reset run in it | `env_ids` (long tensor, never empty) | per batch |
 | `CLOSE` | task | teardown (release resources); `before`/`after` describe execution here too, and ties go to the latest registered | — | once |
 
 ### Ordering
@@ -323,7 +323,7 @@ task.hooks.add(
 )
 ```
 
-`RESET` fires on every reset call, with empty `env_ids` on frames where nothing resets. A scene reset that writes state goes `before=HookRef(TASK_SLOT, TaskHook.REFRESH)` and skips an empty batch; a hook that changes only what sensors see (lighting, materials) goes `before=HookRef(TASK_SLOT, TaskHook.SENSOR_RERENDER)`, so the first observation of the episode shows it. `EPISODE_START` and `EPISODE_END` announce episode boundaries and run after the reset work, so a change made there is not seen until the next frame's render.
+A scene reset that writes state goes `RESET` `before=HookRef(TASK_SLOT, TaskHook.REFRESH)`; a hook that changes only what sensors see (lighting, materials) goes `before=HookRef(TASK_SLOT, TaskHook.SENSOR_RERENDER)`, so the first observation of the episode shows it. `EPISODE_START` and `EPISODE_END` announce episode boundaries and run after the reset work, so a change made there is not seen until the next frame's render.
 
 ### Cadence
 
@@ -356,7 +356,6 @@ To defer the resets of completed episodes, override both hooks:
 class ExternallyResetTask(PolicyTask):
     def _reset_completed_envs(self, env_ids: torch.Tensor) -> None:
         self._end_episodes(env_ids[self._episode_open[env_ids]])
-        self.reset_envs_idx(env_ids[:0])
 
     def _capture_timeout_observations(self) -> None:
         pass
@@ -364,7 +363,6 @@ class ExternallyResetTask(PolicyTask):
 
 `_reset_completed_envs(env_ids)` ends the completed episodes once, without resetting native state.
 Termination is re-evaluated every frame, so filtering on `_episode_open` emits each `EPISODE_END` once.
-The empty `reset_envs_idx()` call keeps the per-frame `RESET`, whose manager resets refresh `extras["episode"]`.
 The default implementation calls `reset_envs_idx(env_ids)`, which keeps automatic training resets.
 A completion flag does not freeze the row: it runs every part of `step()` until the application resets it.
 `done` is recomputed each frame and can clear for terminations other than timeouts, so the application must latch completions itself.
@@ -382,6 +380,6 @@ Read the reset rows' episode sums from `task.extras["episode"]` right after `res
 Use `compute_reset_observations()` without an argument for the existing full-frame behavior.
 
 Some per-episode values cover the frames between completion and the explicit reset.
-These include the episode length recorded for curriculum, the episode reward sums, and the time step at which a whole-body tracking command records a failure.
+These include the episode reward sums and the time step at which a whole-body tracking command records a failure.
 The command manager is not stepped between the reset and `compute_reset_observations(env_ids)`.
 A motion command is therefore observed at its reset frame, one frame earlier than after an automatic reset.

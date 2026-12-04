@@ -27,12 +27,13 @@ class TaskHook(Enum):
     UPDATE_LOG_DICT = auto()  # policy
     TERMINAL_OBSERVATIONS = auto()  # policy
     RESET = auto()
+    EPISODE_EXTRAS = auto()  # policy
     COMMAND_STEP = auto()  # policy
     RANDOMIZATION_STEP = auto()
     METRICS = auto()  # policy
     OBSERVATIONS = auto()  # policy
 
-    # RESET: steps that write state skip a frame's empty batch; manager resets always run.
+    # RESET
     PREPARE_RESET = auto()
     WRITE_STATE = auto()
     COUNT_EPISODE = auto()
@@ -41,7 +42,6 @@ class TaskHook(Enum):
     TERMINATION_RESET = auto()
     ACTION_RESET = auto()  # policy
     COMMAND_RESET = auto()  # policy
-    MANAGERS_RESET = auto()
     REFRESH = auto()
     AFTER_RESET_SYNC = auto()
     RESET_CONTACTS = auto()

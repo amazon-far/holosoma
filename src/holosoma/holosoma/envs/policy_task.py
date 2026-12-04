@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from holosoma.config_types.env import EnvConfig
-from holosoma.envs.base_task.base_task import BaseTask, _skip_empty
+from holosoma.envs.base_task.base_task import BaseTask
 from holosoma.envs.base_task.task_hooks import TaskHook
 from holosoma.managers.action import ActionManager
 from holosoma.managers.command import CommandManager
@@ -67,8 +67,7 @@ class PolicyTask(BaseTask):
         self.rew_buf = torch.zeros(self.num_envs, device=self.device, dtype=torch.float)
         self.extras: dict[str, Any] = {}
         self.log_dict: dict[str, Any] = {}
-        self._pending_episode_lengths = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
-        self._pending_episode_update_mask = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
+        self._episode_extras_written = False
         self._pending_torque_rfi: tuple[bool, float] = (False, 0.0)
         self._metric_sources: list[Any] = []
 
@@ -88,12 +87,14 @@ class PolicyTask(BaseTask):
     # ------------------------------------------------------------------
     # Reset hooks
 
-    def _prepare_reset(self, env_ids: torch.Tensor) -> None:
-        self._pending_episode_lengths[env_ids] = self.episode_length_buf[env_ids]
-        self._pending_episode_update_mask[env_ids] = True
-
     def _frame_end_steps(self) -> list[tuple[TaskHook, Callable[[], None]]]:
         base = dict(super()._frame_end_steps())
+        reset_completed_envs = base[TaskHook.RESET]
+
+        def reset() -> None:
+            self._episode_extras_written = False
+            reset_completed_envs()
+
         return [
             (TaskHook.COUNT_FRAME, base[TaskHook.COUNT_FRAME]),
             (TaskHook.TERMINATION, base[TaskHook.TERMINATION]),
@@ -102,7 +103,8 @@ class PolicyTask(BaseTask):
             (TaskHook.REWARD, lambda: self._compute_reward()),
             (TaskHook.UPDATE_LOG_DICT, lambda: self._update_log_dict()),
             (TaskHook.TERMINAL_OBSERVATIONS, lambda: self._capture_timeout_observations()),
-            (TaskHook.RESET, base[TaskHook.RESET]),
+            (TaskHook.RESET, reset),
+            (TaskHook.EPISODE_EXTRAS, lambda: self._publish_episode_extras()),
             # After resets, so WBT termination checks see the tracking error before the command
             # manager advances the motion clip.
             (TaskHook.COMMAND_STEP, lambda: self.command_manager.step()),
@@ -122,19 +124,26 @@ class PolicyTask(BaseTask):
             (TaskHook.TERMINATION_RESET, base[TaskHook.TERMINATION_RESET]),
             (TaskHook.ACTION_RESET, lambda env_ids: self.action_manager.reset(env_ids)),
             (TaskHook.COMMAND_RESET, lambda env_ids: self.command_manager.reset(env_ids)),
-            (TaskHook.MANAGERS_RESET, base[TaskHook.MANAGERS_RESET]),
             (TaskHook.REFRESH, base[TaskHook.REFRESH]),
             (TaskHook.AFTER_RESET_SYNC, base[TaskHook.AFTER_RESET_SYNC]),
             (TaskHook.RESET_CONTACTS, base[TaskHook.RESET_CONTACTS]),
             (TaskHook.SENSOR_RERENDER, base[TaskHook.SENSOR_RERENDER]),
             (TaskHook.REANCHOR_GANTRY, base[TaskHook.REANCHOR_GANTRY]),
             # Last, so stateful terms reset against the written state and re-rendered sensors.
-            (TaskHook.OBSERVATION_RESET, _skip_empty(lambda env_ids: self.observation_manager.reset(env_ids))),
+            (TaskHook.OBSERVATION_RESET, lambda env_ids: self.observation_manager.reset(env_ids)),
         ]
 
     def _reset_reward(self, env_ids: torch.Tensor) -> None:
-        reward_extras = self.reward_manager.reset(env_ids)
+        self._set_episode_extras(self.reward_manager.reset(env_ids))
 
+    def _publish_episode_extras(self) -> None:
+        # The logger reads extras every frame; a frame without resets reports no finished episodes.
+        if not self._episode_extras_written:
+            no_envs = torch.zeros(0, device=self.device, dtype=torch.long)
+            self._set_episode_extras(self.reward_manager.episode_extras(no_envs))
+
+    def _set_episode_extras(self, reward_extras: dict[str, dict[str, torch.Tensor]]) -> None:
+        self._episode_extras_written = True
         # Normalise extras dictionary to contain (possibly empty) sub-sections.
         self.extras["episode"] = reward_extras.get("episode", {})
         self.extras["episode_all"] = reward_extras.get("episode_all", {})

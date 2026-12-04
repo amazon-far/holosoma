@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime
 import warnings
-from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -50,46 +49,18 @@ class AverageEpisodeLengthTracker(CurriculumTermBase):
             float(self.average_episode_length), device=self.env.device, dtype=torch.float
         )
 
-    def reset(self, env_ids: Any) -> None:
-        if env_ids is None:
-            return
+    def on_episode_end(self, env_ids: torch.Tensor, lengths: torch.Tensor) -> None:
+        self.record(env_ids, lengths)
 
-        if not torch.is_tensor(env_ids):
-            env_ids_tensor = torch.as_tensor(env_ids, device=self.env.device, dtype=torch.long)
-        else:
-            env_ids_tensor = env_ids.to(device=self.env.device, dtype=torch.long)
-
-        if env_ids_tensor.numel() == 0:
-            return
-
-        pending = self.env._pending_episode_lengths
-        mask_tensor = self.env._pending_episode_update_mask
-
-        update_mask = mask_tensor.index_select(0, env_ids_tensor)
-        active_ids = env_ids_tensor[update_mask]
-        if active_ids.numel() == 0:
-            return
-
-        episode_lengths = pending.index_select(0, active_ids).to(dtype=torch.float)
-        if episode_lengths.numel() == 0:
-            return
-
-        self.update(active_ids, episode_lengths)
-
-        zeros_long = torch.zeros(active_ids.shape, device=pending.device, dtype=pending.dtype)
-        pending.index_copy_(0, active_ids, zeros_long)
-
-        zeros_bool = torch.zeros(active_ids.shape, device=mask_tensor.device, dtype=mask_tensor.dtype)
-        mask_tensor.index_copy_(0, active_ids, zeros_bool)
-
-    def step(self) -> None:
+    def update(self) -> None:
         return
 
     @property
     def metrics(self) -> dict[str, torch.Tensor]:
         return {"average_episode_length": torch.tensor(self.get_average_value(), dtype=torch.float32)}
 
-    def update(self, env_ids: torch.Tensor, episode_lengths: torch.Tensor) -> None:
+    def record(self, env_ids: torch.Tensor, episode_lengths: torch.Tensor) -> None:
+        """Fold the lengths of the episodes that ended in ``env_ids`` into the moving average."""
         if self._suppress_next_update:
             self._suppress_next_update = False
             return
@@ -125,7 +96,7 @@ class AverageEpisodeLengthTracker(CurriculumTermBase):
         }
 
     def after_checkpoint_load(self) -> None:
-        # The first reset after a resume sees episodes that restarted at 0; don't let it overwrite the restored average.
+        # The first episode end after a resume sees episodes restarted at 0; keep the restored average.
         self.suppress_next_update()
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
@@ -204,8 +175,11 @@ class PenaltyCurriculum(CurriculumTermBase):
             scaled_cfg = replace(term_cfg, weight=term_cfg.weight * self.current_scale)
             self.env.reward_manager.set_term_cfg(name, scaled_cfg)
 
-    def reset(self, env_ids: torch.Tensor | Sequence[int] | None) -> None:
-        """Update penalty scale based on average episode length."""
+    def on_episode_end(self, env_ids: torch.Tensor, lengths: torch.Tensor) -> None:
+        return
+
+    def update(self) -> None:
+        """Level the penalty scale up or down by ``degree`` from the average episode length."""
         if not self.enabled or not hasattr(self.env, "reward_manager"):
             return
 
@@ -255,20 +229,6 @@ class PenaltyCurriculum(CurriculumTermBase):
             return
         self.current_scale = float(np.clip(float(state["current_scale"]), self.min_scale, self.max_scale))
         self._apply_scale()
-
-    def step(self) -> None:
-        """Clamp penalty scale within bounds each step."""
-        if not self.enabled or not hasattr(self.env, "reward_manager"):
-            return
-
-        if not self.penalty_reward_names or not self.original_weights:
-            return
-
-        # Clamp current_scale
-        self.current_scale = float(np.clip(self.current_scale, self.min_scale, self.max_scale))
-
-        # Re-apply clamped scale to weights
-        self._apply_weights()
 
 
 def convert_legacy_checkpoint_state(curriculum_manager: CurriculumManager, state: dict[str, Any]) -> dict[str, Any]:

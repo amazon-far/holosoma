@@ -82,19 +82,20 @@ def _curriculum_cfg(
 
 
 class _Task:
-    """Just enough of a policy task for a curriculum: reward weights, pending episode lengths and hooks."""
+    """Just enough of a policy task for a curriculum: reward weights, episode lengths and hooks."""
 
     def __init__(self) -> None:
         self.num_envs = 4
         self.device = "cpu"
         self.reward_manager = _RewardManager()
-        self._pending_episode_lengths = torch.zeros(self.num_envs, dtype=torch.long)
-        self._pending_episode_update_mask = torch.zeros(self.num_envs, dtype=torch.bool)
+        self.episode_length_buf = torch.zeros(self.num_envs, dtype=torch.long)
         self.hooks = HookRegistry()
-        # The reset steps the curriculum orders itself between.
+        # The frame steps the curriculum orders its update between.
         with self.hooks.installing(TASK_SLOT):
-            managers_reset = self.hooks.add(Phase.RESET, lambda _ids: None, key=TaskHook.MANAGERS_RESET)
-            self.hooks.add(Phase.RESET, lambda _ids: None, key=TaskHook.REFRESH, after=managers_reset)
+            reset = self.hooks.add(Phase.FRAME_END, lambda: None, name="task.reset", key=TaskHook.RESET)
+            self.hooks.add(
+                Phase.FRAME_END, lambda: None, name="task.episode_extras", key=TaskHook.EPISODE_EXTRAS, after=reset
+            )
         self.metric_sources: list[Any] = []
 
     def add_metric_source(self, source: Any) -> None:
@@ -160,8 +161,8 @@ def test_checkpoint_round_trip_keeps_the_env_state_layout() -> None:
     assert float(resumed.tracker.get_average()) == pytest.approx(900.0)
     assert resumed.task.loaded == state
 
-    # The first reset after a restore steps the curriculum from the restored scale, not from initial_scale.
-    resumed.penalty.reset(None)
+    # The first update after a restore steps the curriculum from the restored scale, not from initial_scale.
+    resumed.penalty.update()
     _assert_scale_applied(resumed, 0.8 * (1 + DEGREE))
 
 
@@ -206,31 +207,30 @@ def test_disabled_penalty_curriculum_saves_nothing() -> None:
 
 
 @pytest.mark.parametrize("penalty_key", ["penalty_curriculum", None], ids=["with-penalty", "tracker-only"])
-def test_first_reset_after_restore_keeps_tracker_average(penalty_key: str | None) -> None:
+def test_first_episode_end_after_restore_keeps_tracker_average(penalty_key: str | None) -> None:
     saved = _Curriculum(penalty_key=penalty_key, num_compute_average_epl=1)
     saved.tracker.set_average(300.0, suppress_update=False)
     state = saved.manager.state_dict()
 
     resumed = _Curriculum(penalty_key=penalty_key, num_compute_average_epl=1)
-    # As after a full reset: every env flagged for an update with zero-length episodes.
-    resumed.task._pending_episode_update_mask[:] = True
     resumed.manager.load_checkpoint_state({"curriculum": state})
-    resumed.tracker.reset(torch.arange(resumed.task.num_envs))
+    # As after a full reset: every episode ends with zero length.
+    resumed.manager.on_episode_end(torch.arange(resumed.task.num_envs))
     assert float(resumed.tracker.get_average()) == pytest.approx(300.0)
 
 
-def test_installed_curriculum_updates_on_every_reset_call_and_steps_each_frame() -> None:
-    curriculum = _Curriculum(install=True)
+def test_installed_curriculum_records_episode_ends_and_updates_once_per_frame() -> None:
+    curriculum = _Curriculum(install=True, num_compute_average_epl=1)
     assert curriculum.task.metric_sources == [curriculum.manager]
 
-    # A frame with no resets still advances the penalty curriculum, as an explicit full reset does.
-    curriculum.task.hooks.emit(Phase.RESET, torch.zeros(0, dtype=torch.long))
-    curriculum.task.hooks.emit(Phase.RESET, torch.arange(curriculum.task.num_envs))
-    _assert_scale_applied(curriculum, INITIAL_SCALE * (1 - DEGREE) ** 2)
+    curriculum.task.episode_length_buf[:] = 800
+    curriculum.task.hooks.emit(Phase.EPISODE_END, torch.arange(curriculum.task.num_envs))
+    assert float(curriculum.tracker.get_average()) == pytest.approx(800.0)
+    _assert_scale_applied(curriculum, INITIAL_SCALE)
 
-    curriculum.penalty.current_scale = 2.0
-    curriculum.task.hooks.emit(Phase.FRAME_BEGIN)
-    _assert_scale_applied(curriculum, 1.0)
+    curriculum.task.hooks.emit(Phase.FRAME_END)
+    _assert_scale_applied(curriculum, INITIAL_SCALE * (1 + DEGREE))
+    assert curriculum.task.hooks.names(Phase.FRAME_END) == ("task.reset", "curriculum.update", "task.episode_extras")
 
 
 def _sync_worker(rank: int, init_file: str, results: Any) -> None:

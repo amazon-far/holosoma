@@ -30,7 +30,7 @@ class CurriculumManagerCfg:
     """Hooks invoked during environment setup."""
 
     reset_terms: dict[str, CurriculumTermCfg] = field(default_factory=dict)
-    """Hooks invoked on environment reset."""
+    """Functions called with ``(env, env_ids)`` when episodes end."""
 
     step_terms: dict[str, CurriculumTermCfg] = field(default_factory=dict)
-    """Hooks invoked every simulation step."""
+    """Functions called once per control frame."""

@@ -16,7 +16,7 @@ from .base import CurriculumTermBase
 
 
 class CurriculumManager:
-    """Drive curriculum terms at setup, reset, and step boundaries.
+    """Drive curriculum terms at setup, at each episode end, and once per control frame.
 
     Curriculum terms adjust difficulty or scaling factors as training
     progresses. The manager resolves the configured terms, instantiates
@@ -51,34 +51,40 @@ class CurriculumManager:
     def install(self) -> None:
         """Set up the terms and drive them from the task's hooks.
 
-        ``reset`` runs on every ``Phase.RESET``, after the task's managers reset and before it refreshes
-        kinematics, and ``step`` on every ``Phase.FRAME_BEGIN``; the task also collects this manager's
-        term metrics.
+        ``on_episode_end`` runs on ``Phase.EPISODE_END``, and ``update`` on ``Phase.FRAME_END`` right after
+        the task's reset step; the task also collects this manager's term metrics.
         """
         from holosoma.envs.base_task.task_hooks import TASK_SLOT, TaskHook
 
         self.setup()
+        self.env.hooks.add(Phase.EPISODE_END, self.on_episode_end, name="curriculum.episode_end")
         self.env.hooks.add(
-            Phase.RESET,
-            self.reset,
-            name="curriculum.reset",
-            after=HookRef(TASK_SLOT, TaskHook.MANAGERS_RESET),
-            before=HookRef(TASK_SLOT, TaskHook.REFRESH),
+            Phase.FRAME_END,
+            self.update,
+            name="curriculum.update",
+            after=HookRef(TASK_SLOT, TaskHook.RESET),
+            before=HookRef(TASK_SLOT, TaskHook.EPISODE_EXTRAS),
         )
-        self.env.hooks.add(Phase.FRAME_BEGIN, self.step, name="curriculum.step")
         self.env.add_metric_source(self)
 
     def setup(self) -> None:
         """Run setup hooks: ``setup()`` on every class term, then the setup functions."""
         self.staged_terms.run("setup", self.env)
 
-    def reset(self, env_ids: Any) -> None:
-        """Run reset hooks: ``reset(env_ids)`` on every class term, then the reset functions."""
-        self.staged_terms.run("reset", self.env, env_ids)
+    def on_episode_end(self, env_ids: torch.Tensor) -> None:
+        """Pass the ended episodes to every class term, then run the ``reset_terms`` functions."""
+        lengths = self.env.episode_length_buf[env_ids]
+        for _, term in self.staged_terms.classes("reset"):
+            term.on_episode_end(env_ids, lengths)
+        for _, func, term_cfg in self.staged_terms.functions("reset"):
+            func(self.env, env_ids, **(term_cfg.params or {}))
 
-    def step(self) -> None:
-        """Run step hooks: ``step()`` on every class term, then the step functions."""
-        self.staged_terms.run("step", self.env)
+    def update(self) -> None:
+        """Run ``update()`` on every class term, then the ``step_terms`` functions."""
+        for _, term in self.staged_terms.classes("step"):
+            term.update()
+        for _, func, term_cfg in self.staged_terms.functions("step"):
+            func(self.env, **(term_cfg.params or {}))
 
     def get_term(self, name: str) -> CurriculumTermBase | None:
         """Return the instantiated curriculum term by name, if available."""

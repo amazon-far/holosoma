@@ -180,13 +180,6 @@ class RewardManager:
                     "raw_episode_all": {...},
                 }
         """
-        extras: dict[str, dict[str, torch.Tensor]] = {
-            "episode": {},
-            "episode_all": {},
-            "raw_episode": {},
-            "raw_episode_all": {},
-        }
-
         # Resolve environment ids to operate on
         if env_ids is None:
             env_ids_tensor: torch.Tensor | None = None
@@ -195,29 +188,39 @@ class RewardManager:
         else:
             env_ids_tensor = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
 
-        # Per-term entries are row views of these stacked [scaled/raw, term, env] tensors.
-        rew_all = self._episode_sums_buf / self.env.max_episode_length_s
+        extras = self.episode_extras(env_ids_tensor)
 
         # Reset episodic sums for the completed environments
         if env_ids_tensor is None:
-            rew_episode = rew_all.clone()
             self._episode_sums_buf.zero_()
-        elif env_ids_tensor.numel() == 0:
-            rew_episode = rew_all[:, :, :0]
-        else:
-            rew_episode = rew_all[:, :, env_ids_tensor]
+        elif env_ids_tensor.numel():
             self._episode_sums_buf[:, :, env_ids_tensor] = 0.0
-
-        for i, term_name in enumerate(self._term_names):
-            extras["episode_all"][f"rew_{term_name}"] = rew_all[0, i]
-            extras["episode"][f"rew_{term_name}"] = rew_episode[0, i]
-            extras["raw_episode_all"][f"raw_rew_{term_name}"] = rew_all[1, i]
-            extras["raw_episode"][f"raw_rew_{term_name}"] = rew_episode[1, i]
 
         # Reset stateful reward terms
         for instance in self._term_instances.values():
             instance.reset(env_ids=env_ids_tensor)
 
+        return extras
+
+    def episode_extras(self, env_ids: torch.Tensor | None) -> dict[str, dict[str, torch.Tensor]]:
+        """Return the episodic sums :meth:`reset` reports for ``env_ids``, without resetting them.
+
+        ``None`` reports every environment as finished; an empty tensor reports none.
+        """
+        # Per-term entries are row views of these stacked [scaled/raw, term, env] tensors.
+        rew_all = self._episode_sums_buf / self.env.max_episode_length_s
+        rew_episode = rew_all if env_ids is None else rew_all[:, :, env_ids]
+        extras: dict[str, dict[str, torch.Tensor]] = {
+            "episode": {},
+            "episode_all": {},
+            "raw_episode": {},
+            "raw_episode_all": {},
+        }
+        for i, term_name in enumerate(self._term_names):
+            extras["episode_all"][f"rew_{term_name}"] = rew_all[0, i]
+            extras["episode"][f"rew_{term_name}"] = rew_episode[0, i]
+            extras["raw_episode_all"][f"raw_rew_{term_name}"] = rew_all[1, i]
+            extras["raw_episode"][f"raw_rew_{term_name}"] = rew_episode[1, i]
         return extras
 
     def get_term(self, name: str) -> Any:

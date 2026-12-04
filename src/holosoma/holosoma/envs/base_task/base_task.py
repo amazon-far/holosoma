@@ -219,23 +219,16 @@ class BaseTask:
     def _reset_steps(self) -> list[tuple[TaskHook, Callable[[torch.Tensor], None]]]:
         """The task's ``RESET`` steps in run order. Each looks up its method when it runs."""
         return [
-            (TaskHook.PREPARE_RESET, _skip_empty(lambda env_ids: self._prepare_reset(env_ids))),
-            (
-                TaskHook.WRITE_STATE,
-                _skip_empty(lambda env_ids: self._reset_envs_idx_impl(env_ids, *self._reset_targets)),
-            ),
-            (TaskHook.COUNT_EPISODE, _skip_empty(lambda env_ids: self._count_episode(env_ids))),
+            (TaskHook.PREPARE_RESET, lambda env_ids: self._prepare_reset(env_ids)),
+            (TaskHook.WRITE_STATE, lambda env_ids: self._reset_envs_idx_impl(env_ids, *self._reset_targets)),
+            (TaskHook.COUNT_EPISODE, lambda env_ids: self._count_episode(env_ids)),
             (TaskHook.RANDOMIZATION_RESET, lambda env_ids: self.randomization_manager.reset(env_ids)),
             (TaskHook.TERMINATION_RESET, lambda env_ids: self.termination_manager.reset(env_ids)),
-            (TaskHook.MANAGERS_RESET, lambda _env_ids: None),
-            (TaskHook.REFRESH, _skip_empty(lambda env_ids: self._refresh_envs_after_reset(env_ids))),
-            (TaskHook.AFTER_RESET_SYNC, _skip_empty(lambda env_ids: self._after_reset_synchronization(env_ids))),
-            (
-                TaskHook.RESET_CONTACTS,
-                _skip_empty(lambda env_ids: self.simulator.sensor_manager.reset_contacts(env_ids)),
-            ),
-            (TaskHook.SENSOR_RERENDER, _skip_empty(lambda env_ids: self._rerender_sensors(env_ids))),
-            (TaskHook.REANCHOR_GANTRY, _skip_empty(lambda env_ids: self._reanchor_gantry(env_ids))),
+            (TaskHook.REFRESH, lambda env_ids: self._refresh_envs_after_reset(env_ids)),
+            (TaskHook.AFTER_RESET_SYNC, lambda env_ids: self._after_reset_synchronization(env_ids)),
+            (TaskHook.RESET_CONTACTS, lambda env_ids: self.simulator.sensor_manager.reset_contacts(env_ids)),
+            (TaskHook.SENSOR_RERENDER, lambda env_ids: self._rerender_sensors(env_ids)),
+            (TaskHook.REANCHOR_GANTRY, lambda env_ids: self._reanchor_gantry(env_ids)),
         ]
 
     def _rerender_sensors(self, env_ids: torch.Tensor) -> None:
@@ -315,8 +308,6 @@ class BaseTask:
         else:
             env_ids = self._ensure_long_tensor(env_ids)
         if env_ids.numel() == 0:
-            # RESET runs every control frame, resets or not; its state-writing steps skip an empty batch.
-            self.hooks.emit(Phase.RESET, env_ids)
             return
 
         # Initial reset starts an episode without inventing a preceding episode end.
@@ -500,7 +491,7 @@ class BaseTask:
         self.episode_length_buf += 1
 
     def _reset_completed_envs(self, env_ids: torch.Tensor) -> None:
-        """Reset completed rows after evaluation, including the ordinary empty-row manager reset.
+        """Reset completed rows after evaluation.
 
         Tasks with externally controlled episodes can override this operation to end
         episodes without changing their native state. Explicit resets still use
@@ -533,13 +524,3 @@ class BaseTask:
 
 def _step_name(key: TaskHook) -> str:
     return f"task.{key.name.lower()}"
-
-
-def _skip_empty(step: Callable[[torch.Tensor], None]) -> Callable[[torch.Tensor], None]:
-    """Run ``step`` only for a non-empty batch of environments."""
-
-    def run(env_ids: torch.Tensor) -> None:
-        if env_ids.numel():
-            step(env_ids)
-
-    return run
