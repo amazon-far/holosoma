@@ -43,6 +43,20 @@ target_compile_definitions(holosoma_api_tests PRIVATE
   HOLOSOMA_TEST_PRESET_DIR="${HOLOSOMA_PRESET_DIR}")
 gtest_discover_tests(holosoma_api_tests DISCOVERY_TIMEOUT 60)
 
+# Holosoma tracker contracts: their stub models go next to the live fixtures they are compared with.
+add_custom_command(OUTPUT "${LIVE_FIXTURES}/tracker-stamp"
+  COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gen_tracker_stub_models.py" --output-dir "${LIVE_FIXTURES}"
+  COMMAND ${CMAKE_COMMAND} -E touch "${LIVE_FIXTURES}/tracker-stamp"
+  DEPENDS gen_tracker_stub_models.py gen_live_stub_models.py)
+add_custom_target(holosoma_tracker_fixtures DEPENDS "${LIVE_FIXTURES}/tracker-stamp")
+add_executable(holosoma_tracker_tests test_tracker_policy.cpp)
+add_dependencies(holosoma_tracker_tests holosoma_live_fixtures holosoma_tracker_fixtures)
+target_link_libraries(holosoma_tracker_tests PRIVATE holosoma_cpp_core ${HOLOSOMA_YAML_TARGET} GTest::gtest_main)
+target_compile_definitions(holosoma_tracker_tests PRIVATE
+  HOLOSOMA_LIVE_FIXTURE_DIR="${LIVE_FIXTURES}"
+  HOLOSOMA_TEST_PRESET_DIR="${HOLOSOMA_PRESET_DIR}")
+gtest_discover_tests(holosoma_tracker_tests DISCOVERY_TIMEOUT 60)
+
 set(CONTEXTUAL_FIXTURES "${CMAKE_CURRENT_BINARY_DIR}/contextual-fixtures")
 add_custom_command(OUTPUT "${CONTEXTUAL_FIXTURES}/stamp"
   COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gen_contextual_models.py" --output-dir "${CONTEXTUAL_FIXTURES}"

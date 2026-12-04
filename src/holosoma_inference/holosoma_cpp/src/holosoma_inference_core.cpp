@@ -165,6 +165,9 @@ bool ParseWbtHistoryInitialization(const std::string &text, WbtHistoryInitializa
 WbtPolicy::WbtPolicy() = default;
 
 void WbtPolicy::SetHistoryInitialization(WbtHistoryInitialization mode) {
+  if (initialized_ && has_tracker_contract_ && declared_history_ && mode != *declared_history_)
+    throw std::invalid_argument(std::string("the tracker contract declares ") + ToString(*declared_history_) +
+                                " history initialization; it cannot run with " + ToString(mode));
   history_initialization_ = mode;
   Reset();
 }
@@ -245,6 +248,7 @@ bool WbtPolicy::Initialize(std::shared_ptr<holosoma::OnnxModel> session) {
 
 bool WbtPolicy::ParseMetadata(std::string &error) {
   declared_history_.reset();
+  ClearTrackerContract();
   action_clip_ = kWbtActionCeiling;
   action_clip_source_ = "ceiling; checkpoint declares none";
   bool training_action_clip_enabled = true;
@@ -256,6 +260,11 @@ bool WbtPolicy::ParseMetadata(std::string &error) {
     } catch (const std::exception &e) {
       error = std::string("cannot read ONNX metadata: ") + e.what();
       return false;
+    }
+
+    if (metadata.count("holosoma_tracker_contract_version") != 0) {
+      stage = "parsing the tracker contract";
+      return ParseTrackerContract(error);
     }
 
     stage = "checking required metadata keys";
@@ -664,7 +673,14 @@ bool WbtPolicy::ValidateShapes(std::string &error) {
       return false;
     }
   }
-  if (!have_obs || !have_time || session_->inputs().size() != 2) {
+  // A tracker contract may describe an obs-only graph; time_step is fed only when the graph has it.
+  has_time_step_ = have_time;
+  if (has_tracker_contract_) {
+    if (!have_obs || session_->inputs().size() != (have_time ? 2u : 1u)) {
+      error = "tracker graph must have an obs input and optionally time_step";
+      return false;
+    }
+  } else if (!have_obs || !have_time || session_->inputs().size() != 2) {
     error = "single-file WBT graph must have exactly obs and time_step inputs";
     return false;
   }
@@ -769,6 +785,13 @@ bool WbtPolicy::BuildTermValue(const Term &term, const RobotObservation &obs, co
     case TermKind::kActions:
       std::copy(last_action_.begin(), last_action_.end(), value.begin());
       break;
+    case TermKind::kConstant:
+    case TermKind::kBaseLinVel:
+    case TermKind::kJointPosVelFuture:
+    case TermKind::kAnchorPosDelta:
+    case TermKind::kPoseValidity:
+      if (!BuildTrackerTermValue(term, obs, reference, value)) return false;
+      break;
   }
   for (float &v : value) v *= term.scale;
   return IsFinite(value);
@@ -791,6 +814,10 @@ bool WbtPolicy::ComputeAction(const RobotObservation &obs, const WbtReferenceSeq
       return false;
     }
   }
+  if (has_tracker_contract_ && !TrackerRootPoseFinite(obs, reference)) {
+    std::cerr << "[WbtPolicy] non-finite world root pose" << std::endl;
+    return false;
+  }
 
   math::Quatf robot_raw;
   math::Quatf motion_raw;
@@ -806,6 +833,7 @@ bool WbtPolicy::ComputeAction(const RobotObservation &obs, const WbtReferenceSeq
   }
   const math::Quatf robot_anchor = (robot_yaw_inv_ * robot_raw).normalized();
   const math::Quatf motion_anchor = (motion_yaw_inv_ * motion_raw).normalized();
+  if (uses_root_position_) AlignReferenceRoot(obs, reference);
 
   std::vector<std::vector<float>> values(terms_.size());
   for (std::size_t i = 0; i < terms_.size(); ++i) {
@@ -847,7 +875,7 @@ bool WbtPolicy::ComputeAction(const RobotObservation &obs, const WbtReferenceSeq
   last_time_step_ = time_step;
   try {
     std::copy(obs_input_.begin(), obs_input_.end(), session_->input("obs").begin());
-    session_->input("time_step")[0] = time_step;
+    if (has_time_step_) session_->input("time_step")[0] = time_step;
     session_->run();
     const auto &raw = session_->output("actions");
     for (int i = 0; i < kActionDim; ++i) {
@@ -922,6 +950,7 @@ void WbtPolicy::ResetHeading() {
   engage_anchored_ = false;
   engage_elapsed_s_ = 0.0;
   last_time_step_ = 0.0f;
+  alignment_initialized_ = false;
 }
 
 void WbtPolicy::Reset() {

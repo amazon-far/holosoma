@@ -5,6 +5,7 @@
 #include "holosoma_cpp/api.hpp"
 #include "holosoma_cpp/contextual_policy.hpp"
 #include "holosoma_cpp/holosoma_inference_core.hpp"
+#include "holosoma_cpp/tracker_policy.hpp"
 #include "holosoma_cpp/wbt_policy.hpp"
 
 namespace py = pybind11;
@@ -60,13 +61,15 @@ PYBIND11_MODULE(_native, m) {
       .def(py::init<>())
       .def_readwrite("q", &ReferenceFrame::q)
       .def_readwrite("dq", &ReferenceFrame::dq)
-      .def_readwrite("quat", &ReferenceFrame::quat);
+      .def_readwrite("quat", &ReferenceFrame::quat)
+      .def_readwrite("pos", &ReferenceFrame::pos);
   py::class_<ReferenceWindow>(m, "ReferenceWindow")
       .def(py::init<>())
       .def_readwrite("q", &ReferenceWindow::q)
       .def_readwrite("dq", &ReferenceWindow::dq)
       .def_readwrite("quat", &ReferenceWindow::quat)
-      .def_readwrite("current", &ReferenceWindow::current);
+      .def_readwrite("current", &ReferenceWindow::current)
+      .def_readwrite("pos", &ReferenceWindow::pos);
   // Keep the former engine name source-compatible while exposing the public front door.
   using InferenceEngine = Policy;
   py::class_<Policy>(m, "Policy", py::dynamic_attr())
@@ -110,6 +113,31 @@ PYBIND11_MODULE(_native, m) {
                                const auto* tracker = dynamic_cast<const GeneralWBTPolicy*>(&policy.policy());
                                return tracker ? tracker->core().TrainedLookaheadOffsets() : std::vector<int>{};
                              })
+      // Holosoma trackers (tracker_policy.hpp): the checkpoint's joint order, the active model's metadata
+      // (empty for other policies), whether it reads a world root pose, and whether stepped states carry one.
+      .def_property_readonly("checkpoint_dof_names",
+                             [](const Policy& policy) {
+                               const auto* tracker = dynamic_cast<const GeneralWBTPolicy*>(&policy.policy());
+                               return tracker ? tracker->core().JointNames() : policy.dof_names();
+                             })
+      .def_property_readonly("model_metadata",
+                             [](const Policy& policy) {
+                               const auto* tracker = dynamic_cast<const HolosomaTrackerPolicy*>(&policy.policy());
+                               return tracker ? tracker->model_metadata() : std::map<std::string, std::string>{};
+                             })
+      .def_property_readonly("uses_root_position",
+                             [](const Policy& policy) {
+                               const auto* tracker = dynamic_cast<const GeneralWBTPolicy*>(&policy.policy());
+                               return tracker != nullptr && tracker->core().UsesRootPosition();
+                             })
+      .def(
+          "set_root_pose_valid",
+          [](Policy& policy, bool valid) {
+            auto* tracker = dynamic_cast<HolosomaTrackerPolicy*>(&policy.policy());
+            if (!tracker) throw py::value_error("A world root pose requires a Holosoma tracker checkpoint");
+            tracker->set_root_pose_valid(valid);
+          },
+          py::arg("valid"))
       .def(
           "set_elapsed_seconds",
           [](Policy& policy, std::optional<double> elapsed) {
@@ -244,6 +272,8 @@ PYBIND11_MODULE(_native, m) {
            }),
            py::arg("model_path"), py::arg("backend") = "cpu",
            py::arg("history_initialization") = "repeat_first_valid_obs")
+      .def_property_readonly("has_tracker_contract", &live::WbtPolicy::HasTrackerContract)
+      .def_property_readonly("joint_names", &live::WbtPolicy::JointNames)
       .def_property_readonly(
           "history_initialization",
           [](const live::WbtPolicy& p) { return std::string(live::ToString(p.HistoryInitialization())); })
