@@ -119,7 +119,7 @@ class PolicyTask(BaseTask):
             (TaskHook.PREPARE_RESET, base[TaskHook.PREPARE_RESET]),
             (TaskHook.WRITE_STATE, base[TaskHook.WRITE_STATE]),
             (TaskHook.COUNT_EPISODE, base[TaskHook.COUNT_EPISODE]),
-            (TaskHook.REWARD_RESET, lambda env_ids: self._reset_reward(env_ids)),
+            (TaskHook.REWARD_RESET, lambda env_ids: self._set_episode_extras(self.reward_manager.reset(env_ids))),
             (TaskHook.RANDOMIZATION_RESET, base[TaskHook.RANDOMIZATION_RESET]),
             (TaskHook.TERMINATION_RESET, base[TaskHook.TERMINATION_RESET]),
             (TaskHook.ACTION_RESET, lambda env_ids: self.action_manager.reset(env_ids)),
@@ -132,9 +132,6 @@ class PolicyTask(BaseTask):
             # Last, so stateful terms reset against the written state and re-rendered sensors.
             (TaskHook.OBSERVATION_RESET, lambda env_ids: self.observation_manager.reset(env_ids)),
         ]
-
-    def _reset_reward(self, env_ids: torch.Tensor) -> None:
-        self._set_episode_extras(self.reward_manager.reset(env_ids))
 
     def _publish_episode_extras(self) -> None:
         # The logger reads extras every frame; a frame without resets reports no finished episodes.

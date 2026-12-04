@@ -227,12 +227,14 @@ class BaseTask:
             (TaskHook.REFRESH, lambda env_ids: self._refresh_envs_after_reset(env_ids)),
             (TaskHook.AFTER_RESET_SYNC, lambda env_ids: self._after_reset_synchronization(env_ids)),
             (TaskHook.RESET_CONTACTS, lambda env_ids: self.simulator.sensor_manager.reset_contacts(env_ids)),
-            (TaskHook.SENSOR_RERENDER, lambda env_ids: self._rerender_sensors(env_ids)),
+            (
+                TaskHook.SENSOR_RERENDER,
+                lambda env_ids: self.simulator.render_sensors(
+                    env_ids, self.simulator.simulator_config.sim.num_rerenders_on_reset
+                ),
+            ),
             (TaskHook.REANCHOR_GANTRY, lambda env_ids: self._reanchor_gantry(env_ids)),
         ]
-
-    def _rerender_sensors(self, env_ids: torch.Tensor) -> None:
-        self.simulator.render_sensors(env_ids, self.simulator.simulator_config.sim.num_rerenders_on_reset)
 
     def _reanchor_gantry(self, env_ids: torch.Tensor) -> None:
         if self.simulator.virtual_gantry is not None:

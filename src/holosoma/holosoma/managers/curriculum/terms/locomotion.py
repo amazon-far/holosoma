@@ -49,9 +49,6 @@ class AverageEpisodeLengthTracker(CurriculumTermBase):
             float(self.average_episode_length), device=self.env.device, dtype=torch.float
         )
 
-    def on_episode_end(self, env_ids: torch.Tensor, lengths: torch.Tensor) -> None:
-        self.record(env_ids, lengths)
-
     def update(self) -> None:
         return
 
@@ -59,17 +56,14 @@ class AverageEpisodeLengthTracker(CurriculumTermBase):
     def metrics(self) -> dict[str, torch.Tensor]:
         return {"average_episode_length": torch.tensor(self.get_average_value(), dtype=torch.float32)}
 
-    def record(self, env_ids: torch.Tensor, episode_lengths: torch.Tensor) -> None:
+    def on_episode_end(self, env_ids: torch.Tensor, lengths: torch.Tensor) -> None:
         """Fold the lengths of the episodes that ended in ``env_ids`` into the moving average."""
         if self._suppress_next_update:
             self._suppress_next_update = False
             return
 
-        num = env_ids.numel()
-        if num == 0:
-            return
-        current_average = torch.mean(episode_lengths.to(dtype=torch.float), dtype=torch.float)
-        weight = min(num / self.num_compute_average_epl, 1.0)
+        current_average = torch.mean(lengths.to(dtype=torch.float), dtype=torch.float)
+        weight = min(env_ids.numel() / self.num_compute_average_epl, 1.0)
         self.average_episode_length = self.average_episode_length * (1 - weight) + current_average * weight
 
     def suppress_next_update(self) -> None:

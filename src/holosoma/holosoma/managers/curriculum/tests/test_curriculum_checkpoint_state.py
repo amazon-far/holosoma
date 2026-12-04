@@ -109,13 +109,10 @@ class _Task:
 
 
 class _Curriculum:
-    def __init__(self, *, install: bool = False, **cfg_kwargs: Any) -> None:
+    def __init__(self, **cfg_kwargs: Any) -> None:
         self.task = _Task()
         self.manager = CurriculumManager(_curriculum_cfg(**cfg_kwargs), self.task, "cpu")
-        if install:
-            self.manager.install()
-        else:
-            self.manager.setup()
+        self.manager.install()
 
     @property
     def penalty(self) -> PenaltyCurriculum:
@@ -220,7 +217,7 @@ def test_first_episode_end_after_restore_keeps_tracker_average(penalty_key: str 
 
 
 def test_installed_curriculum_records_episode_ends_and_updates_once_per_frame() -> None:
-    curriculum = _Curriculum(install=True, num_compute_average_epl=1)
+    curriculum = _Curriculum(num_compute_average_epl=1)
     assert curriculum.task.metric_sources == [curriculum.manager]
 
     curriculum.task.episode_length_buf[:] = 800

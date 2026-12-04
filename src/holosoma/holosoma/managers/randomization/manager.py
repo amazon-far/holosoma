@@ -58,11 +58,7 @@ class RandomizationManager:
         RandomizationTermBase or None
             Stateful term instance if found, otherwise ``None``.
         """
-        return self.get_term(term_name)
-
-    def get_term(self, name: str) -> RandomizationTermBase | None:
-        """Return the class term registered as ``name``, or ``None``."""
-        return self.staged_terms.instances.get(name)
+        return self.staged_terms.instances.get(term_name)
 
     def iter_terms(self) -> ItemsView[str, RandomizationTermBase]:
         """Iterate over ``(name, instance)`` for the class terms."""

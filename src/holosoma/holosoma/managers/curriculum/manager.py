@@ -56,7 +56,7 @@ class CurriculumManager:
         """
         from holosoma.envs.base_task.task_hooks import TASK_SLOT, TaskHook
 
-        self.setup()
+        self.staged_terms.run("setup", self.env)
         self.env.hooks.add(Phase.EPISODE_END, self.on_episode_end, name="curriculum.episode_end")
         self.env.hooks.add(
             Phase.FRAME_END,
@@ -66,10 +66,6 @@ class CurriculumManager:
             before=HookRef(TASK_SLOT, TaskHook.EPISODE_EXTRAS),
         )
         self.env.add_metric_source(self)
-
-    def setup(self) -> None:
-        """Run setup hooks: ``setup()`` on every class term, then the setup functions."""
-        self.staged_terms.run("setup", self.env)
 
     def on_episode_end(self, env_ids: torch.Tensor) -> None:
         """Pass the ended episodes to every class term, then run the ``reset_terms`` functions."""
