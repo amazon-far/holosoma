@@ -12,6 +12,7 @@ import torch
 
 from holosoma.cosim.bridge import HeadBridge, Snapshot
 from holosoma.cosim.cuda import BufferSpec, FieldSpec, allocate_shared, shared_state_allocator
+from holosoma.cosim.launch import ENDPOINT, PEER_EXIT_TIMEOUT_S, PeerLaunch, PeerProcess, private_endpoint
 from holosoma.hooks import Phase
 
 if TYPE_CHECKING:
@@ -25,27 +26,43 @@ class HeadPlugin:
 
     Subclasses choose the fields the peer writes, the handshake the peer checks, and the hooks that
     publish. Installs the shared cache allocator, so it must be built before anything reads simulator state
-    (the task builds plugins before its managers); construction blocks until the peer accepts.
+    (the task builds plugins before its managers); construction blocks until the peer accepts. With a ``peer``
+    launch file, starts the peer first and stops it when the bridge closes.
     """
 
     name = "cosim"
 
     def __init__(self, cfg: CosimPluginConfig, task: BaseTask) -> None:
         simulator = task.simulator
-        if not cfg.endpoint:
-            raise ValueError("Set the co-simulation endpoint with --plugin.<key>.endpoint")
         if torch.device(simulator.sim_device).type != "cuda":
             raise ValueError("Co-simulation shares state through CUDA IPC; run the head on a CUDA device")
-        if simulator.hooks.installing_slot is None:
+        slot = simulator.hooks.installing_slot
+        if slot is None:
             raise RuntimeError("Co-simulation plugins are constructed by the task, which names their slot")
+        launch = PeerLaunch.load(cfg.peer) if cfg.peer else None
+        endpoint = cfg.endpoint
+        if not endpoint:
+            if launch is None or ENDPOINT not in launch.command:
+                raise ValueError(
+                    "Set the co-simulation endpoint with --plugin.<key>.endpoint, or a peer launch file whose "
+                    f"command takes {ENDPOINT} with --plugin.<key>.peer"
+                )
+            endpoint = private_endpoint(slot)
         self.simulator = simulator
-        self.bridge = HeadBridge(
-            simulator,
-            shared_state_allocator(simulator),
-            endpoint=cfg.endpoint,
-            writes=self.writes(),
-            handshake=self.handshake(),
-        )
+        self.peer = None if launch is None else PeerProcess(launch, endpoint)
+        try:
+            self.bridge = HeadBridge(
+                simulator,
+                shared_state_allocator(simulator),
+                endpoint=endpoint,
+                writes=self.writes(),
+                handshake=self.handshake(),
+                peer_alive=None if self.peer is None else self.peer.alive,
+            )
+        except BaseException:
+            if self.peer is not None:
+                self.peer.stop(timeout_s=0)
+            raise
         self._hooks = list(self.install(simulator.hooks))
         simulator.hooks.add(Phase.CLOSE, self.close, name=f"{self.name}.close")
 
@@ -67,7 +84,12 @@ class HeadPlugin:
             return
         for hook in self._hooks:
             hook.remove()
-        self.bridge.close()
+        try:
+            self.bridge.close()
+        finally:
+            if self.peer is not None:
+                # A failed bridge never told the peer to close, so it is not waited for.
+                self.peer.stop(timeout_s=0 if self.bridge.failed else PEER_EXIT_TIMEOUT_S)
 
 
 class PeerHandler:

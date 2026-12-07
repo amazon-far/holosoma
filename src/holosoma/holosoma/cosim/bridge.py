@@ -30,7 +30,8 @@ import enum
 import json
 import math
 import os
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -44,7 +45,7 @@ if TYPE_CHECKING:
 
 STARTUP_TIMEOUT_MS = 300000
 EXCHANGE_TIMEOUT_MS = 30000
-# How often an idle peer checks that its head is still running.
+# How often a waiting side checks that the other process is still running.
 HEAD_POLL_MS = 1000
 
 
@@ -80,15 +81,26 @@ class Snapshot:
 
 
 class ControlChannel:
-    """Metadata-only REQ/REP exchange; callers supply their private endpoint."""
+    """Metadata-only REQ/REP exchange; callers supply their private endpoint.
 
-    def __init__(self, *, endpoint: str, peer: bool = False, timeout_ms: int = STARTUP_TIMEOUT_MS) -> None:
+    With ``peer_alive``, waiting for a reply fails as soon as it returns false (the peer process exited).
+    """
+
+    def __init__(
+        self,
+        *,
+        endpoint: str,
+        peer: bool = False,
+        timeout_ms: int = STARTUP_TIMEOUT_MS,
+        peer_alive: Callable[[], bool] | None = None,
+    ) -> None:
         import zmq
 
         self.context = zmq.Context()
         self.socket = self.context.socket(zmq.REP if peer else zmq.REQ)
         self.socket.setsockopt(zmq.LINGER, 0)
         self.awaiting_reply = False
+        self.peer_alive = peer_alive
         self.set_timeout(timeout_ms)
         try:
             (self.socket.bind if peer else self.socket.connect)(endpoint)
@@ -99,6 +111,7 @@ class ControlChannel:
     def set_timeout(self, timeout_ms: int) -> None:
         import zmq
 
+        self.timeout_ms = timeout_ms
         self.socket.setsockopt(zmq.RCVTIMEO, timeout_ms)
         self.socket.setsockopt(zmq.SNDTIMEO, timeout_ms)
 
@@ -116,6 +129,13 @@ class ControlChannel:
         return reply
 
     def receive(self) -> dict[str, Any]:
+        if self.peer_alive is not None:
+            deadline = time.monotonic() + self.timeout_ms / 1000
+            while not self.socket.poll(min(HEAD_POLL_MS, self.timeout_ms)):
+                if not self.peer_alive():
+                    raise RuntimeError("The co-simulation peer exited before replying")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"The co-simulation peer did not reply within {self.timeout_ms} ms")
         message = self.socket.recv_json()
         if not isinstance(message, dict):
             raise TypeError(f"Bridge messages must be JSON objects, got {type(message).__name__}")
@@ -155,7 +175,8 @@ class HeadBridge:
     The handshake runs at construction; the peer's exports are mapped as :attr:`imports` and the written fields
     linked onto them. Callers decide when to :meth:`publish`; each exchange refreshes the fields the peer reads
     and orders later work after the peer's. After an exchange fails, other than by interruption, the bridge
-    refuses further exchanges and closes without contacting the peer.
+    refuses further exchanges and closes without contacting the peer. With ``peer_alive``, an exchange also fails
+    as soon as the peer process has exited.
     """
 
     def __init__(
@@ -168,6 +189,7 @@ class HeadBridge:
         handshake: Mapping[str, Any] | None = None,
         startup_timeout_ms: int = STARTUP_TIMEOUT_MS,
         exchange_timeout_ms: int = EXCHANGE_TIMEOUT_MS,
+        peer_alive: Callable[[], bool] | None = None,
     ) -> None:
         import torch
         import warp as wp
@@ -186,7 +208,7 @@ class HeadBridge:
         if not shared:
             raise ValueError("The allocator shares no state; install it before simulator state is first read")
         self.reads = shared
-        self.control = ControlChannel(endpoint=endpoint, timeout_ms=startup_timeout_ms)
+        self.control = ControlChannel(endpoint=endpoint, timeout_ms=startup_timeout_ms, peer_alive=peer_alive)
         self.ready = wp.Event(device=simulator.sim_device, interprocess=True)
         self.sequence = 0
         self.closed = self.failed = False

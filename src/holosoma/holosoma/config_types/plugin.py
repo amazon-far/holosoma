@@ -104,14 +104,19 @@ class CosimPluginConfig(PluginConfig):
     """Base config for a plugin that shares this simulator's state with a co-simulation peer."""
 
     endpoint: str = ""
-    """ZeroMQ endpoint the peer listens on, e.g. ``ipc:///tmp/$USER/cosim.sock``."""
+    """ZeroMQ endpoint the peer listens on, e.g. ``ipc:///tmp/$USER/cosim.sock``; with ``peer``, chosen if empty."""
+
+    peer: str = ""
+    """YAML launch file the head starts the peer from: ``command``, a shell command line in which ``{endpoint}``
+    is replaced by the endpoint (see ``holosoma.cosim.launch``). Empty: start the peer yourself, first."""
 
 
 @dataclass(frozen=True)
 class CosimRenderPluginConfig(CosimPluginConfig):
     """Publish this simulator's state to a co-simulation renderer, and take remote cameras' images from it.
 
-    Start the renderer first: ``python -m holosoma.cosim.render --endpoint <endpoint> <run_sim args>``.
+    Start the renderer first, ``python -m holosoma.cosim.render --endpoint <endpoint> <run_sim args>``, or name
+    a launch file running that command as ``peer``.
     """
 
     def get_cls(self) -> Callable[..., Any]:

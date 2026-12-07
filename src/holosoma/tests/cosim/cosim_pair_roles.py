@@ -1,9 +1,10 @@
 """Run one side of a co-simulation with an MJWarp head and save its last camera frame and state.
 
-usage: cosim_pair_roles.py {head,peer} --endpoint ipc://... --output DIR [--frames N] [--num-envs N]
-       [--loopback] [--simulator {mjwarp,isaacsim}]
-The peer writes ``DIR/ready`` once it accepts connections and exits after the head closes. ``--simulator``
-selects the peer's backend; the head is always MJWarp.
+usage: cosim_pair_roles.py head --peer LAUNCH.yaml --output DIR [--frames N] [--num-envs N] [--loopback]
+       cosim_pair_roles.py peer --endpoint ipc://... --output DIR [--num-envs N] [--loopback]
+       [--simulator {mjwarp,isaacsim}]
+The head starts the peer from its launch file and closes it when done. ``--simulator`` selects the peer's
+backend; the head is always MJWarp.
 
 The head resets every environment at the start, and the last one halfway through; both sides re-render
 starting environments (``sim.num_rerenders_on_reset=1``). With ``--loopback`` both sides add rgb + depth
@@ -19,7 +20,6 @@ import shlex
 import subprocess
 import sys
 import tempfile
-import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -28,8 +28,8 @@ _REPO = Path(__file__).resolve().parents[4]
 _TIMEOUT_S = 900
 
 
-def config(num_envs: int, loopback: bool = False, *, endpoint: str | None = None, backend: str = "mjwarp") -> Any:
-    """The scene both sides run on ``backend``; with ``endpoint``, the head's, publishing there."""
+def config(num_envs: int, loopback: bool = False, *, peer: Path | None = None, backend: str = "mjwarp") -> Any:
+    """The scene both sides run on ``backend``; with ``peer``, the head's, starting the peer from that file."""
     from holosoma.config_types.plugin import CosimRenderPluginConfig, PluginConfig
     from holosoma.config_types.run_sim import RunSimConfig
     from holosoma.config_values import sensor, simulator
@@ -48,9 +48,9 @@ def config(num_envs: int, loopback: bool = False, *, endpoint: str | None = None
     cameras: dict[str, Any] = {"overview": camera}
     if loopback:
         camera = replace(camera, data_types=["rgb", "depth"])
-        remote = replace(camera, remote=None if endpoint is None else "cosim")
+        remote = replace(camera, remote=None if peer is None else "cosim")
         cameras = {"overview": camera, "loopback": remote, "still": camera}
-    plugins: dict[str, PluginConfig] = {} if endpoint is None else {"cosim": CosimRenderPluginConfig(endpoint=endpoint)}
+    plugins: dict[str, PluginConfig] = {} if peer is None else {"cosim": CosimRenderPluginConfig(peer=str(peer))}
     run = replace(run, training=replace(run.training, num_envs=num_envs, headless=True), sensor=cameras, plugin=plugins)
     set_simulator_type(run.simulator)
     return run
@@ -111,19 +111,18 @@ def peer(endpoint: str, output: Path, num_envs: int, loopback: bool, backend: st
                 super().step(snapshot, state)
 
         bridge = PeerBridge(LinkCheckingHandler(task), endpoint=endpoint)
-        (output / "ready").write_text("ready\n")
         bridge.run()
         # Inside the session: closing Isaac Sim's app ends the process.
         torch.save({**saved, "frames": task.frames_rendered}, output / "peer.pt")
 
 
-def head(endpoint: str, output: Path, frames: int, num_envs: int, loopback: bool) -> None:
+def head(peer_launch: Path, output: Path, frames: int, num_envs: int, loopback: bool) -> None:
     import torch
 
     from holosoma.hooks import Phase
 
     saved: dict[str, Any] = {}
-    with config(num_envs, loopback, endpoint=endpoint).create_task() as task:
+    with config(num_envs, loopback, peer=peer_launch).create_task() as task:
         sim = task.simulator
         cosim = task.installed_plugins["cosim"]
         sim.hooks.add(Phase.FRAME_END, lambda: capture(sim, saved), after=sim.sensor_render_hook)
@@ -152,48 +151,47 @@ def head(endpoint: str, output: Path, frames: int, num_envs: int, loopback: bool
     torch.save(saved, output / "head.pt")
 
 
-def _role(role: str, output: Path, args: list[str], renderer: str) -> subprocess.Popen[bytes]:
-    command = [str(Path(__file__)), role, "--output", str(output), *args]
-    log = (output / f"{role}.log").open("wb")
-    if role == "peer" and renderer != "mjwarp":
-        # Another simulator's environment, running this tree.
-        setup = _REPO / "scripts" / f"source_{renderer}_setup.sh"
-        script = f"source {shlex.quote(str(setup))} && PYTHONPATH={shlex.quote(str(_REPO / 'src/holosoma'))} "
-        script += f"exec python {shlex.join([*command, '--simulator', renderer])}"
-        return subprocess.Popen(["/bin/bash", "-c", script], stdout=log, stderr=subprocess.STDOUT)
-    return subprocess.Popen([sys.executable, *command], stdout=log, stderr=subprocess.STDOUT)
+def _peer_command(output: Path, args: list[str], renderer: str) -> str:
+    """The peer's shell command line, taking the head's ``{endpoint}`` and logging to ``output/peer.log``."""
+    command = [str(Path(__file__)), "peer", "--output", str(output), *args, "--simulator", renderer]
+    log = shlex.quote(str(output / "peer.log"))
+    if renderer == "mjwarp":
+        return f"exec {shlex.join([sys.executable, *command])} --endpoint {{endpoint}} > {log} 2>&1"
+    # Another simulator's environment, running this tree.
+    setup = shlex.quote(str(_REPO / "scripts" / f"source_{renderer}_setup.sh"))
+    tree = shlex.quote(str(_REPO / "src/holosoma"))
+    return f"source {setup} && PYTHONPATH={tree} exec python {shlex.join(command)} --endpoint {{endpoint}} > {log} 2>&1"
 
 
 def run_pair(num_envs: int, *extra: str, renderer: str = "mjwarp") -> tuple[dict, dict]:
-    """Run an MJWarp head against a ``renderer`` peer to completion; return what each saved.
+    """Run an MJWarp head, which starts a ``renderer`` peer from a launch file, to completion; return what each saved.
 
     A ``renderer`` other than ``mjwarp`` runs under ``scripts/source_<renderer>_setup.sh``.
     """
     import torch
+    import yaml
 
-    # Unix socket paths are limited to 107 characters; keep the endpoint short.
     with tempfile.TemporaryDirectory(prefix="cosim-") as directory:
         output = Path(directory)
-        args = ["--endpoint", f"ipc://{output}/control.sock", "--num-envs", str(num_envs), *extra]
-        peer_process = _role("peer", output, args, renderer)
-        try:
-            deadline = time.monotonic() + _TIMEOUT_S
-            while not (output / "ready").exists():
-                assert peer_process.poll() is None, (output / "peer.log").read_text()
-                assert time.monotonic() < deadline, "peer did not start"
-                time.sleep(0.2)
-            head_process = _role("head", output, args, renderer)
-            assert head_process.wait(_TIMEOUT_S) == 0, (output / "head.log").read_text()
-            assert peer_process.wait(_TIMEOUT_S) == 0, (output / "peer.log").read_text()
-        finally:
-            peer_process.kill()
+        args = ["--num-envs", str(num_envs), *extra]
+        launch = output / "peer.yaml"
+        launch.write_text(yaml.safe_dump({"command": _peer_command(output, args, renderer)}))
+        head_args = [str(Path(__file__)), "head", "--peer", str(launch), "--output", str(output), *args]
+        with (output / "head.log").open("wb") as log:
+            head = subprocess.run(
+                [sys.executable, *head_args], stdout=log, stderr=subprocess.STDOUT, timeout=_TIMEOUT_S, check=False
+            )
+        peer_log = output / "peer.log"
+        logs = (output / "head.log").read_text() + (peer_log.read_text() if peer_log.exists() else "")
+        assert head.returncode == 0, logs
         return torch.load(output / "head.pt"), torch.load(output / "peer.pt")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=["head", "peer"])
-    parser.add_argument("--endpoint", required=True)
+    parser.add_argument("--endpoint")
+    parser.add_argument("--peer", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--frames", type=int, default=40)
     parser.add_argument("--num-envs", type=int, default=2)
@@ -203,7 +201,7 @@ def main() -> None:
     if args.role == "peer":
         peer(args.endpoint, args.output, args.num_envs, args.loopback, args.simulator)
     else:
-        head(args.endpoint, args.output, args.frames, args.num_envs, args.loopback)
+        head(args.peer, args.output, args.frames, args.num_envs, args.loopback)
 
 
 if __name__ == "__main__":

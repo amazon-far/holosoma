@@ -31,6 +31,27 @@ python -m holosoma.run_sim \
   plugin.cosim:cosim-render --plugin.cosim.endpoint ipc:///tmp/$USER/cosim.sock
 ```
 
+Or let the head start the renderer: put its command line in a launch file and name the file as the plugin's
+`peer`. The command is any shell command line, here sourcing the Isaac Sim environment first; `{endpoint}` is
+replaced by an endpoint the head picks. The head starts it before connecting, fails as soon as it exits early,
+and waits for it to exit when the head closes:
+
+```yaml
+# renderer.yaml
+command: >-
+  source scripts/source_isaacsim_setup.sh &&
+  python -m holosoma.cosim.render --endpoint {endpoint}
+  simulator:isaacsim robot:g1-29dof terrain:terrain-locomotion-mix --training.num-envs 4
+  sensor.overview:overview > renderer.log 2>&1
+```
+
+```bash
+python -m holosoma.run_sim \
+  simulator:mjwarp robot:g1-29dof terrain:terrain-locomotion-mix --training.num-envs 4 \
+  sensor.overview:overview --sensor.overview.remote cosim \
+  plugin.cosim:cosim-render --plugin.cosim.peer renderer.yaml
+```
+
 Each time a camera is due, the head publishes after its local cameras render. The renderer applies the
 state and renders its cameras straight into shared memory; the head's remote cameras read those images in
 place (`camera/<name>/<rgb|depth>`), filled before `simulator.sensor_render_hook`, so observation terms and
