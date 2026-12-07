@@ -40,6 +40,7 @@ BasePolicy::BasePolicy(InferenceConfig config, PolicyContext& context)
       default_dof_angles_(config_.robot.default_dof_angles),
       obs_builder_(config_.observation),
       latency_(static_cast<int>(config_.task.rl_rate)) {
+  if (config_.task.init_ramp_steps < 1) throw ConfigError("task.init_ramp_steps: must be >= 1");
   joint_offsets_.assign(static_cast<size_t>(num_dofs_), 0.0);
   if (config_.robot.joint_offsets_deg) {
     for (size_t i = 0; i < joint_offsets_.size(); ++i) {
@@ -270,7 +271,7 @@ std::optional<ManualCommand> BasePolicy::manual_command(const RobotState&) { ret
 std::vector<double> BasePolicy::init_target(const RobotState& state) {
   std::vector<double> q(state.dof_pos.begin(), state.dof_pos.begin() + num_dofs_);
   if (get_ready_state_) {
-    const double alpha = static_cast<double>(init_count_) / 500.0;
+    const double alpha = static_cast<double>(init_count_) / static_cast<double>(config_.task.init_ramp_steps);
     for (size_t i = 0; i < q.size(); ++i) {
       q[i] = state.dof_pos[i] + (default_dof_angles_[i] - state.dof_pos[i]) * alpha;
     }
@@ -294,7 +295,7 @@ void BasePolicy::policy_action(const RobotState& state) {
     LatencyTracker::Scope scope(latency_, "preprocessing");
     if (get_ready) {
       q_target = init_target(state);
-      init_count_ = std::min(init_count_, 500);
+      init_count_ = std::min(init_count_, config_.task.init_ramp_steps);
       // Stiffer (or softer) gains while ramping to the start pose; the policy keeps its own.
       const double scale = config_.robot.interp_gain_scale;
       if (scale != 1.0) {

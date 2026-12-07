@@ -5,7 +5,6 @@
 #include "holosoma_cpp/api.hpp"
 #include "holosoma_cpp/contextual_policy.hpp"
 #include "holosoma_cpp/holosoma_inference_core.hpp"
-#include "holosoma_cpp/tracker_policy.hpp"
 #include "holosoma_cpp/wbt_policy.hpp"
 
 namespace py = pybind11;
@@ -113,29 +112,29 @@ PYBIND11_MODULE(_native, m) {
                                const auto* tracker = dynamic_cast<const GeneralWBTPolicy*>(&policy.policy());
                                return tracker ? tracker->core().TrainedLookaheadOffsets() : std::vector<int>{};
                              })
-      // Holosoma trackers (tracker_policy.hpp): the checkpoint's joint order, the active model's metadata
-      // (empty for other policies), whether it reads a world root pose, and whether stepped states carry one.
-      .def_property_readonly("checkpoint_dof_names",
-                             [](const Policy& policy) {
-                               const auto* tracker = dynamic_cast<const GeneralWBTPolicy*>(&policy.policy());
-                               return tracker ? tracker->core().JointNames() : policy.dof_names();
-                             })
-      .def_property_readonly("model_metadata",
-                             [](const Policy& policy) {
-                               const auto* tracker = dynamic_cast<const HolosomaTrackerPolicy*>(&policy.policy());
-                               return tracker ? tracker->model_metadata() : std::map<std::string, std::string>{};
-                             })
-      .def_property_readonly("uses_root_position",
-                             [](const Policy& policy) {
-                               const auto* tracker = dynamic_cast<const GeneralWBTPolicy*>(&policy.policy());
-                               return tracker != nullptr && tracker->core().UsesRootPosition();
+      // The active model's tracker contract (tracker_contract.cpp), or None for other checkpoints, and whether
+      // stepped states carry a world root pose (GeneralWBTPolicy::set_root_pose_valid).
+      .def_property_readonly("tracker_contract",
+                             [](const Policy& policy) -> py::object {
+                               const auto* wbt = dynamic_cast<const GeneralWBTPolicy*>(&policy.policy());
+                               if (!wbt || !wbt->core().HasTrackerContract()) return py::none();
+                               const live::WbtPolicy& core = wbt->core();
+                               py::dict out;
+                               out["kind"] = core.TrackerKind();
+                               out["anchor_body"] = core.AnchorBodyName();
+                               out["reference_joint_velocity"] = core.ReferenceJointVelocity();
+                               out["control_rate_hz"] = core.ControlRateHz();
+                               out["observation_dim"] = core.ObservationDim();
+                               out["uses_root_position"] = core.UsesRootPosition();
+                               out["uses_pose_validity"] = core.UsesPoseValidity();
+                               return std::move(out);
                              })
       .def(
           "set_root_pose_valid",
           [](Policy& policy, bool valid) {
-            auto* tracker = dynamic_cast<HolosomaTrackerPolicy*>(&policy.policy());
-            if (!tracker) throw py::value_error("A world root pose requires a Holosoma tracker checkpoint");
-            tracker->set_root_pose_valid(valid);
+            auto* wbt = dynamic_cast<GeneralWBTPolicy*>(&policy.policy());
+            if (!wbt) throw py::value_error("A world root pose requires a live WBT checkpoint");
+            wbt->set_root_pose_valid(valid);
           },
           py::arg("valid"))
       .def(
@@ -272,8 +271,6 @@ PYBIND11_MODULE(_native, m) {
            }),
            py::arg("model_path"), py::arg("backend") = "cpu",
            py::arg("history_initialization") = "repeat_first_valid_obs")
-      .def_property_readonly("has_tracker_contract", &live::WbtPolicy::HasTrackerContract)
-      .def_property_readonly("joint_names", &live::WbtPolicy::JointNames)
       .def_property_readonly(
           "history_initialization",
           [](const live::WbtPolicy& p) { return std::string(live::ToString(p.HistoryInitialization())); })

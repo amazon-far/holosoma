@@ -20,6 +20,8 @@ from pathlib import Path
 
 import numpy as np
 
+from holosoma_inference.utils.math.misc import get_index_of_a_in_b
+
 
 def _decode_names(values: np.ndarray) -> list[str]:
     return [value.decode("utf-8") if isinstance(value, bytes) else str(value) for value in values.tolist()]
@@ -66,7 +68,6 @@ class ReferenceMotion:
         joint_pos: np.ndarray,
         joint_vel: np.ndarray,
         anchor_quat_w: np.ndarray,
-        fps: float,
         anchor_pos_w: np.ndarray | None = None,
     ):
         num_frames = joint_pos.shape[0]
@@ -84,7 +85,6 @@ class ReferenceMotion:
         self._anchor_quat_w = anchor_quat_w
         self._anchor_pos_w = anchor_pos_w
         self._zero_joint_vel = np.zeros_like(joint_vel[0])
-        self.fps = float(fps)
 
     @classmethod
     def load(
@@ -112,7 +112,7 @@ class ReferenceMotion:
             missing = sorted(set(dof_names) - set(joint_names))
             if missing or len(joint_names) != len(dof_names):
                 raise ValueError(f"Reference motion joint_names do not match the robot joints (missing {missing})")
-            order = np.array([joint_names.index(name) for name in dof_names], dtype=np.int64)
+            order = np.array(get_index_of_a_in_b(dof_names, joint_names), dtype=np.int64)
 
             joint_pos = data["joint_pos"].astype(np.float32)
             joint_pos = joint_pos[:, 7:] if joint_pos.shape[1] == 7 + len(joint_names) else joint_pos
@@ -156,7 +156,6 @@ class ReferenceMotion:
                 joint_pos=joint_pos,
                 joint_vel=joint_vel,
                 anchor_quat_w=body_quat_w[:, body_names.index(anchor_body)],
-                fps=fps,
                 anchor_pos_w=anchor_pos_w,
             )
 

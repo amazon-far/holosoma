@@ -56,6 +56,18 @@ class BaseInterface(ABC):
         """
         raise NotImplementedError
 
+    @property
+    def has_root_odometry(self) -> bool:
+        """Whether ``get_root_odometry`` can return samples (a simulator bridge's base odometry)."""
+        return False
+
+    def get_root_odometry(self):
+        """The newest base odometry ``(position_xyz, quat_wxyz, lin_vel_body)`` in the world frame, or None.
+
+        Optional: a robot SDK reports no world root pose; interfaces that read one override this.
+        """
+        return
+
     def update_config(self, robot_config: RobotConfig):
         """
         Update the robot configuration and propagate to internal components.

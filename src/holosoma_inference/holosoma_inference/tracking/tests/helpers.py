@@ -4,16 +4,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
 
 from holosoma_inference.config.config_values.robot import g1_29dof
-from holosoma_inference.tools.restamp_tracker_onnx import build_contract
-from holosoma_inference.tools.tracker_specs import SPECS
-from holosoma_inference.tracking.contract import TrackerContract
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 NUM_DOFS = 29
@@ -26,29 +22,31 @@ BODY_NAMES = (
 )  # fmt: skip
 
 
-def export_record(kind: str) -> dict[str, Any]:
-    """A training export's metadata (reduced): per-joint values, term names and the training config structure.
+class ReleaseContract:
+    """The tracker contract metadata of a released checkpoint: Holosoma-Local (``local``), Holosoma-Global
+    (``global``), and Holosoma-Global with the trailing pose-validity input (``global-pose-validity``)."""
 
-    Like the released checkpoints, the local export records its repeat-first history and the global exports
-    record no history initialization (their training zero-filled). ``global-pose-validity`` is the global export
-    with the trailing pose-validity input.
-    """
-    return json.loads((FIXTURES / f"holosoma_{kind.replace('-', '_')}_export.json").read_text())
+    def __init__(self, kind: str) -> None:
+        record = json.loads((FIXTURES / f"tracker_contract_{kind.replace('-', '_')}.json").read_text())
+        self._metadata: dict[str, str] = record["metadata"]
+        self.observation_dim: int = record["observation_dim"]
+        self.dof_names: tuple[str, ...] = tuple(json.loads(self._metadata["dof_names"]))
+        self.kp: tuple[float, ...] = tuple(json.loads(self._metadata["kp"]))
+        self.kd: tuple[float, ...] = tuple(json.loads(self._metadata["kd"]))
+
+    def to_metadata(self) -> dict[str, str]:
+        return dict(self._metadata)
 
 
-def release_contract(kind: str) -> TrackerContract:
-    return build_contract(export_record(kind)["metadata"], SPECS[f"holosoma-{kind}"])
+def release_contract(kind: str) -> ReleaseContract:
+    return ReleaseContract(kind)
 
 
-def stub_weight(obs_dim: int) -> np.ndarray:
+def write_tracker_onnx(path: Path, metadata: dict[str, str], obs_dim: int) -> None:
+    """An ``obs``/``time_step`` -> ``actions`` stub actor carrying ``metadata``."""
     i = np.arange(obs_dim, dtype=np.float64)[:, None]
     j = np.arange(NUM_DOFS, dtype=np.float64)[None, :]
-    return (0.02 * np.sin(0.7 * i + 1.3 * j)).astype(np.float32)
-
-
-def write_tracker_onnx(path: Path, metadata: dict[str, str], obs_dim: int, *, weight: np.ndarray | None = None) -> None:
-    """An ``obs``/``time_step`` -> ``actions`` stub actor carrying ``metadata``."""
-    weight = stub_weight(obs_dim) if weight is None else weight
+    weight = (0.02 * np.sin(0.7 * i + 1.3 * j)).astype(np.float32)
     graph = helper.make_graph(
         [helper.make_node("MatMul", ["obs", "W"], ["h"]), helper.make_node("Tanh", ["h"], ["actions"])],
         "tracker_stub",
@@ -73,9 +71,9 @@ def random_quat_wxyz(rng: np.random.Generator, count: int, max_angle: float) -> 
     return np.concatenate([np.cos(angle / 2), axis * np.sin(angle / 2)], axis=-1)
 
 
-def make_clip(frames: int, *, walking: bool, seed: int = 7) -> dict[str, np.ndarray]:
+def make_clip(frames: int, *, walking: bool) -> dict[str, np.ndarray]:
     """A smooth 50 Hz holosoma clip in the robot (SDK) joint order."""
-    rng = np.random.default_rng(seed)
+    rng = np.random.default_rng(7)
     t = np.arange(frames)[:, None] / 50.0
     phase = rng.uniform(0, 2 * np.pi, size=(1, NUM_DOFS))
     joints = 0.3 * np.sin(2 * np.pi * 0.8 * t + phase) + rng.normal(0, 0.05, size=(1, NUM_DOFS))
@@ -103,11 +101,9 @@ def make_clip(frames: int, *, walking: bool, seed: int = 7) -> dict[str, np.ndar
     }
 
 
-def robot_state(
-    rng: np.random.Generator, *, pos: np.ndarray | None = None, quat_wxyz: np.ndarray | None = None
-) -> np.ndarray:
+def robot_state(rng: np.random.Generator, *, pos: np.ndarray | None = None) -> np.ndarray:
     """A robot-order state ``[pos | quat_wxyz | q | lin_vel_world | ang_vel_body | dq]`` of shape (1, 94)."""
-    quat = random_quat_wxyz(rng, 1, 0.4)[0] if quat_wxyz is None else np.asarray(quat_wxyz)
+    quat = random_quat_wxyz(rng, 1, 0.4)[0]
     position = rng.normal(0, 0.3, 3) if pos is None else np.asarray(pos)
     lin_vel = rng.normal(0, 0.5, 3)
     ang_vel = rng.normal(0, 1.0, 3)

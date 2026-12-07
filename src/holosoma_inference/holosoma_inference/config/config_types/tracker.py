@@ -14,16 +14,13 @@ class TrackerTaskConfig(TaskConfig):
     """Task configuration for Holosoma-Local and Holosoma-Global.
 
     The observation layout, joint order, gains and action scaling come from the checkpoint's tracker
-    contract (``holosoma_inference.tracking.contract``); this config selects the reference clip and, for
+    contract (read by the native core); this config selects the reference clip and, for
     Holosoma-Global, the world root-pose source. The contract's history initialization is authoritative:
     ``wbt_history_initialization`` must match it, or the checkpoint fails to load.
     """
 
     NATIVE_FIELDS: ClassVar[tuple[str, ...]] = ("init_ramp_steps", "init_ramp_gains")
     """Fields beyond ``TaskConfig``'s that cross to the native engine (``holosoma_inference.native``)."""
-
-    policy_type: str = "holosoma_tracker"
-    """Policy class key in the ``holosoma.policies.by_type`` entry-point group."""
 
     ref_motion_path: str = ""
     """Reference motion NPZ (format in ``holosoma_inference.tracking.reference``). Required."""

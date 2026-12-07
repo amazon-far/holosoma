@@ -1,26 +1,6 @@
-"""Holosoma motion trackers (Local and Global) on the native engine, with the reference clip supplied by the host.
-
-The checkpoint's tracker contract (``holosoma_inference.tracking.contract``) defines the observation,
-gains, action scaling and joint order; the native engine builds the observation and runs inference.
-This runner owns the reference clip: every control tick it hands the engine the reference frames at
-the contract's lookahead offsets from its frame cursor, and advances the cursor after each policy tick
-while the clip plays. The final frame is held with zero joint velocity.
-
-Holosoma-Global also tracks the reference root translation. The runner writes the world root pose of
-``task.root_source`` (``holosoma_inference.tracking.root_source``) into each state it steps, refuses to
-start without a valid sample, and faults while tracking once the sample is invalid or stale.
-
-Control flow, with the preset's ``task.init_ramp_gains = "stiff"``: the stiff startup hold, the init
-command (a ramp from the hold to the clip's first pose with the stiff gains), start (policy and clip
-start together as a fresh episode), stop (back to the stiff hold) and the start-motion-clip command
-(restart the clip from its first frame as a fresh episode).
-
-With a simulation clock (``task.use_sim_time``) the runner warns once when the simulator runs slower than real
-time (``RealTimeCheck``): the clip would then play faster, in sim time, than the policy was trained for.
-
-On every exit, as the C++ runner does, the runner holds the damping command (kp = 0, kd = ``task.damping_kd``
-at the measured pose) for 0.5 s before it closes: a normal end, an exception (a fault), SIGINT and SIGTERM, in
-its own run loop and in dual mode, which closes it the same way.
+"""Holosoma motion trackers (Local and Global) on the native engine, with the reference clip and the world root pose
+(Holosoma-Global) supplied by the host. The native core parses the checkpoint's tracker contract, builds the
+observation and runs inference; this runner plays the clip at the contract's lookahead offsets.
 """
 
 from __future__ import annotations
@@ -35,9 +15,8 @@ from holosoma_inference import _native
 from holosoma_inference.config.config_types.tracker import TrackerTaskConfig
 from holosoma_inference.inputs.api.commands import StateCommand
 from holosoma_inference.policies.native_runner import NativeWbtRunner
-from holosoma_inference.tracking.contract import TrackerContract, parse_tracker_contract
 from holosoma_inference.tracking.reference import ReferenceMotion
-from holosoma_inference.tracking.root_source import RootSource, build_root_source, validate_root_pose
+from holosoma_inference.tracking.root_source import RootPose, RootSource, build_root_source, validate_root_pose
 from holosoma_inference.utils.rate import RateLimiter
 
 EXIT_DAMPING_S = 0.5
@@ -80,7 +59,6 @@ class RealTimeCheck:
         self.monotonic = monotonic
         self.bridge_remedy = bridge_remedy
         self.factor = None
-        self.warnings = 0
         self._sample = None
         self._slow_since = None
         self._last_warning = None
@@ -106,7 +84,6 @@ class RealTimeCheck:
         slow_for = now - self._slow_since
         if slow_for > self.warn_after_s and (self._last_warning is None or now - self._last_warning >= self.repeat_s):
             self._last_warning = now
-            self.warnings += 1
             self.logger.warning(
                 "The simulator has run at {:.2f}x real time for {:.0f} s. The tracker ticks at its wall-clock rate, "
                 "so in sim time the reference plays {:.1f}x faster and the robot may fall. Check the simulator's "
@@ -122,7 +99,11 @@ class RealTimeCheck:
 class NativeTrackerRunner(NativeWbtRunner):
     """Holosoma tracker: host-side reference clip and root pose, native observation and inference.
 
-    ``root_pose_source`` replaces the root source ``task.root_source`` would build (tests, replays).
+    Every control tick the engine gets the reference frames at the lookahead offsets from the frame cursor,
+    which advances after each policy tick while the clip plays; the final frame is held with zero joint
+    velocity. Holosoma-Global's states carry the root source's world pose. On exit the runner holds damping
+    (kp = 0, kd = ``task.damping_kd``) for 0.5 s, as the C++ runner does. ``root_pose_source`` replaces the
+    root source ``task.root_source`` would build (tests, replays).
     """
 
     def __init__(self, config, *, root_pose_source: RootSource | None = None, **kwargs):
@@ -138,21 +119,22 @@ class NativeTrackerRunner(NativeWbtRunner):
         self._closed = False
         self._previous_sigterm = None
         self._root: RootSource | None = None
+        # Yaw from a motion-capture world frame into the IMU's, captured once per engagement.
+        self._mocap_yaw: float | None = None
         super().__init__(config, **kwargs)
         self.real_time = RealTimeCheck(
             self.logger, bridge_remedy=ODOMETRY_BRIDGE_REMEDY if config.task.root_source == "sim" else BRIDGE_REMEDY
         )
         self._contract = self._active_contract()
         self._offsets = [int(offset) for offset in self.native._engine.lookahead_offsets]
-        self._anchor_position = bool(self.native._engine.uses_root_position)
         self._configure_root(root_pose_source)
         self.reference = ReferenceMotion.load(
             config.task.ref_motion_path,
             dof_names=self.dof_names,
-            anchor_body=self._contract.anchor_body,
-            joint_velocity=self._contract.reference_joint_velocity,
-            control_rate_hz=self._contract.control_rate_hz,
-            anchor_position=self._anchor_position,
+            anchor_body=self._contract["anchor_body"],
+            joint_velocity=self._contract["reference_joint_velocity"],
+            control_rate_hz=self._contract["control_rate_hz"],
+            anchor_position=self._contract["uses_root_position"],
         )
         if not 0 <= config.task.motion_start_timestep < self.reference.num_frames:
             raise ValueError(
@@ -165,20 +147,23 @@ class NativeTrackerRunner(NativeWbtRunner):
             self._previous_sigterm = signal.signal(signal.SIGTERM, _exit_on_sigterm)
         self.logger.info(
             "Holosoma tracker ({}): {}-D observation, lookahead {}; root source {}; reference {} ({} frames)",
-            self._contract.kind,
-            self._contract.observation_dim,
+            self._contract["kind"],
+            self._contract["observation_dim"],
             self._offsets,
             config.task.root_source,
             config.task.ref_motion_path,
             self.reference.num_frames,
         )
 
-    def _active_contract(self) -> TrackerContract:
-        return parse_tracker_contract(dict(self.native._engine.model_metadata))
+    def _active_contract(self) -> dict:
+        contract = self.native.tracker_contract
+        if contract is None:
+            raise ValueError(f"{self.active_model_path} carries no Holosoma tracker contract")
+        return contract
 
     def _configure_root(self, injected: RootSource | None) -> None:
         task = self.config.task
-        if self._contract.kind == "local" and task.root_source != "local":
+        if self._contract["kind"] == "local" and task.root_source != "local":
             raise ValueError("Holosoma-Local reads no world root pose; task.root_source must be 'local'")
         if task.root_source == "local":
             if injected is not None:
@@ -186,7 +171,7 @@ class NativeTrackerRunner(NativeWbtRunner):
         else:
             self._root = injected if injected is not None else build_root_source(task, self.interface)
         self.native._engine.set_root_pose_valid(self._root is not None)
-        if self._contract.kind == "global" and self._root is None and not self._contract.uses("pose_validity"):
+        if self._contract["kind"] == "global" and self._root is None and not self._contract["uses_pose_validity"]:
             self.logger.warning(
                 "This checkpoint was trained with a world root pose; without one (task.root_source=local) it tracks "
                 "the reference's joints and heading but not its translation"
@@ -202,10 +187,21 @@ class NativeTrackerRunner(NativeWbtRunner):
                 raise
             return state  # not tracking: the engine reads no root pose
         state = np.array(state, dtype=np.float64, copy=True).reshape(1, -1)
+        position, lin_vel = self._in_imu_frame(pose, state[0, 3:7])
         n = self.num_dofs
-        state[0, 0:3] = pose.position
-        state[0, 7 + n : 10 + n] = 0.0 if pose.lin_vel_w is None else pose.lin_vel_w
+        state[0, 0:3] = position
+        state[0, 7 + n : 10 + n] = 0.0 if lin_vel is None else lin_vel
         return state
+
+    def _in_imu_frame(self, pose: RootPose, imu_quat_wxyz: np.ndarray):
+        """A motion-capture sample rotated into the IMU's yaw frame, with the yaw offset captured at engagement."""
+        if pose.quat_wxyz is None:  # the source shares the IMU's world frame
+            return pose.position, pose.lin_vel_w
+        if self._mocap_yaw is None:
+            self._mocap_yaw = _yaw(imu_quat_wxyz) - _yaw(pose.quat_wxyz)
+        c, s = np.cos(self._mocap_yaw), np.sin(self._mocap_yaw)
+        rotation = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+        return rotation @ pose.position, None if pose.lin_vel_w is None else rotation @ pose.lin_vel_w
 
     @property
     def frame(self) -> int:
@@ -224,7 +220,7 @@ class NativeTrackerRunner(NativeWbtRunner):
         current.q = reference.joint_pos(frame).astype(np.float64).tolist()
         current.dq = reference.joint_vel(frame).astype(np.float64).tolist()
         current.quat = reference.anchor_quat_w(frame).astype(np.float64).tolist()
-        if self._anchor_position:
+        if self._contract["uses_root_position"]:
             window.pos = [reference.anchor_pos_w(f).astype(np.float64).tolist() for f in frames]
             current.pos = reference.anchor_pos_w(frame).astype(np.float64).tolist()
         window.current = current
@@ -245,6 +241,9 @@ class NativeTrackerRunner(NativeWbtRunner):
     def _step_native(self, state):
         if self._clock is not None:  # a simulation clock (task.use_sim_time, or an injected one)
             self.real_time.update(self._clock.get_clock())
+        if self._start_pending and self._root is not None and self._root.sample() is not None:
+            self._start_pending = False
+            self._handle_start_policy()
         if self._root is not None:
             state = self._root_state(state)
         self.native.set_reference(self.reference_window(self._frame))
@@ -255,6 +254,11 @@ class NativeTrackerRunner(NativeWbtRunner):
 
     def _handle_start_policy(self):
         if self._root is not None:
+            if self._root.sample() is None:
+                # Deferred, not refused: a start (headless, or the operator's) can come before the first sample.
+                self._start_pending = True
+                self.logger.info("Deferring start until the first world root sample arrives")
+                return
             try:
                 validate_root_pose(
                     self._root.sample(), self._root.sample_age_s(), self.config.task.root_state_max_age_s
@@ -267,6 +271,7 @@ class NativeTrackerRunner(NativeWbtRunner):
             # The engine starts a fresh episode; the clip starts with it.
             self._restart_clip()
             self._progressing = True
+            self._mocap_yaw = None
 
     def _handle_stop_policy(self):
         super()._handle_stop_policy()
@@ -278,6 +283,7 @@ class NativeTrackerRunner(NativeWbtRunner):
         if command == StateCommand.START_MOTION_CLIP:
             self._restart_clip()
             self._progressing = True
+            self._mocap_yaw = None
             self.logger.info("Reference motion restarted from frame {}", self._frame)
 
     def send_damping(self):
@@ -324,16 +330,22 @@ class NativeTrackerRunner(NativeWbtRunner):
 
     def _on_policy_switched(self, model_path):
         contract = self._active_contract()
-        if (contract.kind, contract.control_rate_hz, contract.anchor_body, contract.reference_joint_velocity) != (
-            self._contract.kind,
-            self._contract.control_rate_hz,
-            self._contract.anchor_body,
-            self._contract.reference_joint_velocity,
-        ) or bool(self.native._engine.uses_root_position) != self._anchor_position:
+        keys = ("kind", "control_rate_hz", "anchor_body", "reference_joint_velocity", "uses_root_position")
+        if any(contract[key] != self._contract[key] for key in keys):
             raise ValueError(f"{model_path} reads the reference differently from the first checkpoint")
         self._offsets = [int(offset) for offset in self.native._engine.lookahead_offsets]
-        self._progressing = False
-        self._restart_clip()
+        if self.use_policy_action:
+            # Like the WBT policy: hold rather than track the restarted clip's frozen first frame.
+            self.logger.warning("Model switched while tracking; stopping the tracker (press start to resume)")
+            self._handle_stop_policy()
+        else:
+            self._progressing = False
+            self._restart_clip()
+
+
+def _yaw(quat_wxyz: np.ndarray) -> float:
+    w, x, y, z = quat_wxyz
+    return float(np.arctan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)))
 
 
 def _exit_on_sigterm(signum, _frame):

@@ -102,6 +102,17 @@ class UnitreeInterface(BaseInterface):
 
         self.unitree_interface.write_low_command(cmd)
 
+    @property
+    def has_root_odometry(self) -> bool:
+        return callable(getattr(self.unitree_interface, "read_odom_state", None))
+
+    def get_root_odometry(self):
+        """The simulator bridge's base odometry (``rt/odommodestate``), when the binding reads it."""
+        if not self.has_root_odometry:
+            return None
+        odom = self.unitree_interface.read_odom_state()
+        return np.asarray(odom.position), np.asarray(odom.quat), np.asarray(odom.velocity)
+
     def get_joystick_msg(self):
         """Get wireless controller message."""
         return self.unitree_interface.read_wireless_controller()

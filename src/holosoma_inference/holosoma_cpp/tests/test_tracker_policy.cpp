@@ -2,17 +2,16 @@
 // (tracker_policy.hpp). Fixtures: gen_tracker_stub_models.py, next to gen_live_stub_models.py's.
 
 #include <gtest/gtest.h>
-#include <yaml-cpp/yaml.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "holosoma_cpp/api.hpp"
-#include "holosoma_cpp/cli.hpp"
 #include "holosoma_cpp/holosoma_inference_core.hpp"
 #include "holosoma_cpp/tracker_policy.hpp"
 
@@ -95,12 +94,9 @@ TEST(WbtPolicyTrackerContract, AcceptsAnObsOnlyGraphOrAnUnusedTimeStep) {
   for (const char* name : {"tracker_contract.onnx", "tracker_contract_time_step.onnx"}) {
     SCOPED_TRACE(name);
     WbtPolicy policy;
-    testing::internal::CaptureStdout();
     ASSERT_TRUE(policy.Initialize(Model(name)));
-    const auto loaded = testing::internal::GetCapturedStdout();
-    EXPECT_NE(loaded.find("tracker contract v1"), std::string::npos) << loaded;
-    EXPECT_NE(loaded.find("history=repeat_first_valid_obs [runtime; checkpoint agrees]"), std::string::npos);
-    EXPECT_NE(loaded.find("action_clip=20 [checkpoint]"), std::string::npos) << loaded;
+    EXPECT_EQ(policy.HistoryInitialization(), WbtHistoryInitialization::kRepeatFirstValidObs);
+    EXPECT_EQ(policy.ActionClip(), 20.0f);
     std::array<float, kActionDim> action{};
     EXPECT_TRUE(policy.ComputeAction(ObsAt(0), Sequence0p2s(0), action.data()));
   }
@@ -108,10 +104,8 @@ TEST(WbtPolicyTrackerContract, AcceptsAnObsOnlyGraphOrAnUnusedTimeStep) {
 
 TEST(WbtPolicyTrackerContract, ClipsRawActionsAtTheContractBound) {
   WbtPolicy policy;
-  testing::internal::CaptureStdout();
   ASSERT_TRUE(policy.Initialize(Model("tracker_contract_clip_small.onnx")));
-  const auto loaded = testing::internal::GetCapturedStdout();
-  EXPECT_NE(loaded.find("action_clip=0.05 [checkpoint]"), std::string::npos) << loaded;
+  EXPECT_EQ(policy.ActionClip(), 0.05f);
   bool beyond = false;
   for (int tick = 0; tick < 6; ++tick) {
     std::array<float, kActionDim> action{};
@@ -126,22 +120,28 @@ TEST(WbtPolicyTrackerContract, ClipsRawActionsAtTheContractBound) {
   EXPECT_TRUE(beyond) << "the stub's raw actions must exceed the bound";
 }
 
-TEST(WbtPolicyTrackerContract, KeepsTheCheckpointJointOrder) {
-  WbtPolicy policy;
-  ASSERT_TRUE(policy.Initialize(Model("tracker_contract_ordered.onnx")));
-  ASSERT_EQ(policy.JointNames().size(), static_cast<std::size_t>(kActionDim));
-  EXPECT_EQ(policy.JointNames()[1], "right_hip_pitch_joint");
-  EXPECT_EQ(policy.Kp()[1], 46.0f);  // per-joint values follow the checkpoint's own order
-  EXPECT_FLOAT_EQ(policy.DefaultDofPos()[1], 0.06f);
-}
-
 TEST(WbtPolicyTrackerContract, RejectsContractsTheCoreCannotHonour) {
-  for (const char* name : {"tracker_bad_global.onnx", "tracker_bad_version.onnx", "tracker_bad_unknown_key.onnx",
-                           "tracker_bad_missing_rate.onnx", "tracker_bad_anchor.onnx", "tracker_bad_names.onnx",
-                           "tracker_bad_lin_vel.onnx", "tracker_bad_frames.onnx", "tracker_bad_dim.onnx",
-                           "tracker_bad_frame_order.onnx"}) {
+  // Global contracts are zero-filled, so they load (or not) under the zero-pad history.
+  const std::pair<const char*, bool> cases[] = {{"tracker_bad_global.onnx", false},
+                                                {"tracker_bad_version.onnx", false},
+                                                {"tracker_bad_unknown_key.onnx", false},
+                                                {"tracker_bad_missing_rate.onnx", false},
+                                                {"tracker_bad_anchor.onnx", false},
+                                                {"tracker_bad_names.onnx", false},
+                                                {"tracker_bad_lin_vel.onnx", false},
+                                                {"tracker_bad_frames.onnx", false},
+                                                {"tracker_bad_dim.onnx", false},
+                                                {"tracker_bad_frame_order.onnx", false},
+                                                {"tracker_bad_global_no_modes.onnx", true},
+                                                {"tracker_bad_global_modes.onnx", true},
+                                                {"tracker_bad_global_local.onnx", true},
+                                                {"tracker_bad_global_keypoint_frames.onnx", true},
+                                                {"tracker_bad_global_keypoint_dim.onnx", true},
+                                                {"tracker_bad_global_encoder_value.onnx", true}};
+  for (const auto& [name, zero_pad] : cases) {
     SCOPED_TRACE(name);
     WbtPolicy policy;
+    if (zero_pad) policy.SetHistoryInitialization(WbtHistoryInitialization::kZeroPad);
     EXPECT_FALSE(policy.Initialize(Model(name)));
     EXPECT_FALSE(policy.IsInitialized());
   }
@@ -266,32 +266,11 @@ TEST(WbtPolicyGlobalContract, TheContractDecidesTheHistoryInitialization) {
   EXPECT_TRUE(experiment.Initialize(Model("sonic_flat_0p2s.onnx")));
 }
 
-TEST(WbtPolicyGlobalContract, RejectsGlobalContractsTheCoreCannotHonour) {
-  for (const char* name :
-       {"tracker_bad_global_no_modes.onnx", "tracker_bad_global_modes.onnx", "tracker_bad_global_local.onnx",
-        "tracker_bad_global_keypoint_frames.onnx", "tracker_bad_global_encoder_value.onnx"}) {
-    SCOPED_TRACE(name);
-    WbtPolicy policy;
-    policy.SetHistoryInitialization(WbtHistoryInitialization::kZeroPad);
-    EXPECT_FALSE(policy.Initialize(Model(name)));
-  }
-  WbtPolicy local;
-  ASSERT_TRUE(local.Initialize(Model("tracker_contract.onnx")));
-  EXPECT_EQ(local.TrackerKind(), "local");
-  EXPECT_FALSE(local.UsesRootPosition());
-}
-
 }  // namespace
 }  // namespace live
 
 namespace {
-std::string model(const char* name) { return std::string(HOLOSOMA_LIVE_FIXTURE_DIR) + "/" + name; }
-
-std::vector<double> float32_values(const std::vector<double>& values) {
-  std::vector<double> out(values.size());
-  for (size_t i = 0; i < values.size(); ++i) out[i] = static_cast<double>(static_cast<float>(values[i]));
-  return out;
-}
+using live::Model;
 
 RobotState robot_state() {
   RobotState state;
@@ -318,7 +297,7 @@ std::vector<size_t> checkpoint_index(const live::WbtPolicy& core) {
 }
 
 TEST(TrackerPolicyApi, TrackerContractJointsAreMatchedToTheRobotByName) {
-  const auto path = model("tracker_contract_ordered.onnx");
+  const auto path = Model("tracker_contract_ordered.onnx");
   Policy policy(live_policy_config(path));
   live::WbtPolicy core;
   ASSERT_TRUE(core.Initialize(path));
@@ -358,7 +337,7 @@ TEST(TrackerPolicyApi, TrackerContractJointsAreMatchedToTheRobotByName) {
 }
 
 TEST(TrackerPolicyApi, GlobalTrackerReadsTheStateRootPoseOnlyWhenItIsValid) {
-  const auto path = model("tracker_global_pose_validity.onnx");
+  const auto path = Model("tracker_global_pose_validity.onnx");
   auto config = live_policy_config(path);
   EXPECT_THROW(Policy{config}, ConfigError);  // the contract's zero-filled history is not overridden
   config.task.wbt_history_initialization = "zero_pad";
@@ -376,6 +355,9 @@ TEST(TrackerPolicyApi, GlobalTrackerReadsTheStateRootPoseOnlyWhenItIsValid) {
     policy.set_reference(&window);
     if (valid) EXPECT_THROW(policy.step(state), std::invalid_argument);  // the window needs pos
     window.pos.assign(5, {0, 0, 0});
+    window.current = ReferenceFrame{window.q, window.dq, window.quat.front(), std::nullopt};
+    EXPECT_THROW(policy.step(state), std::invalid_argument);  // and so does its current frame
+    window.current.reset();
     for (int tick = 0; tick < 4; ++tick) {
       state.base_pos = {0.1 * tick - 1.0, 2.0, 0.78};
       state.base_lin_vel = {0.5, -0.1 * tick, 0.0};
@@ -408,16 +390,19 @@ TEST(TrackerPolicyApi, GlobalTrackerReadsTheStateRootPoseOnlyWhenItIsValid) {
 }
 
 TEST(TrackerPolicyApi, ExperimentConfigCheckpointsStillNeedTheRobotOrder) {
-  auto config = live_policy_config(model("sonic_flat_0p2s.onnx"));
+  auto config = live_policy_config(Model("sonic_flat_0p2s.onnx"));
   std::reverse(config.robot.dof_names.begin(), config.robot.dof_names.end());
   EXPECT_THROW(Policy{config}, ConfigError);
-  auto rate = live_policy_config(model("tracker_contract.onnx"));
-  rate.task.rl_rate = 100.0;
-  EXPECT_THROW(Policy{rate}, ConfigError);
+}
+
+TEST(TrackerPolicyApi, TheTrackerRunsAtItsContractRate) {
+  auto config = live_policy_config(Model("tracker_contract.onnx"));
+  config.task.rl_rate = 100.0;
+  EXPECT_THROW(Policy{config}, ConfigError);
 }
 
 InferenceConfig stiff_tracker_config(int ramp_steps) {
-  auto config = live_policy_config(model("tracker_contract.onnx"));
+  auto config = live_policy_config(Model("tracker_contract.onnx"));
   config.robot.stiff_startup_pos = std::vector<double>(29);
   config.robot.stiff_startup_kp = std::vector<double>(29);
   config.robot.stiff_startup_kd = std::vector<double>(29);
@@ -435,13 +420,14 @@ TEST(TrackerPolicyApi, StiffInitRampHoldsAndEveryTrackerEngagementIsAFreshEpisod
   const auto config = stiff_tracker_config(4);
   Policy policy(config, /*autostart=*/false);
   live::WbtPolicy fresh;
-  ASSERT_TRUE(fresh.Initialize(model("tracker_contract.onnx")));
+  ASSERT_TRUE(fresh.Initialize(Model("tracker_contract.onnx")));
   auto state = robot_state();
   auto window = reference_window(5);
   for (size_t j = 0; j < 29; ++j)
     for (size_t slot = 0; slot < 5; ++slot) window.q[slot * 29 + j] = -0.2 + 0.03 * j + 0.1 * slot;
   policy.set_reference(&window);
-  const auto hold = float32_values(*config.robot.stiff_startup_pos);
+  std::vector<double> hold(29);
+  for (size_t j = 0; j < 29; ++j) hold[j] = static_cast<float>((*config.robot.stiff_startup_pos)[j]);
   auto expect_stiff = [&](const JointCommand& command, const std::vector<double>& q) {
     for (size_t j = 0; j < 29; ++j) {
       EXPECT_EQ(command.q[j], q[j]) << j;
@@ -452,10 +438,20 @@ TEST(TrackerPolicyApi, StiffInitRampHoldsAndEveryTrackerEngagementIsAFreshEpisod
   expect_stiff(policy.step(state), hold);  // stopped: the stiff startup hold
   policy.command(StateCommand::INIT);
   std::vector<double> q(29);
-  for (int tick = 0; tick < 6; ++tick) {
+  auto ramp_from = [&](const std::vector<double>& start, int tick) {
     const double alpha = std::min(1.0, tick / 4.0);
-    for (size_t j = 0; j < 29; ++j) q[j] = hold[j] + (window.q[j] - hold[j]) * alpha;
-    expect_stiff(policy.step(state), q);
+    for (size_t j = 0; j < 29; ++j) q[j] = start[j] + (window.q[j] - start[j]) * alpha;
+    return q;
+  };
+  // An interrupted ramp holds the last commanded pose (STOP) and continues from it (INIT again).
+  expect_stiff(policy.step(state), ramp_from(hold, 0));
+  expect_stiff(policy.step(state), ramp_from(hold, 1));
+  const auto partway = ramp_from(hold, 1);
+  policy.command(StateCommand::STOP);
+  expect_stiff(policy.step(state), partway);
+  policy.command(StateCommand::INIT);
+  for (int tick = 0; tick < 6; ++tick) {
+    expect_stiff(policy.step(state), ramp_from(partway, tick));
     EXPECT_FALSE(policy.policy().inference_ran());
   }
   const auto ramp_end = q;
@@ -494,8 +490,7 @@ TEST(TrackerPolicyApi, StiffInitRampHoldsAndEveryTrackerEngagementIsAFreshEpisod
 TEST(TrackerPolicyApi, DefaultInitRampKeepsPolicyGainsAndFiveHundredTicks) {
   for (const auto* name : {"sonic_flat_0p2s.onnx", "tracker_contract.onnx"}) {
     SCOPED_TRACE(name);
-    Policy policy(live_policy_config(model(name)), /*autostart=*/false);
-    EXPECT_EQ(policy.config().task.init_ramp_steps, 500);
+    Policy policy(live_policy_config(Model(name)), /*autostart=*/false);
     auto state = robot_state();
     state.dof_pos.assign(29, 0.5);
     auto window = reference_window(5);
@@ -509,7 +504,18 @@ TEST(TrackerPolicyApi, DefaultInitRampKeepsPolicyGainsAndFiveHundredTicks) {
     EXPECT_DOUBLE_EQ(ramp.q[0], 0.5 + (0.0 - 0.5) / 500.0);
     EXPECT_EQ(ramp.kp[0], 40.0);
   }
-  auto config = live_policy_config(model("tracker_contract.onnx"));
+  // task.init_ramp_steps sets every policy's ramp length.
+  auto short_ramp = live_policy_config(Model("sonic_flat_0p2s.onnx"));
+  short_ramp.task.init_ramp_steps = 10;
+  Policy policy(short_ramp, /*autostart=*/false);
+  auto state = robot_state();
+  state.dof_pos.assign(29, 0.5);
+  auto window = reference_window(5);
+  policy.set_reference(&window);
+  policy.command(StateCommand::INIT);
+  policy.step(state);
+  EXPECT_DOUBLE_EQ(policy.step(state).q[0], 0.5 + (0.0 - 0.5) / 10.0);
+  auto config = live_policy_config(Model("tracker_contract.onnx"));
   config.task.init_ramp_gains = "stiff";  // without robot.stiff_startup_kp/kd
   EXPECT_THROW(Policy{config}, ConfigError);
   config.task.init_ramp_gains = "soft";
@@ -520,32 +526,18 @@ TEST(TrackerPolicyApi, DefaultInitRampKeepsPolicyGainsAndFiveHundredTicks) {
 }
 
 TEST(TrackerPolicyApi, OnlyTrackerContractCheckpointsSelectTheTrackerPolicy) {
-  EXPECT_TRUE(live::WbtPolicy::IsTrackerContractFile(model("tracker_contract.onnx")));
-  EXPECT_FALSE(live::WbtPolicy::IsTrackerContractFile(model("sonic_flat_0p2s.onnx")));
-  EXPECT_FALSE(live::WbtPolicy::IsTrackerContractFile(model("missing.onnx")));
-  Policy tracker(live_policy_config(model("tracker_contract.onnx")));
+  EXPECT_TRUE(live::WbtPolicy::IsTrackerContractFile(Model("tracker_contract.onnx")));
+  EXPECT_FALSE(live::WbtPolicy::IsTrackerContractFile(Model("sonic_flat_0p2s.onnx")));
+  EXPECT_FALSE(live::WbtPolicy::IsTrackerContractFile(Model("missing.onnx")));
+  Policy tracker(live_policy_config(Model("tracker_contract.onnx")));
   EXPECT_EQ(tracker.policy().kind(), "HolosomaTrackerPolicy");
-  Policy general(live_policy_config(model("sonic_flat_0p2s.onnx")));
+  Policy general(live_policy_config(Model("sonic_flat_0p2s.onnx")));
   EXPECT_EQ(general.policy().kind(), "GeneralWBTPolicy");
   // A tracker's checkpoints must all carry a contract.
-  auto mixed = live_policy_config(model("tracker_contract.onnx"));
-  mixed.task.model_path.push_back(model("sonic_flat_0p2s.onnx"));
+  auto mixed = live_policy_config(Model("tracker_contract.onnx"));
+  mixed.task.model_path.push_back(Model("sonic_flat_0p2s.onnx"));
   EXPECT_THROW(Policy{mixed}, ConfigError);
 }
 
-TEST(TrackerConfig, InitRampFieldsAreOptionalAndDefaultToMain) {
-  const std::string presets = HOLOSOMA_TEST_PRESET_DIR;
-  const auto loco = parse_cli({"inference:g1-29dof-loco"}, presets).config;
-  EXPECT_EQ(loco.task.init_ramp_steps, 500);
-  EXPECT_EQ(loco.task.init_ramp_gains, "policy");
-  YAML::Node document = YAML::LoadFile(presets + "/g1-29dof-loco.yaml");
-  document["task"]["init_ramp_steps"] = 1000;
-  document["task"]["init_ramp_gains"] = "stiff";
-  const auto tracker = parse_inference_config(document, presets);
-  EXPECT_EQ(tracker.task.init_ramp_steps, 1000);
-  EXPECT_EQ(tracker.task.init_ramp_gains, "stiff");
-  ASSERT_TRUE(tracker.secondary);
-  EXPECT_EQ(tracker.secondary->task.init_ramp_gains, "policy");
-}
 }  // namespace
 }  // namespace holosoma

@@ -14,6 +14,7 @@
 
 #include "holosoma_cpp/robot_config.hpp"
 #include "holosoma_cpp/urdf_kinematics.hpp"
+#include "live_metadata.hpp"
 
 namespace holosoma::live {
 
@@ -25,14 +26,8 @@ using json = nlohmann::json;
 // into a motion timestep. See NextTimeStep for why it is needed.
 constexpr double kTimeStepEpsilon = 1e-6;
 
-bool IsFinite(const float *values, std::size_t count) {
-  for (std::size_t i = 0; i < count; ++i) {
-    if (!std::isfinite(values[i])) return false;
-  }
-  return true;
-}
-
-bool IsFinite(const std::vector<float> &values) { return IsFinite(values.data(), values.size()); }
+using detail::IsFinite;
+using detail::JsonFloatArray;
 
 math::Quatf SafeQuat(const std::array<float, 4> &wxyz) {
   const auto sanitized = SanitizeQuatWxyz(wxyz.data());
@@ -101,27 +96,6 @@ int FlatZeroWidth(const std::string &leaf) {
       {"sonic_smpl_wrist_joint_positions_future", 60}};
   const auto it = widths.find(leaf);
   return it == widths.end() ? 0 : it->second;
-}
-
-template <std::size_t N>
-bool JsonFloatArray(const std::unordered_map<std::string, std::string> &meta, const char *key,
-                    std::array<float, N> &out, std::string &error) {
-  try {
-    const json values = json::parse(meta.at(key));
-    if (!values.is_array() || values.size() != N) {
-      error = std::string("metadata ") + key + " must contain " + std::to_string(N) + " numbers";
-      return false;
-    }
-    for (std::size_t i = 0; i < N; ++i) out[i] = values.at(i).get<float>();
-  } catch (const std::exception &e) {
-    error = std::string("cannot parse metadata ") + key + ": " + e.what();
-    return false;
-  }
-  if (!IsFinite(out.data(), out.size())) {
-    error = std::string("metadata ") + key + " contains a non-finite value";
-    return false;
-  }
-  return true;
 }
 
 }  // namespace
@@ -262,9 +236,9 @@ bool WbtPolicy::ParseMetadata(std::string &error) {
       return false;
     }
 
-    if (metadata.count("holosoma_tracker_contract_version") != 0) {
+    if (metadata.count(detail::kTrackerContractVersionKey) != 0) {
       stage = "parsing the tracker contract";
-      return ParseTrackerContract(error);
+      return ParseTrackerContract(metadata, error);
     }
 
     stage = "checking required metadata keys";
@@ -277,26 +251,7 @@ bool WbtPolicy::ParseMetadata(std::string &error) {
     }
 
     stage = "parsing dof_names";
-    try {
-      const json names = json::parse(metadata.at("dof_names"));
-      if (!names.is_array() || names.size() != kActionDim) {
-        error = "metadata dof_names must contain 29 unique named joints";
-        return false;
-      }
-      joint_names_.clear();
-      std::set<std::string> unique;
-      for (int i = 0; i < kActionDim; ++i) {
-        const auto name = names.at(i).get<std::string>();
-        if (name.empty() || !unique.insert(name).second) {
-          error = "metadata dof_names contains an empty or duplicate joint at index " + std::to_string(i);
-          return false;
-        }
-        joint_names_.push_back(name);
-      }
-    } catch (const std::exception &e) {
-      error = std::string("cannot parse metadata dof_names: ") + e.what();
-      return false;
-    }
+    if (!detail::ParseDofNames(metadata, joint_names_, error)) return false;
 
     stage = "parsing wbt_joint_order";
     // A canonical export reorders between canonical SDK order (dof_names) and its training order inside the graph.
@@ -333,15 +288,13 @@ bool WbtPolicy::ParseMetadata(std::string &error) {
     stage = "parsing wbt_history_initialization";
     const auto history = metadata.find("wbt_history_initialization");
     if (history != metadata.end()) {
-      // Exports spell the two modes "repeat_first" and "zero"; the runtime mode still decides.
-      if (history->second == "repeat_first") {
-        declared_history_ = WbtHistoryInitialization::kRepeatFirstValidObs;
-      } else if (history->second == "zero") {
-        declared_history_ = WbtHistoryInitialization::kZeroPad;
-      } else {
+      // The runtime mode still decides.
+      WbtHistoryInitialization declared;
+      if (!detail::ParseDeclaredHistory(history->second, declared)) {
         error = "metadata wbt_history_initialization must be zero or repeat_first";
         return false;
       }
+      declared_history_ = declared;
     }
 
     stage = "parsing experiment_config.robot.control.action_clip_value";
@@ -371,16 +324,11 @@ bool WbtPolicy::ParseMetadata(std::string &error) {
           error = "experiment_config.robot.control.action_clip_value must be a finite positive number";
           return false;
         }
-        std::ostringstream source;
         if (!training_action_clip_enabled) {
-          source << "ceiling; checkpoint disables training clip";
-        } else if (declared_clip <= kWbtActionCeiling) {
-          action_clip_ = declared_clip;
-          source << "checkpoint";
+          action_clip_source_ = "ceiling; checkpoint disables training clip";
         } else {
-          source << "ceiling; checkpoint declares " << declared_clip;
+          detail::ApplyDeclaredActionClip(declared_clip, action_clip_, action_clip_source_);
         }
-        action_clip_source_ = source.str();
       }
     }
 

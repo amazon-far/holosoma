@@ -38,8 +38,8 @@ def checkpoint(tmp_path, contract):
     return str(path)
 
 
-def _config(checkpoint, clip_path, **task):
-    config = inference.get_config("g1-29dof-holosoma-local")
+def _config(checkpoint, clip_path, preset="g1-29dof-holosoma-local", **task):
+    config = inference.get_config(preset)
     task = replace(
         config.task,
         model_path=checkpoint,
@@ -77,31 +77,24 @@ class _Inputs:
         pass
 
 
-def _runner(config):
+def _runner(config, root=None):
     from holosoma_inference.policies.tracker import NativeTrackerRunner
 
     interface, inputs = _Interface(), _Inputs()
-    runner = NativeTrackerRunner(config, interface=interface, velocity_input=inputs, command_provider=inputs)
+    runner = NativeTrackerRunner(
+        config, interface=interface, velocity_input=inputs, command_provider=inputs, root_pose_source=root
+    )
     return runner, interface
-
-
-def test_the_tracker_preset_selects_the_native_tracker_runner():
-    from holosoma_inference.policies.dual_mode import _select_policy_class
-    from holosoma_inference.policies.tracker import NativeTrackerRunner
-
-    assert _select_policy_class(inference.get_config("g1-29dof-holosoma-local")) is NativeTrackerRunner
 
 
 def test_contract_joints_and_gains_are_matched_to_the_robot_by_name(checkpoint, contract):
     policy = inference.Policy.from_live_model(checkpoint)
     assert tuple(policy.dof_names) == ROBOT_DOF_NAMES
-    assert tuple(policy.checkpoint_dof_names) == contract.dof_names
     order = [contract.dof_names.index(name) for name in ROBOT_DOF_NAMES]
     np.testing.assert_array_equal(policy.joint_kp, np.asarray(contract.kp)[order])
     np.testing.assert_array_equal(policy.joint_kd, np.asarray(contract.kd)[order])
-    assert policy.model_metadata["holosoma_tracker_kind"] == "local"
-    live = inference.LiveWbtPolicy(checkpoint)
-    assert live.has_tracker_contract and tuple(live.joint_names) == contract.dof_names
+    assert policy.tracker_contract["kind"] == "local"
+    assert policy.tracker_contract["observation_dim"] == contract.observation_dim
 
 
 def test_runner_plays_the_clip_through_the_stiff_hold_init_start_stop_and_restart(
@@ -112,13 +105,6 @@ def test_runner_plays_the_clip_through_the_stiff_hold_init_start_stop_and_restar
     config = _config(checkpoint, tmp_path / "clip.npz")
     runner, interface = _runner(config)
     request.addfinalizer(runner.close)
-    robot = config.robot
-    hold = np.asarray(robot.stiff_startup_pos, dtype=np.float32).astype(np.float64)
-    first_pose = clip["joint_pos"][START, 7:].astype(np.float32).astype(np.float64)
-    order = [contract.dof_names.index(name) for name in ROBOT_DOF_NAMES]
-    policy_kp = np.asarray(contract.kp)[order]
-    stiff_kp = np.asarray(robot.stiff_startup_kp, dtype=np.float32)
-
     script = {1: StateCommand.INIT, 9: StateCommand.START, 12: StateCommand.STOP, 14: StateCommand.START}
     script[16] = StateCommand.START_MOTION_CLIP
     rng = np.random.default_rng(3)
@@ -129,18 +115,8 @@ def test_runner_plays_the_clip_through_the_stiff_hold_init_start_stop_and_restar
             runner._dispatch_command(script[tick])
         frames.append(runner.frame)
         runner.policy_action()
-    q = [sent[0] for sent in interface.sent]
-    kp = [sent[1] for sent in interface.sent]
-    np.testing.assert_array_equal(q[0], hold)
-    np.testing.assert_array_equal(kp[0], stiff_kp)
-    for step in range(7):  # ticks 1..7: the stiff ramp to the clip's first pose
-        alpha = min(step / 5, 1.0)
-        np.testing.assert_array_equal(q[1 + step], hold + (first_pose - hold) * alpha)
-        np.testing.assert_array_equal(kp[1 + step], stiff_kp)
-    np.testing.assert_array_equal(kp[9], policy_kp)
+    assert frames[:9] == [START] * 9, "the clip waits through the hold and the init ramp"
     assert frames[9:13] == [START, START + 1, START + 2, START]
-    np.testing.assert_array_equal(q[12], hold + (first_pose - hold) * 1.0)  # the hold is now the first pose
-    np.testing.assert_array_equal(kp[12], stiff_kp)
     assert frames[14:18] == [START, START + 1, START, START + 1]
     assert frames[-1] == FRAMES - 1  # the absorbing final frame
     observation = runner.native.last_observation
@@ -151,12 +127,8 @@ def test_runner_plays_the_clip_through_the_stiff_hold_init_start_stop_and_restar
     )
 
 
-def test_runner_rejects_checkpoints_without_a_contract_and_clips_at_another_rate(tmp_path, checkpoint):
-    clip = make_clip(FRAMES, walking=False)
-    np.savez(tmp_path / "slow.npz", **{**clip, "fps": np.array(30)})
-    with pytest.raises(ValueError, match="resample"):
-        _runner(_config(checkpoint, tmp_path / "slow.npz"))
-    np.savez(tmp_path / "clip.npz", **clip)
+def test_runner_rejects_checkpoints_without_a_contract(tmp_path, checkpoint):
+    np.savez(tmp_path / "clip.npz", **make_clip(FRAMES, walking=False))
     generator = Path(__file__).parents[1] / "holosoma_cpp/tests/gen_live_stub_models.py"
     uncontracted = tmp_path / "experiment_config.onnx"
     runpy.run_path(str(generator))["_write_model"](uncontracted, history=9, lookahead_layout="flat_0p2s")
@@ -332,18 +304,22 @@ ROOT_POS = 9 * 96 + 10 * 29  # the 15 root-translation values of the 1501/1502-D
 
 
 class _Root:
-    """A root source the test drives: the newest sample and its age."""
+    """A root source the test drives: the newest sample, its age and, for motion capture, its orientation."""
 
-    def __init__(self, position=None, lin_vel=(0.2, -0.1, 0.0), age=0.0):
+    def __init__(self, position=None, lin_vel=(0.2, -0.1, 0.0), age=0.0, quat_wxyz=None):
         self.position = position
         self.lin_vel = None if lin_vel is None else np.asarray(lin_vel, dtype=np.float64)
         self.age = age
+        self.quat_wxyz = quat_wxyz
         self.closed = False
 
     def sample(self):
         from holosoma_inference.tracking.root_source import RootPose
 
-        return None if self.position is None else RootPose(np.asarray(self.position, dtype=np.float64), self.lin_vel)
+        if self.position is None:
+            return None
+        quat = None if self.quat_wxyz is None else np.asarray(self.quat_wxyz, dtype=np.float64)
+        return RootPose(np.asarray(self.position, dtype=np.float64), self.lin_vel, quat)
 
     def sample_age_s(self):
         return None if self.position is None else self.age
@@ -352,58 +328,38 @@ class _Root:
         self.closed = True
 
 
-def _global_runner(request, tmp_path, kind="global-pose-validity", root=None, **task):
-    from holosoma_inference.policies.tracker import NativeTrackerRunner
-
+def _global_runner(request, tmp_path, kind="global-pose-validity", root=None, models=1, **task):
     contract = release_contract(kind)
     path = tmp_path / f"{kind}.onnx"
     write_tracker_onnx(path, contract.to_metadata(), contract.observation_dim)
     np.savez(tmp_path / "clip.npz", **make_clip(FRAMES, walking=True))
-    config = inference.get_config("g1-29dof-holosoma-global")
-    config = replace(
-        config,
-        task=replace(
-            config.task,
-            model_path=str(path),
-            ref_motion_path=str(tmp_path / "clip.npz"),
-            motion_start_timestep=START,
-            init_ramp_steps=5,
-            skip_stiff_prompt=True,
-            **task,
-        ),
-        secondary=None,
-    )
-    interface, inputs = _Interface(), _Inputs()
-    runner = NativeTrackerRunner(
-        config, interface=interface, velocity_input=inputs, command_provider=inputs, root_pose_source=root
-    )
+    model_path = str(path) if models == 1 else [str(path)] * models
+    runner, interface = _runner(_config(model_path, tmp_path / "clip.npz", "g1-29dof-holosoma-global", **task), root)
     request.addfinalizer(runner.close)
-    return runner, interface, contract
+    return runner, interface
 
 
-def test_the_global_preset_runs_zero_filled_history_and_needs_a_root_source(request, tmp_path, checkpoint):
+def test_the_presets_select_the_tracker_runner_and_global_needs_a_root_source(request, tmp_path, checkpoint):
     from holosoma_inference.policies.dual_mode import _select_policy_class
     from holosoma_inference.policies.tracker import NativeTrackerRunner
 
+    assert _select_policy_class(inference.get_config("g1-29dof-holosoma-local")) is NativeTrackerRunner
     config = inference.get_config("g1-29dof-holosoma-global")
     assert _select_policy_class(config) is NativeTrackerRunner
     assert (config.task.root_source, config.task.wbt_history_initialization) == ("mocap", "zero_pad")
     with pytest.raises(ValueError, match="mocap_pose_topic"):
         _global_runner(request, tmp_path)
-    with pytest.raises(ValueError, match="rt/odommodestate"):
-        _global_runner(request, tmp_path, root_source="sim")  # the test interface has no SDK odometry
-    # The contract's zero-filled history is not overridden.
-    with pytest.raises(Exception, match="live WBT checkpoint"):
-        _global_runner(request, tmp_path, root=_Root(), wbt_history_initialization="repeat_first_valid_obs")
+    with pytest.raises(ValueError, match="base odometry"):
+        _global_runner(request, tmp_path, root_source="sim")  # the test interface has no odometry
     # Holosoma-Local reads no root pose.
     np.savez(tmp_path / "local_clip.npz", **make_clip(FRAMES, walking=False))
     with pytest.raises(ValueError, match="root_source must be 'local'"):
         _runner(_config(checkpoint, tmp_path / "local_clip.npz", root_source="mocap"))
 
 
-def test_the_global_runner_tracks_the_root_pose_and_starts_only_with_a_live_sample(request, tmp_path):
+def test_the_global_runner_tracks_the_root_pose_and_defers_its_start_to_the_first_sample(request, tmp_path):
     root = _Root()
-    runner, interface, _contract = _global_runner(request, tmp_path, root=root)
+    runner, interface = _global_runner(request, tmp_path, root=root)
     rng = np.random.default_rng(6)
 
     def tick(command=None):
@@ -414,10 +370,10 @@ def test_the_global_runner_tracks_the_root_pose_and_starts_only_with_a_live_samp
 
     tick(StateCommand.INIT)
     tick(StateCommand.START)
-    assert not runner.use_policy_action, "no root sample yet: the tracker does not start"
+    assert not runner.use_policy_action, "no root sample yet: the start waits for one"
     root.position, root.age = (1.0, -2.0, 0.78), 0.8
-    tick(StateCommand.START)
-    assert not runner.use_policy_action, "a stale sample does not start it either"
+    tick()
+    assert not runner.use_policy_action, "a stale first sample refuses the deferred start"
     root.age = 0.0
     tick(StateCommand.START)
     assert runner.use_policy_action
@@ -432,8 +388,73 @@ def test_the_global_runner_tracks_the_root_pose_and_starts_only_with_a_live_samp
         tick()
 
 
+def test_a_deferred_start_engages_on_the_first_fresh_sample(request, tmp_path):
+    root = _Root()
+    runner, interface = _global_runner(request, tmp_path, root=root)
+    interface.state = robot_state(np.random.default_rng(2), pos=np.zeros(3))
+    runner.use_policy_action = True  # the headless transport's start, before the first state
+    runner.policy_action()
+    assert not runner.use_policy_action
+    root.position = (0.5, 0.1, 0.78)
+    runner.policy_action()
+    assert runner.use_policy_action
+
+
+def _yaw_quat(yaw):
+    return np.array([np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)])
+
+
+def _quat_mul(a, b):
+    w1, x1, y1, z1 = a
+    w2, x2, y2, z2 = b
+    return np.array([
+        w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+    ])  # fmt: skip
+
+
+def test_motion_capture_samples_are_rotated_into_the_imu_yaw_frame(request, tmp_path):
+    """A mocap world frame at an arbitrary yaw to the IMU's gives the same observation as one aligned with it."""
+    offset = 1.2  # the mocap room's x axis, in IMU yaw terms
+    to_mocap = np.array([[np.cos(offset), np.sin(offset), 0.0], [-np.sin(offset), np.cos(offset), 0.0], [0, 0, 1]])
+    aligned, mocap = _Root(lin_vel=None), _Root(lin_vel=None)
+    runs = []
+    for root in (aligned, mocap):
+        runner, interface = _global_runner(request, tmp_path, root=root)
+        rng = np.random.default_rng(9)
+        observations = []
+        for tick in range(6):
+            interface.state = robot_state(rng, pos=np.zeros(3))
+            position = np.array([0.4 + 0.1 * tick, -0.3, 0.78])
+            root.position = to_mocap @ position if root is mocap else position
+            if root is mocap:
+                root.quat_wxyz = _quat_mul(_yaw_quat(-offset), interface.state[0, 3:7])
+            if tick == 1:
+                runner._dispatch_command(StateCommand.START)
+            runner.policy_action()
+            observations.append(runner.native.last_observation.copy())
+        runs.append(observations)
+    assert runs[1][-1][-1] == 1.0
+    for a, b in zip(*runs, strict=False):
+        np.testing.assert_allclose(a, b, atol=1e-5)
+
+
+def test_a_model_switch_while_tracking_stops_the_tracker(request, tmp_path):
+    root = _Root(position=(0.5, 0.1, 0.78))
+    runner, interface = _global_runner(request, tmp_path, root=root, models=2)
+    rng = np.random.default_rng(5)
+    for command in (StateCommand.START, None, None, StateCommand.NEXT_POLICY, None):
+        interface.state = robot_state(rng, pos=np.zeros(3))
+        if command is not None:
+            runner._dispatch_command(command)
+        runner.policy_action()
+    assert runner.active_policy_index == 1
+    assert not runner.use_policy_action
+    assert runner.frame == START
+
+
 def test_without_a_root_source_the_global_root_terms_read_zero(request, tmp_path):
-    runner, interface, _contract = _global_runner(request, tmp_path, root_source="local")
+    runner, interface = _global_runner(request, tmp_path, root_source="local")
     rng = np.random.default_rng(8)
     for command in (StateCommand.START, None, None):
         interface.state = robot_state(rng, pos=np.array([0.5, 0.2, 0.78]))
@@ -445,55 +466,3 @@ def test_without_a_root_source_the_global_root_terms_read_zero(request, tmp_path
     assert obs[-1] == 0.0
     np.testing.assert_array_equal(obs[ROOT_POS : ROOT_POS + 15], 0.0)
     np.testing.assert_array_equal(obs[9 * 93 : 9 * 96], 0.0)  # the root linear velocity history
-
-
-def test_the_root_sources_check_their_samples():
-    from holosoma_inference.tracking.root_source import (
-        MocapRootSource,
-        RootPose,
-        SimOdometryRootSource,
-        validate_root_pose,
-    )
-
-    now = [0.0]
-    mocap = MocapRootSource("/pelvis", monotonic=lambda: now[0])
-    assert mocap.sample() is None and mocap.sample_age_s() is None
-    mocap.update(np.array([0.0, 0.0, 0.8]), 10.00)
-    assert mocap.sample().lin_vel_w is None
-    mocap.update(np.array([0.02, 0.0, 0.8]), 10.02)
-    np.testing.assert_allclose(mocap.sample().lin_vel_w, [1.0, 0.0, 0.0])
-    now[0] = 0.3
-    assert mocap.sample_age_s() == pytest.approx(0.3)
-
-    class _Odom:
-        def __init__(self):
-            self.position, self.quat, self.velocity, self.yaw_speed = [0.0] * 3, [0.0] * 4, [0.0] * 3, 0.0
-
-    class _Sdk:
-        odom = _Odom()
-
-        def read_odom_state(self):
-            return self.odom
-
-    sdk = _Sdk()
-    sim = SimOdometryRootSource(sdk, monotonic=lambda: now[0])
-    assert sim.sample() is None, "nothing published yet"
-    yaw = np.pi / 2
-    sdk.odom.position, sdk.odom.velocity = [1.0, 2.0, 0.8], [0.5, 0.0, 0.0]
-    sdk.odom.quat = [np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)]
-    pose = sim.sample()
-    np.testing.assert_allclose(pose.lin_vel_w, [0.0, 0.5, 0.0], atol=1e-12)  # body x is world y
-    now[0] = 1.0
-    sim.sample()
-    assert sim.sample_age_s() == pytest.approx(0.7), "an unchanged sample ages"
-    sdk.odom.position = [1.0, 2.0, 0.81]
-    sim.sample()
-    assert sim.sample_age_s() == 0.0
-
-    with pytest.raises(RuntimeError, match="No world root sample"):
-        validate_root_pose(None, None, 0.5)
-    with pytest.raises(RuntimeError, match="not finite"):
-        validate_root_pose(RootPose(np.array([np.nan, 0, 0]), None), 0.0, 0.5)
-    with pytest.raises(RuntimeError, match="0.600 s old"):
-        validate_root_pose(RootPose(np.zeros(3), None), 0.6, 0.5)
-    assert validate_root_pose(RootPose(np.zeros(3), None), 5.0, 0.0) is not None

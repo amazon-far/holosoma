@@ -113,6 +113,16 @@ class NativePolicy:
             return self._engine.step_state(self._state(state, tick_ms), advance_phase)
 
     @property
+    def tracker_contract(self):
+        """The active model's Holosoma tracker contract, or None for another checkpoint.
+
+        A dict of ``kind``, ``anchor_body``, ``reference_joint_velocity``, ``control_rate_hz``, ``observation_dim``,
+        ``uses_root_position`` and ``uses_pose_validity``, as the native core parsed them.
+        """
+        with self._lock:
+            return self._engine.tracker_contract
+
+    @property
     def depth_contract(self):
         """The active contextual model's declared depth preprocessing, or None.
 

@@ -15,14 +15,13 @@ from onnx import TensorProto, helper, numpy_helper
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gen_live_stub_models import ACTION_DIM, DOF_NAMES
 
-# The Holosoma tracker contract (holosoma_inference/tracking/contract.py) of the flat 0p2s stub layout.
+# The Holosoma tracker contract (tracker_contract.cpp) of the flat 0p2s stub layout.
 CONTRACT_FRAMES = [0, 2, 4, 6, 8]
 # The checkpoint joint order of the released trackers.
 TRACKER_ORDER = tuple(
     DOF_NAMES[i]
     for i in (0, 6, 12, 1, 7, 13, 2, 8, 14, 3, 9, 15, 22, 4, 10, 16, 23, 5, 11, 17, 24, 18, 25, 19, 26, 20, 27, 21, 28)
 )
-CONTRACT_WIDTH = 9 * (6 + 3 * ACTION_DIM) + 5 * (2 * ACTION_DIM + 6) + 1107 + 3
 
 
 def _contract_layout() -> list[dict]:
@@ -128,7 +127,7 @@ def _write_contract_model(
     global_layout: list[dict] | None = None,
 ) -> None:
     """A tracker-contract stub: actions = obs[:29], with an obs input and optionally an unused time_step."""
-    width = CONTRACT_WIDTH if global_layout is None else _layout_width(global_layout)
+    width = _layout_width(_contract_layout() if global_layout is None else global_layout)
     inputs = [helper.make_tensor_value_info("obs", TensorProto.FLOAT, [1, width])]
     if time_step:
         inputs.append(helper.make_tensor_value_info("time_step", TensorProto.FLOAT, [1, 1]))
@@ -191,6 +190,7 @@ def _write_contract_models(output: Path) -> None:
         "modes": {"edits": {"holosoma_tracker_tracking_modes": json.dumps(["five_point"])}},
         "local": {"edits": {"holosoma_tracker_kind": "local", "holosoma_tracker_tracking_modes": None}},
         "keypoint_frames": {"layout_edit": _set_term(1, 3, frames=[0, 1, 2, 3, 4])},
+        "keypoint_dim": {"layout_edit": _set_term(1, 3, dim=271)},
         "encoder_value": {"layout_edit": _set_term(1, 5, value=[0.0, 1.0])},
     }
     for name, kwargs in bad_global.items():
