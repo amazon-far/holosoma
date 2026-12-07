@@ -233,6 +233,8 @@ class BaseSimulator:
         # The clock time() reports under kinematic playback: one sim dt per step, or as a caller sets it.
         self.kinematic_time = 0.0
         self.hooks = hooks
+        # A frame whose capture hook is disabled leaves nothing due.
+        self.hooks.add(Phase.FRAME_BEGIN, lambda: self.sensor_manager.clear_due(), name="sensors.clear_due")
         # Buffer-filling hooks order between capture and render; egress consumers follow render.
         self.sensor_capture_hook: HookHandle = self.hooks.add(
             Phase.FRAME_END, self.render_sensors, name="sensors.capture"

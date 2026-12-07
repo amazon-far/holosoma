@@ -437,6 +437,11 @@ class SensorManager:
         self._last_lidar_due = {record.name for record in due}
         return due
 
+    def clear_due(self) -> None:
+        """Mark no camera or LiDAR due until the next collection."""
+        self._last_camera_due = set()
+        self._last_lidar_due = set()
+
     def reset_contacts(self, env_ids: torch.Tensor) -> None:
         """Clear selected environments until a scheduled publication after a physics step."""
         if not self._contacts:

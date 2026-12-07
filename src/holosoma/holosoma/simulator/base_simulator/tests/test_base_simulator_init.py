@@ -92,6 +92,18 @@ def test_base_simulator_renders_sensors_before_task_plugins_consume_them() -> No
     assert sim.events == ["render", "publish:fresh"]
 
 
+def test_a_frame_with_capture_disabled_leaves_no_sensor_due() -> None:
+    hooks = HookRegistry()
+    sim = _InitializedFakeSim(hooks)
+    sim.sensor_manager._last_camera_due = {"cam"}
+    sim.sensor_manager._last_lidar_due = {"lidar"}
+    sim.sensor_capture_hook.disable()
+    hooks.emit(Phase.FRAME_BEGIN)
+    hooks.emit(Phase.FRAME_END)
+    assert "render" not in sim.events
+    assert not sim.sensor_manager.last_due and not sim.sensor_manager.last_lidar_due
+
+
 def test_empty_sensor_registry_is_available_from_real_base_initialization() -> None:
     sim = _InitializedFakeSim()
     assert sim.get_sensor_names() == []
