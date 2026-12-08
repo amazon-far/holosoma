@@ -14,7 +14,7 @@ import numpy.typing as npt
 from loguru import logger
 
 from holosoma.config_types.simulator import VirtualGantryCfg
-from holosoma.hooks import Phase
+from holosoma.hooks import HookRef, Phase, if_present
 from holosoma.utils.name_tags import resolve_single_name_spec
 from holosoma.utils.safe_torch_import import torch
 
@@ -113,10 +113,17 @@ class VirtualGantry:
         """Register virtual gantry lifecycle hooks with the simulator loop.
 
         step() is PRE_STEP: gantry forces must be applied before the substep so they act within it,
-        not reactively after.
+        not reactively after. reanchor() is RESET, after the task writes the reset robot state.
         """
+        from holosoma.envs.base_task.task_hooks import TASK_SLOT, TaskHook
+
         hooks.add(Phase.PRE_STEP, self.step, name="virtual_gantry.step")
-        hooks.add(Phase.EPISODE_START, self.on_episode_start, name="virtual_gantry.on_episode_start")
+        hooks.add(
+            Phase.RESET,
+            self.reanchor,
+            name="virtual_gantry.reanchor",
+            after=if_present(HookRef(TASK_SLOT, TaskHook.WRITE_STATE)),
+        )
 
     @property
     def enabled(self) -> bool:
@@ -164,8 +171,8 @@ class VirtualGantry:
         self.point = np.array([x, y, self.height])
         logger.debug("Virtual gantry position reset to '{}'", self.point)
 
-    def on_episode_start(self, env_ids: torch.Tensor) -> None:
-        """Reset the gantry anchor when the tracked environment starts."""
+    def reanchor(self, env_ids: torch.Tensor) -> None:
+        """Move the gantry anchor above the robot when the tracked environment resets."""
         if 0 in env_ids.tolist():
             self.set_position_to_robot()
 

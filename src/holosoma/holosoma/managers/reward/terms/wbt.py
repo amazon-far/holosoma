@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 
 def _get_motion_command_and_assert_type(env: PolicyTask) -> MotionCommand:
-    motion_command = env.command_manager.get_state("motion_command")
+    motion_command = env.command_manager.get_term("motion_command")
     assert motion_command is not None, "motion_command not found in command manager"
     assert isinstance(motion_command, MotionCommand), f"Expected MotionCommand, got {type(motion_command)}"
     return motion_command

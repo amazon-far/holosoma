@@ -98,7 +98,7 @@ class LocomotionCommand(CommandTermBase):
 
         manager = getattr(self, "manager", None)
         if manager is not None:
-            gait_state = manager.get_state("locomotion_gait")
+            gait_state = manager.get_term("locomotion_gait")
         else:
             gait_state = None
 

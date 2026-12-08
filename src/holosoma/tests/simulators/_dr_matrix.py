@@ -320,14 +320,14 @@ def run_push_dr(env) -> None:
         env, idx, sampler=_sampler(env), push_interval_s=[1.0, 1.0], max_push_vel=[5.0, 5.0], enabled=True
     )
     vel_before = env.simulator.robot_root_states[:, 7:9].clone()
-    env.randomization_manager.get_state("push_randomizer_state").push(idx, _sampler(env))
+    env.randomization_manager.get_term("push_randomizer_state").push(idx, _sampler(env))
     vel_after = env.simulator.robot_root_states[:, 7:9]
     assert (vel_after - vel_before).abs().max() > 1e-3, "push did not change root velocity"
 
     # apply_pushes (step term): drive the real schedule -> due -> push flow. apply_pushes' own
     # configure() sets a [1s,1s] interval (=> interval_steps = round(1/dt)); set every env's counter to
     # exactly that so due_envs() fires this step, making the push deterministic (not schedule-flaky).
-    state = env.randomization_manager.get_state("push_randomizer_state")
+    state = env.randomization_manager.get_term("push_randomizer_state")
     state.configure(enabled=True, push_interval_s=[1.0, 1.0], max_push_vel=[5.0, 5.0])
     state.push_robot_counter[idx] = (state.push_interval_s[idx] / env.dt).to(torch.int)
     vel_before = env.simulator.robot_root_states[:, 7:9].clone()

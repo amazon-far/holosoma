@@ -192,8 +192,8 @@ class FastSACAgent(BaseAlgo):
         require_joint_aligned_actions(env, type(self).__name__)
         wrapped_env = FastSACEnv(env, config.actor_obs_keys, config.critic_obs_keys)
 
-        super().__init__(wrapped_env, config, device, multi_gpu_cfg)  # type: ignore[arg-type]
         self.unwrapped_env = env
+        super().__init__(wrapped_env, config, device, multi_gpu_cfg)  # type: ignore[arg-type]
         self.log_dir = log_dir
         self.global_step = 0
         self.writer = TensorboardSummaryWriter(log_dir=self.log_dir, flush_secs=10)
@@ -1018,7 +1018,7 @@ class FastSACAgent(BaseAlgo):
         # Create dummy all-zero input for ONNX tracing.
         example_input_list = torch.zeros(1, self.actor_obs_dim, device="cpu")
 
-        motion_command = self.unwrapped_env.command_manager.get_state("motion_command")
+        motion_command = self.unwrapped_env.command_manager.get_term("motion_command")
         if motion_command is not None:
             export_motion_and_policy_as_onnx(
                 self.actor_onnx_wrapper,

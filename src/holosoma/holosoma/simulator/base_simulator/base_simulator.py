@@ -232,13 +232,6 @@ class BaseSimulator:
         self.sensor_render_hook: HookHandle = self.hooks.add(
             Phase.FRAME_END, self.render_sensors, name="sensors.render"
         )
-        # Re-renders the starting envs. Episode-start hooks that change what sensors see (poses,
-        # lighting, materials) declare ``before=`` this handle, so those frames show their changes.
-        self.sensor_rerender_hook: HookHandle = self.hooks.add(
-            Phase.EPISODE_START,
-            lambda env_ids: self.render_sensors(env_ids, self.simulator_config.sim.num_rerenders_on_reset),
-            name="sensors.rerender",
-        )
         # Cooperative shutdown flag: set via request_shutdown(), polled by the SimulationTask run loop.
         self.shutdown_requested = False
         self._shutdown_reason = ""
@@ -265,12 +258,6 @@ class BaseSimulator:
         )
         self.sensor_contact_hook: HookHandle = self.hooks.add(
             Phase.POST_STEP, self._publish_contact_sensors, name="sensors.contact"
-        )
-        self.hooks.add(
-            Phase.EPISODE_START,
-            self.sensor_manager.reset_contacts,
-            name="sensors.reset_contacts",
-            before=self.sensor_rerender_hook,
         )
 
         # To be overridden by subclasses

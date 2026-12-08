@@ -23,7 +23,6 @@ pytestmark = pytest.mark.mujoco_classic
 class _DeferredResetTask(PolicyTask):
     def _reset_completed_envs(self, env_ids: torch.Tensor) -> None:
         self._end_episodes(env_ids[self._episode_open[env_ids]])
-        self._reset_task_managers(env_ids[:0])
 
     def _capture_timeout_observations(self) -> None:
         pass
@@ -108,6 +107,7 @@ def test_deferred_reset_keeps_stepping_until_explicit_reset() -> None:
         assert done.tolist() == [True]
         assert task.episode_length_buf.tolist() == [5]
         assert boundaries == [("start", [0]), ("end", [0])]
+        assert task.extras["episode"]["rew_action_rate"].numel() == 0
 
         held_snapshot = held["state"].clone()
         task.reset_envs_idx(torch.tensor([0]))

@@ -276,6 +276,7 @@ A plugin's hooks attach to lifecycle phases via `add(phase, callback, *, name=No
 | `POST_STEP` | simulator | after each physics substep (freshest sim time) | — | physics `fps` |
 | `FRAME_END` | task | after the frame's last substep (read state here) | — | control rate |
 | `EPISODE_START` / `EPISODE_END` | task (motion playback also emits them at clip boundaries) | on reset boundaries, once per batch of envs | `env_ids` (long tensor) | per batch |
+| `RESET` | task | when environments reset, between `EPISODE_END` and `EPISODE_START`; the task's state writes, manager resets, kinematics refresh, contact reset, sensor re-render and observation reset run in it, and the virtual gantry re-anchors after the state writes | `env_ids` (long tensor, never empty) | per batch |
 | `CLOSE` | task | teardown (release resources); `before`/`after` describe execution here too, and ties go to the latest registered | — | once |
 
 ### Ordering
@@ -309,6 +310,21 @@ Take the slot through your own config, as sensor routes do; slot keys belong to 
 
 **`CLOSE` sorts like every other phase** but breaks ties toward the latest registered, so teardown reverses construction while `before`/`after` still describe execution: a node's cleanup declares `before=[runtime.close_hook]`. It is one pass that stops at the first failing callback.
 
+### Ordering against the task's steps
+
+The task runs its own work as hooks published under the reserved slot `"task"` (`TASK_SLOT`), keyed by `TaskHook`: applying actions first on `PRE_STEP`; on `FRAME_END`, after the phase's other hooks, termination, reward, the reset, the manager steps, metrics and observations; and on `RESET` the state writes, each manager's reset, the kinematics refresh, then the contact reset, sensor re-render and observation reset. `TaskHook` lists them in run order, and `task.hooks.names(phase)` shows the resolved order of a running task.
+
+Order against a step with a `HookRef`. One edge only places your hook somewhere after (or before) the step; among hooks that are free to run, the earliest registered goes first. Plugins register before the task's steps, so a plugin hook that declares only `after=` a step runs right after it, and one that declares only `before=` a step runs as early as the phase allows — on `RESET`, before the task writes state. A hook added once the task is built registers after the task's steps, so with only `after=` it runs after the rest of them. Name both neighbours to fix the position either way:
+
+```python
+task.hooks.add(
+    Phase.FRAME_END, self.shape_reward, name="my_plugin.shape_reward",
+    after=HookRef(TASK_SLOT, TaskHook.REWARD), before=HookRef(TASK_SLOT, TaskHook.UPDATE_LOG_DICT),
+)
+```
+
+A scene reset that writes state goes on `RESET` `after=HookRef(TASK_SLOT, TaskHook.WRITE_STATE)` and `before=HookRef(TASK_SLOT, TaskHook.REFRESH)`, so the task's robot and object reset does not overwrite it; a hook that changes only what sensors see (lighting, materials) goes `before=HookRef(TASK_SLOT, TaskHook.SENSOR_RERENDER)`, so the first observation of the episode shows it. `EPISODE_START` and `EPISODE_END` announce episode boundaries and run after the reset work, so a change made there is not seen until the next frame's render.
+
 ### Cadence
 
 `every` sub-samples a phase: an int runs the callback every Nth emission; a frequency string (`"100Hz"`, `">100Hz"`, `"<100Hz"`) is resolved against the phase's base rate (`fps` for the per-substep `*_STEP` phases, `fps/control_decimation` for the per-frame `FRAME_*` phases). Frequency strings are periodic-phases only; `CLOSE` always fires once. The registry sub-samples natively — hooks never write their own counters.
@@ -340,7 +356,6 @@ To defer the resets of completed episodes, override both hooks:
 class ExternallyResetTask(PolicyTask):
     def _reset_completed_envs(self, env_ids: torch.Tensor) -> None:
         self._end_episodes(env_ids[self._episode_open[env_ids]])
-        self._reset_task_managers(env_ids[:0])
 
     def _capture_timeout_observations(self) -> None:
         pass
@@ -348,7 +363,6 @@ class ExternallyResetTask(PolicyTask):
 
 `_reset_completed_envs(env_ids)` ends the completed episodes once, without resetting native state.
 Termination is re-evaluated every frame, so filtering on `_episode_open` emits each `EPISODE_END` once.
-The empty-row `_reset_task_managers()` call keeps the per-frame manager reset that refreshes `extras["episode"]`.
 The default implementation calls `reset_envs_idx(env_ids)`, which keeps automatic training resets.
 A completion flag does not freeze the row: it runs every part of `step()` until the application resets it.
 `done` is recomputed each frame and can clear for terminations other than timeouts, so the application must latch completions itself.
@@ -366,6 +380,6 @@ Read the reset rows' episode sums from `task.extras["episode"]` right after `res
 Use `compute_reset_observations()` without an argument for the existing full-frame behavior.
 
 Some per-episode values cover the frames between completion and the explicit reset.
-These include the episode length recorded for curriculum, the episode reward sums, and the time step at which a whole-body tracking command records a failure.
+These include the episode reward sums and the time step at which a whole-body tracking command records a failure.
 The command manager is not stepped between the reset and `compute_reset_observations(env_ids)`.
 A motion command is therefore observed at its reset frame, one frame earlier than after an automatic reset.

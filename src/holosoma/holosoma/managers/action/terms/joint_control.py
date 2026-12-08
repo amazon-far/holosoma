@@ -46,6 +46,8 @@ class JointPositionActionTermBase(ActionTermBase):
         # Sub-step torque history: [num_envs, decimation, num_dof], allocated in setup().
         self._substep_idx: int = 0
 
+        self.metrics: dict[str, torch.Tensor] = {}
+
         # PD gains and action scales
         self.p_gains = torch.zeros(self._action_dim, dtype=torch.float, device=env.device)
         self.d_gains = torch.zeros_like(self.p_gains)
@@ -111,13 +113,13 @@ class JointPositionActionTermBase(ActionTermBase):
             assert self._processed_actions is not None
             self._processed_actions[:] = torch.clip(actions, lower, upper)
             # Log clipping fraction
-            self.env.log_dict["action_clip_frac"] = (
+            self.metrics["action_clip_frac"] = (
                 (self._processed_actions == lower) | (self._processed_actions == upper)
             ).sum() / self._processed_actions.numel()
         else:
             assert self._processed_actions is not None
             self._processed_actions[:] = actions
-            self.env.log_dict["action_clip_frac"] = torch.tensor(0.0)
+            self.metrics["action_clip_frac"] = torch.tensor(0.0)
 
         # Apply action delay if configured
         if getattr(self.env, "_randomize_ctrl_delay", False):
@@ -375,11 +377,11 @@ class JointPositionActionTerm(JointPositionActionTermBase):
         if rand_manager is None:
             return
 
-        get_state = getattr(rand_manager, "get_state", None)
-        if not callable(get_state):
+        get_term = getattr(rand_manager, "get_term", None)
+        if not callable(get_term):
             return
 
-        state = get_state("actuator_randomizer_state")
+        state = get_term("actuator_randomizer_state")
         if state is None:
             return
 
@@ -413,7 +415,7 @@ class JointPositionTargetActionTerm(JointPositionActionTermBase):
                 f"{type(self).__name__} needs the simulator's native joint drive (FullSimConfig.joint_drive)"
             )
         rand_manager = getattr(self.env, "randomization_manager", None)
-        state = rand_manager.get_state("actuator_randomizer_state") if rand_manager is not None else None
+        state = rand_manager.get_term("actuator_randomizer_state") if rand_manager is not None else None
         if state is not None and (state.enable_pd_gain or state.enable_rfi_lim):
             raise ValueError(
                 f"ActuatorRandomizerState with enable_pd_gain or enable_rfi_lim needs JointPositionActionTerm, not "

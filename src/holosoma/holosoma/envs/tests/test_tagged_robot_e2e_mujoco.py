@@ -12,6 +12,7 @@ from holosoma.config_types.experiment import ExperimentConfig
 from holosoma.config_types.logger import DisabledLoggerConfig
 from holosoma.config_values import experiment, simulator
 from holosoma.managers.command.terms.wbt import MotionCommand
+from holosoma.managers.curriculum import CurriculumManager
 from holosoma.utils.common import seeding
 from holosoma.utils.name_tags import expand_name_spec
 from holosoma.utils.safe_torch_import import torch
@@ -40,6 +41,12 @@ def _on_mujoco(base: ExperimentConfig, log_root: Path) -> ExperimentConfig:
     )
 
 
+def _install_curriculum(env: Any, config: ExperimentConfig) -> None:
+    """Attach the curriculum the way the training loop does, so ``average_episode_length`` is logged."""
+    assert config.curriculum is not None
+    CurriculumManager(config.curriculum, env).install()
+
+
 def _step_zero_actions(env: Any, steps: int) -> None:
     actions = torch.zeros(_NUM_ENVS, env.dim_actions)
     for _ in range(steps):
@@ -59,13 +66,14 @@ def test_g1_locomotion_resolves_its_tags_and_steps(tmp_path: Path) -> None:
     tyro_config = _on_mujoco(experiment.g1_29dof, tmp_path / "logs")
     robot = tyro_config.robot
     with dataclasses.replace(tyro_config, device="cpu").create_task() as env:
+        _install_curriculum(env, tyro_config)
         assert not env.robot_config.asset.fix_base_link
         assert env.body_names == list(robot.body_names)
         env.reset_envs_idx()
         env.compute_reset_observations()
 
         # Terrain: feet-height raycasts follow canonical body order.
-        terrain_state = cast("TerrainLocomotion", env.terrain_manager.get_state("locomotion_terrain"))
+        terrain_state = cast("TerrainLocomotion", env.terrain_manager.get_term("locomotion_terrain"))
         feet_height_bodies = [name for name in robot.body_names if name in robot.body_tags["#feet_height"]]
         assert feet_height_bodies == ["left_foot_contact_point", "right_foot_contact_point"]
         assert terrain_state._feet_height_indices.tolist() == _body_indices(env, feet_height_bodies)
@@ -99,8 +107,9 @@ def test_g1_wbt_motion_command_sets_up_on_the_floating_base_and_steps(tmp_path: 
     assert tyro_config.command is not None
     motion_cfg = tyro_config.command.setup_terms["motion_command"].params["motion_config"]
     with dataclasses.replace(tyro_config, device="cpu").create_task() as env:
+        _install_curriculum(env, tyro_config)
         assert not env.robot_config.asset.fix_base_link
-        motion_command = cast("MotionCommand", env.command_manager.get_state("motion_command"))
+        motion_command = cast("MotionCommand", env.command_manager.get_term("motion_command"))
         assert motion_command is not None
         assert motion_command.ref_body_index == env.simulator.find_rigid_body_indice(motion_cfg.body_name_ref[0])
         assert motion_command.tracked_body_indexes.tolist() == _body_indices(env, motion_cfg.body_names_to_track)

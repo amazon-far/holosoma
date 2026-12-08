@@ -37,7 +37,7 @@ class _ClippingActionTerm(ActionTermBase):
 def _action_manager(
     monkeypatch: pytest.MonkeyPatch, term_type: type[ActionTermBase], *, record: bool = True
 ) -> ActionManager:
-    monkeypatch.setattr(ActionManager, "_resolve_class", lambda _self, _path: term_type)
+    monkeypatch.setattr("holosoma.managers.action.manager.resolve_callable", lambda _func, **_kwargs: term_type)
     env = SimpleNamespace(
         num_envs=2, device="cpu", dof_names=["j0", "j1"], robot_config=SimpleNamespace(dof_names=["j0", "j1"])
     )

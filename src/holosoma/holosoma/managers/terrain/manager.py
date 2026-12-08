@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import ItemsView
 from typing import Any
 
 from holosoma.config_types.terrain import TerrainManagerCfg
-from holosoma.managers.utils import resolve_callable
+from holosoma.managers.utils import resolve_callable, warn_get_state_deprecated
 
 from .base import TerrainTermBase
 
@@ -40,18 +41,16 @@ class TerrainManager:
         """
         self.terrain_term.setup()
 
-    def get_state(self, term_name: str) -> TerrainTermBase:
-        """Retrieve a stateful terrain term by name.
+    def iter_terms(self) -> ItemsView[str, TerrainTermBase]:
+        """Iterate over ``(name, instance)`` for the single terrain term, named ``terrain_term``."""
+        return {"terrain_term": self.terrain_term}.items()
 
-        Parameters
-        ----------
-        term_name : str
-            Name of the terrain term.
-
-        Returns
-        -------
-        TerrainTermBase or None
-            Stateful terrain term instance if it exists, otherwise ``None``.
-        """
+    def get_term(self, term_name: str) -> TerrainTermBase:
+        """Return the terrain term; the manager has one, so ``term_name`` is not checked."""
         del term_name
         return self.terrain_term
+
+    def get_state(self, term_name: str) -> TerrainTermBase:
+        """Deprecated, removed after 2027-03-01: use :meth:`get_term`."""
+        warn_get_state_deprecated(self)
+        return self.get_term(term_name)
