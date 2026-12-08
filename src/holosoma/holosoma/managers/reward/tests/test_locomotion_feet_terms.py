@@ -63,8 +63,8 @@ class _StubEnv:
         self.resolve_calls: list[tuple[str, ...]] = []
         self.feet_heights = torch.rand(NUM_ENVS, 2, generator=gen) * 0.1
         self.phase = torch.rand(NUM_ENVS, 2, generator=gen) * 2 * torch.pi - torch.pi
-        self.terrain_manager = SimpleNamespace(get_state=lambda _name: SimpleNamespace(feet_heights=self.feet_heights))
-        self.command_manager = SimpleNamespace(get_state=lambda _name: SimpleNamespace(phase=self.phase))
+        self.terrain_manager = SimpleNamespace(get_term=lambda _name: SimpleNamespace(feet_heights=self.feet_heights))
+        self.command_manager = SimpleNamespace(get_term=lambda _name: SimpleNamespace(phase=self.phase))
 
     def resolve_body_indices(self, spec: Sequence[str]) -> torch.Tensor:
         self.resolve_calls.append(tuple(spec))

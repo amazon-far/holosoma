@@ -377,11 +377,11 @@ class JointPositionActionTerm(JointPositionActionTermBase):
         if rand_manager is None:
             return
 
-        get_state = getattr(rand_manager, "get_state", None)
-        if not callable(get_state):
+        get_term = getattr(rand_manager, "get_term", None)
+        if not callable(get_term):
             return
 
-        state = get_state("actuator_randomizer_state")
+        state = get_term("actuator_randomizer_state")
         if state is None:
             return
 
@@ -415,7 +415,7 @@ class JointPositionTargetActionTerm(JointPositionActionTermBase):
                 f"{type(self).__name__} needs the simulator's native joint drive (FullSimConfig.joint_drive)"
             )
         rand_manager = getattr(self.env, "randomization_manager", None)
-        state = rand_manager.get_state("actuator_randomizer_state") if rand_manager is not None else None
+        state = rand_manager.get_term("actuator_randomizer_state") if rand_manager is not None else None
         if state is not None and (state.enable_pd_gain or state.enable_rfi_lim):
             raise ValueError(
                 f"ActuatorRandomizerState with enable_pd_gain or enable_rfi_lim needs JointPositionActionTerm, not "

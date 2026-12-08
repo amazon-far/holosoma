@@ -2,8 +2,22 @@
 
 from __future__ import annotations
 
+import datetime
 import importlib
+import warnings
 from typing import Any
+
+GET_STATE_REMOVAL_DATE = datetime.date(2027, 3, 1)
+
+
+def warn_get_state_deprecated(manager: object) -> None:
+    """Warn that ``manager.get_state`` is deprecated in favour of ``get_term``."""
+    warnings.warn(
+        f"{type(manager).__name__}.get_state is deprecated; use get_term. "
+        f"It will be removed after {GET_STATE_REMOVAL_DATE}.",
+        FutureWarning,
+        stacklevel=3,
+    )
 
 
 def resolve_callable(path: Any | str, context: str = "term") -> Any:

@@ -718,7 +718,7 @@ class PPO(BaseAlgo):
         self._eval_mode()
 
         # Save the .onnx file to filesystem
-        motion_command = self.env.command_manager.get_state("motion_command")
+        motion_command = self.env.command_manager.get_term("motion_command")
         if motion_command is not None:
             export_motion_and_policy_as_onnx(
                 self.actor_onnx_wrapper,

@@ -466,7 +466,7 @@ class _FakeEnv:
         self.depth_group = depth_group
         self.robot_config = SimpleNamespace(dof_names=["joint_a", "joint_b"])
         self.dim_actions = len(self.robot_config.dof_names)
-        self.command_manager = SimpleNamespace(get_state=lambda _name: None)
+        self.command_manager = SimpleNamespace(get_term=lambda _name: None)
         self.observation_manager = _FakeObservationManager(self._obs())
 
     def _obs(self) -> dict[str, Any]:

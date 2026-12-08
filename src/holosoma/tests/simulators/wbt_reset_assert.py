@@ -43,7 +43,7 @@ def main() -> int:
 
     failures: list[str] = []
     with tyro_config.create_task() as env:
-        motion = cast("MotionCommand", env.command_manager.get_state("motion_command"))
+        motion = cast("MotionCommand", env.command_manager.get_term("motion_command"))
         env.reset_envs_idx()
         if not bool(motion.body_pos_relative_w.abs().amax() > 0.0):
             failures.append("the reset left the tracked-body targets at zero")

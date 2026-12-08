@@ -9,6 +9,7 @@ from typing import Any
 from holosoma.config_types.randomization import RandomizationManagerCfg
 from holosoma.managers.randomization.exceptions import RandomizerNotSupportedError
 from holosoma.managers.staged_terms import Stage, StagedTerms
+from holosoma.managers.utils import warn_get_state_deprecated
 from holosoma.utils.sampler import STAGE_RESET, STAGE_SETUP, STAGE_STEP, TermSampler
 
 from .base import RandomizationTermBase
@@ -45,20 +46,14 @@ class RandomizationManager:
         # Terms a simulator does not support, skipped after setup when ``ignore_unsupported`` is set
         self._failed_randomizers: set[str] = set()
 
-    def get_state(self, term_name: str) -> RandomizationTermBase | None:
-        """Return a stateful randomization term by name.
-
-        Parameters
-        ----------
-        term_name : str
-            Name of the randomization term.
-
-        Returns
-        -------
-        RandomizationTermBase or None
-            Stateful term instance if found, otherwise ``None``.
-        """
+    def get_term(self, term_name: str) -> RandomizationTermBase | None:
+        """Return the class randomization term named ``term_name``, or ``None`` if there is none."""
         return self.staged_terms.instances.get(term_name)
+
+    def get_state(self, term_name: str) -> RandomizationTermBase | None:
+        """Deprecated, removed after 2027-03-01: use :meth:`get_term`."""
+        warn_get_state_deprecated(self)
+        return self.get_term(term_name)
 
     def iter_terms(self) -> ItemsView[str, RandomizationTermBase]:
         """Iterate over ``(name, instance)`` for the class terms."""

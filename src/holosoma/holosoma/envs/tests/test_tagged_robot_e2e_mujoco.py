@@ -73,7 +73,7 @@ def test_g1_locomotion_resolves_its_tags_and_steps(tmp_path: Path) -> None:
         env.compute_reset_observations()
 
         # Terrain: feet-height raycasts follow canonical body order.
-        terrain_state = cast("TerrainLocomotion", env.terrain_manager.get_state("locomotion_terrain"))
+        terrain_state = cast("TerrainLocomotion", env.terrain_manager.get_term("locomotion_terrain"))
         feet_height_bodies = [name for name in robot.body_names if name in robot.body_tags["#feet_height"]]
         assert feet_height_bodies == ["left_foot_contact_point", "right_foot_contact_point"]
         assert terrain_state._feet_height_indices.tolist() == _body_indices(env, feet_height_bodies)
@@ -109,7 +109,7 @@ def test_g1_wbt_motion_command_sets_up_on_the_floating_base_and_steps(tmp_path: 
     with dataclasses.replace(tyro_config, device="cpu").create_task() as env:
         _install_curriculum(env, tyro_config)
         assert not env.robot_config.asset.fix_base_link
-        motion_command = cast("MotionCommand", env.command_manager.get_state("motion_command"))
+        motion_command = cast("MotionCommand", env.command_manager.get_term("motion_command"))
         assert motion_command is not None
         assert motion_command.ref_body_index == env.simulator.find_rigid_body_indice(motion_cfg.body_name_ref[0])
         assert motion_command.tracked_body_indexes.tolist() == _body_indices(env, motion_cfg.body_names_to_track)

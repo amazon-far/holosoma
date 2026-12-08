@@ -1018,7 +1018,7 @@ class FastSACAgent(BaseAlgo):
         # Create dummy all-zero input for ONNX tracing.
         example_input_list = torch.zeros(1, self.actor_obs_dim, device="cpu")
 
-        motion_command = self.unwrapped_env.command_manager.get_state("motion_command")
+        motion_command = self.unwrapped_env.command_manager.get_term("motion_command")
         if motion_command is not None:
             export_motion_and_policy_as_onnx(
                 self.actor_onnx_wrapper,

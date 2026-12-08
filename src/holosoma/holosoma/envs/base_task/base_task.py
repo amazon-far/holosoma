@@ -419,7 +419,7 @@ class BaseTask:
 
     def _get_env_origins(self) -> torch.Tensor:
         """Return environment origins used when creating simulator environments."""
-        terrain_state = self.terrain_manager.get_state("locomotion_terrain")
+        terrain_state = self.terrain_manager.get_term("locomotion_terrain")
         if terrain_state is None or not hasattr(terrain_state, "env_origins"):  # type: ignore[redundant-expr]
             raise RuntimeError("Terrain manager state 'locomotion_terrain' must provide env_origins.")
         return terrain_state.env_origins

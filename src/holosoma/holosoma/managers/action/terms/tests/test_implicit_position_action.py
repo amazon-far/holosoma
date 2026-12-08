@@ -76,7 +76,7 @@ def test_torque_rfi_rejects_the_native_drive() -> None:
 
 def test_enabling_torque_rfi_at_reset_rejects_the_native_drive() -> None:
     env = _env_with_native_term(
-        _pending_torque_rfi=(False, 0.0), randomization_manager=SimpleNamespace(get_state=lambda _name: None)
+        _pending_torque_rfi=(False, 0.0), randomization_manager=SimpleNamespace(get_term=lambda _name: None)
     )
     configure_torque_rfi(env, None, sampler=cast("Any", None), enabled=False)
 
@@ -110,7 +110,7 @@ def _target_term(*, joint_drive: object, randomizer: object = None) -> JointPosi
         torque_limits=torch.ones(len(names)),
         default_dof_pos=torch.zeros(1, len(names)),
         simulator=SimpleNamespace(joint_drive=joint_drive, simulator_config=sim),
-        randomization_manager=SimpleNamespace(get_state=lambda _name: randomizer),
+        randomization_manager=SimpleNamespace(get_term=lambda _name: randomizer),
         _pending_torque_rfi=(False, 0.0),
         hooks=SimpleNamespace(add=lambda *_args, **_kwargs: None),
     )
