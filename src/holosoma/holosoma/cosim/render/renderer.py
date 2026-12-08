@@ -40,8 +40,9 @@ from holosoma.utils.config_registry import parse_config
 class RenderTask(BaseTask):
     """BaseTask specialization that renders externally applied state without physics.
 
-    Startup runs with ``sim.kinematic_playback`` and without the terrain height scanner. Environments go to the
-    backend's native placement where it has one, otherwise where a :class:`SimulationTask` would place them.
+    Startup runs with ``sim.kinematic_playback``, without the robot bridge and without the terrain height scanner.
+    Environments go to the backend's native placement where it has one, otherwise where a :class:`SimulationTask`
+    would place them.
     Drive each frame by writing writable simulator state in place, then :meth:`render_frame`; every sensor
     renders each frame. ``simulator.time()`` reports ``simulator.kinematic_time``, which the caller sets.
     Episodes open and end only through :meth:`start_episodes`; close ends those still open.
@@ -50,11 +51,12 @@ class RenderTask(BaseTask):
     def __init__(self, tyro_config: EnvConfig) -> None:
         simulator = tyro_config.simulator
         sim = replace(simulator.config.sim, kinematic_playback=True)
+        bridge = replace(simulator.config.bridge, enabled=False)
         terrain = tyro_config.terrain
         super().__init__(
             replace(
                 tyro_config,
-                simulator=replace(simulator, config=replace(simulator.config, sim=sim)),
+                simulator=replace(simulator, config=replace(simulator.config, sim=sim, bridge=bridge)),
                 terrain=replace(terrain, terrain_term=replace(terrain.terrain_term, height_scanner=False)),
             )
         )

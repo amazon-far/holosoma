@@ -31,6 +31,10 @@ python -m holosoma.run_sim \
   plugin.cosim:cosim-render --plugin.cosim.endpoint ipc:///tmp/$USER/cosim.sock
 ```
 
+`bash demo_scripts/demo_cosim_render.sh [isaacsim|mjwarp]` runs a runnable version, with the head starting the
+renderer from a launch file as below, and writes the remote camera's frames to `logs/cosim_demo/frames`; its
+launch files are in `demo_scripts/cosim/`.
+
 Or let the head start the renderer: put its command line in a launch file and name the file as the plugin's
 `peer`. The command is any shell command line, here sourcing the Isaac Sim environment first; `{endpoint}` is
 replaced by an endpoint the head picks. The head starts it before connecting, fails as soon as it exits early,
