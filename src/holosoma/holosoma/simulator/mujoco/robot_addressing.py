@@ -13,6 +13,7 @@ from holosoma.utils.robot_properties import resolve_dof_properties
 
 if TYPE_CHECKING:
     from holosoma.config_types.robot import RobotConfig
+    from holosoma.config_types.simulator import JointDriveCfg
     from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta, MujocoSceneManager
 
 # Joint types a robot DOF may have: one qpos and one dof address each.
@@ -180,6 +181,31 @@ def validate_dof_actuators(
                 )
         actuator_ids.append(actuator_id)
     return actuator_ids
+
+
+def convert_dof_motors_to_servos(
+    model: mujoco.MjModel,
+    dof_names: Sequence[str],
+    actuator_ids: Sequence[int],
+    joint_drive: JointDriveCfg,
+) -> None:
+    """Turn each DOF's torque motor (``actuator_ids``, from :func:`validate_dof_actuators`) into a position servo
+    with ``joint_drive``'s gains.
+
+    ``ctrl`` then carries the target position, so the ctrl range is lifted to keep targets unclamped. The motor's
+    effort limit (:func:`_effective_effort`) becomes its symmetric actuator force range, so ``actuator_force`` is
+    the effort the joint receives. Call before creating backend model copies.
+    """
+    for dof, actuator_id in zip(dof_names, actuator_ids, strict=True):
+        kp, kd = joint_drive.stiffness[dof], joint_drive.damping[dof]
+        effort = _effective_effort(model, actuator_id, int(model.actuator_trnid[actuator_id, 0]))
+        if effort != float("inf"):
+            model.actuator_forcerange[actuator_id] = (-effort, effort)
+            model.actuator_forcelimited[actuator_id] = 1
+        model.actuator_gainprm[actuator_id, 0] = kp
+        model.actuator_biastype[actuator_id] = mujoco.mjtBias.mjBIAS_AFFINE
+        model.actuator_biasprm[actuator_id, :3] = (0.0, -kp, -kd)
+        model.actuator_ctrllimited[actuator_id] = 0
 
 
 def build_name_maps(meta: ActorSpecMeta) -> tuple[dict[str, str], dict[str, str]]:

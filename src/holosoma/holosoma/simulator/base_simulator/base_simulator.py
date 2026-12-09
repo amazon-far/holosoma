@@ -863,6 +863,10 @@ class BaseSimulator:
         if not self.simulator_config.bridge.enabled:
             logger.info("Robot bridge disabled")
             return
+        if self.joint_drive is not None:
+            raise ValueError(
+                f"The SDK bridge writes joint torques, which {type(self).__name__}'s native joint drive rejects."
+            )
 
         try:
             # Conditional import to avoid SDK dependencies
