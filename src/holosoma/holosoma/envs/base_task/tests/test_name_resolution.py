@@ -70,6 +70,9 @@ class _ConstructorSimulator(_Simulator):
     def prepare_sim(self) -> None:
         pass
 
+    def register_mount_poses(self) -> None:
+        pass
+
     def install_plugins(self) -> None:
         pass
 

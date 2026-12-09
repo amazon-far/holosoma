@@ -238,8 +238,8 @@ def test_unfiltered_robot_sources_reuse_one_read_and_include_omitted_and_fixed_b
     sim.contact_sensor._data.net_forces_w.mul_(2)
     sim.sensor_manager.contact_step_completed()
     assert sim.contact_sensor.data_reads == 2
-    torch.testing.assert_close(whole, native.sum(dim=1, keepdim=True))
-    torch.testing.assert_close(sim.sensor_manager.get_contact("slow").buffers["forces"], 2 * whole)
+    torch.testing.assert_close(whole, 2 * native.sum(dim=1, keepdim=True))  # updated in place
+    torch.testing.assert_close(sim.sensor_manager.get_contact("slow").buffers["forces"], whole)
 
     sim.sensor_manager.reset_contacts(torch.tensor([0]))
     assert sim.contact_sensor.data_reads == 2
@@ -247,10 +247,10 @@ def test_unfiltered_robot_sources_reuse_one_read_and_include_omitted_and_fixed_b
     sim.contact_sensor._data.net_forces_w = 3 * native
     sim.sensor_manager.contact_step_completed()
     assert sim.contact_sensor.data_reads == 3
-    torch.testing.assert_close(sim.sensor_manager.get_contact("whole").buffers["forces"], 3 * whole)
+    torch.testing.assert_close(whole, 3 * native.sum(dim=1, keepdim=True))
     assert sim.sensor_manager.get_contact("slow").buffers["forces"][0].count_nonzero() == 0
     sim.sensor_manager.contact_step_completed()
-    torch.testing.assert_close(sim.sensor_manager.get_contact("slow").buffers["forces"], 3 * whole)
+    torch.testing.assert_close(sim.sensor_manager.get_contact("slow").buffers["forces"], whole)
     assert sim.contact_sensor.data_reads == 4
 
 

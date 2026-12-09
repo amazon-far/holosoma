@@ -77,7 +77,7 @@ def test_physics_step_is_bracketed_by_pre_and_post_step(kinematic_playback: bool
     sim.simulate_at_each_physics_step()
 
     assert sim.events == ["pre_step", "kinematics" if kinematic_playback else "dynamics", "post_step"]
-    assert sim._kinematic_time == pytest.approx(0.01 if kinematic_playback else 0.0)
+    assert sim.kinematic_time == pytest.approx(0.01 if kinematic_playback else 0.0)
 
 
 def test_base_simulator_renders_sensors_before_task_plugins_consume_them() -> None:
@@ -90,6 +90,18 @@ def test_base_simulator_renders_sensors_before_task_plugins_consume_them() -> No
     task._install_plugins()
     hooks.emit(Phase.FRAME_END)
     assert sim.events == ["render", "publish:fresh"]
+
+
+def test_a_frame_with_capture_disabled_leaves_no_sensor_due() -> None:
+    hooks = HookRegistry()
+    sim = _InitializedFakeSim(hooks)
+    sim.sensor_manager._last_camera_due = {"cam"}
+    sim.sensor_manager._last_lidar_due = {"lidar"}
+    sim.sensor_capture_hook.disable()
+    hooks.emit(Phase.FRAME_BEGIN)
+    hooks.emit(Phase.FRAME_END)
+    assert "render" not in sim.events
+    assert not sim.sensor_manager.last_due and not sim.sensor_manager.last_lidar_due
 
 
 def test_empty_sensor_registry_is_available_from_real_base_initialization() -> None:

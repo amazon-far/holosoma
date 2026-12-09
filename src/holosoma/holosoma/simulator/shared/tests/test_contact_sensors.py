@@ -63,7 +63,7 @@ def test_simulator_accessor_selects_environments_and_rejects_bad_names() -> None
     sim = BaseSimulator.__new__(BaseSimulator)
     sim.sensor_manager = manager
     assert sim.get_contact_data("contacts", env_ids=[2, 0]).tolist() == [[[6, 7, 8]], [[0, 1, 2]]]
-    assert sim.get_contact_data("contacts", device="cpu") is manager.get_contact("contacts").buffers["forces"]
+    assert sim.get_contact_data("contacts") is manager.get_contact("contacts").buffers["forces"]
     with pytest.raises(NotImplementedError, match="no contact sensor"):
         sim.get_contact_data("absent")
     with pytest.raises(ValueError, match="no 'torques' output"):
@@ -186,7 +186,7 @@ def test_zero_rerender_episode_reset_clears_contacts_without_restarting_physics_
     assert torch.equal(rendered[0][0], ids)
     assert rendered[0][1] == 0
     assert rendered[0][2][:, 0, 0].tolist() == [0, 1]
-    assert old_frame[:, 0, 0].tolist() == [1, 1]
+    assert old_frame[:, 0, 0].tolist() == [0, 1]  # the served buffer is updated in place
     assert record.buffer_on("forces", "meta") is not old_copy
     assert record.buffers["force_matrix"][:, 0, 0, 0].tolist() == [0, 1]
     assert sim.sensor_manager.frames_produced("slow") == 1

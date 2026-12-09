@@ -233,6 +233,7 @@ class WarpBackend(IMujocoBackend):
         # Initialize Warp runtime
         wp.init()
         self.mjw_device = wp.get_device(device)
+        self.fk_graph: Graph | None = None
         if not self.mjw_device.is_cuda:
             raise ValueError(f"device={device!r}: WarpBackend requires a CUDA device")
 
@@ -294,7 +295,6 @@ class WarpBackend(IMujocoBackend):
         self._cam_ids: dict[str, int] = {}
         self._render_context: Any = None
         self._render_rgb_out: dict[int, Any] = {}
-        self._render_depth_out: dict[int, Any] = {}
         self._render_graph: Graph | None = None
         self._torch_render_stream: torch.cuda.Stream | None = None
 
@@ -377,7 +377,7 @@ class WarpBackend(IMujocoBackend):
             # Captured after the model-field expansion above, for the same reason as the step graph.
             with wp.ScopedCapture(stream=self.wp_stream) as capture:
                 self._launch_forward_kinematics()
-            self.fk_graph: Graph | None = capture.graph
+            self.fk_graph = capture.graph
         logger.info("CUDA graph captured successfully")
 
         logger.info(
@@ -431,8 +431,8 @@ class WarpBackend(IMujocoBackend):
         ``subtree_com``/``cvel`` the body-velocity read uses, and the renderer's geom/camera poses)
         rather than full ``mjw.forward`` —
         forward's solver/collision stages allocate per call and are useless without a step.
-        Launched as a CUDA graph captured next to the step graph, into the same mjw_data;
-        ``mjw_data.time`` is untouched (only integrators advance it).
+        Launched as a CUDA graph captured next to the step graph, into the same mjw_data, and ordered with
+        Torch's current stream; ``mjw_data.time`` is untouched (only integrators advance it).
         """
         import warp as wp
 
@@ -622,13 +622,6 @@ class WarpBackend(IMujocoBackend):
                 for cam in cameras
                 if "rgb" in cam.config.data_types
             }
-            self._render_depth_out = {
-                self._cam_ids[cam.name]: wp.zeros(
-                    (self.num_envs, cam.config.height, cam.config.width), dtype=wp.float32, device=self.mjw_device
-                )
-                for cam in cameras
-                if "depth" in cam.config.data_types
-            }
             self._depth_far = max(c.config.far for c in cameras)
             self._torch_render_stream = torch.cuda.ExternalStream(wp.get_stream(self.mjw_device).cuda_stream)
         self._render_graph = None
@@ -646,7 +639,6 @@ class WarpBackend(IMujocoBackend):
         self.fk_graph = None
         self._render_graph = None
         self._render_rgb_out.clear()
-        self._render_depth_out.clear()
         self._render_context = None
         self._lidar_render_context = None
         self._lidar_render_context_groups = None
@@ -695,31 +687,32 @@ class WarpBackend(IMujocoBackend):
 
             # The float render buffers are reused. Convert them on Warp's stream so the next render
             # cannot overwrite one while Torch is reading it, then hand the outputs to the caller's
-            # Torch stream with a GPU-side wait rather than synchronizing the entire device.
+            # Torch stream with a GPU-side wait rather than synchronizing the entire device. The
+            # camera outputs are rewritten in place, so first wait for readers of the previous frame.
+            self._torch_render_stream.wait_stream(consumer_stream)
             with torch.cuda.stream(self._torch_render_stream):
                 for cam in cameras:
                     cam_id = self._cam_ids[cam.name]
                     if "rgb" in cam.config.data_types:
                         mjw.get_rgb(self._render_context, cam_id, self._render_rgb_out[cam_id])
                         rgb_f = wp.to_torch(self._render_rgb_out[cam_id])  # [N,H,W,3] float32 in [0,1]
-                        rgb = (rgb_f.clamp(0.0, 1.0) * 255.0).round().to(torch.uint8)
-                        if env_ids is None:
-                            cam.set_buffer("rgb", rgb)
-                        else:
-                            cam.set_buffer_rows("rgb", env_ids, rgb[env_ids])
+                        with cam.writing("rgb", env_ids) as rgb:
+                            if env_ids is None:
+                                rgb.copy_(rgb_f.clamp_(0.0, 1.0).mul_(255.0).round_())
+                            else:
+                                rgb[env_ids] = rgb_f[env_ids].clamp_(0.0, 1.0).mul_(255.0).round_().to(torch.uint8)
                     if "depth" in cam.config.data_types:
                         # mjw.get_depth writes clamp(val/depth_scale, 0, 1): a normalized [0,1] image,
                         # NOT meters. Pass depth_scale=depth_far so [0,far]->[0,1], then multiply back by
                         # far to recover meters across the full range. No-hit comes back 0 ->
                         # remap to +inf (the no-hit sentinel).
-                        mjw.get_depth(self._render_context, cam_id, self._depth_far, self._render_depth_out[cam_id])
-                        dep = wp.to_torch(self._render_depth_out[cam_id]) * self._depth_far  # [N,H,W] meters
-                        dep = torch.where(dep <= 0, float("inf"), dep)
-                        dep = dep.unsqueeze(-1)  # [N,H,W,1]
-                        if env_ids is None:
-                            cam.set_buffer("depth", dep)
-                        else:
-                            cam.set_buffer_rows("depth", env_ids, dep[env_ids])
+                        with cam.writing("depth", env_ids) as depth:  # [N,H,W,1]
+                            # A row subset renders into scratch, so other envs keep their frame.
+                            target = depth if env_ids is None else torch.empty_like(depth)
+                            mjw.get_depth(self._render_context, cam_id, self._depth_far, wp.from_torch(target[..., 0]))
+                            target.mul_(self._depth_far).masked_fill_(target <= 0, float("inf"))
+                            if env_ids is not None:
+                                depth[env_ids] = target[env_ids]
         consumer_stream.wait_stream(self._torch_render_stream)
 
     def get_ctrl_tensor(self) -> torch.Tensor:
