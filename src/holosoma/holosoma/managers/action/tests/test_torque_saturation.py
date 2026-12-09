@@ -62,34 +62,26 @@ def _step(term: JointPositionActionTerm, actions: torch.Tensor) -> None:
 SATURATING = torch.tensor([[12.0, 1.0, -6.0], [10.0, 1.0, -5.0], [1.0, 19.0, -9.0], [1.0, 19.0, -5.0]])
 
 
-def test_step_logs_overall_and_worst_joint_fractions() -> None:
-    term = _term()
-    _step(term, SATURATING)
-
-    log = term.env.log_dict
-    assert float(log["torque_sat_frac"]) == pytest.approx(0.5)  # (0.5 + 0 + 1) / 3
-    assert float(log["torque_sat_max"]) == pytest.approx(1.0)
-    assert not any(key.startswith("torque_sat/") for key in log)
-
-
-def test_clean_step_after_saturated_step_logs_zero() -> None:
-    term = _term()
-    _step(term, SATURATING)
-    first = term.env.log_dict["torque_sat_frac"]
-    _step(term, torch.zeros(NUM_ENVS, len(DOF_NAMES)))
-    assert float(first) == pytest.approx(0.5)  # earlier step's logged value is not overwritten
-    assert float(term.env.log_dict["torque_sat_frac"]) == pytest.approx(0.0)
-    assert float(term.env.log_dict["torque_sat_max"]) == pytest.approx(0.0)
-
-
-def test_per_joint_keys_behind_flag() -> None:
+def test_step_logs_overall_worst_and_per_joint_fractions() -> None:
     term = _term(per_joint=True)
     _step(term, SATURATING)
 
     log = term.env.log_dict
-    assert float(log["torque_sat/hip"]) == pytest.approx(0.5)
-    assert float(log["torque_sat/knee"]) == pytest.approx(0.0)
-    assert float(log["torque_sat/ankle"]) == pytest.approx(1.0)
+    first = log["torque_sat_frac"]
+    assert float(first) == pytest.approx(0.5)  # (0.5 + 0 + 1) / 3
+    assert float(log["torque_sat_max"]) == pytest.approx(1.0)
+    assert float(log["torque_sat/hip_joint"]) == pytest.approx(0.5)
+    assert float(log["torque_sat/knee_joint"]) == pytest.approx(0.0)
+    assert float(log["torque_sat/ankle_joint"]) == pytest.approx(1.0)
+
+    _step(term, torch.zeros(NUM_ENVS, len(DOF_NAMES)))
+    assert float(first) == pytest.approx(0.5)  # earlier step's logged value is not overwritten
+    assert float(log["torque_sat_frac"]) == pytest.approx(0.0)
+    assert float(log["torque_sat_max"]) == pytest.approx(0.0)
+
+    default = _term()
+    _step(default, SATURATING)
+    assert not any(key.startswith("torque_sat/") for key in default.env.log_dict)
 
 
 def test_unclipped_requests_at_or_above_the_limit_count_as_saturated() -> None:
@@ -101,7 +93,7 @@ def test_unclipped_requests_at_or_above_the_limit_count_as_saturated() -> None:
     assert float(term.env.log_dict["torque_sat_frac"]) == pytest.approx(1.0 / 3.0)
 
 
-def test_unbounded_and_zero_limit_joints_are_left_out_of_the_summary() -> None:
+def test_unbounded_and_zero_limit_joints_are_left_out() -> None:
     limits = torch.tensor([10.0, float("inf"), 0.0])
     term = _term(limits=limits, per_joint=True)
     actions = torch.zeros(NUM_ENVS, len(DOF_NAMES))
@@ -109,4 +101,4 @@ def test_unbounded_and_zero_limit_joints_are_left_out_of_the_summary() -> None:
     _step(term, actions)
     assert float(term.env.log_dict["torque_sat_max"]) == pytest.approx(0.5)
     assert float(term.env.log_dict["torque_sat_frac"]) == pytest.approx(0.5)
-    assert float(term.env.log_dict["torque_sat/knee"]) == 0.0  # |tau| >= inf never holds
+    assert [key for key in term.env.log_dict if key.startswith("torque_sat/")] == ["torque_sat/hip_joint"]

@@ -249,11 +249,7 @@ class JointPositionActionTerm(JointPositionActionTermBase):
         self._kd = torch.zeros_like(self._actions_after_delay)
 
         # Per-joint saturation keys are opt-in: each adds a line to the training console.
-        self._torque_sat_keys: list[str] | None = None
-        if cfg.params.get("log_torque_sat_per_joint", False):
-            self._torque_sat_keys = [f"torque_sat/{name.removesuffix('_joint')}" for name in env.dof_names]
-            if len(set(self._torque_sat_keys)) != len(self._torque_sat_keys):
-                self._torque_sat_keys = [f"torque_sat/{name}" for name in env.dof_names]
+        self._log_torque_sat_per_joint = bool(cfg.params.get("log_torque_sat_per_joint", False))
 
     def setup(self) -> None:
         super().setup()
@@ -266,6 +262,15 @@ class JointPositionActionTerm(JointPositionActionTermBase):
         self.configure_torque_rfi(enabled=enabled, rfi_lim=rfi_lim)
         self.env._pending_torque_rfi = (False, 0.0)
         self._update_pd_terms()
+
+        # Torque limits are fixed once the simulator is built, so index the bounded joints once.
+        limits = self.env.torque_limits
+        self._bounded_ids = torch.nonzero((limits > 0) & torch.isfinite(limits)).flatten()
+        self._torque_sat_keys = (
+            [f"torque_sat/{self.env.dof_names[i]}" for i in self._bounded_ids.tolist()]
+            if self._log_torque_sat_per_joint
+            else []
+        )
 
     def _update_pd_terms(self) -> None:
         super()._update_pd_terms()
@@ -290,22 +295,15 @@ class JointPositionActionTerm(JointPositionActionTermBase):
         self._prev_dof_vel.copy_(self.env.simulator.dof_vel)
 
     def _log_torque_saturation(self) -> None:
-        """Log how often the applied torque is at its joint limit, over all envs and substeps of this step.
+        """Log the fraction of this step's envs and substeps with ``|torque| >= torque_limits``.
 
-        torques_substep holds the applied torque: with clip_torques=True a saturating request sits at exactly
-        +-limit; with clip_torques=False it is the request itself. RFI noise is included. Joints with a zero
-        or infinite limit are left out of the summary keys. ``torque_sat_max`` is the worst joint of each step;
-        the logger then averages it over the iteration's steps.
-        """
-        if self.torques_substep.numel() == 0:
+        Joints with a zero or infinite limit are excluded."""
+        if self._bounded_ids.numel() == 0:
             return
-        limits = self.env.torque_limits
-        sat = (self.torques_substep.abs() >= limits).float().mean(dim=(0, 1))
-        bounded = (limits > 0) & torch.isfinite(limits)
-        summary = sat[bounded] if bool(bounded.any()) else sat.new_zeros(1)
-        self.env.log_dict["torque_sat_frac"] = summary.mean()
-        self.env.log_dict["torque_sat_max"] = summary.max()
-        if self._torque_sat_keys is not None:
+        sat = (self.torques_substep.abs() >= self.env.torque_limits).float().mean(dim=(0, 1))[self._bounded_ids]
+        self.env.log_dict["torque_sat_frac"] = sat.mean()
+        self.env.log_dict["torque_sat_max"] = sat.max()
+        if self._torque_sat_keys:
             for key, value in zip(self._torque_sat_keys, sat, strict=True):
                 self.env.log_dict[key] = value
 
