@@ -390,3 +390,19 @@ def test_isaacsim_raycast_camera_rejects_unsupported_settings(
 
 # The camera-frame sink fields (cameras/modalities/record_video/...) live on CameraVizPluginConfig;
 # their validation is covered in config_types/tests/test_plugin_egress_config.py.
+
+
+def test_camera_intrinsics_from_mujoco_invert_the_compiled_calibration() -> None:
+    mujoco = pytest.importorskip("mujoco")
+    spec = mujoco.MjSpec()
+    spec.worldbody.add_camera(
+        resolution=[640, 400], sensor_size=[0.0096, 0.006], focal_pixel=[224.0, 236.0], principal_pixel=[12.0, -7.5]
+    )
+    model = spec.compile()
+
+    intrinsics = CameraIntrinsicsConfig.from_mujoco(
+        model.cam_intrinsic[0][:2], model.cam_intrinsic[0][2:], model.cam_sensorsize[0], 640, 400
+    )
+    assert (intrinsics.fx, intrinsics.fy, intrinsics.cx, intrinsics.cy) == pytest.approx(
+        (224.0, 236.0, 319.5 - 12.0, 199.5 + 7.5)
+    )
