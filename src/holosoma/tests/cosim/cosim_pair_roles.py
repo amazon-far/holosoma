@@ -157,10 +157,11 @@ def _peer_command(output: Path, args: list[str], renderer: str) -> str:
     log = shlex.quote(str(output / "peer.log"))
     if renderer == "mjwarp":
         return f"exec {shlex.join([sys.executable, *command])} --endpoint {{endpoint}} > {log} 2>&1"
-    # Another simulator's environment, running this tree.
+    # Another simulator's environment, running this tree; its own PYTHONPATH (Isaac Sim images) is kept.
     setup = shlex.quote(str(_REPO / "scripts" / f"source_{renderer}_setup.sh"))
     tree = shlex.quote(str(_REPO / "src/holosoma"))
-    return f"source {setup} && PYTHONPATH={tree} exec python {shlex.join(command)} --endpoint {{endpoint}} > {log} 2>&1"
+    pythonpath = f"PYTHONPATH={tree}${{PYTHONPATH:+:$PYTHONPATH}}"
+    return f"source {setup} && {pythonpath} exec python {shlex.join(command)} --endpoint {{endpoint}} > {log} 2>&1"
 
 
 def run_pair(num_envs: int, *extra: str, renderer: str = "mjwarp") -> tuple[dict, dict]:

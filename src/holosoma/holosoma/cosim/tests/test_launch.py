@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 from pathlib import Path
 
@@ -32,12 +31,22 @@ def test_the_peer_gets_the_shell_quoted_endpoint_and_is_reaped(tmp_path: Path) -
     assert out.read_text() == endpoint
 
 
-def test_a_peer_that_does_not_exit_is_terminated_with_its_process_group() -> None:
-    peer = PeerProcess(PeerLaunch("sleep 60 & sleep 60"), "ipc:///unused")
+def _running(pid: int) -> bool:
+    """Whether ``pid`` is a live process; an unreaped zombie is not."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+def test_a_peer_that_does_not_exit_is_terminated_with_its_process_group(tmp_path: Path) -> None:
+    child = tmp_path / "child.pid"
+    peer = PeerProcess(PeerLaunch(f"sleep 60 & echo $! > {child}; sleep 60"), "ipc:///unused")
+    while not child.exists() or not child.read_text().strip():
+        time.sleep(0.01)
     peer.stop(timeout_s=0.1)
     assert not peer.alive()
-    with pytest.raises(ProcessLookupError):
-        os.killpg(peer.process.pid, 0)
+    assert not _running(int(child.read_text()))
 
 
 def test_the_head_stops_waiting_once_the_peer_exits(tmp_path: Path) -> None:

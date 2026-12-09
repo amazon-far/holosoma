@@ -133,12 +133,11 @@ def _assert_mapping(sim: Any) -> None:
     assert sim.get_contact_data("unfiltered")[0].count_nonzero() == 0
     torch.testing.assert_close(sim.get_contact_data("unfiltered")[1], untouched)
     torch.testing.assert_close(sim.get_contact_data("unfiltered")[1], unfiltered_expected[1])
-    torch.testing.assert_close(unfiltered, unfiltered_expected)
     sim.simulate_at_each_physics_step()
     native = sim.contact_sensor.data.net_forces_w
     torch.testing.assert_close(sim.get_contact_data("unfiltered_slow")[:, 0], native[:, helper_id])
     torch.testing.assert_close(sim.get_contact_data("unfiltered")[:, 1], native.sum(dim=1))
-    torch.testing.assert_close(unfiltered, unfiltered_expected)
+    assert unfiltered is sim.get_contact_data("unfiltered")  # served in place
 
 
 def main() -> int:
