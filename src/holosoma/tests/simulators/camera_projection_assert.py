@@ -133,9 +133,11 @@ def main() -> int:
     parser.add_argument("--result-file", default=None, help="write OK/FAIL here before teardown")
     args = parser.parse_args()
 
+    from holosoma.utils.simulator_config import SimulatorType
     from tests.simulators import _camera_presets
 
     sim_arg = "mujoco" if args.simulator == "mjwarp" else args.simulator
+    simulator_type = SimulatorType(sim_arg)
     config = build_run_sim_config(
         sim_arg,
         "panel-target",
@@ -212,6 +214,7 @@ def main() -> int:
         fails += _check_geometry(
             pinhole_img,
             pinhole_config,
+            simulator_type,
             cam_to_panel,
             _camera_presets._PANEL_HALF_SIZE,
             f"{args.simulator}/pinhole/env{env_id}",
@@ -226,6 +229,7 @@ def main() -> int:
             fails += _check_geometry(
                 fisheye_img,
                 fisheye_config,
+                simulator_type,
                 cam_to_panel,
                 _camera_presets._PANEL_HALF_SIZE,
                 f"{args.simulator}/fallback/env{env_id}",

@@ -40,6 +40,7 @@ from tests.simulators._sim_harness import (
 
 if TYPE_CHECKING:
     from holosoma.config_types.sensor import CameraSensorConfig
+    from holosoma.utils.simulator_config import SimulatorType
 
 SKIP_EXIT_CODE = 77
 _ROLLED_CAM = "front_cam_rolled"
@@ -69,7 +70,7 @@ def _measure(mask):
     )
 
 
-def _check_geometry(img, cam, cam_to_panel_dist, panel_half_size, label):
+def _check_geometry(img, cam, simulator_type: SimulatorType, cam_to_panel_dist, panel_half_size, label):
     """All geometry assertions on one env's frame. Returns list of failure strings."""
     fails = []
     h, w, _ = img.shape
@@ -81,7 +82,7 @@ def _check_geometry(img, cam, cam_to_panel_dist, panel_half_size, label):
         return [f"{label}: panel barely visible ({count}/{h * w} red px); cannot assert geometry"]
 
     # The panel center lies on the optical axis, so it projects to the principal point.
-    fx, fy, center_c, center_r = cam.pinhole_intrinsics()
+    fx, fy, center_c, center_r = cam.rendered_pinhole_intrinsics(simulator_type)
 
     # 1. Centering: silhouette centroid at the principal point within 8% of the dimension.
     cx_tol, cy_tol = 0.08 * w, 0.08 * h
@@ -134,10 +135,12 @@ def main() -> int:
     args = parser.parse_args()
 
     from holosoma.config_types.sensor import CameraIntrinsicsConfig
+    from holosoma.utils.simulator_config import SimulatorType
     from tests.simulators import _camera_presets
 
     headless = args.headless == "true"
     sim_arg = "mujoco" if args.simulator == "mjwarp" else args.simulator
+    simulator_type = SimulatorType(sim_arg)
     sensors = _camera_presets.front_cam
     if args.intrinsics:
         # Isaac Sim renders square pixels only. On MuJoCo, fx/fy = 0.75 puts a square-pixel render
@@ -251,7 +254,9 @@ def main() -> int:
         print(f"[{args.simulator}] FAIL: shape/dtype {tuple(img_all.shape)} {img_all.dtype}")
         return 1
     for e in range(n):
-        env_fails = _check_geometry(img_all[e], cam, cam_to_panel, panel_half, f"{args.simulator}/env{e}")
+        env_fails = _check_geometry(
+            img_all[e], cam, simulator_type, cam_to_panel, panel_half, f"{args.simulator}/env{e}"
+        )
         for f in env_fails:
             print(f"[{args.simulator}] FAIL: {f}")
         fails += env_fails

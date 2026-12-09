@@ -37,7 +37,6 @@ from holosoma.config_types.sensor import (
     MujocoCameraConfig,
 )
 from holosoma.hooks import HookDependency, Phase
-from holosoma.simulator.isaacsim.camera_projection import rendered_pinhole
 from holosoma.utils.simulator_config import SimulatorType
 
 if TYPE_CHECKING:
@@ -217,10 +216,7 @@ class CameraConsumerPlugin:
         else:
             backend_config = c.mujoco
         fisheye = simulator_type == SimulatorType.ISAACSIM and c.isaacsim.projection_type != "pinhole"
-        if simulator_type == SimulatorType.ISAACSIM and c.isaacsim.renderer == "rtx" and not fisheye:
-            fx, fy, cx, cy = rendered_pinhole(c)
-        else:
-            fx, fy, cx, cy = c.pinhole_intrinsics()
+        fx, fy, cx, cy = c.rendered_pinhole_intrinsics(simulator_type)
         return CameraIntrinsics(
             width=c.width,
             height=c.height,

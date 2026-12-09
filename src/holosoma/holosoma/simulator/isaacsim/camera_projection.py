@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 from loguru import logger
@@ -11,19 +10,7 @@ from holosoma.config_types.sensor import (
     ISAACSIM_FISHEYE_CONFIG_FIELDS,
     CameraSensorConfig,
 )
-
-
-def rendered_pinhole(cam: CameraSensorConfig) -> tuple[float, float, float, float]:
-    """``(fx, fy, cx, cy)`` of the square-pixel pinhole RTX renders ``cam`` with (``isaacsim.non_square_pixels``)."""
-    fx, fy, cx, cy = cam.pinhole_intrinsics()
-    mode = cam.isaacsim.non_square_pixels
-    if mode == "raise" and not math.isclose(fx, fy, rel_tol=1e-3):
-        raise ValueError(
-            f"Isaac Sim pinhole cameras render square pixels and need fx within 0.1% of fy, got fx={fx}, fy={fy}; "
-            "pass the same value for both, or choose a focal length with isaacsim.non_square_pixels."
-        )
-    focal = {"raise": fy, "fy": fy, "fx": fx, "mean": math.sqrt(fx * fy)}[mode]
-    return focal, focal, cx, cy
+from holosoma.utils.simulator_config import SimulatorType
 
 
 def camera_spawn_cfg_for(cam: CameraSensorConfig, sim_utils: Any) -> Any:
@@ -52,16 +39,14 @@ def camera_spawn_cfg_for(cam: CameraSensorConfig, sim_utils: Any) -> Any:
 
     fx, fy, _, _ = cam.pinhole_intrinsics()
     # RTX renders square pixels from the horizontal aperture; it honours aperture offsets.
-    focal, _, cx, cy = rendered_pinhole(cam)
+    focal, _, cx, cy = cam.rendered_pinhole_intrinsics(SimulatorType.ISAACSIM)
     if (focal, focal) != (fx, fy):
-        message = (
+        horizontal_scale, vertical_scale = focal / fx - 1, focal / fy - 1
+        log = logger.info if max(abs(horizontal_scale), abs(vertical_scale)) <= 1e-3 else logger.warning
+        log(
             f"Isaac Sim renders fx={fx}, fy={fy} with square pixels at {focal}: "
-            f"horizontal scale {focal / fx - 1:+.1e}, vertical {focal / fy - 1:+.1e}."
+            f"horizontal scale {horizontal_scale:+.1e}, vertical {vertical_scale:+.1e}."
         )
-        if math.isclose(fx, fy, rel_tol=1e-3):
-            logger.info(message)
-        else:
-            logger.warning(message)
     pixel_size = isaacsim_cfg.focal_length / focal
     # Offsets in aperture units: +x shifts the image left, +y shifts it down.
     horizontal_offset = ((cam.width - 1) / 2.0 - cx) * pixel_size
