@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import field
 from typing import TYPE_CHECKING, Literal, TypeGuard, cast, get_args
 
@@ -26,6 +26,7 @@ from holosoma.config_types.value_types import UnitQuaternionWXYZ
 
 if TYPE_CHECKING:
     from holosoma.simulator.shared.lidar_sensor import LidarPatternProvider
+    from holosoma.utils.simulator_config import SimulatorType
 
 # Reject unknown fields on every sensor config (a typo'd field fails at construction).
 _FORBID_EXTRA = ConfigDict(extra="forbid")
@@ -50,6 +51,8 @@ ISAACSIM_FISHEYE_PROJECTION_TYPES = cast(
 )
 # Isaac Sim camera renderers: the native RTX TiledCamera, or the shared Warp ray-cast depth camera.
 IsaacSimCameraRenderer = Literal["rtx", "raycast"]
+# The square-pixel focal length Isaac Sim RTX renders a non-square pinhole with, or "raise" to reject it.
+IsaacSimNonSquarePixels = Literal["raise", "fy", "fx", "mean"]
 
 _ISAACSIM_FISHEYE_POLYNOMIAL_FIELDS = (
     "polynomial_a",
@@ -214,8 +217,8 @@ class IsaacSimFisheyeConfig:
 class IsaacSimCameraConfig:
     """Isaac Sim camera renderer, projection, and lens settings.
 
-    With ``projection_type="pinhole"``, :meth:`CameraSensorConfig.pinhole_intrinsics` determines the
-    aperture and its offsets. Native fisheye projections ignore ``CameraSensorConfig.vertical_fov`` and
+    With ``projection_type="pinhole"``, :meth:`CameraSensorConfig.rendered_pinhole_intrinsics` determines
+    the aperture and its offsets. Native fisheye projections ignore ``CameraSensorConfig.vertical_fov`` and
     use :attr:`fisheye` for their angular calibration.
     """
 
@@ -239,7 +242,8 @@ class IsaacSimCameraConfig:
 
     focal_length: float = 24.0
     """Lens focal length in Isaac Lab camera units (centimeters). For pinhole, the aperture pair is
-    derived from it to hit :meth:`CameraSensorConfig.pinhole_intrinsics`. Defaults to Isaac Lab's 24.0."""
+    derived from it to hit :meth:`CameraSensorConfig.rendered_pinhole_intrinsics`. Defaults to Isaac Lab's
+    24.0."""
 
     f_stop: float = 0.0
     """Aperture f-stop. ``0.0`` disables depth of field; ``>0`` enables defocus blur."""
@@ -249,6 +253,13 @@ class IsaacSimCameraConfig:
 
     fisheye: IsaacSimFisheyeConfig = field(default_factory=IsaacSimFisheyeConfig)
     """F-theta calibration used by native fisheye projections and ignored for ``"pinhole"``."""
+
+    non_square_pixels: IsaacSimNonSquarePixels = "raise"
+    """The focal length RTX, which renders square pixels, uses for a pinhole whose ``fx`` and ``fy`` differ:
+    ``"fy"`` keeps the vertical field of view exact, ``"fx"`` the horizontal one, and ``"mean"`` uses
+    ``sqrt(fx * fy)``, splitting the scale error between them. ``"raise"`` renders at ``fy`` when ``fx`` is
+    within 0.1% of it and rejects the camera otherwise. The principal point is exact in every mode, and
+    ``CameraIntrinsics.pinhole`` reports the rendered focal length for both. Applies to RTX pinholes only."""
 
     @model_validator(mode="after")
     def validate_lens(self) -> IsaacSimCameraConfig:
@@ -298,10 +309,11 @@ class CameraIntrinsicsConfig:
     ``v`` down, so a centred camera has ``cx = (width - 1) / 2`` and ``cy = (height - 1) / 2``. Give
     them at the render size; to scale a calibration by ``s``, use ``f * s`` and ``(c + 0.5) * s - 0.5``.
 
-    Isaac Sim RTX renders square pixels: it accepts ``fx`` within 0.1% of ``fy`` and renders both as
-    ``fy``. Isaac Lab may log that aperture offsets are unsupported, but RTX applies them. Isaac Lab's
-    ``TiledCamera.data.intrinsic_matrices`` keeps a centred principal point, so read the projection
-    from :meth:`CameraSensorConfig.pinhole_intrinsics` or ``CameraIntrinsics.pinhole`` instead."""
+    Isaac Sim RTX renders square pixels, at the focal length ``isaacsim.non_square_pixels`` selects; by
+    default it accepts ``fx`` within 0.1% of ``fy`` and renders both as ``fy``. Isaac Lab may log that
+    aperture offsets are unsupported, but RTX applies them. Isaac Lab's
+    ``TiledCamera.data.intrinsic_matrices`` keeps a centred principal point, so read the rendered
+    projection from :meth:`CameraSensorConfig.rendered_pinhole_intrinsics` or ``CameraIntrinsics.pinhole``."""
 
     fx: float
     """Horizontal focal length in pixels."""
@@ -323,6 +335,41 @@ class CameraIntrinsicsConfig:
         if self.fx <= 0.0 or self.fy <= 0.0:
             raise ValueError(f"CameraIntrinsicsConfig focal lengths must be positive, got fx={self.fx}, fy={self.fy}.")
         return self
+
+    @classmethod
+    def from_mujoco(
+        cls,
+        focal: Sequence[float],
+        principal: Sequence[float],
+        sensor_size: Sequence[float],
+        width: int,
+        height: int,
+    ) -> CameraIntrinsicsConfig:
+        """The intrinsics of a MuJoCo camera's ``focal``, ``principal`` and ``sensorsize`` at ``width`` x ``height``.
+
+        The three take any one length unit, as in MuJoCo; ``principal`` is MuJoCo's offset of the principal
+        point from the sensor centre. The inverse of :meth:`to_mujoco`.
+        """
+        scale_x, scale_y = width / sensor_size[0], height / sensor_size[1]
+        return cls(
+            fx=focal[0] * scale_x,
+            fy=focal[1] * scale_y,
+            cx=(width - 1) / 2.0 - principal[0] * scale_x,
+            cy=(height - 1) / 2.0 - principal[1] * scale_y,
+        )
+
+    def to_mujoco(
+        self, width: int, height: int
+    ) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]]:
+        """MuJoCo ``(focal, principal, sensor_size)`` in pixel units at ``width`` x ``height``.
+
+        The inverse of :meth:`from_mujoco`.
+        """
+        return (
+            (self.fx, self.fy),
+            ((width - 1) / 2.0 - self.cx, (height - 1) / 2.0 - self.cy),
+            (float(width), float(height)),
+        )
 
 
 @dataclass(frozen=True, config=_FORBID_EXTRA)
@@ -699,6 +746,30 @@ class CameraSensorConfig:
             return k.fx, k.fy, k.cx, k.cy
         focal = (self.height / 2.0) / math.tan(math.radians(self.vertical_fov) / 2.0)
         return focal, focal, (self.width - 1) / 2.0, (self.height - 1) / 2.0
+
+    def rendered_pinhole_intrinsics(self, simulator_type: SimulatorType) -> tuple[float, float, float, float]:
+        """``(fx, fy, cx, cy)`` that ``simulator_type`` renders, as :meth:`pinhole_intrinsics`.
+
+        An Isaac Sim RTX pinhole renders square pixels at the focal length ``isaacsim.non_square_pixels``
+        selects; every other camera renders :meth:`pinhole_intrinsics`."""
+        from holosoma.utils.simulator_config import SimulatorType
+
+        fx, fy, cx, cy = self.pinhole_intrinsics()
+        isaacsim = self.isaacsim
+        if (
+            simulator_type != SimulatorType.ISAACSIM
+            or isaacsim.renderer != "rtx"
+            or isaacsim.projection_type != "pinhole"
+        ):
+            return fx, fy, cx, cy
+        mode = isaacsim.non_square_pixels
+        if mode == "raise" and not math.isclose(fx, fy, rel_tol=1e-3):
+            raise ValueError(
+                f"Isaac Sim pinhole cameras render square pixels and need fx within 0.1% of fy, got fx={fx}, fy={fy}; "
+                "pass the same value for both, or choose a focal length with isaacsim.non_square_pixels."
+            )
+        focal = {"raise": fy, "fy": fy, "fx": fx, "mean": math.sqrt(fx * fy)}[mode]
+        return focal, focal, cx, cy
 
 
 @dataclass(frozen=True, config=_FORBID_EXTRA_WITH_PATTERN)

@@ -10,6 +10,7 @@ real transport.
 
 from __future__ import annotations
 
+import math
 import sys
 from collections.abc import Iterable, Sequence
 from typing import Any
@@ -214,6 +215,28 @@ def test_frame_intrinsics_report_the_rendered_pinhole() -> None:
         sim.simulator_type = simulator_type
         _step(sim)
         assert consumer.received[-1].intrinsics.pinhole == (fx, 170.0665, 60.0, 70.5)
+
+
+def test_frame_intrinsics_report_the_chosen_focal_length_for_non_square_pixels() -> None:
+    intrinsics = CameraIntrinsicsConfig(fx=300.0, fy=260.0, cx=150.0, cy=110.0)
+    camera = CameraSensorConfig(
+        mount=_MOUNT,
+        width=320,
+        height=240,
+        intrinsics=intrinsics,
+        isaacsim=IsaacSimCameraConfig(non_square_pixels="mean"),
+    )
+    sim = _FakeSimulator({"head": camera}, {("head", "rgb"): _rgb()})
+    consumer = FakeConsumer(None, sim, streams=[("head", "rgb", 0)])
+
+    sim.sensor_manager.last_due = {"head"}
+    focal = (300.0 * 260.0) ** 0.5
+    for simulator_type, fx, fy in ((SimulatorType.MUJOCO, 300.0, 260.0), (SimulatorType.ISAACSIM, focal, focal)):
+        sim.simulator_type = simulator_type
+        _step(sim)
+        reported = consumer.received[-1].intrinsics
+        assert reported.pinhole == pytest.approx((fx, fy, 150.0, 110.0))
+        assert reported.vertical_fov == pytest.approx(math.degrees(2.0 * math.atan(240.0 / (2.0 * fy))))
 
 
 def test_snapshot_gives_each_consumer_its_frame() -> None:

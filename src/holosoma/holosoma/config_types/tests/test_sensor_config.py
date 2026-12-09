@@ -36,6 +36,7 @@ from holosoma.simulator.shared.lidar_sensor import (
     CustomLidarPatternProvider,
     GridLidarPatternProvider,
 )
+from holosoma.utils.simulator_config import SimulatorType
 
 pytestmark = pytest.mark.no_sim
 
@@ -390,3 +391,45 @@ def test_isaacsim_raycast_camera_rejects_unsupported_settings(
 
 # The camera-frame sink fields (cameras/modalities/record_video/...) live on CameraVizPluginConfig;
 # their validation is covered in config_types/tests/test_plugin_egress_config.py.
+
+
+def test_camera_intrinsics_from_mujoco_invert_the_compiled_calibration() -> None:
+    mujoco = pytest.importorskip("mujoco")
+    spec = mujoco.MjSpec()
+    spec.worldbody.add_camera(
+        resolution=[640, 400], sensor_size=[0.0096, 0.006], focal_pixel=[224.0, 236.0], principal_pixel=[12.0, -7.5]
+    )
+    model = spec.compile()
+
+    intrinsics = CameraIntrinsicsConfig.from_mujoco(
+        model.cam_intrinsic[0][:2], model.cam_intrinsic[0][2:], model.cam_sensorsize[0], 640, 400
+    )
+    assert (intrinsics.fx, intrinsics.fy, intrinsics.cx, intrinsics.cy) == pytest.approx(
+        (224.0, 236.0, 319.5 - 12.0, 199.5 + 7.5)
+    )
+
+
+def test_camera_intrinsics_mujoco_round_trip() -> None:
+    intrinsics = CameraIntrinsicsConfig(fx=224.0, fy=236.0, cx=307.5, cy=207.0)
+    assert CameraIntrinsicsConfig.from_mujoco(*intrinsics.to_mujoco(640, 400), 640, 400) == intrinsics
+
+
+@pytest.mark.parametrize(
+    ("simulator_type", "isaacsim"),
+    [
+        (SimulatorType.MUJOCO, IsaacSimCameraConfig()),
+        (SimulatorType.ISAACSIM, IsaacSimCameraConfig(renderer="raycast")),
+    ],
+)
+def test_rendered_pinhole_intrinsics_are_configured_ones_off_isaac_rtx(
+    simulator_type: SimulatorType, isaacsim: IsaacSimCameraConfig
+) -> None:
+    camera = CameraSensorConfig(
+        mount=SensorMountConfig(target_kind="robot_link", target="pelvis"),
+        width=320,
+        height=240,
+        data_types=["depth"],
+        intrinsics=CameraIntrinsicsConfig(fx=300.0, fy=260.0, cx=150.0, cy=110.0),
+        isaacsim=isaacsim,
+    )
+    assert camera.rendered_pinhole_intrinsics(simulator_type) == (300.0, 260.0, 150.0, 110.0)

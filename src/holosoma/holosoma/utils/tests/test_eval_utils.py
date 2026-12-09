@@ -559,6 +559,7 @@ def test_previous_schema_configs_load_with_backend_settings_intact(
         loaded_isaacsim = loaded_sensor["isaacsim"]
         assert loaded_isaacsim.pop("renderer") == "rtx"
         assert loaded_isaacsim.pop("mesh_prim_paths") is None
+        assert loaded_isaacsim.pop("non_square_pixels") == "raise"
         assert loaded_sensor == sensor
     saved_material_term = saved["randomization"]["setup_terms"].get(_MATERIAL_TERM)
     if saved_material_term is not None:

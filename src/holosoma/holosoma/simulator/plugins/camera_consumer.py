@@ -22,6 +22,7 @@ importable without those deps.
 
 from __future__ import annotations
 
+import math
 from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -59,7 +60,7 @@ class CameraIntrinsics:
     width: int
     height: int
     vertical_fov: float
-    """Pinhole vertical field of view in degrees; the cross-backend fallback for fisheye cameras."""
+    """Rendered pinhole vertical field of view in degrees; the cross-backend fallback for fisheye cameras."""
     near: float
     far: float
     simulator_type: SimulatorType | None = None
@@ -216,13 +217,14 @@ class CameraConsumerPlugin:
         else:
             backend_config = c.mujoco
         fisheye = simulator_type == SimulatorType.ISAACSIM and c.isaacsim.projection_type != "pinhole"
-        fx, fy, cx, cy = c.pinhole_intrinsics()
-        if simulator_type == SimulatorType.ISAACSIM and c.isaacsim.renderer == "rtx":
-            fx = fy  # RTX renders square pixels at fy; see camera_spawn_cfg_for.
+        fx, fy, cx, cy = c.rendered_pinhole_intrinsics(simulator_type)
+        vertical_fov = c.vertical_fov
+        if not fisheye and fy != c.pinhole_intrinsics()[1]:
+            vertical_fov = math.degrees(2.0 * math.atan(c.height / (2.0 * fy)))
         return CameraIntrinsics(
             width=c.width,
             height=c.height,
-            vertical_fov=c.vertical_fov,
+            vertical_fov=vertical_fov,
             near=c.near,
             far=c.far,
             simulator_type=simulator_type,

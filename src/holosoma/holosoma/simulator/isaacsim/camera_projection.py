@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 from loguru import logger
@@ -11,6 +10,7 @@ from holosoma.config_types.sensor import (
     ISAACSIM_FISHEYE_CONFIG_FIELDS,
     CameraSensorConfig,
 )
+from holosoma.utils.simulator_config import SimulatorType
 
 
 def camera_spawn_cfg_for(cam: CameraSensorConfig, sim_utils: Any) -> Any:
@@ -37,16 +37,17 @@ def camera_spawn_cfg_for(cam: CameraSensorConfig, sim_utils: Any) -> Any:
             **fisheye_kwargs,
         )
 
-    fx, fy, cx, cy = cam.pinhole_intrinsics()
+    fx, fy, _, _ = cam.pinhole_intrinsics()
     # RTX renders square pixels from the horizontal aperture; it honours aperture offsets.
-    if not math.isclose(fx, fy, rel_tol=1e-3):
-        raise ValueError(
-            f"Isaac Sim pinhole cameras render square pixels and need fx within 0.1% of fy, got fx={fx}, fy={fy}; "
-            "pass the same value for both."
+    focal, _, cx, cy = cam.rendered_pinhole_intrinsics(SimulatorType.ISAACSIM)
+    if (focal, focal) != (fx, fy):
+        horizontal_scale, vertical_scale = focal / fx - 1, focal / fy - 1
+        log = logger.info if max(abs(horizontal_scale), abs(vertical_scale)) <= 1e-3 else logger.warning
+        log(
+            f"Isaac Sim renders fx={fx}, fy={fy} with square pixels at {focal}: "
+            f"horizontal scale {horizontal_scale:+.1e}, vertical {vertical_scale:+.1e}."
         )
-    if fx != fy:
-        logger.info(f"Isaac Sim renders fx={fx} as fy={fy} (square pixels): horizontal scale error {fx / fy - 1:.1e}.")
-    pixel_size = isaacsim_cfg.focal_length / fy
+    pixel_size = isaacsim_cfg.focal_length / focal
     # Offsets in aperture units: +x shifts the image left, +y shifts it down.
     horizontal_offset = ((cam.width - 1) / 2.0 - cx) * pixel_size
     vertical_offset = (cy - (cam.height - 1) / 2.0) * pixel_size
