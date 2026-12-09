@@ -62,8 +62,8 @@ def _compile(xml: str) -> tuple[mujoco.MjModel, ActorSpecMeta, Mapping[str, str]
 
 def _servo_model(xml: str | None = None) -> mujoco.MjModel:
     model, meta, clean_to_prefixed = _compile(_robot() if xml is None else xml)
-    convert_dof_motors_to_servos(model, meta, ["j0"], clean_to_prefixed, _DRIVE)
-    validate_dof_actuators(model, meta, ["j0"], clean_to_prefixed, _DRIVE)
+    actuator_ids = validate_dof_actuators(model, meta, ["j0"], clean_to_prefixed)
+    convert_dof_motors_to_servos(model, ["j0"], actuator_ids, _DRIVE)
     return model
 
 
@@ -127,21 +127,3 @@ def test_an_asset_effort_limit_bounds_the_servo_and_its_reported_force(
     expected = _EFFORT if target > 0 else -_EFFORT
     assert data.actuator_force[0] == pytest.approx(expected)
     assert data.qfrc_actuator[model.jnt_dofadr[0]] == pytest.approx(expected)
-
-
-@pytest.mark.mujoco_classic
-def test_a_joint_drive_accepts_only_the_servo_with_its_gains_and_no_ctrl_range() -> None:
-    _servo_model()
-
-    for actuator in ('<position name="j0" joint="j0" kp="10" kv="1"/>', '<motor name="j0" joint="j0"/>'):
-        model, meta, clean_to_prefixed = _compile(
-            _robot().split("<actuator>")[0] + f"<actuator>{actuator}</actuator></mujoco>"
-        )
-        with pytest.raises(ValueError, match="joint drive's position servo"):
-            validate_dof_actuators(model, meta, ["j0"], clean_to_prefixed, _DRIVE)
-
-    model, meta, clean_to_prefixed = _compile(_robot())
-    convert_dof_motors_to_servos(model, meta, ["j0"], clean_to_prefixed, _DRIVE)
-    model.actuator_ctrllimited[0] = 1
-    with pytest.raises(ValueError, match="no ctrl range"):
-        validate_dof_actuators(model, meta, ["j0"], clean_to_prefixed, _DRIVE)

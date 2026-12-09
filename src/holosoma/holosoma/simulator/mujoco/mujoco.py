@@ -284,10 +284,12 @@ class MuJoCo(BaseSimulator):
             # Armature changes the reference inertia and constraint weights. Rebuild these
             # constants before either backend uses them or Warp copies the model to the GPU.
             mujoco.mj_setConst(self.root_model, self.root_data)
+        # One pure torque motor per DOF, resolved by name; joint_drive then turns them into its servos.
+        self.dof_actuator_ids = validate_dof_actuators(
+            self.root_model, meta, self.dof_names, build_joint_name_map(meta, self.robot_config)
+        )
         if self.joint_drive is not None:
-            convert_dof_motors_to_servos(
-                self.root_model, meta, self.dof_names, build_joint_name_map(meta, self.robot_config), self.joint_drive
-            )
+            convert_dof_motors_to_servos(self.root_model, self.dof_names, self.dof_actuator_ids, self.joint_drive)
 
         # Avoid solving contacts at asset-default poses during startup.
         self._set_robot_initial_state()
@@ -441,11 +443,9 @@ class MuJoCo(BaseSimulator):
         Root (freejoint) addressing is handled uniformly for all actors in
         _set_object_addressing; this covers only the robot-specific DOF joints.
 
-        Then enforces the articulation contract the state views and command paths rely on:
-        distinct DOF qpos/qvel addresses and one actuator per DOF (a pure torque motor, or with
-        ``joint_drive`` the native drive's position servo), resolved by name into ``dof_actuator_ids``
-        (the ctrl columns ``apply_torques_at_dof`` and ``apply_position_targets_at_dof`` write; see
-        ``robot_addressing``).
+        Then enforces the distinct DOF qpos/qvel addresses the state views rely on. The DOF actuators,
+        ``dof_actuator_ids`` (the ctrl columns ``apply_torques_at_dof`` and ``apply_position_targets_at_dof``
+        write), were resolved in ``load_assets``; see ``robot_addressing``.
         """
         logger.info("=== Setting up robot DOF joint addressing ===")
         assert self.root_model
@@ -453,11 +453,6 @@ class MuJoCo(BaseSimulator):
             self.root_model, self.dof_names, self.joint_name_map
         )
         validate_dof_addressing(self.dof_qpos_addrs, self.dof_qvel_addrs)
-        meta = self.scene_manager.robot_spec_meta
-        assert meta is not None, "robot_spec_meta must be captured in scene_manager.add_robot"
-        self.dof_actuator_ids = validate_dof_actuators(
-            self.root_model, meta, self.dof_names, self.joint_name_map, self.joint_drive
-        )
         self._dof_actuator_ids = self.dof_actuator_ids
         self._dof_actuator_ids_t = torch.tensor(self._dof_actuator_ids, dtype=torch.long, device=self.sim_device)
         logger.info("=== Robot joint addressing setup completed ===")

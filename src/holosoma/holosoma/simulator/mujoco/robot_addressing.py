@@ -112,14 +112,12 @@ def validate_dof_actuators(
     meta: ActorSpecMeta,
     dof_names: Sequence[str],
     clean_to_prefixed: Mapping[str, str],
-    joint_drive: JointDriveCfg | None = None,
 ) -> list[int]:
-    """Return the selected DOF actuator IDs in ``dof_names`` order.
+    """Return the selected torque-motor IDs in ``dof_names`` order.
 
-    Each actuator must target its named joint with unit gear and no activation dynamics: a torque motor with
-    fixed unit gain and no bias, or with ``joint_drive`` the position servo :func:`convert_dof_motors_to_servos`
-    builds. Missing or incompatible actuators raise ``ValueError``. Other authored drives remain active outside
-    this selection. Commands and force feedback use these IDs.
+    Each motor must target its named joint with fixed unit gain, unit gear, no bias and no activation
+    dynamics. Missing or incompatible motors raise ``ValueError``. Other authored drives remain active
+    outside this selection. Torque commands and force feedback use these IDs.
     """
     hint = "Define one pure torque <motor name=J joint=J/> per DOF."
     robot = f"{meta.prefix}{meta.root_body}"
@@ -141,38 +139,20 @@ def validate_dof_actuators(
                 f"joint transmission; got trntype={mujoco.mjtTrn(trntype).name} trnid={trnid}. {hint}"
             )
         biastype = int(model.actuator_biastype[actuator_id])
+        if biastype != mujoco.mjtBias.mjBIAS_NONE:
+            raise ValueError(
+                f"Actuator '{prefixed}' (id {actuator_id}) has biastype {mujoco.mjtBias(biastype).name}; only pure "
+                "torque motors are supported, <position>/<velocity> actuators must be removed. Torques are written "
+                "to ctrl."
+            )
+        # Joint effort is written directly to ctrl, so neither gain nor activation dynamics may alter it.
         gaintype = int(model.actuator_gaintype[actuator_id])
         gain = float(model.actuator_gainprm[actuator_id, 0])
-        if joint_drive is None:
-            if biastype != mujoco.mjtBias.mjBIAS_NONE:
-                raise ValueError(
-                    f"Actuator '{prefixed}' (id {actuator_id}) has biastype {mujoco.mjtBias(biastype).name}; only "
-                    "pure torque motors are supported, <position>/<velocity> actuators must be removed. Torques are "
-                    "written to ctrl."
-                )
-            # Joint effort is written directly to ctrl, so neither gain nor activation dynamics may alter it.
-            if gaintype != mujoco.mjtGain.mjGAIN_FIXED or gain != 1.0:
-                raise ValueError(
-                    f"Actuator '{prefixed}' (id {actuator_id}) must have fixed unit gain; "
-                    f"got gaintype={mujoco.mjtGain(gaintype).name} gainprm[0]={gain}. {hint}"
-                )
-        else:
-            kp, kd = joint_drive.stiffness[dof], joint_drive.damping[dof]
-            bias = tuple(float(v) for v in model.actuator_biasprm[actuator_id, :3])
-            ctrllimited = bool(model.actuator_ctrllimited[actuator_id])
-            if (
-                gaintype != mujoco.mjtGain.mjGAIN_FIXED
-                or gain != kp
-                or biastype != mujoco.mjtBias.mjBIAS_AFFINE
-                or bias != (0.0, -kp, -kd)
-                or ctrllimited
-            ):
-                raise ValueError(
-                    f"Actuator '{prefixed}' (id {actuator_id}) must be the joint drive's position servo "
-                    f"(gainprm[0]={kp}, affine biasprm=(0, {-kp}, {-kd}), no ctrl range); got gaintype="
-                    f"{mujoco.mjtGain(gaintype).name} gainprm[0]={gain} biastype={mujoco.mjtBias(biastype).name} "
-                    f"biasprm={bias} ctrllimited={ctrllimited}."
-                )
+        if gaintype != mujoco.mjtGain.mjGAIN_FIXED or gain != 1.0:
+            raise ValueError(
+                f"Actuator '{prefixed}' (id {actuator_id}) must have fixed unit gain; "
+                f"got gaintype={mujoco.mjtGain(gaintype).name} gainprm[0]={gain}. {hint}"
+            )
         dyntype = int(model.actuator_dyntype[actuator_id])
         if dyntype != mujoco.mjtDyn.mjDYN_NONE:
             raise ValueError(
@@ -186,14 +166,8 @@ def validate_dof_actuators(
                 "joint effort directly to ctrl. Fold the gear into the asset's inertial/transmission parameters "
                 f"and define a unit-gear torque motor. {hint}"
             )
-        # A servo's ctrl is a target position, so only its force ranges bound the effort.
-        ctrl_range = (
-            ()
-            if joint_drive is not None
-            else ((model.actuator_ctrllimited[actuator_id], model.actuator_ctrlrange[actuator_id], "ctrlrange"),)
-        )
         for limited, value, label in (
-            *ctrl_range,
+            (model.actuator_ctrllimited[actuator_id], model.actuator_ctrlrange[actuator_id], "ctrlrange"),
             (model.actuator_forcelimited[actuator_id], model.actuator_forcerange[actuator_id], "forcerange"),
             (model.jnt_actfrclimited[joint_id], model.jnt_actfrcrange[joint_id], "joint actuatorfrcrange"),
         ):
@@ -211,32 +185,20 @@ def validate_dof_actuators(
 
 def convert_dof_motors_to_servos(
     model: mujoco.MjModel,
-    meta: ActorSpecMeta,
     dof_names: Sequence[str],
-    clean_to_prefixed: Mapping[str, str],
+    actuator_ids: Sequence[int],
     joint_drive: JointDriveCfg,
 ) -> None:
-    """Turn each DOF's torque motor into a position servo with ``joint_drive``'s gains.
+    """Turn each DOF's torque motor (``actuator_ids``, from :func:`validate_dof_actuators`) into a position servo
+    with ``joint_drive``'s gains.
 
     ``ctrl`` then carries the target position, so the ctrl range is lifted to keep targets unclamped. The motor's
-    ctrl and force ranges and the joint's actuator force range become one symmetric actuator force range, the
-    effort limit of :func:`_effective_effort`, so ``actuator_force`` is the effort the joint receives. Call before
-    creating backend model copies.
+    effort limit (:func:`_effective_effort`) becomes its symmetric actuator force range, so ``actuator_force`` is
+    the effort the joint receives. Call before creating backend model copies.
     """
-    actuator_ids = validate_dof_actuators(model, meta, dof_names, clean_to_prefixed)
     for dof, actuator_id in zip(dof_names, actuator_ids, strict=True):
         kp, kd = joint_drive.stiffness[dof], joint_drive.damping[dof]
-        joint_id = int(model.actuator_trnid[actuator_id, 0])
-        low, high = -float("inf"), float("inf")
-        for limited, value in (
-            (model.actuator_ctrllimited[actuator_id], model.actuator_ctrlrange[actuator_id]),
-            (model.actuator_forcelimited[actuator_id], model.actuator_forcerange[actuator_id]),
-            (model.jnt_actfrclimited[joint_id], model.jnt_actfrcrange[joint_id]),
-        ):
-            # validate_dof_actuators treats a limited [0, 0] range as unset.
-            if limited and (value[0] != 0.0 or value[1] != 0.0):
-                low, high = max(low, float(value[0])), min(high, float(value[1]))
-        effort = min(-low, high)
+        effort = _effective_effort(model, actuator_id, int(model.actuator_trnid[actuator_id, 0]))
         if effort != float("inf"):
             model.actuator_forcerange[actuator_id] = (-effort, effort)
             model.actuator_forcelimited[actuator_id] = 1

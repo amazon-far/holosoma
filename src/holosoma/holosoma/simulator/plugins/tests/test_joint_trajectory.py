@@ -35,7 +35,7 @@ TRAJECTORY = JointTrajectoryPluginConfig(
 
 
 class _Sim:
-    accepts_dof_torques = True
+    joint_drive: Any = None
 
     def __init__(self, *, robot: Any = None, now: float = 0.0, num_envs: int = 1) -> None:
         self.robot_config = robot or replace(
@@ -236,12 +236,10 @@ def test_sdk_and_plugin_controllers_must_have_disjoint_joints() -> None:
 
 def test_a_simulator_that_rejects_joint_torques_fails_at_install() -> None:
     sim = _Sim()
-    sim.accepts_dof_torques = False
+    sim.joint_drive = object()
 
     with pytest.raises(ValueError, match="native joint drive"):
         _plugin(sim=sim)
-    sim.hooks.emit(Phase.PRE_STEP)
-    assert sim.writes == []
 
 
 def test_documented_yam_demo_command_disables_sdk_bridge() -> None:

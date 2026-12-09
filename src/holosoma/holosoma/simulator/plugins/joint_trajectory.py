@@ -53,7 +53,7 @@ class JointTrajectoryPlugin:
             overlap = [name for name in names if name in bridge_names]
             if overlap:
                 raise ValueError(f"JointTrajectoryPlugin and the SDK bridge both control joints {overlap}.")
-        if not simulator.accepts_dof_torques:
+        if simulator.joint_drive is not None:
             raise ValueError(
                 f"JointTrajectoryPlugin writes joint torques, which {type(simulator).__name__}'s native joint drive "
                 "rejects."
