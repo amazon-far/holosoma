@@ -36,6 +36,10 @@ _TIMEOUT = 2400
 _CELLS = {
     "test_camera_geometry": ("camera_geometry_assert", ["--simulator", "isaacsim"]),
     "test_camera_intrinsics": ("camera_geometry_assert", ["--simulator", "isaacsim", "--intrinsics"]),
+    "test_camera_intrinsics_non_square_pixels": (
+        "camera_geometry_assert",
+        ["--simulator", "isaacsim", "--intrinsics", "--non-square-pixels", "mean"],
+    ),
     "test_camera_depth": ("depth_assert", ["--simulator", "isaacsim"]),
     "test_camera_fisheye_projection": ("camera_projection_assert", ["--simulator", "isaacsim"]),
     "test_camera_multi": ("camera_multi_assert", ["--simulator", "isaacsim"]),
@@ -62,6 +66,11 @@ def test_camera_geometry(request):
 
 def test_camera_intrinsics(request):
     # Calibrated intrinsics with an off-centre principal point (aperture offsets).
+    run_batched(request, _cell, label="isaacsim/camera-intrinsics", timeout=_TIMEOUT)
+
+
+def test_camera_intrinsics_non_square_pixels(request):
+    # fx != fy rendered with square pixels at sqrt(fx * fy).
     run_batched(request, _cell, label="isaacsim/camera-intrinsics", timeout=_TIMEOUT)
 
 

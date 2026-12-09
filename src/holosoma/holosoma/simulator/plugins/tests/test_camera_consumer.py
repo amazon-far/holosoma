@@ -10,6 +10,7 @@ real transport.
 
 from __future__ import annotations
 
+import math
 import sys
 from collections.abc import Iterable, Sequence
 from typing import Any
@@ -233,7 +234,9 @@ def test_frame_intrinsics_report_the_chosen_focal_length_for_non_square_pixels()
     for simulator_type, fx, fy in ((SimulatorType.MUJOCO, 300.0, 260.0), (SimulatorType.ISAACSIM, focal, focal)):
         sim.simulator_type = simulator_type
         _step(sim)
-        assert consumer.received[-1].intrinsics.pinhole == pytest.approx((fx, fy, 150.0, 110.0))
+        reported = consumer.received[-1].intrinsics
+        assert reported.pinhole == pytest.approx((fx, fy, 150.0, 110.0))
+        assert reported.vertical_fov == pytest.approx(math.degrees(2.0 * math.atan(240.0 / (2.0 * fy))))
 
 
 def test_snapshot_gives_each_consumer_its_frame() -> None:

@@ -132,6 +132,12 @@ def main() -> int:
     parser.add_argument(
         "--intrinsics", action="store_true", help="use calibrated intrinsics with an off-centre principal point"
     )
+    parser.add_argument(
+        "--non-square-pixels",
+        choices=["fy", "fx", "mean"],
+        default=None,
+        help="with --intrinsics on Isaac Sim, give fx != fy and render them with this isaacsim.non_square_pixels",
+    )
     args = parser.parse_args()
 
     from holosoma.config_types.sensor import CameraIntrinsicsConfig
@@ -143,11 +149,14 @@ def main() -> int:
     simulator_type = SimulatorType(sim_arg)
     sensors = _camera_presets.front_cam
     if args.intrinsics:
-        # Isaac Sim renders square pixels only. On MuJoCo, fx/fy = 0.75 puts a square-pixel render
-        # outside the size and aspect tolerances.
-        fx = 55.0 if args.simulator == "isaacsim" else 45.0
-        intrinsics = CameraIntrinsicsConfig(fx=fx, fy=55.0 if args.simulator == "isaacsim" else 60.0, cx=40.0, cy=26.0)
+        # Isaac Sim renders square pixels, so it gets fx == fy unless --non-square-pixels picks the rendered
+        # focal length. On MuJoCo, fx/fy = 0.75 puts a square-pixel render outside the size and aspect tolerances.
+        square = args.simulator == "isaacsim" and args.non_square_pixels is None
+        intrinsics = CameraIntrinsicsConfig(fx=55.0 if square else 45.0, fy=55.0 if square else 60.0, cx=40.0, cy=26.0)
         cam = dataclasses.replace(sensors["front_cam"], intrinsics=intrinsics)
+        if args.non_square_pixels is not None:
+            isaacsim = dataclasses.replace(cam.isaacsim, non_square_pixels=args.non_square_pixels)
+            cam = dataclasses.replace(cam, isaacsim=isaacsim)
         # Twin rolled 180 deg about the optical axis (camera -Z): its image is the first one rotated
         # about the rendered principal point.
         import torch
