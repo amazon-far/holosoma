@@ -173,6 +173,7 @@ def test_pydantic_rejects_invalid_values_and_duplicate_owners(kwargs: dict[str, 
         ({"solimp": [0.8, 0.9, 0.001, 1.1, 2]}, "solimp"),
         ({"solimp": [0.8, 0.9, 0.001, 0.5, 0.5]}, "solimp"),
         ({"condim": 2}, "condim"),
+        ({"solmix": 0}, "solmix"),
         ({"contype": 2147483648}, "contype"),
     ],
 )

@@ -23,6 +23,7 @@ from holosoma.simulator.mujoco.backends.warp_backend import WarpBackend  # noqa:
 from holosoma.simulator.mujoco.tests.test_welded_descendant_geoms import (  # noqa: E402
     STATIC_ROBOT_GEOMS,
     WELDED_ROBOT_XML,
+    geom_rotation_matrices,
     reference_poses,
 )
 from tests.simulators._robot_presets import test_arm_fixed  # noqa: E402
@@ -66,7 +67,7 @@ def test_welded_child_follows_selected_root_through_placement_and_step():
             np.testing.assert_allclose(backend.mjw_data.xpos.numpy(), expected_pos, atol=2e-5)
             np.testing.assert_allclose(backend.mjw_data.geom_xpos.numpy(), expected_geom_pos, atol=2e-5)
             np.testing.assert_allclose(
-                backend.mjw_data.geom_xmat.numpy().reshape(num_envs, -1, 9), expected_geom_mat, atol=2e-5
+                geom_rotation_matrices(backend.mjw_data.geom_xquat.numpy()), expected_geom_mat, atol=2e-5
             )
 
         check_native_poses()

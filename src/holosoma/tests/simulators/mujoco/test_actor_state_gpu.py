@@ -61,7 +61,7 @@ def test_static_body_collides_per_env():
     once at make_data from the compiled (env-0) pose. So placing the static per-env via body_pos
     alone left its COLLISION geom frozen at env 0 in every other env: the obstacle blocked the
     box only in env 0 while its reported pose looked correct everywhere (a silent, env-dependent
-    wrong-physics trap). The fix syncs per-env geom_xpos/geom_xmat; this test drops a free box
+    wrong-physics trap). The fix syncs per-env geom_xpos/geom_xquat; this test drops a free box
     onto a static pillar and asserts it rests ON the pillar (not on the floor) in all envs.
 
     test_static_body_holds_pose_multi_env only checks the static HOLDS its pose (no dynamics

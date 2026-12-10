@@ -141,7 +141,7 @@ def test_explicit_empty_flags_clear_asset_mask_and_invalid_names_fail():
         compiled(MujocoConfig(disableflags=("contact_typo",)))
 
 
-def test_geom_masks_solver_mixing_and_signed_parameters_reach_model():
+def test_geom_masks_solver_and_signed_parameters_reach_model():
     manager = MujocoSceneManager(preset.config)
     manager.world_spec = mujoco.MjSpec.from_string(XML)
     body = manager.world_spec.bodies[1]
@@ -153,7 +153,6 @@ def test_geom_masks_solver_mixing_and_signed_parameters_reach_model():
         contype=2,
         conaffinity=4,
         priority=3,
-        solmix=0,
         margin=0.002,
         gap=0.001,
         extra={"fluid_ellipsoid": 0},
@@ -165,19 +164,17 @@ def test_geom_masks_solver_mixing_and_signed_parameters_reach_model():
     np.testing.assert_allclose(model.geom_solimp[1], [0.8, 0.92, 0.002, 0.4, 3])
     assert (model.geom_contype[1], model.geom_conaffinity[1], model.geom_condim[1]) == (2, 4, 6)
     assert model.geom_priority[1] == 3
-    assert model.geom_solmix[1] == 0
     assert model.geom_margin[1] == pytest.approx(0.002)
     assert model.geom_gap[1] == pytest.approx(0.001)
 
 
-def test_signed_native_collision_masks_priority_and_mixing_are_not_restricted_to_positive():
+def test_signed_native_collision_masks_and_priority_are_not_restricted_to_positive():
     manager = MujocoSceneManager(preset.config)
     manager.world_spec = mujoco.MjSpec.from_string(XML)
-    physics = MujocoPhysicsConfig(contype=-1, conaffinity=-2147483648, priority=-2, solmix=-1)
+    physics = MujocoPhysicsConfig(contype=-1, conaffinity=-2147483648, priority=-2)
     manager._apply_physics_to_body(manager.world_spec.bodies[1], PhysicsConfig(mujoco=physics), "ball")
     model = manager.compile()
     assert (model.geom_contype[1], model.geom_conaffinity[1], model.geom_priority[1]) == (-1, -2147483648, -2)
-    assert model.geom_solmix[1] == -1
     data = mujoco.MjData(model)
     mujoco.mj_step(model, data)
     assert data.ncon > 0
@@ -628,6 +625,7 @@ def test_warp_device_array_conversion_on_cpu_does_not_claim_gpu_execution():
         extra={"gravity": [0, 0, -2]},
         tolerance=1e-8,
         impratio=10,
+        noslip_iterations=1,
         disableflags=(),
         warp=MujocoWarpConfig(graph_conditional=False, extras={"broadphase_filter": "sphere|sphere|plane"}),
     )
@@ -639,7 +637,8 @@ def test_warp_device_array_conversion_on_cpu_does_not_claim_gpu_execution():
     np.testing.assert_allclose(uploaded.opt.tolerance.numpy(), [1e-8])
     np.testing.assert_allclose(uploaded.opt.gravity.numpy(), [[0, 0, -2]])
     np.testing.assert_allclose(uploaded.opt.impratio_invsqrt.numpy(), [1 / np.sqrt(10)])
-    assert uploaded.opt.disableflags == int(mjw.DisableBit.ISLAND)
+    assert uploaded.opt.disableflags == 0
+    assert uploaded.opt.noslip_iterations == 1
     assert uploaded.opt.graph_conditional is False
     assert uploaded.opt.broadphase_filter == int(mjw.BroadphaseFilter.SPHERE | mjw.BroadphaseFilter.PLANE)
     with wp.ScopedDevice("cpu"):
@@ -745,7 +744,6 @@ def test_warp_contact_extra_changes_real_kernel_trajectories(device):
     ("native", "error", "reason"),
     [
         (MujocoConfig(solver="pgs"), NotImplementedError, "mjSOL_PGS"),
-        (MujocoConfig(noslip_iterations=1), NotImplementedError, "noslip solver"),
         (MujocoConfig(enableflags=("override",)), NotImplementedError, "mjENBL_OVERRIDE"),
         (MujocoConfig(extra={"o_margin": 0.01}), ValueError, "not implemented"),
         (MujocoConfig(warp=MujocoWarpConfig(extras={"impratio_invsqrt": 2})), ValueError, "derived"),

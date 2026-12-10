@@ -28,7 +28,7 @@ from holosoma.simulator.mujoco.scene_manager import (
 )
 from holosoma.simulator.shared.lidar_range import finalize_lidar_returns
 from holosoma.simulator.shared.sensor_manager import CameraRecord, LidarRecord, SensorManager
-from holosoma.utils.rotations import quat_apply, quat_conjugate, quat_mul
+from holosoma.utils.rotations import quat_apply, quat_conjugate, quat_mul, quaternion_to_matrix
 from holosoma.utils.warp_interop import from_torch_vec3
 
 if TYPE_CHECKING:
@@ -344,7 +344,7 @@ def _render_warp(
     workspace.torch_stream.wait_stream(consumer_stream)
     with torch.cuda.stream(workspace.torch_stream), wp.ScopedDevice(backend.mjw_device):
         site_xpos = wp.to_torch(backend.mjw_data.site_xpos)[:, site_id]
-        site_xmat = wp.to_torch(backend.mjw_data.site_xmat)[:, site_id]
+        site_xmat = quaternion_to_matrix(wp.to_torch(backend.mjw_data.site_xquat)[:, site_id], w_last=False)
         workspace.origins.copy_(site_xpos.unsqueeze(1).expand(-1, ray_count, -1))
         if sensor_record.config.mount.target_kind == "world":
             workspace.origins += sim.env_origins.to(workspace.origins.device, workspace.origins.dtype).unsqueeze(1)

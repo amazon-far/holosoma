@@ -60,8 +60,8 @@ dependencies = [
     "types-tqdm",
     "tyro>=1.0.0",
     "wandb==0.22.0", # pin version until https://github.com/wandb/wandb/issues/10647 is fixed
-    # Keep the package floor broad for non-MuJoCo environments. MuJoCo-Warp setup pins 1.15 because
-    # Warp 1.16 cannot compile the MuJoCo-Warp 3.10 sensor kernels.
+    # Keep the package floor broad for non-MuJoCo environments.
+    # MuJoCo-Warp setup pins its tested Warp version in scripts/versions.sh.
     "warp-lang>=1.10",
     "yourdfpy>=0.0.58",
     "zmq",
