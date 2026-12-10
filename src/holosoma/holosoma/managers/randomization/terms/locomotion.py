@@ -174,11 +174,8 @@ class PushRandomizerState(RandomizationTermBase):
     def _resample_intervals(self, env_ids: torch.Tensor, sampler: TermSampler) -> None:
         if self.push_interval_s is None:
             return
-        low, high = self.push_interval_range
-        low_i = max(1, int(low))
-        high_i = max(low_i + 1, int(high))
         # Keyed via the bound sampler. Drawn on the env device, one value per env -> [n_env].
-        samples = sampler.draw([float(low_i), float(high_i)], env_ids=env_ids, device=self.env.device)
+        samples = sampler.draw(self.push_interval_range, env_ids=env_ids, device=self.env.device)
         self.push_interval_s[env_ids] = samples
 
     def _set_max_push_tensor(self, values: Sequence[float]) -> None:
