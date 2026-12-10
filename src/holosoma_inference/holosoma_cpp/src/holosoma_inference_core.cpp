@@ -211,11 +211,11 @@ bool WbtPolicy::Initialize(std::shared_ptr<holosoma::OnnxModel> session) {
   std::cout << "[WbtPolicy] Loaded holosoma WBT model " << model_path << " (obs=" << obs_input_.size()
             << ", anchor=" << anchor_body_name_ << ", lookahead=" << trained_lookahead_offsets_.size() << " slots / "
             << TrainedLookaheadFrames() << " trained frames, history=" << ToString(history_initialization_)
-            << " [runtime; checkpoint "
-            << (!declared_history_ ? std::string("declares none")
+            << (has_tracker_contract_ ? std::string(" [tracker contract")
+                : !declared_history_  ? std::string(" [runtime; checkpoint declares none")
                 : *declared_history_ == history_initialization_
-                    ? std::string("agrees")
-                    : std::string("declares ") + ToString(*declared_history_) + ", overridden")
+                    ? std::string(" [runtime; checkpoint agrees")
+                    : std::string(" [runtime; checkpoint declares ") + ToString(*declared_history_) + ", overridden")
             << "], action_clip=" << action_clip_ << " [" << action_clip_source_ << "])" << std::endl;
   return true;
 }

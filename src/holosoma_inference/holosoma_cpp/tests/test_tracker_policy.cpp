@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -121,29 +123,20 @@ TEST(WbtPolicyTrackerContract, ClipsRawActionsAtTheContractBound) {
 }
 
 TEST(WbtPolicyTrackerContract, RejectsContractsTheCoreCannotHonour) {
-  // Global contracts are zero-filled, so they load (or not) under the zero-pad history.
-  const std::pair<const char*, bool> cases[] = {{"tracker_bad_global.onnx", false},
-                                                {"tracker_bad_version.onnx", false},
-                                                {"tracker_bad_unknown_key.onnx", false},
-                                                {"tracker_bad_missing_rate.onnx", false},
-                                                {"tracker_bad_anchor.onnx", false},
-                                                {"tracker_bad_names.onnx", false},
-                                                {"tracker_bad_lin_vel.onnx", false},
-                                                {"tracker_bad_frames.onnx", false},
-                                                {"tracker_bad_dim.onnx", false},
-                                                {"tracker_bad_frame_order.onnx", false},
-                                                {"tracker_bad_global_no_modes.onnx", true},
-                                                {"tracker_bad_global_modes.onnx", true},
-                                                {"tracker_bad_global_local.onnx", true},
-                                                {"tracker_bad_global_keypoint_frames.onnx", true},
-                                                {"tracker_bad_global_keypoint_dim.onnx", true},
-                                                {"tracker_bad_global_encoder_value.onnx", true}};
-  for (const auto& [name, zero_pad] : cases) {
+  for (const char* name : {"tracker_bad_version.onnx", "tracker_bad_unknown_key.onnx", "tracker_bad_missing_rate.onnx",
+                           "tracker_bad_anchor.onnx", "tracker_bad_names.onnx", "tracker_bad_lin_vel.onnx",
+                           "tracker_bad_frames.onnx", "tracker_bad_dim.onnx", "tracker_bad_frame_order.onnx",
+                           "tracker_bad_global_local.onnx", "tracker_bad_global_legacy_encoder_value.onnx"}) {
     SCOPED_TRACE(name);
     WbtPolicy policy;
-    if (zero_pad) policy.SetHistoryInitialization(WbtHistoryInitialization::kZeroPad);
     EXPECT_FALSE(policy.Initialize(Model(name)));
     EXPECT_FALSE(policy.IsInitialized());
+  }
+  // The tracking modes are for tools; the core reads none.
+  for (const char* name : {"tracker_global_no_modes.onnx", "tracker_global_other_modes.onnx"}) {
+    SCOPED_TRACE(name);
+    WbtPolicy policy;
+    EXPECT_TRUE(policy.Initialize(Model(name)));
   }
 }
 
@@ -156,7 +149,6 @@ constexpr std::size_t kGlobalKeypoints = kGlobalRootPos + 15 + 30;
 constexpr std::size_t kGlobalSelect = kGlobalKeypoints + 300;
 
 WbtPolicy& GlobalPolicy(WbtPolicy& policy, const char* name = "tracker_global.onnx") {
-  policy.SetHistoryInitialization(WbtHistoryInitialization::kZeroPad);
   EXPECT_TRUE(policy.Initialize(Model(name)));
   return policy;
 }
@@ -250,16 +242,36 @@ TEST(WbtPolicyGlobalContract, WithoutAWorldRootPoseTheRootTermsAndPoseValidityRe
   EXPECT_NE(with[kGlobalRootPos + 3], 0.0f);
 }
 
+TEST(WbtPolicyGlobalContract, LegacyKeypointAndEncoderKindsReadAsZerosAndAConstant) {
+  WbtPolicy generic, legacy;
+  GlobalPolicy(generic);
+  GlobalPolicy(legacy, "tracker_global_legacy_kinds.onnx");
+  SonicRobotObs obs = ObsAt(2);
+  obs.base_pos_w = std::array<float, 3>{{-3.0f, 0.5f, 0.78f}};
+  obs.base_lin_vel_w = std::array<float, 3>{{0.4f, -0.2f, 0.05f}};
+  for (int tick = 0; tick < 3; ++tick) {
+    std::array<float, kActionDim> a{}, b{};
+    ASSERT_TRUE(generic.ComputeAction(obs, GlobalSequence(-0.4f, tick), a.data()));
+    ASSERT_TRUE(legacy.ComputeAction(obs, GlobalSequence(-0.4f, tick), b.data()));
+    EXPECT_EQ(generic.LastObservation(), legacy.LastObservation()) << "tick " << tick;
+    EXPECT_EQ(a, b);
+  }
+}
+
 TEST(WbtPolicyGlobalContract, TheContractDecidesTheHistoryInitialization) {
-  WbtPolicy repeat;
-  EXPECT_FALSE(repeat.Initialize(Model("tracker_global.onnx")));  // trained zero-filled; never overridden
+  // The declared mode replaces whichever the runtime asks for.
+  for (const auto runtime : {WbtHistoryInitialization::kRepeatFirstValidObs, WbtHistoryInitialization::kZeroPad}) {
+    WbtPolicy global, local;
+    global.SetHistoryInitialization(runtime);
+    local.SetHistoryInitialization(runtime);
+    ASSERT_TRUE(global.Initialize(Model("tracker_global.onnx")));
+    ASSERT_TRUE(local.Initialize(Model("tracker_contract.onnx")));
+    EXPECT_EQ(global.HistoryInitialization(), WbtHistoryInitialization::kZeroPad);
+    EXPECT_EQ(local.HistoryInitialization(), WbtHistoryInitialization::kRepeatFirstValidObs);
+  }
   WbtPolicy zero;
   GlobalPolicy(zero);
-  EXPECT_EQ(zero.HistoryInitialization(), WbtHistoryInitialization::kZeroPad);
   EXPECT_THROW(zero.SetHistoryInitialization(WbtHistoryInitialization::kRepeatFirstValidObs), std::invalid_argument);
-  WbtPolicy local;
-  local.SetHistoryInitialization(WbtHistoryInitialization::kZeroPad);
-  EXPECT_FALSE(local.Initialize(Model("tracker_contract.onnx")));
   // An experiment_config checkpoint keeps the runtime setting.
   WbtPolicy experiment;
   experiment.SetHistoryInitialization(WbtHistoryInitialization::kZeroPad);
@@ -338,17 +350,15 @@ TEST(TrackerPolicyApi, TrackerContractJointsAreMatchedToTheRobotByName) {
 
 TEST(TrackerPolicyApi, GlobalTrackerReadsTheStateRootPoseOnlyWhenItIsValid) {
   const auto path = Model("tracker_global_pose_validity.onnx");
-  auto config = live_policy_config(path);
-  EXPECT_THROW(Policy{config}, ConfigError);  // the contract's zero-filled history is not overridden
-  config.task.wbt_history_initialization = "zero_pad";
+  const auto config = live_policy_config(path);  // the runtime's repeat_first_valid_obs default
   for (const bool valid : {false, true}) {
     SCOPED_TRACE(valid);
     Policy policy(config);
     auto& tracker = dynamic_cast<HolosomaTrackerPolicy&>(policy.policy());
     EXPECT_TRUE(tracker.core().UsesRootPosition());
+    EXPECT_EQ(tracker.core().HistoryInitialization(), live::WbtHistoryInitialization::kZeroPad);  // the contract's
     tracker.set_root_pose_valid(valid);
     live::WbtPolicy core;
-    core.SetHistoryInitialization(live::WbtHistoryInitialization::kZeroPad);
     ASSERT_TRUE(core.Initialize(path));
     auto state = robot_state();
     auto window = reference_window(5);
@@ -456,8 +466,8 @@ TEST(TrackerPolicyApi, StiffInitRampHoldsAndEveryTrackerEngagementIsAFreshEpisod
   }
   const auto ramp_end = q;
 
-  auto expect_fresh_episode = [&]() {
-    fresh.Reset();
+  auto expect_episode = [&](bool fresh_start) {
+    if (fresh_start) fresh.Reset();
     live::RobotObservation obs;
     live::WbtReferenceSequence reference;
     reference.lookahead.resize(5);
@@ -473,18 +483,21 @@ TEST(TrackerPolicyApi, StiffInitRampHoldsAndEveryTrackerEngagementIsAFreshEpisod
     EXPECT_EQ(command.kp[3], 43.0);  // the policy's own gains
   };
   policy.command(StateCommand::START);
-  expect_fresh_episode();
-  policy.step(state);
+  expect_episode(true);
+  expect_episode(false);
+  policy.command(StateCommand::START);  // a repeated start keeps the running episode
+  expect_episode(false);
   policy.command(StateCommand::INIT);  // ignored while the policy runs
-  policy.step(state);
-  EXPECT_TRUE(policy.policy().inference_ran());
+  expect_episode(false);
+  const std::vector<double> tracked = policy.policy().last_command().q;
+  EXPECT_NE(tracked, ramp_end);
   policy.command(StateCommand::STOP);
-  expect_stiff(policy.step(state), ramp_end);  // the hold is now the reference's first pose
+  expect_stiff(policy.step(state), tracked);  // the hold is the policy's last pose, not the ramp's end
   policy.command(StateCommand::START);
-  expect_fresh_episode();
+  expect_episode(true);
   policy.step(state);
   policy.command(StateCommand::START_MOTION_CLIP);
-  expect_fresh_episode();
+  expect_episode(true);
 }
 
 TEST(TrackerPolicyApi, DefaultInitRampKeepsPolicyGainsAndFiveHundredTicks) {
@@ -529,6 +542,13 @@ TEST(TrackerPolicyApi, OnlyTrackerContractCheckpointsSelectTheTrackerPolicy) {
   EXPECT_TRUE(live::WbtPolicy::IsTrackerContractFile(Model("tracker_contract.onnx")));
   EXPECT_FALSE(live::WbtPolicy::IsTrackerContractFile(Model("sonic_flat_0p2s.onnx")));
   EXPECT_FALSE(live::WbtPolicy::IsTrackerContractFile(Model("missing.onnx")));
+  // The contract is read from the file's metadata; a model cut off before it fails here, not later.
+  std::ifstream source(Model("tracker_contract.onnx"), std::ios::binary);
+  const std::string bytes((std::istreambuf_iterator<char>(source)), std::istreambuf_iterator<char>());
+  const std::string truncated = ::testing::TempDir() + "tracker_contract_truncated.onnx";
+  std::ofstream(truncated, std::ios::binary) << bytes.substr(0, 64);  // inside the graph
+  EXPECT_THROW(live::WbtPolicy::IsTrackerContractFile(truncated), std::runtime_error);
+  EXPECT_THROW(Policy{live_policy_config(truncated)}, std::runtime_error);
   Policy tracker(live_policy_config(Model("tracker_contract.onnx")));
   EXPECT_EQ(tracker.policy().kind(), "HolosomaTrackerPolicy");
   Policy general(live_policy_config(Model("sonic_flat_0p2s.onnx")));

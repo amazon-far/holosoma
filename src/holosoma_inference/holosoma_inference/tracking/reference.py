@@ -10,7 +10,8 @@ A clip is a holosoma motion NPZ:
   anchor body must be present.
 - ``body_pos_w`` (T, B, 3): world body positions, read only for checkpoints that track the root
   translation (Holosoma-Global).
-- ``motion_ends`` (T,), optional: marks the last frame of each concatenated segment.
+- ``motion_ends`` (T,), optional: marks the last frame of each concatenated segment. The tracker plays one
+  motion, so a clip with more than one segment is rejected; split it into one clip per motion.
 """
 
 from __future__ import annotations
@@ -123,6 +124,12 @@ class ReferenceMotion:
             joint_pos = joint_pos[:, order]
 
             motion_ends = data["motion_ends"] if "motion_ends" in data.files else None
+            segments = len(_segments(joint_pos.shape[0], motion_ends))
+            if segments > 1:
+                raise ValueError(
+                    f"Reference motion {path} concatenates {segments} motions (motion_ends); the tracker would jump "
+                    "between them mid-episode, so split it into one clip per motion"
+                )
             if joint_velocity == "forward_difference":
                 joint_vel = forward_difference_joint_velocity(joint_pos, fps, motion_ends)
             elif joint_velocity == "stored":

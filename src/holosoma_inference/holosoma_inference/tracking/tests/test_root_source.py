@@ -23,6 +23,8 @@ def test_the_mocap_source_keeps_the_newest_pose_and_a_finite_difference_velocity
     mocap.update(np.array([0.02, 0.0, 0.8]), 10.02, quat_wxyz=2 * identity)
     np.testing.assert_allclose(mocap.sample().lin_vel_w, [1.0, 0.0, 0.0])
     np.testing.assert_allclose(mocap.sample().quat_wxyz, identity)
+    mocap.update(np.full(3, np.nan), 10.04, quat_wxyz=np.zeros(4))  # a lost rigid body: ignored, and the sample ages
+    np.testing.assert_allclose(mocap.sample().position, [0.02, 0.0, 0.8])
     now[0] = 0.3
     assert mocap.sample_age_s() == pytest.approx(0.3)
 

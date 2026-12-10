@@ -127,7 +127,6 @@ class NativeTrackerRunner(NativeWbtRunner):
         )
         self._contract = self._active_contract()
         self._offsets = [int(offset) for offset in self.native._engine.lookahead_offsets]
-        self._configure_root(root_pose_source)
         self.reference = ReferenceMotion.load(
             config.task.ref_motion_path,
             dof_names=self.dof_names,
@@ -141,6 +140,8 @@ class NativeTrackerRunner(NativeWbtRunner):
                 f"task.motion_start_timestep={config.task.motion_start_timestep} is outside the "
                 f"{self.reference.num_frames}-frame reference"
             )
+        # After the reference checks, which can raise: a motion-capture source starts its node here.
+        self._configure_root(root_pose_source)
         self._restart_clip()
         # SIGTERM ends the process without unwinding; turn it into SystemExit so the exit damping runs.
         if _main_thread() and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
@@ -180,17 +181,20 @@ class NativeTrackerRunner(NativeWbtRunner):
     def _root_state(self, state):
         """The state with the root source's world position and linear velocity; a fault while tracking without one."""
         pose = self._root.sample()
+        state = np.array(state, dtype=np.float64, copy=True).reshape(1, -1)
         try:
             validate_root_pose(pose, self._root.sample_age_s(), self.config.task.root_state_max_age_s)
+            position, lin_vel = self._in_imu_frame(pose, state[0, 3:7])
+            lin_vel = np.zeros(3) if lin_vel is None else lin_vel
+            if not (np.isfinite(position).all() and np.isfinite(lin_vel).all()):
+                raise RuntimeError("The world root sample is not finite in the IMU's yaw frame; check the root source")
         except RuntimeError:
             if self.use_policy_action:
                 raise
             return state  # not tracking: the engine reads no root pose
-        state = np.array(state, dtype=np.float64, copy=True).reshape(1, -1)
-        position, lin_vel = self._in_imu_frame(pose, state[0, 3:7])
         n = self.num_dofs
         state[0, 0:3] = position
-        state[0, 7 + n : 10 + n] = 0.0 if lin_vel is None else lin_vel
+        state[0, 7 + n : 10 + n] = lin_vel
         return state
 
     def _in_imu_frame(self, pose: RootPose, imu_quat_wxyz: np.ndarray):
@@ -253,6 +257,8 @@ class NativeTrackerRunner(NativeWbtRunner):
         return command
 
     def _handle_start_policy(self):
+        if self.use_policy_action and not self.get_ready_state:
+            return  # already tracking: a repeated start (a double press) keeps the clip and the episode
         if self._root is not None:
             if self._root.sample() is None:
                 # Deferred, not refused: a start (headless, or the operator's) can come before the first sample.

@@ -42,7 +42,8 @@ class WbtPolicy {
 
   // The runtime history mode is authoritative over checkpoint metadata. Changing it resets
   // the policy, so histories built under two modes never mix within an episode.
-  // A tracker contract's declared mode is authoritative instead: a different runtime mode fails.
+  // A tracker contract's declared mode is authoritative instead: loading adopts it (and logs when it replaces
+  // the runtime mode), and setting a different mode afterwards fails.
   void SetHistoryInitialization(WbtHistoryInitialization mode);
   WbtHistoryInitialization HistoryInitialization() const { return history_initialization_; }
   // The effective raw-action bound: kWbtActionCeiling or a tighter declared clip.
@@ -104,7 +105,8 @@ class WbtPolicy {
   bool UsesPoseValidity() const { return uses_pose_validity_; }
 
   static bool IsWbtModelFile(const std::string &model_path);
-  // True for a .onnx file whose metadata carries a Holosoma tracker contract.
+  // True for a .onnx file whose metadata carries a Holosoma tracker contract. Reads the metadata without an
+  // inference session; throws when an existing .onnx file cannot be read.
   static bool IsTrackerContractFile(const std::string &model_path);
 
  private:

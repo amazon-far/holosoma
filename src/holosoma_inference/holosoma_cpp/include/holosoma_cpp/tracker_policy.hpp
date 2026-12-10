@@ -11,9 +11,10 @@
 namespace holosoma {
 
 // The contract's joints are matched to robot.dof_names by name, its gains come from the contract, and
-// task.rl_rate must equal its control rate. Every engagement (START, START_MOTION_CLIP) starts a fresh
-// episode. With task.init_ramp_gains "stiff", the policy holds the stiff startup pose while stopped and
-// its INIT ramp runs from that hold to the reference's current frame.
+// task.rl_rate must equal its control rate. Every engagement (START from stopped, START_MOTION_CLIP) starts
+// a fresh episode. With task.init_ramp_gains "stiff", the policy holds the last pose it commanded (before
+// any, the stiff startup pose) while stopped and its INIT ramp runs from that hold to the reference's
+// current frame.
 class HolosomaTrackerPolicy : public GeneralWBTPolicy {
  public:
   HolosomaTrackerPolicy(InferenceConfig config, PolicyContext& context);
@@ -22,6 +23,7 @@ class HolosomaTrackerPolicy : public GeneralWBTPolicy {
 
   void dispatch_command(StateCommand command) override;
   void handle_start_policy() override;
+  void handle_stop_policy() override;
   void handle_init_state() override;
 
  protected:
@@ -34,7 +36,7 @@ class HolosomaTrackerPolicy : public GeneralWBTPolicy {
  private:
   bool stiff_hold() const { return config_.task.init_ramp_gains == "stiff"; }
 
-  // The stiff hold: the last commanded ramp pose (the startup pose before any ramp).
+  // The stiff hold: the last commanded ramp or policy pose (the startup pose before any).
   std::vector<double> hold_q_;
   std::vector<double> hold_kp_;
   std::vector<double> hold_kd_;

@@ -15,8 +15,8 @@ class TrackerTaskConfig(TaskConfig):
 
     The observation layout, joint order, gains and action scaling come from the checkpoint's tracker
     contract (read by the native core); this config selects the reference clip and, for
-    Holosoma-Global, the world root-pose source. The contract's history initialization is authoritative:
-    ``wbt_history_initialization`` must match it, or the checkpoint fails to load.
+    Holosoma-Global, the world root-pose source. The contract's history initialization is authoritative: it
+    replaces ``wbt_history_initialization``, and the load log says which mode runs.
     """
 
     NATIVE_FIELDS: ClassVar[tuple[str, ...]] = ("init_ramp_steps", "init_ramp_gains")
@@ -46,9 +46,9 @@ class TrackerTaskConfig(TaskConfig):
 
     init_ramp_gains: Literal["policy", "stiff"] = "policy"
     """Gains during the init ramp: ``policy`` uses the model's gains, scaled by ``robot.interp_gain_scale``;
-    ``stiff`` uses ``robot.stiff_startup_kp`` and ``robot.stiff_startup_kd``. With ``stiff``, the tracker also holds
-    the stiff startup pose while the policy is stopped, and its init ramp runs from that hold to the reference's
-    current frame."""
+    ``stiff`` uses ``robot.stiff_startup_kp`` and ``robot.stiff_startup_kd``. With ``stiff``, while the policy is
+    stopped the tracker also holds the last pose it commanded (before any, the stiff startup pose) at those gains,
+    and its init ramp runs from that hold to the reference's current frame."""
 
     def __post_init__(self):
         super().__post_init__()

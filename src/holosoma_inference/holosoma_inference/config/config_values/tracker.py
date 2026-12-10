@@ -35,9 +35,9 @@ holosoma_local = TrackerTaskConfig(
     init_ramp_gains="stiff",
 )
 
-# Holosoma-Global: the same control flow, with a world root pose from motion capture. Its trackers were trained with
-# zero-filled observation history.
-holosoma_global = replace(holosoma_local, root_source="mocap", wbt_history_initialization="zero_pad")
+# Holosoma-Global: the same control flow, with a world root pose from motion capture. The checkpoint's tracker contract
+# sets its history initialization.
+holosoma_global = replace(holosoma_local, root_source="mocap")
 
 # Gains, joint order and the observation layout come from the checkpoint's tracker contract; the reference clip is
 # task.ref_motion_path. The robot (with its stiff startup pose and gains) and the safety secondary are the WBT preset's.

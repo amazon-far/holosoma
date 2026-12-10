@@ -3,6 +3,9 @@
 // world root pose.
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <nlohmann/json.hpp>
@@ -63,15 +66,93 @@ Eigen::Vector3d Vec3(const std::array<float, 3> &v) { return {v[0], v[1], v[2]};
 // Rounds each component to float, as a float32 cast of a float64 intermediate does.
 Eigen::Vector3d Float32(const Eigen::Vector3d &v) { return v.cast<float>().cast<double>(); }
 
+// Kinds of earlier exports, as the generic kinds they amount to in the full-body mode the core runs: the
+// inactive keypoint targets are zeros of their declared width and the encoder selector is the constant [1, 0].
+json GenericTerm(const json &term) {
+  const json kind = term.contains("kind") ? term.at("kind") : json();
+  json generic = term;
+  if (kind == "keypoint_poses" || kind == "keypoint_masks") {
+    generic["kind"] = "zeros";
+    generic.erase("frames");
+  } else if (kind == "encoder_select" && !term.contains("value")) {
+    generic["kind"] = "constant";
+    generic["value"] = {1.0, 0.0};
+  }
+  return generic;
+}
+
+// Reads protobuf fields up to the next length-delimited one and returns its number and size; false at the
+// end of the message. Fields of the other wire types are skipped.
+bool NextLengthDelimited(std::istream &in, std::uint64_t &field, std::uint64_t &size) {
+  const auto varint = [&in]() {
+    std::uint64_t value = 0;
+    for (int shift = 0; shift < 64; shift += 7) {
+      const int byte = in.get();
+      if (byte == std::char_traits<char>::eof()) throw std::runtime_error("truncated protobuf");
+      value |= static_cast<std::uint64_t>(byte & 0x7f) << shift;
+      if ((byte & 0x80) == 0) return value;
+    }
+    throw std::runtime_error("malformed protobuf");
+  };
+  const auto skip = [&in](std::streamsize count) {
+    if (in.ignore(count).gcount() != count) throw std::runtime_error("truncated protobuf");
+  };
+  while (in.peek() != std::char_traits<char>::eof()) {
+    const std::uint64_t tag = varint();
+    field = tag >> 3;
+    switch (tag & 7) {
+      case 0:
+        varint();
+        break;
+      case 1:
+        skip(8);
+        break;
+      case 2:
+        size = varint();
+        return true;
+      case 5:
+        skip(4);
+        break;
+      default:
+        throw std::runtime_error("not a protobuf message");
+    }
+  }
+  return false;
+}
+
+// Whether an ONNX file's metadata_props (ModelProto field 14, StringStringEntryProto key = field 1) name
+// `key`, read from the protobuf without loading the graph into an inference session.
+bool OnnxMetadataHasKey(const std::string &path, const std::string &key) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) throw std::runtime_error("cannot open the file");
+  const std::uint64_t file_size = std::filesystem::file_size(path);
+  std::uint64_t field = 0, size = 0;
+  while (NextLengthDelimited(in, field, size)) {
+    if (static_cast<std::uint64_t>(in.tellg()) + size > file_size) throw std::runtime_error("truncated protobuf");
+    if (field != 14) {
+      in.seekg(static_cast<std::streamoff>(size), std::ios::cur);
+      continue;
+    }
+    std::string bytes(size, '\0');
+    in.read(bytes.data(), static_cast<std::streamsize>(size));
+    std::istringstream entry(bytes);
+    while (NextLengthDelimited(entry, field, size)) {
+      std::string text(size, '\0');
+      if (!entry.read(text.data(), static_cast<std::streamsize>(size))) throw std::runtime_error("truncated protobuf");
+      if (field == 1 && text == key) return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 bool WbtPolicy::IsTrackerContractFile(const std::string &model_path) {
   if (!IsWbtModelFile(model_path)) return false;
   try {
-    const holosoma::OnnxModel model(model_path, holosoma::Backend::kCpu, 1);
-    return model.metadata().count(kTrackerContractVersionKey) != 0;
-  } catch (const std::exception &) {
-    return false;  // the policy that loads it reports the error
+    return OnnxMetadataHasKey(model_path, kTrackerContractVersionKey);
+  } catch (const std::exception &e) {
+    throw std::runtime_error("cannot read the ONNX metadata of " + model_path + ": " + e.what());
   }
 }
 
@@ -95,7 +176,7 @@ bool WbtPolicy::ParseTrackerContract(const std::unordered_map<std::string, std::
                                                       "holosoma_tracker_anchor_body",
                                                       "holosoma_tracker_reference_joint_velocity",
                                                       "holosoma_tracker_control_rate_hz"};
-  // Optional: the modes of a global tracker, and a robot label for tools (unused by the core).
+  // Optional, for tools, and unused by the core: a global tracker's modes and a robot label.
   static const std::set<std::string> optional_keys{kTrackerContractVersionKey, "holosoma_tracker_tracking_modes",
                                                    "holosoma_tracker_robot"};
   for (const auto &item : metadata) {
@@ -118,29 +199,7 @@ bool WbtPolicy::ParseTrackerContract(const std::unordered_map<std::string, std::
     return false;
   }
   const std::string kind = Trimmed(metadata.at("holosoma_tracker_kind"));
-  if (kind == "local") {
-    if (metadata.count("holosoma_tracker_tracking_modes") != 0) {
-      error = "a local tracker does not declare tracking modes";
-      return false;
-    }
-  } else if (kind == "global") {
-    // The live core runs a global tracker in its full-body mode; the other modes are the checkpoint's own.
-    const auto modes_entry = metadata.find("holosoma_tracker_tracking_modes");
-    std::vector<std::string> modes;
-    try {
-      if (modes_entry == metadata.end()) throw std::invalid_argument("missing");
-      modes = json::parse(modes_entry->second).get<std::vector<std::string>>();
-    } catch (const std::exception &) {
-      error = "a global tracker contract must list its tracking modes";
-      return false;
-    }
-    const std::set<std::string> unique(modes.begin(), modes.end());
-    if (unique.size() != modes.size() || unique.count("full_body") == 0 ||
-        std::any_of(modes.begin(), modes.end(), [](const std::string &mode) { return mode.empty(); })) {
-      error = "global tracker tracking modes must be unique, non-empty and include full_body";
-      return false;
-    }
-  } else {
+  if (kind != "local" && kind != "global") {
     error = "tracker kind \"" + kind + "\" is not supported by the live WBT core";
     return false;
   }
@@ -208,17 +267,11 @@ bool WbtPolicy::ParseTrackerContract(const std::unordered_map<std::string, std::
       {"base_lin_vel", {TermKind::kBaseLinVel, 3}},
       {"ref_joint_pos_vel", {TermKind::kJointPosVelFuture, 2 * kActionDim}},
       {"ref_anchor_pos_delta", {TermKind::kAnchorPosDelta, 3}},
-      // Keypoint targets are inactive in the full-body mode, which the encoder selects; widths as declared.
-      {"keypoint_poses", {TermKind::kZeroBlock, 0}},
-      {"keypoint_masks", {TermKind::kZeroBlock, 0}},
-      {"encoder_select", {TermKind::kConstant, 2}},
       {"pose_validity", {TermKind::kPoseValidity, 1}}};
   // Reference kinds read the clip at the listed frames; global kinds need a global tracker.
-  static const std::set<std::string> reference_kinds{"ref_joint_pos",     "ref_joint_vel",        "ref_joint_pos_vel",
-                                                     "ref_anchor_ori_6d", "ref_anchor_pos_delta", "keypoint_poses",
-                                                     "keypoint_masks"};
-  static const std::set<std::string> global_kinds{"base_lin_vel",   "ref_anchor_pos_delta", "keypoint_poses",
-                                                  "keypoint_masks", "encoder_select",       "pose_validity"};
+  static const std::set<std::string> reference_kinds{"ref_joint_pos", "ref_joint_vel", "ref_joint_pos_vel",
+                                                     "ref_anchor_ori_6d", "ref_anchor_pos_delta"};
+  static const std::set<std::string> global_kinds{"base_lin_vel", "ref_anchor_pos_delta", "pose_validity"};
   static const std::set<std::string> term_fields{"name", "kind", "dim", "scale", "frames", "value"};
   tracker_kind_ = kind;
   terms_.clear();
@@ -241,11 +294,12 @@ bool WbtPolicy::ParseTrackerContract(const std::unordered_map<std::string, std::
         error = "tracker observation group \"" + group_name + "\" is malformed";
         return false;
       }
-      for (const json &raw : group.at("terms")) {
-        if (!raw.is_object()) {
+      for (const json &declared : group.at("terms")) {
+        if (!declared.is_object()) {
           error = "tracker observation term must be an object";
           return false;
         }
+        const json raw = GenericTerm(declared);
         for (auto it = raw.begin(); it != raw.end(); ++it) {
           if (term_fields.count(it.key()) == 0) {
             error = "tracker observation term has unknown field \"" + it.key() + "\"";
@@ -304,11 +358,7 @@ bool WbtPolicy::ParseTrackerContract(const std::unordered_map<std::string, std::
             return false;
           }
           trained_lookahead_offsets_ = frames;
-          // A zero block of declared width (keypoints) needs a whole number of values per frame.
-          if (term.kind == TermKind::kZeroBlock)
-            width = term.dim % static_cast<int>(frames.size()) == 0 ? term.dim : -1;
-          else
-            width *= static_cast<int>(frames.size());
+          width *= static_cast<int>(frames.size());
         } else if (raw.contains("frames")) {
           error = "tracker observation term \"" + term.name + "\" does not take frames";
           return false;
@@ -331,8 +381,7 @@ bool WbtPolicy::ParseTrackerContract(const std::unordered_map<std::string, std::
           error = "tracker observation term \"" + term.name + "\" does not take a value";
           return false;
         }
-        if (term_kind == "encoder_select") term.value = {1.0f, 0.0f};
-        if (term.kind == TermKind::kZeroBlock && !reference) width = term.dim;
+        if (term.kind == TermKind::kZeroBlock) width = term.dim;
         if (term.kind == TermKind::kAnchorPosDelta) uses_root_position_ = true;
         if (term.kind == TermKind::kPoseValidity) uses_pose_validity_ = true;
         if (term.dim != width) {
@@ -357,13 +406,11 @@ bool WbtPolicy::ParseTrackerContract(const std::unordered_map<std::string, std::
     error = "tracker observation layout has no reference term";
     return false;
   }
-  if (*declared_history_ != history_initialization_) {
-    error = std::string("the tracker contract declares ") + ToString(*declared_history_) +
-            " history initialization, but the runtime asks for " + ToString(history_initialization_) +
-            "; set the runtime history initialization (task.wbt_history_initialization) to " +
-            ToString(*declared_history_);
-    return false;
-  }
+  // The declared history initialization is part of how the checkpoint was trained: it replaces the runtime's.
+  if (*declared_history_ != history_initialization_)
+    std::cout << "[WbtPolicy] " << session_->path() << ": the tracker contract's " << ToString(*declared_history_)
+              << " history initialization replaces the runtime's " << ToString(history_initialization_) << std::endl;
+  history_initialization_ = *declared_history_;
   obs_input_.assign(static_cast<std::size_t>(expected_obs_dim), 0.0f);
   has_tracker_contract_ = true;
   std::cout << "[WbtPolicy] " << session_->path() << ": " << kind << " tracker contract v1" << std::endl;

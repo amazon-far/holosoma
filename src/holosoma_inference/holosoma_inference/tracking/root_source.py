@@ -121,9 +121,11 @@ class MocapRootSource:
         )
 
     def update(self, position: np.ndarray, stamp_s: float, *, quat_wxyz: np.ndarray) -> None:
+        quat = np.asarray(quat_wxyz, dtype=np.float64)
+        if quat.shape != (4,) or not np.linalg.norm(quat) > 1e-6:
+            return  # no orientation (a lost rigid body): keep the newest valid sample, which then ages
         with self._lock:
             velocity = self._velocity.update(position, stamp_s)
-            quat = np.asarray(quat_wxyz, dtype=np.float64)
             self._sample = RootPose(
                 np.asarray(position, dtype=np.float64).copy(), velocity, quat / np.linalg.norm(quat)
             )

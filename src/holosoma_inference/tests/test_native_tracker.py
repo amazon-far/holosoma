@@ -105,7 +105,8 @@ def test_runner_plays_the_clip_through_the_stiff_hold_init_start_stop_and_restar
     config = _config(checkpoint, tmp_path / "clip.npz")
     runner, interface = _runner(config)
     request.addfinalizer(runner.close)
-    script = {1: StateCommand.INIT, 9: StateCommand.START, 12: StateCommand.STOP, 14: StateCommand.START}
+    script = {1: StateCommand.INIT, 9: StateCommand.START, 11: StateCommand.START, 12: StateCommand.STOP}
+    script[14] = StateCommand.START
     script[16] = StateCommand.START_MOTION_CLIP
     rng = np.random.default_rng(3)
     frames = []
@@ -116,7 +117,7 @@ def test_runner_plays_the_clip_through_the_stiff_hold_init_start_stop_and_restar
         frames.append(runner.frame)
         runner.policy_action()
     assert frames[:9] == [START] * 9, "the clip waits through the hold and the init ramp"
-    assert frames[9:13] == [START, START + 1, START + 2, START]
+    assert frames[9:13] == [START, START + 1, START + 2, START], "a repeated start keeps the clip playing"
     assert frames[14:18] == [START, START + 1, START, START + 1]
     assert frames[-1] == FRAMES - 1  # the absorbing final frame
     observation = runner.native.last_observation
@@ -346,7 +347,7 @@ def test_the_presets_select_the_tracker_runner_and_global_needs_a_root_source(re
     assert _select_policy_class(inference.get_config("g1-29dof-holosoma-local")) is NativeTrackerRunner
     config = inference.get_config("g1-29dof-holosoma-global")
     assert _select_policy_class(config) is NativeTrackerRunner
-    assert (config.task.root_source, config.task.wbt_history_initialization) == ("mocap", "zero_pad")
+    assert config.task.root_source == "mocap"  # and the checkpoint's contract sets the zero-filled history
     with pytest.raises(ValueError, match="mocap_pose_topic"):
         _global_runner(request, tmp_path)
     with pytest.raises(ValueError, match="base odometry"):
@@ -386,6 +387,29 @@ def test_the_global_runner_tracks_the_root_pose_and_defers_its_start_to_the_firs
     root.age = 0.6
     with pytest.raises(RuntimeError, match="stopped publishing"):
         tick()
+
+
+def test_the_reference_is_checked_before_the_root_source_starts(monkeypatch, tmp_path):
+    from holosoma_inference.policies import tracker
+
+    started = []
+    monkeypatch.setattr(tracker, "build_root_source", lambda task, _interface: started.append(task) or _Root())
+    contract = release_contract("global")
+    path = tmp_path / "global.onnx"
+    write_tracker_onnx(path, contract.to_metadata(), contract.observation_dim)
+    np.savez(tmp_path / "slow.npz", **{**make_clip(FRAMES, walking=True), "fps": np.array(30)})
+    with pytest.raises(ValueError, match="resample"):
+        _runner(_config(str(path), tmp_path / "slow.npz", "g1-29dof-holosoma-global"))
+    assert not started, "no motion-capture node is left running"
+
+
+def test_a_non_finite_root_sample_in_the_imu_frame_faults_the_tracker(request, tmp_path):
+    root = _Root(position=(0.5, 0.1, 0.78), quat_wxyz=(np.nan, 0.0, 0.0, 0.0))
+    runner, interface = _global_runner(request, tmp_path, root=root)
+    interface.state = robot_state(np.random.default_rng(1), pos=np.zeros(3))
+    runner._dispatch_command(StateCommand.START)
+    with pytest.raises(RuntimeError, match="IMU's yaw frame"):
+        runner.policy_action()
 
 
 def test_a_deferred_start_engages_on_the_first_fresh_sample(request, tmp_path):

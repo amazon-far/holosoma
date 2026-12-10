@@ -86,9 +86,20 @@ void HolosomaTrackerPolicy::dispatch_command(StateCommand command) {
 }
 
 void HolosomaTrackerPolicy::handle_start_policy() {
+  // A repeated START while tracking (a double press) keeps the running episode; an engagement that has not
+  // stepped yet (autostart) still starts one.
+  if (use_policy_action_ && !get_ready_state_ && inference_ran()) return;
   GeneralWBTPolicy::handle_start_policy();
   // A tracker's episode starts with START: history, last action and both headings are fresh.
   core().Reset();
+}
+
+void HolosomaTrackerPolicy::handle_stop_policy() {
+  // The stiff hold continues from the pose the policy last commanded, not the INIT ramp's end.
+  if (stiff_hold() && inference_ran()) {
+    for (size_t i = 0; i < hold_q_.size(); ++i) hold_q_[i] = last_command().q[i] - joint_offsets_[i];
+  }
+  GeneralWBTPolicy::handle_stop_policy();
 }
 
 void HolosomaTrackerPolicy::handle_init_state() {

@@ -70,6 +70,15 @@ def test_a_clip_at_another_rate_or_with_other_joints_is_rejected(tmp_path):
         _load(tmp_path / "clip.npz", anchor_body="torso_extra_link")
 
 
+def test_a_clip_of_concatenated_motions_is_rejected(tmp_path):
+    clip = make_clip(6, walking=False)
+    np.savez(tmp_path / "one.npz", **{**clip, "motion_ends": np.array([0, 0, 0, 0, 0, 1])})
+    assert _load(tmp_path / "one.npz").num_frames == 6
+    np.savez(tmp_path / "two.npz", **{**clip, "motion_ends": np.array([0, 0, 1, 0, 0, 1])})
+    with pytest.raises(ValueError, match="concatenates 2 motions"):
+        _load(tmp_path / "two.npz")
+
+
 def test_the_anchor_position_is_read_when_the_tracker_tracks_the_root_translation(tmp_path):
     clip = make_clip(12, walking=True)
     np.savez(tmp_path / "clip.npz", **clip)
