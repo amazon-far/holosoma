@@ -158,6 +158,25 @@ def test_camera_and_lidar_cadence_are_independent() -> None:
     assert sm.lidar_names == ["lidar"]
 
 
+def test_restart_cadence_counts_decimation_from_the_restart() -> None:
+    sm = SensorManager(device="cpu", control_hz=100.0, physics_hz=100.0)
+    sm.register_camera("camera", _cam(update_decimation=3))
+    sm.register_lidar("lidar", LidarSensorConfig(mount=_MOUNT, update_decimation=3))
+    for _ in range(5):
+        sm.collect_due()
+        sm.collect_lidars_due()
+
+    sm.restart_cadence()
+
+    camera_due = []
+    lidar_due = []
+    for _ in range(6):
+        camera_due.append(bool(sm.collect_due()))
+        lidar_due.append(bool(sm.collect_lidars_due()))
+    assert camera_due == lidar_due == [False, False, True, False, False, True]
+    assert sm.frames_produced("camera") == 3
+
+
 @pytest.mark.parametrize(
     ("pattern", "expected_directions"),
     [

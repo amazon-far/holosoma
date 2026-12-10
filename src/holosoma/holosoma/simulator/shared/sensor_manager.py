@@ -437,6 +437,15 @@ class SensorManager:
         self._last_lidar_due = {record.name for record in due}
         return due
 
+    def restart_cadence(self) -> None:
+        """Count camera and LiDAR cadence from the current frame.
+
+        Call after a render of every sensor (e.g. a full reset) to keep decimated sensors in phase
+        with episode steps.
+        """
+        for record in (*self.cameras, *self.lidars):
+            record.step_counter = 0
+
     def clear_due(self) -> None:
         """Mark no camera or LiDAR due until the next collection."""
         self._last_camera_due = set()
