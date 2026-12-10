@@ -60,13 +60,15 @@ PYBIND11_MODULE(_native, m) {
       .def(py::init<>())
       .def_readwrite("q", &ReferenceFrame::q)
       .def_readwrite("dq", &ReferenceFrame::dq)
-      .def_readwrite("quat", &ReferenceFrame::quat);
+      .def_readwrite("quat", &ReferenceFrame::quat)
+      .def_readwrite("pos", &ReferenceFrame::pos);
   py::class_<ReferenceWindow>(m, "ReferenceWindow")
       .def(py::init<>())
       .def_readwrite("q", &ReferenceWindow::q)
       .def_readwrite("dq", &ReferenceWindow::dq)
       .def_readwrite("quat", &ReferenceWindow::quat)
-      .def_readwrite("current", &ReferenceWindow::current);
+      .def_readwrite("current", &ReferenceWindow::current)
+      .def_readwrite("pos", &ReferenceWindow::pos);
   // Keep the former engine name source-compatible while exposing the public front door.
   using InferenceEngine = Policy;
   py::class_<Policy>(m, "Policy", py::dynamic_attr())
@@ -110,6 +112,31 @@ PYBIND11_MODULE(_native, m) {
                                const auto* tracker = dynamic_cast<const GeneralWBTPolicy*>(&policy.policy());
                                return tracker ? tracker->core().TrainedLookaheadOffsets() : std::vector<int>{};
                              })
+      // The active model's tracker contract (tracker_contract.cpp), or None for other checkpoints, and whether
+      // stepped states carry a world root pose (GeneralWBTPolicy::set_root_pose_valid).
+      .def_property_readonly("tracker_contract",
+                             [](const Policy& policy) -> py::object {
+                               const auto* wbt = dynamic_cast<const GeneralWBTPolicy*>(&policy.policy());
+                               if (!wbt || !wbt->core().HasTrackerContract()) return py::none();
+                               const live::WbtPolicy& core = wbt->core();
+                               py::dict out;
+                               out["kind"] = core.TrackerKind();
+                               out["anchor_body"] = core.AnchorBodyName();
+                               out["reference_joint_velocity"] = core.ReferenceJointVelocity();
+                               out["control_rate_hz"] = core.ControlRateHz();
+                               out["observation_dim"] = core.ObservationDim();
+                               out["uses_root_position"] = core.UsesRootPosition();
+                               out["uses_pose_validity"] = core.UsesPoseValidity();
+                               return std::move(out);
+                             })
+      .def(
+          "set_root_pose_valid",
+          [](Policy& policy, bool valid) {
+            auto* wbt = dynamic_cast<GeneralWBTPolicy*>(&policy.policy());
+            if (!wbt) throw py::value_error("A world root pose requires a live WBT checkpoint");
+            wbt->set_root_pose_valid(valid);
+          },
+          py::arg("valid"))
       .def(
           "set_elapsed_seconds",
           [](Policy& policy, std::optional<double> elapsed) {
