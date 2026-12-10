@@ -126,7 +126,7 @@ TEST(PythonParity, LocomotionKeyboardMultiModel) { run_scenario("loco_keyboard_m
 TEST(PythonParity, WholeBodyTrackingDualMode) { run_scenario("wbt_dual_mode_keyboard"); }
 TEST(PythonParity, WholeBodyTrackingSimTimeAndOptions) { run_scenario("wbt_sim_time_options"); }
 TEST(PythonParity, LocomotionJoystickKill) { run_scenario("loco_joystick_kill"); }
-TEST(PythonParity, LocomotionRestartLeadFoot) { run_scenario("loco_keyboard_restart_lead_foot"); }
+TEST(PythonParity, LocomotionGaitLeadFoot) { run_scenario("loco_keyboard_gait_lead_foot"); }
 
 }  // namespace
 }  // namespace holosoma

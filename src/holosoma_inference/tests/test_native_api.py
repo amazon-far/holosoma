@@ -501,11 +501,11 @@ STOCK, SWAPPED, STANDING = [1.0, -1.0], [-1.0, 1.0], [-1.0, -1.0]  # sign of cos
 
 
 class _LeadFootPolicy:
-    """Locomotion policy with restart_lead_foot set, stepped with an upright zero state."""
+    """Locomotion policy with the given gait_lead_foot, stepped with an upright zero state."""
 
     def __init__(self, native_config, lead, autostart=True):
         config, _ = native_config
-        task = replace(config.task, auto_walk_on_vel_cmd=True, use_phase=True, restart_lead_foot=lead)
+        task = replace(config.task, auto_walk_on_vel_cmd=True, use_phase=True, gait_lead_foot=lead)
         config = replace(config, task=task)
         terms = sorted(config.observation.obs_dict["actor_obs"])
         self._cos_phase = sum(config.observation.obs_dims[t] for t in terms[: terms.index("cos_phase")])
@@ -543,7 +543,7 @@ def test_lateral_start_lifts_the_foot_on_the_commanded_side_first(native_config,
     ("lead", "vx", "vy", "wz"),
     [
         ("", 0.0, 0.2, 0.0),  # option off: fixed restart
-        ("left", 0.0, 0.0, 0.5),  # with left, a yaw-only start would swap if the |vy| guard were missing
+        ("left", 0.0, 0.0, 0.5),  # yaw-only start
         ("right", 0.3, 0.005, 0.0),  # lateral component below the 0.01 threshold
     ],
 )

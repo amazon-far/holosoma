@@ -15,7 +15,7 @@ LocomotionPolicy::LocomotionPolicy(InferenceConfig config, PolicyContext& contex
 
 void LocomotionPolicy::handle_start_policy() {
   BasePolicy::handle_start_policy();
-  if (config_.task.restart_lead_foot.empty()) return;
+  if (config_.task.gait_lead_foot.empty()) return;
   // Choose the lead foot from the command held at start.
   restart_gait();
   is_standing_ = standing_command();
@@ -29,15 +29,19 @@ bool LocomotionPolicy::standing_command() const {
 
 void LocomotionPolicy::handle_stop_policy() {
   BasePolicy::handle_stop_policy();
-  if (config_.task.restart_lead_foot.empty()) return;
-  // Drop the cached command; see TaskConfig.restart_lead_foot in config_types/task.py.
-  lin_vel_command_[0] = lin_vel_command_[1] = 0.0;
+  if (config_.task.gait_lead_foot.empty()) return;
+  clear_velocity_command();
+}
+
+void LocomotionPolicy::clear_velocity_command() {
   ang_vel_command_ = 0.0;
+  lin_vel_command_[0] = 0.0;
+  lin_vel_command_[1] = 0.0;
 }
 
 void LocomotionPolicy::restart_gait() {
   const double vy = lin_vel_command_[1];
-  const std::string& lead = config_.task.restart_lead_foot;
+  const std::string& lead = config_.task.gait_lead_foot;
   const bool swap = !lead.empty() && std::abs(vy) >= 0.01 && ((vy > 0.0) != (lead == "left"));
   phase_[0] = swap ? math::kPi : 0.0;
   phase_[1] = swap ? 0.0 : math::kPi;
@@ -114,9 +118,7 @@ void LocomotionPolicy::handle_stand_command() {
   stand_command_ = 1.0 - stand_command_;
   if (stand_command_ == 0.0) {
     context_.velocity_input->zero();
-    ang_vel_command_ = 0.0;
-    lin_vel_command_[0] = 0.0;
-    lin_vel_command_[1] = 0.0;
+    clear_velocity_command();
     log::info("Stance command", log::Color::kBlue);
   } else {
     base_height_command_ = desired_base_height_;
@@ -126,9 +128,7 @@ void LocomotionPolicy::handle_stand_command() {
 
 void LocomotionPolicy::handle_zero_velocity() {
   context_.velocity_input->zero();
-  ang_vel_command_ = 0.0;
-  lin_vel_command_[0] = 0.0;
-  lin_vel_command_[1] = 0.0;
+  clear_velocity_command();
   log::info("Velocities set to zero", log::Color::kBlue);
 }
 

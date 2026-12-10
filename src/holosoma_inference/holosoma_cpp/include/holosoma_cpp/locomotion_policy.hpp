@@ -26,9 +26,10 @@ class LocomotionPolicy : public BasePolicy {
   void maybe_switch_to_walk_mode(const VelCmd& vc);
   void handle_stand_command();
   void handle_zero_velocity();
+  void clear_velocity_command();
 
   bool standing_command() const;
-  // Gait restart: (0, pi), or (pi, 0) when restart_lead_foot puts the foot on the commanded side first.
+  // Gait restart: (0, pi), or (pi, 0) when gait_lead_foot puts the foot on the commanded side first.
   void restart_gait();
 
   bool is_standing_ = false;

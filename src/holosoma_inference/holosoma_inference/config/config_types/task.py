@@ -164,13 +164,12 @@ class TaskConfig:
     auto_walk_on_vel_cmd: bool = False
     """Automatically enter walking mode when a non-zero velocity command is received."""
 
-    restart_lead_foot: Literal["", "left", "right"] = ""
-    """Foot this checkpoint lifts first after the default (0, pi) gait restart; "" keeps that fixed restart.
+    gait_lead_foot: Literal["", "left", "right"] = ""
+    """Foot this checkpoint lifts first at the default (0, pi) phase; "" (off) always restarts at (0, pi).
 
-    When set, a start with a lateral command (|vy| >= 0.01, +y = left) restarts at (pi, 0) instead if that
-    lifts the foot on the commanded side first. It depends on the training env's foot order, and all
-    ``model_path`` entries of one task share it. STOP also clears the policy's last command, because in a
-    dual-mode pair the input goes to the other policy while this one is stopped.
+    When set, a start with a lateral command (|vy| >= 0.01, +y = left) restarts at (pi, 0) if that lifts the
+    foot on the commanded side first. All ``model_path`` entries of one task share it. STOP also clears the
+    last command.
     """
 
     use_sim_time: bool = False

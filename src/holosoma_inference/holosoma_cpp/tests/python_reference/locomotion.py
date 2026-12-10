@@ -13,7 +13,7 @@ class LocomotionPolicy(BasePolicy):
 
     def _handle_start_policy(self):
         super()._handle_start_policy()
-        if self.config.task.restart_lead_foot:
+        if self.config.task.gait_lead_foot:
             # Choose the lead foot from the command held at start.
             self._restart_gait()
             self.is_standing = self._standing_command()
@@ -23,15 +23,18 @@ class LocomotionPolicy(BasePolicy):
 
     def _handle_stop_policy(self):
         super()._handle_stop_policy()
-        if self.config.task.restart_lead_foot:
-            # Drop the cached command; see TaskConfig.restart_lead_foot.
-            self.lin_vel_command[0, :] = 0.0
-            self.ang_vel_command[0, 0] = 0.0
+        if self.config.task.gait_lead_foot:
+            self._clear_velocity_command()
+
+    def _clear_velocity_command(self):
+        self.ang_vel_command[0, 0] = 0.0
+        self.lin_vel_command[0, 0] = 0.0
+        self.lin_vel_command[0, 1] = 0.0
 
     def _restart_gait(self):
-        """Gait restart: (0, pi), or (pi, 0) when restart_lead_foot puts the foot on the commanded side first."""
+        """Gait restart: (0, pi), or (pi, 0) when gait_lead_foot puts the foot on the commanded side first."""
         vy = float(self.lin_vel_command[0, 1])
-        lead = self.config.task.restart_lead_foot
+        lead = self.config.task.gait_lead_foot
         swap = bool(lead) and abs(vy) >= 0.01 and ((vy > 0.0) != (lead == "left"))
         self.phase = np.array([[np.pi, 0.0]]) if swap else np.array([[0.0, np.pi]])
 
@@ -110,9 +113,7 @@ class LocomotionPolicy(BasePolicy):
         self.stand_command[0, 0] = 1 - self.stand_command[0, 0]
         if self.stand_command[0, 0] == 0:
             self._velocity_input.zero()
-            self.ang_vel_command[0, 0] = 0.0
-            self.lin_vel_command[0, 0] = 0.0
-            self.lin_vel_command[0, 1] = 0.0
+            self._clear_velocity_command()
             self.logger.info(colored("Stance command", "blue"))
         else:
             self.base_height_command[0, 0] = self.desired_base_height
@@ -121,9 +122,7 @@ class LocomotionPolicy(BasePolicy):
     def _handle_zero_velocity(self):
         """Handle zero velocity command."""
         self._velocity_input.zero()
-        self.ang_vel_command[0, 0] = 0.0
-        self.lin_vel_command[0, 0] = 0.0
-        self.lin_vel_command[0, 1] = 0.0
+        self._clear_velocity_command()
         self.logger.info(colored("Velocities set to zero", "blue"))
 
     def _print_control_status(self):

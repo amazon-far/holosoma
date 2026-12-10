@@ -221,10 +221,10 @@ SCENARIOS = [
         "clock_jumps": {13: 500, 40: -300},
     },
     {
-        # restart_lead_foot on the primary: lateral starts both ways, a stop/start with the key still held, and a
+        # gait_lead_foot on the primary: lateral starts both ways, a stop/start with the key still held, and a
         # switch away and back after the lateral command changed while away.
-        "name": "loco_keyboard_restart_lead_foot",
-        "args": ["inference:g1-29dof-loco", "--task.model-path", LOCO_PPO, "--task.restart-lead-foot", "right"],
+        "name": "loco_keyboard_gait_lead_foot",
+        "args": ["inference:g1-29dof-loco", "--task.model-path", LOCO_PPO, "--task.gait-lead-foot", "right"],
         "input": "keyboard",
         "ticks": 90,
         "events": {
