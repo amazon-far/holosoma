@@ -129,7 +129,7 @@ class MujocoConfig:
     ls_tolerance: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
     """CG/Newton line-search stopping tolerance; zero disables early stopping. None preserves it."""
     noslip_iterations: Count | None = None
-    """No-slip post-solver iterations; zero disables it. MJWarp 3.10 supports only zero."""
+    """No-slip post-solver iterations; zero disables it. Some MJWarp revisions support only zero."""
     disableflags: tuple[str, ...] | None = None
     """Replace the disable mask with upstream names (e.g. contact); () clears it, None preserves it.
     Advanced flags may affect behavior Holosoma does not support."""

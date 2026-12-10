@@ -182,17 +182,12 @@ def test_geom_contact_config_rejects_invalid_native_parameters(kwargs: dict[str,
         MujocoPhysicsConfig(**kwargs)
 
 
-def test_saved_null_solmix_remains_compatible() -> None:
+@pytest.mark.parametrize(("yaml_value", "expected"), [("null", None), ("0.7", 0.7)])
+def test_saved_solmix_remains_compatible(yaml_value: str, expected: float | None) -> None:
     adapter: TypeAdapter[MujocoPhysicsConfig] = TypeAdapter(MujocoPhysicsConfig)
-    restored = adapter.validate_python(yaml.safe_load("solmix: null\nfriction: [0.4, 0.01, 0.001]\n"))
-    assert restored.solmix is None
+    restored = adapter.validate_python(yaml.safe_load(f"solmix: {yaml_value}\nfriction: [0.4, 0.01, 0.001]\n"))
+    assert restored.solmix == expected
     assert restored.friction == [0.4, 0.01, 0.001]
-
-
-def test_saved_legacy_solmix_parses_before_backend_validation() -> None:
-    adapter: TypeAdapter[MujocoPhysicsConfig] = TypeAdapter(MujocoPhysicsConfig)
-    restored = adapter.validate_python(yaml.safe_load("solmix: 0.7\n"))
-    assert restored.solmix == 0.7
     assert adapter.validate_python(adapter.dump_python(restored, mode="json")) == restored
 
 

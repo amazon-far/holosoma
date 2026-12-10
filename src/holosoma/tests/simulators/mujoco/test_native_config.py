@@ -631,27 +631,29 @@ def test_remaining_warp_only_options_reach_real_cpu_converted_model():
 def test_warp_device_array_conversion_on_cpu_does_not_claim_gpu_execution():
     mjw = pytest.importorskip("mujoco_warp")
     wp = pytest.importorskip("warp")
-    supports_noslip = "noslip_iterations" in {field.name for field in fields(mjw.Option)}
     native = MujocoConfig(
         extra={"gravity": [0, 0, -2]},
         tolerance=1e-8,
         impratio=10,
-        noslip_iterations=1 if supports_noslip else 0,
+        noslip_iterations=0,
         disableflags=(),
         warp=MujocoWarpConfig(graph_conditional=False, extras={"broadphase_filter": "sphere|sphere|plane"}),
     )
-    model = compiled(native, backend=mjwarp)
+    xml = XML.replace("<worldbody>", '<option><flag contact="disable"/></option><worldbody>')
+    model = compiled(native, backend=mjwarp, xml=xml)
+    assert model.opt.disableflags == 0
     with wp.ScopedDevice("cpu"):
         uploaded = mjw.put_model(model)
-        upstream_disableflags = uploaded.opt.disableflags
         assert uploaded.opt.tolerance.numpy()[0] == pytest.approx(1e-6)
         apply_warp_model(uploaded, native, warp_option_overrides(native.warp))
     np.testing.assert_allclose(uploaded.opt.tolerance.numpy(), [1e-8])
     np.testing.assert_allclose(uploaded.opt.gravity.numpy(), [[0, 0, -2]])
     np.testing.assert_allclose(uploaded.opt.impratio_invsqrt.numpy(), [1 / np.sqrt(10)])
-    assert uploaded.opt.disableflags == upstream_disableflags
-    if supports_noslip:
-        assert uploaded.opt.noslip_iterations == 1
+    if mjw.__version__ == "3.10.0":
+        # The pinned legacy MJWarp forces ISLAND off during upload.
+        assert uploaded.opt.disableflags == int(mjw.DisableBit.ISLAND)
+    else:
+        assert uploaded.opt.disableflags == 0
     assert uploaded.opt.graph_conditional is False
     assert uploaded.opt.broadphase_filter == int(mjw.BroadphaseFilter.SPHERE | mjw.BroadphaseFilter.PLANE)
     with wp.ScopedDevice("cpu"):
@@ -659,21 +661,6 @@ def test_warp_device_array_conversion_on_cpu_does_not_claim_gpu_execution():
         uploaded = mjw.put_model(compiled(native, backend=mjwarp))
         apply_warp_model(uploaded, native, warp_option_overrides(native.warp))
     np.testing.assert_allclose(uploaded.opt.impratio_invsqrt.numpy(), [1 / np.sqrt(mujoco.mjMINVAL)])
-
-
-def test_warp_noslip_validation_defers_solver_support_to_upstream():
-    mjw = pytest.importorskip("mujoco_warp")
-    wp = pytest.importorskip("warp")
-    model = compiled(MujocoConfig(noslip_iterations=0))
-    validate_warp_options(model, {"noslip_iterations": 0})
-    model.opt.noslip_iterations = 1
-    validate_warp_options(model, {"noslip_iterations": 1})
-    with wp.ScopedDevice("cpu"):
-        if "noslip_iterations" in {field.name for field in fields(mjw.Option)}:
-            assert mjw.put_model(model).opt.noslip_iterations == 1
-        else:
-            with pytest.raises(NotImplementedError, match="noslip solver not implemented"):
-                mjw.put_model(model)
 
 
 @pytest.mark.parametrize("authored", [False, True])

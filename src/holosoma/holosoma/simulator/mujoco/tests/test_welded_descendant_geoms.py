@@ -11,6 +11,7 @@ import importlib.util
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -77,8 +78,12 @@ def reference_poses(
     return tuple(np.stack(parts) for parts in zip(*results, strict=False))
 
 
-def geom_rotation_matrices(quaternions: npt.NDArray[np.float32]) -> npt.NDArray[np.float64]:
-    """Convert native Warp rotations through the independent MuJoCo CPU API."""
+def geom_rotation_matrices(data: Any) -> npt.NDArray[np.float64]:
+    """Read native Warp geom matrices, or convert quaternions with CPU MuJoCo."""
+    if not hasattr(data, "geom_xquat"):
+        matrices = np.asarray(data.geom_xmat.numpy(), dtype=np.float64)
+        return matrices.reshape(*matrices.shape[:2], 9)
+    quaternions = data.geom_xquat.numpy()
     matrices = np.empty((*quaternions.shape[:-1], 9))
     for index in np.ndindex(quaternions.shape[:-1]):
         mujoco.mju_quat2Mat(matrices[index], quaternions[index].astype(np.float64))
@@ -177,9 +182,4 @@ def test_repair_translates_and_rotates_only_selected_welded_geometry(
     expected_pos[np.ix_(worlds, geoms)] = new_positions[np.ix_(worlds, geoms)]
     expected_mat[np.ix_(worlds, geoms)] = new_matrices[np.ix_(worlds, geoms)]
     np.testing.assert_allclose(backend.mjw_data.geom_xpos.numpy(), expected_pos, atol=2e-6)
-    actual_mat = (
-        geom_rotation_matrices(backend.mjw_data.geom_xquat.numpy())
-        if rotation_format == "quaternion"
-        else backend.mjw_data.geom_xmat.numpy().reshape(num_envs, model.ngeom, 9)
-    )
-    np.testing.assert_allclose(actual_mat, expected_mat, atol=2e-6)
+    np.testing.assert_allclose(geom_rotation_matrices(backend.mjw_data), expected_mat, atol=2e-6)
