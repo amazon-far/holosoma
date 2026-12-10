@@ -27,6 +27,14 @@ bool LocomotionPolicy::standing_command() const {
   return lin_norm < 0.01 && std::abs(ang_vel_command_) < 0.01;
 }
 
+void LocomotionPolicy::handle_stop_policy() {
+  BasePolicy::handle_stop_policy();
+  if (config_.task.restart_lead_foot.empty()) return;
+  // Drop the cached command; see TaskConfig.restart_lead_foot in config_types/task.py.
+  lin_vel_command_[0] = lin_vel_command_[1] = 0.0;
+  ang_vel_command_ = 0.0;
+}
+
 void LocomotionPolicy::restart_gait() {
   const double vy = lin_vel_command_[1];
   const std::string& lead = config_.task.restart_lead_foot;

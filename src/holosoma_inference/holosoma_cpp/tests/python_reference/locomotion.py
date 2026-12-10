@@ -21,6 +21,13 @@ class LocomotionPolicy(BasePolicy):
     def _standing_command(self):
         return np.linalg.norm(self.lin_vel_command[0]) < 0.01 and np.linalg.norm(self.ang_vel_command[0]) < 0.01
 
+    def _handle_stop_policy(self):
+        super()._handle_stop_policy()
+        if self.config.task.restart_lead_foot:
+            # Drop the cached command; see TaskConfig.restart_lead_foot.
+            self.lin_vel_command[0, :] = 0.0
+            self.ang_vel_command[0, 0] = 0.0
+
     def _restart_gait(self):
         """Gait restart: (0, pi), or (pi, 0) when restart_lead_foot puts the foot on the commanded side first."""
         vy = float(self.lin_vel_command[0, 1])

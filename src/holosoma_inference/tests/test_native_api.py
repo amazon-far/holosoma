@@ -579,6 +579,16 @@ def test_start_with_a_forward_command_held_matches_the_option_off(native_config)
     np.testing.assert_array_equal(on.policy.last_observation, off.policy.last_observation)
 
 
+@pytest.mark.parametrize(("option", "expected"), [("left", STANDING), ("", STOCK)])
+def test_stop_clears_the_command_only_when_the_option_is_set(native_config, option, expected):
+    lead = _LeadFootPolicy(native_config, option)
+    lead.policy.velocity(0.0, 0.2, 0.0)
+    np.testing.assert_array_equal(lead.step(), STOCK)
+    lead.policy.command("STOP")
+    lead.policy.command("START")
+    np.testing.assert_array_equal(lead.step(), expected)
+
+
 def test_preset_lookup_does_not_share_mutable_observation_maps():
     config = inference.get_config("g1-29dof-loco")
     config.observation.obs_dims["native_test_only"] = 9

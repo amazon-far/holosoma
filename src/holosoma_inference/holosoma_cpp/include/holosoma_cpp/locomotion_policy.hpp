@@ -13,6 +13,7 @@ class LocomotionPolicy : public BasePolicy {
   void dispatch_command(StateCommand command) override;
   void update_phase_time() override;
   void handle_start_policy() override;
+  void handle_stop_policy() override;
   void print_control_status() const override;
 
   bool walking() const { return stand_command_ == 1.0; }
