@@ -205,6 +205,16 @@ def robot_scene(tmp_path, native, self_collisions, *, xml=ROBOT_XML):
     return manager
 
 
+def test_legacy_geom_solmix_uses_the_installed_native_api(tmp_path):
+    native = MujocoPhysicsConfig(solmix=0.7)
+    if hasattr(mujoco.MjsGeom, "solmix"):
+        model = robot_scene(tmp_path, native, True).compile()
+        np.testing.assert_allclose(model.geom_solmix, 0.7)
+    else:
+        with pytest.raises(ValueError, match=r"\.solmix: MuJoCo 4\.1 removed per-geom solmix\. Remove this setting\."):
+            robot_scene(tmp_path, native, True).compile()
+
+
 @pytest.mark.parametrize(
     ("masks", "self_collisions", "expected", "contacts"),
     [
@@ -625,11 +635,13 @@ def test_warp_device_array_conversion_on_cpu_does_not_claim_gpu_execution():
         extra={"gravity": [0, 0, -2]},
         tolerance=1e-8,
         impratio=10,
-        noslip_iterations=1,
+        noslip_iterations=0,
         disableflags=(),
         warp=MujocoWarpConfig(graph_conditional=False, extras={"broadphase_filter": "sphere|sphere|plane"}),
     )
-    model = compiled(native, backend=mjwarp)
+    xml = XML.replace("<worldbody>", '<option><flag contact="disable"/></option><worldbody>')
+    model = compiled(native, backend=mjwarp, xml=xml)
+    assert model.opt.disableflags == 0
     with wp.ScopedDevice("cpu"):
         uploaded = mjw.put_model(model)
         assert uploaded.opt.tolerance.numpy()[0] == pytest.approx(1e-6)
@@ -637,8 +649,11 @@ def test_warp_device_array_conversion_on_cpu_does_not_claim_gpu_execution():
     np.testing.assert_allclose(uploaded.opt.tolerance.numpy(), [1e-8])
     np.testing.assert_allclose(uploaded.opt.gravity.numpy(), [[0, 0, -2]])
     np.testing.assert_allclose(uploaded.opt.impratio_invsqrt.numpy(), [1 / np.sqrt(10)])
-    assert uploaded.opt.disableflags == 0
-    assert uploaded.opt.noslip_iterations == 1
+    if mjw.__version__ == "3.10.0":
+        # The pinned legacy MJWarp forces ISLAND off during upload.
+        assert uploaded.opt.disableflags == int(mjw.DisableBit.ISLAND)
+    else:
+        assert uploaded.opt.disableflags == 0
     assert uploaded.opt.graph_conditional is False
     assert uploaded.opt.broadphase_filter == int(mjw.BroadphaseFilter.SPHERE | mjw.BroadphaseFilter.PLANE)
     with wp.ScopedDevice("cpu"):

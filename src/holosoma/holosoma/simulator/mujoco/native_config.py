@@ -218,6 +218,8 @@ def apply_fields(target: Any, config: MujocoGeomPhysicsConfig, path: str) -> Non
     Mask overrides leave authored visual-only geoms inactive. Extra inputs cannot
     replace asset authoring or mass/density settings owned by shared PhysicsConfig.
     """
+    if config.solmix is not None and not hasattr(target, "solmix"):
+        raise ValueError(f"{path}.solmix: MuJoCo 4.1 removed per-geom solmix. Remove this setting.")
     visual_only = target.contype == 0 and target.conaffinity == 0
     for name, value in requested(config).items():
         if name == "extra":
