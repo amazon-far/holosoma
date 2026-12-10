@@ -46,6 +46,9 @@ class _Env(PolicyTask):
         self.device = "cpu"
         self.extras: dict[str, Any] = {}
         self.time_out_buf = torch.zeros(NUM_ENVS, dtype=torch.bool)
+        self.episode_count = torch.zeros(NUM_ENVS, dtype=torch.long)
+        self._episode_open = torch.zeros(NUM_ENVS, dtype=torch.bool)
+        self.reset_manager = cast("Any", SimpleNamespace(reset_scene=lambda _env_ids: None))
         no_state = SimpleNamespace(reset=lambda _env_ids: {})
         self.reward_manager = cast("Any", no_state)
         self.randomization_manager = cast("Any", no_state)
@@ -64,13 +67,28 @@ class _Env(PolicyTask):
             self.device,
         )
 
+    def _prepare_reset(self, env_ids: torch.Tensor) -> None:
+        pass
+
+    def _reset_envs_idx_impl(self, env_ids: torch.Tensor, *_: Any) -> None:
+        pass
+
+    def _refresh_envs_after_reset(self, env_ids: torch.Tensor) -> None:
+        pass
+
+    def _after_reset_synchronization(self, env_ids: torch.Tensor) -> None:
+        pass
+
+    def _start_episodes(self, env_ids: torch.Tensor) -> None:
+        pass
+
 
 def test_command_reset_reads_the_ended_episodes_termination_flags() -> None:
     env = _Env()
     reset_flags, timeout_flags = env.termination_manager.check()
     env_ids = (reset_flags | timeout_flags).nonzero(as_tuple=False).flatten()
 
-    env._reset_task_managers(env_ids)
+    env.reset_envs_idx(env_ids)
 
     assert env_ids.tolist() == [FAILED_ENV, TIMED_OUT_ENV]
     assert env.command_reset.terminated_at_reset.tolist() == [True, False]
