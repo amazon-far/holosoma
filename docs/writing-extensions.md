@@ -373,3 +373,19 @@ Some per-episode values cover the frames between completion and the explicit res
 These include the episode length recorded for curriculum, the episode reward sums, and the time step at which a whole-body tracking command records a failure.
 The command manager is not stepped between the reset and `compute_reset_observations(env_ids)`.
 A motion command is therefore observed at its reset frame, one frame earlier than after an automatic reset.
+
+To give such a task its own settings, subclass both `EnvConfig` and `ExperimentConfig` with the same extra fields, and point the experiment at the env config:
+
+```python
+@dataclass(frozen=True)
+class ServedEnvConfig(EnvConfig):
+    address: str = "127.0.0.1:50051"
+
+
+@dataclass(frozen=True)
+class ServedExperimentConfig(ExperimentConfig):
+    env_config_class: ClassVar[type[Any] | None] = ServedEnvConfig
+    address: str = "127.0.0.1:50051"
+```
+
+The extra fields are CLI flags (`--address`), and `get_tyro_env_config()` copies them into the `EnvConfig` subclass, so the task reads `self.config.address`.

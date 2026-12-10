@@ -4,7 +4,7 @@ import dataclasses
 import datetime
 import json
 from contextlib import AbstractContextManager
-from typing import TYPE_CHECKING, Annotated, Any, Protocol, cast, runtime_checkable
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Protocol, cast, runtime_checkable
 
 import yaml
 from pydantic import model_validator
@@ -132,6 +132,10 @@ class ExperimentConfig:
     """Top-level experiment configuration used by the Tyro CLI."""
 
     env_class: str = "holosoma.envs.policy_task.PolicyTask"
+
+    env_config_class: ClassVar[type[Any] | None] = None
+    """EnvConfig subclass to build for the task, or None for EnvConfig. Fields it adds are filled from the
+    experiment fields of the same name."""
 
     device: str | None = None
     """Device for the task. None (the default) resolves from the simulator backend and process
