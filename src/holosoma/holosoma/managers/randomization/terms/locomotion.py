@@ -143,7 +143,8 @@ class PushRandomizerState(RandomizationTermBase):
             return torch.empty(0, device=self.env.device, dtype=torch.long)
         if self.push_interval_s is None or self.push_robot_counter is None:
             return torch.empty(0, device=self.env.device, dtype=torch.long)
-        interval_steps = (self.push_interval_s / dt).to(torch.int)
+        # An interval under one control step is 0 steps, which the counter never equals; push every step.
+        interval_steps = (self.push_interval_s / dt).to(torch.int).clamp_min(1)
         return (self.push_robot_counter == interval_steps).nonzero(as_tuple=False).flatten()
 
     def zero_counters(self, env_ids: torch.Tensor) -> None:

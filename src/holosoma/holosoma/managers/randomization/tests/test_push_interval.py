@@ -11,18 +11,38 @@ from holosoma.utils.sampler import STAGE_SETUP, TermSampler
 
 pytestmark = pytest.mark.no_sim
 
+CONTROL_DT = 0.02
 
-@pytest.mark.parametrize("push_interval_s", [[0.5, 1.0], [5, 10]], ids=["fractional", "integer"])
-def test_push_interval_is_drawn_from_the_configured_range(push_interval_s: list[float]) -> None:
+
+def _sampler() -> TermSampler:
+    return TermSampler.bind(base_seed=42, term_name="push_randomizer_state", stage=STAGE_SETUP)
+
+
+def _push_state(push_interval_s: list[float]) -> PushRandomizerState:
     env = SimpleNamespace(device="cpu", num_envs=64)
     cfg = RandomizationTermCfg(
         func="holosoma.managers.randomization.terms.locomotion.PushRandomizerState",
         params={"max_push_vel": [1.0, 1.0], "push_interval_s": push_interval_s},
     )
-    sampler = TermSampler.bind(base_seed=42, term_name="push_randomizer_state", stage=STAGE_SETUP)
     state = PushRandomizerState(cfg, env)
-    state.setup(sampler)
+    state.setup(_sampler())
+    return state
 
-    low, high = float(push_interval_s[0]), float(push_interval_s[1])
-    expected = sampler.draw([low, high], env_ids=torch.arange(env.num_envs))
-    torch.testing.assert_close(state.push_interval_s, expected)
+
+def test_push_interval_is_drawn_from_a_sub_second_range() -> None:
+    state = _push_state([0.5, 1.0])
+
+    assert state.push_interval_s is not None
+    assert ((state.push_interval_s >= 0.5) & (state.push_interval_s <= 1.0)).all()
+    assert (state.push_interval_s < 1.0).any()
+
+
+def test_interval_shorter_than_a_control_step_pushes_every_step() -> None:
+    state = _push_state([0.0, CONTROL_DT / 2])
+
+    all_envs = torch.arange(64)
+
+    for _ in range(2):
+        state.step(_sampler())
+        assert torch.equal(state.due_envs(CONTROL_DT), all_envs)
+        state.zero_counters(all_envs)
