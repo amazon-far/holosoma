@@ -36,7 +36,8 @@ mirror.
 
 ## Simulation results
 
-The technical report's MuJoCo evaluation (seed 0, full horizon): MotionDecode body / wrist position error (mm), Locomotion endpoint
+The technical report's MuJoCo evaluation (seed 0, full horizon), reproduced by the
+[evaluation kit](holosoma_tracker/eval/README.md): MotionDecode body / wrist position error (mm), Locomotion endpoint
 root error (m) and success (%), and HumanTracker's 2,500-clip test split (success %, joint MPJPE in rad, HumanScore).
 The Super Odometry model is evaluated on the robot.
 

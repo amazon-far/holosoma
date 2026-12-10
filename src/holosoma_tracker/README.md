@@ -60,6 +60,11 @@ Stage 2 fine-tunes it for lidar-inertial odometry, starting from a stage-1 check
 
 Sim-to-sim and on-robot deployment: [Holosoma tracker workflow](../holosoma_inference/docs/workflows/sim-to-sim-holosoma-tracker.md).
 
+## Evaluate
+
+The [evaluation kit](holosoma_tracker/eval/README.md) runs the technical report's MotionDecode and HumanTracker
+benchmarks on the released checkpoints.
+
 ## Citation
 
 ```bibtex
