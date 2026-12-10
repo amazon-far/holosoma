@@ -3,7 +3,8 @@
 # downstream images can reuse it across Holosoma Python-only releases.
 # GPU/Warp acceleration is off by default. To build the GPU-accelerated image:
 #   docker build --build-arg WARP=true -f docker/mujoco.Dockerfile ...
-# No GPU is needed at build time; an NVIDIA GPU + driver >= 555.58.02 is required at run time.
+# No GPU is needed at build time. At run time, an NVIDIA GPU and driver >= MIN_DRIVER_VERSION
+# from scripts/versions.sh are required.
 FROM ubuntu:24.04 AS dependencies
 
 USER root

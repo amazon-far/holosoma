@@ -70,7 +70,7 @@ while [[ $# -gt 0 ]]; do
       echo "  # Force clean reinstall with a different Python version"
       echo "  $0 --reinstall --python 3.12 --no-warp"
       echo ""
-      echo "Note: GPU acceleration requires NVIDIA driver >= 580.65.06"
+      echo "Note: GPU acceleration requires NVIDIA driver >= $MIN_DRIVER_VERSION"
       exit 0
       ;;
     *)
@@ -112,7 +112,6 @@ if [[ -z "$PYTHON_VERSION" ]]; then
     UBUNTU_VERSION=$(grep '^VERSION_ID=' /etc/os-release | cut -d'"' -f2)
     case "$UBUNTU_VERSION" in
       22.04)
-        PYTHON_VERSION="3.11"
         echo "Detected Ubuntu 22.04 → using standalone Python 3.11 (MuJoCo 4 requires Python >=3.11)"
         ;;
       24.04)
@@ -194,7 +193,6 @@ if [[ "$INSTALL_WARP" == "true" ]] && [[ ! -f $WARP_SENTINEL_FILE ]]; then
   source "$VENV_DIR/bin/activate"
 
   # Check NVIDIA driver version (required for CUDA 13+)
-  MIN_DRIVER_VERSION="580.65.06"
   DRIVER_VERSION=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -n1)
 
   if [ -z "$DRIVER_VERSION" ] || ! printf '%s\n' "$MIN_DRIVER_VERSION" "$DRIVER_VERSION" | sort -V -C; then

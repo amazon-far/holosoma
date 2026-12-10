@@ -50,7 +50,7 @@ while [[ $# -gt 0 ]]; do
       echo "  # Setup without GPU acceleration (CPU-only)"
       echo "  $0 --no-warp"
       echo ""
-      echo "Note: GPU acceleration requires NVIDIA driver >= 580.65.06"
+      echo "Note: GPU acceleration requires NVIDIA driver >= $MIN_DRIVER_VERSION"
       exit 0
       ;;
     *)
@@ -241,7 +241,6 @@ if [[ "$INSTALL_WARP" == "true" ]] && [[ ! -f $WARP_SENTINEL_FILE ]]; then
   source $CONDA_ROOT/bin/activate $CONDA_ENV_NAME
 
   # Check NVIDIA driver version (required for CUDA 13+)
-  MIN_DRIVER_VERSION="580.65.06"
   DRIVER_VERSION=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -n1)
 
   # Check if driver exists and meets minimum version

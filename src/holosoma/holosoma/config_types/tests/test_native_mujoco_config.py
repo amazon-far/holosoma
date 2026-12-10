@@ -173,13 +173,20 @@ def test_pydantic_rejects_invalid_values_and_duplicate_owners(kwargs: dict[str, 
         ({"solimp": [0.8, 0.9, 0.001, 1.1, 2]}, "solimp"),
         ({"solimp": [0.8, 0.9, 0.001, 0.5, 0.5]}, "solimp"),
         ({"condim": 2}, "condim"),
-        ({"solmix": 0}, "solmix"),
+        ({"solmix": 0}, r"MuJoCo 4\.1 removed per-geom solmix\. Remove this setting\."),
         ({"contype": 2147483648}, "contype"),
     ],
 )
 def test_geom_contact_config_rejects_invalid_native_parameters(kwargs: dict[str, Any], reason: str) -> None:
     with pytest.raises(ValidationError, match=reason):
         MujocoPhysicsConfig(**kwargs)
+
+
+def test_saved_null_solmix_remains_compatible() -> None:
+    adapter: TypeAdapter[MujocoPhysicsConfig] = TypeAdapter(MujocoPhysicsConfig)
+    restored = adapter.validate_python(yaml.safe_load("solmix: null\nfriction: [0.4, 0.01, 0.001]\n"))
+    assert restored.solmix is None
+    assert restored.friction == [0.4, 0.01, 0.001]
 
 
 def test_old_warp_capacity_location_fails_with_replacement_in_yaml_and_python() -> None:

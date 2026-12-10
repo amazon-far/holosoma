@@ -85,6 +85,14 @@ def geom_rotation_matrices(quaternions: npt.NDArray[np.float32]) -> npt.NDArray[
     return matrices
 
 
+def geom_quaternions(matrices: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """Convert CPU reference rotations to native Warp quaternions through MuJoCo."""
+    quaternions = np.empty((*matrices.shape[:-1], 4))
+    for index in np.ndindex(matrices.shape[:-1]):
+        mujoco.mju_mat2Quat(quaternions[index], matrices[index])
+    return quaternions
+
+
 @pytest.fixture
 def warp_backend_module(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ModuleType:
     """Load the actual module under a test-local name without changing optional-backend discovery."""
@@ -135,9 +143,7 @@ def test_repair_translates_and_rotates_only_selected_welded_geometry(
     quats = np.tile([1.0, 0.0, 0.0, 0.0], (num_envs, 1))
     joints = np.array([[0.2], [0.4], [0.6]])
     _, _, old_positions, old_matrices = reference_poses(positions, quats, joints)
-    old_geom_quats = np.empty((*old_matrices.shape[:-1], 4))
-    for index in np.ndindex(old_matrices.shape[:-1]):
-        mujoco.mju_mat2Quat(old_geom_quats[index], old_matrices[index])
+    old_geom_quats = geom_quaternions(old_matrices)
 
     # FK inputs for all environments move. The repair must write only the selected
     # environment's owned geoms, preserving other worlds' pending geometry updates.

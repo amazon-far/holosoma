@@ -8,7 +8,7 @@ import math
 from dataclasses import field
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, ConfigDict, Field, field_validator, model_validator
 from pydantic.dataclasses import dataclass
 from tyro.constructors import PrimitiveConstructorSpec
 
@@ -180,7 +180,7 @@ class MujocoGeomPhysicsConfig:
     """Higher-priority geom supplies mixed contact parameters; equal priority uses native mixing.
     None preserves each geom's priority."""
     solmix: None = None
-    """Legacy null field for saved configurations. MuJoCo 4.1 removes per-geom solmix overrides."""
+    """Legacy null field for saved configurations. Remove at the next configuration schema migration."""
     margin: Finite | None = None
     """Contact detection distance in metres; contacts activate below margin-gap. None preserves each geom's value."""
     gap: Finite | None = None
@@ -188,6 +188,12 @@ class MujocoGeomPhysicsConfig:
     None preserves each geom's value."""
     extra: ExtraSettings = field(default_factory=dict)
     """Other native geom physics properties, using bare names; asset authoring and shared mass/density are excluded."""
+
+    @field_validator("solmix", mode="before")
+    @classmethod
+    def reject_removed_solmix(cls, value: object) -> None:
+        if value is not None:
+            raise ValueError("MuJoCo 4.1 removed per-geom solmix. Remove this setting.")
 
     @model_validator(mode="after")
     def validate_contact(self) -> MujocoGeomPhysicsConfig:

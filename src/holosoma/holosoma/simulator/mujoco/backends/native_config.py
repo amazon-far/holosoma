@@ -32,7 +32,7 @@ def validate_warp_options(model: mujoco.MjModel, overrides: dict[str, Any]) -> N
             raise ValueError(
                 f"simulator.config.sim.mujoco.enableflags: Holosoma's Warp backend does not support {name}: {reason}"
             )
-    supported = {f.name for f in fields(mjw.Option)} | {"impratio", "jacobian", "noslip_iterations"}
+    supported = {f.name for f in fields(mjw.Option)} | {"impratio", "jacobian"}
     for name in overrides:
         if name not in supported:
             raise ValueError(f"simulator.config.sim.mujoco.extra.{name}: not implemented by MJWarp")

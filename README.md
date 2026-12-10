@@ -57,8 +57,6 @@ MuJoCo and MJWarp require Python 3.11 or later. The uv setup uses Python 3.12 on
 On Ubuntu 22.04, it uses Python 3.11 without ROS2 Humble because Humble requires Python 3.10.
 MJWarp uses Warp 1.20, which requires an NVIDIA R580-series or newer driver and a Turing or newer GPU.
 
-MuJoCo 4.1 removes per-geometry `solmix`. Remove any `MujocoGeomPhysicsConfig.solmix` value other than `None`.
-
 ### Training
 
 Train a G1 robot with FastSAC on IsaacSim:
