@@ -146,10 +146,13 @@ class PolicyTask(BaseTask):
 
         self.extras["time_outs"] = self.time_out_buf
 
-        super()._reset_task_managers(env_ids)
+        # Not super(): it resets the termination manager first, and command terms read
+        # termination_manager.terminated for the episode that just ended.
+        self.randomization_manager.reset(env_ids)
         self.action_manager.reset(env_ids)
         self.command_manager.reset(env_ids)
         self.curriculum_manager.reset(env_ids)
+        self.termination_manager.reset(env_ids)
 
     def _after_reset_synchronization(self, env_ids: torch.Tensor) -> None:
         self._pre_compute_observations_callback()
