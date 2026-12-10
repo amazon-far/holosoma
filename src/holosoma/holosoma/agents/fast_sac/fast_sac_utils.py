@@ -341,13 +341,6 @@ class EmpiricalNormalization(nn.Module):
         return y * (self._std + self.eps) + self._mean
 
 
-class IdentityNormalization(nn.Identity):
-    """Pass observations through unchanged, with the call signature of EmpiricalNormalization."""
-
-    def forward(self, x: torch.Tensor, center: bool = True, update: bool = True) -> torch.Tensor:
-        return x
-
-
 def cpu_state(sd: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     return {k: v.detach().to("cpu") for k, v in sd.items()}
 
