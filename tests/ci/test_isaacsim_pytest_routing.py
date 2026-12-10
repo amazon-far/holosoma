@@ -41,7 +41,6 @@ from tests.simulators._run_harness import run_isaacsim_harness as run_selected
 
 CHILD = Path(__file__).with_name("child.py")
 EXPECTED_BACKEND = {backend!r}
-EXPECTED_PRESET = {preset!r}
 
 @pytest.mark.parametrize("caller_args", [
     [],
@@ -50,10 +49,9 @@ EXPECTED_PRESET = {preset!r}
     ["--simulator", "isaacsim", "--simulator=isaaclab3"],
 ])
 def test_child_receives_selected_profile(
-    tmp_path, isaaclab_backend, isaacsim_simulator, run_isaacsim_harness, caller_args
+    tmp_path, isaaclab_backend, run_isaacsim_harness, caller_args
 ):
     assert isaaclab_backend == EXPECTED_BACKEND
-    assert isaacsim_simulator == EXPECTED_PRESET
     report = tmp_path / "child.json"
     result_file = tmp_path / "complete.txt"
     result = run_isaacsim_harness(
@@ -62,7 +60,7 @@ def test_child_receives_selected_profile(
     )
     assert result.returncode == 0
     actual = json.loads(report.read_text())
-    assert actual["simulator"] == EXPECTED_PRESET
+    assert actual["simulator"] == EXPECTED_BACKEND
     assert actual["argv"].count("--simulator") == 1
     assert result_file.read_text() == "OK\\n"
 
@@ -75,7 +73,7 @@ def test_routing_does_not_admit_exit_zero_without_completion(tmp_path, run_isaac
             CHILD, "--report", str(report), "--result-file", str(result_file),
             "--completion", completion, label="profile child", timeout=10, result_file=result_file
         )
-    assert json.loads(report.read_text())["simulator"] == EXPECTED_PRESET
+    assert json.loads(report.read_text())["simulator"] == EXPECTED_BACKEND
 
 def test_runtime_skip_survives_profile_routing(tmp_path, run_isaacsim_harness):
     with pytest.raises(pytest.skip.Exception, match="controlled external feature unavailable"):
@@ -95,27 +93,11 @@ def test_missing_caller_preset_is_not_silently_consumed(run_isaacsim_harness):
 """
 
 
-@pytest.mark.parametrize(
-    ("option_name", "backend_option"),
-    [
-        ("--isaaclab-backend", None),
-        ("--isaaclab-backend", "isaaclab2"),
-        ("--isaaclab-backend", "isaaclab3"),
-        ("--isaaclab-backend", "isaacsim"),
-        ("--isaacsim-backend", "isaacsim"),
-    ],
-    ids=["default", "lab2", "lab3", "legacy-preset", "legacy-option"],
-)
-def test_pytest_profile_routes_real_children(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, option_name: str, backend_option: str | None
-) -> None:
-    backend = "isaaclab2" if backend_option in (None, "isaacsim") else backend_option
-    preset = backend
-    monkeypatch.setenv("HOLOSOMA_ISAACSIM_BACKEND", "isaaclab2" if backend == "isaaclab3" else "isaaclab3")
+@pytest.mark.parametrize("backend", ["isaaclab2", "isaaclab3"])
+def test_pytest_profile_routes_real_children(pytester: pytest.Pytester, backend: str) -> None:
     pytester.makeconftest((ROOT / "conftest.py").read_text())
-    pytester.makepyfile(child=_CHILD, test_profile=_PROFILE_TESTS.format(backend=backend, preset=preset))
-    options = [] if backend_option is None else [option_name, backend_option]
-    result = pytester.runpytest_subprocess("-q", "--strict-markers", *options)
+    pytester.makepyfile(child=_CHILD, test_profile=_PROFILE_TESTS.format(backend=backend))
+    result = pytester.runpytest_subprocess("-q", "--strict-markers", "--isaaclab-backend", backend)
     result.assert_outcomes(passed=9)
 
 

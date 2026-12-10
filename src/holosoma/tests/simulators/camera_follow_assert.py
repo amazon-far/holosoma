@@ -18,7 +18,9 @@ import sys
 if sys.path and sys.path[0].endswith("simulators"):
     sys.path.pop(0)
 
+from tests.simulators._native_runtime_assertions import assert_render_preserves_physics
 from tests.simulators._sim_harness import (
+    ISAACLAB_SIMULATORS,
     add_isaaclab3_arguments,
     build_run_sim_config,
     configure_isaaclab3,
@@ -27,12 +29,9 @@ from tests.simulators._sim_harness import (
     step,
     steps_for_seconds,
 )
+from tests.simulators.camera_geometry_assert import _red_mask
 
 SKIP_EXIT_CODE = 77
-
-
-def _red_mask(rgb):
-    return (rgb[..., 0].to(int) > rgb[..., 1].to(int) + 40) & (rgb[..., 0].to(int) > rgb[..., 2].to(int) + 40)
 
 
 def _panel_median_depth(rgb, depth):
@@ -69,8 +68,7 @@ def _check_articulated_link(sim, config, env_ids, spawn_dof):
     sim.dof_pos[env_ids] = spawn_dof
     sim.dof_vel[env_ids] = 0
     sim.forward_kinematics()
-    # Place the panel ahead of the actual torso height, rather than assuming
-    # the authored pelvis camera's height also applies to this link.
+    # Place the panel one meter ahead of the torso link.
     panel = sim.get_actor_states(["panel"], env_ids).clone()
     panel[:, :3] = sim.rigid_body_pos_w[:, body] + torch.tensor([1.0, 0, 0], device=device)
     panel[:, 3:7] = torch.tensor([0.0, 0.0, 0.0, 1.0], device=device)
@@ -89,13 +87,7 @@ def _check_articulated_link(sim, config, env_ids, spawn_dof):
         # A real step gives the SDK a new capture epoch; same-step repeated
         # submissions may reuse its completed render. Gravity is part of this step.
         step(sim, 1)
-        from tests.simulators._native_runtime_assertions import snapshot_native_physics
-
-        before = snapshot_native_physics(sim)
-        count = sim.sim.get_physics_step_count()
-        sim.render_sensors()
-        assert sim.sim.get_physics_step_count() == count
-        assert all(torch.equal(a, b) for a, b in zip(before, snapshot_native_physics(sim), strict=True))
+        assert_render_preserves_physics(sim)
         return [_red_fraction(sim.get_camera_data("front_cam", "rgb")[e]) for e in range(sim.num_envs)]
 
     home = capture(torch.zeros(sim.num_envs, device=device))
@@ -198,7 +190,7 @@ def main() -> int:
 
     def _hold_dof() -> None:
         # Restore joints to the spawn pose with zero velocity. MuJoCo is unaffected by this flake.
-        if args.simulator in ("isaaclab2", "isaaclab3", "isaacsim"):
+        if args.simulator in ISAACLAB_SIMULATORS:
             sim.dof_pos[_all_ids] = _spawn_dof_pos
             sim.dof_vel[_all_ids] = 0.0
             sim.forward_kinematics()

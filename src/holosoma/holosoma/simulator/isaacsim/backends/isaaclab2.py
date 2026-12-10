@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from argparse import Namespace
+from contextlib import suppress
+
+from loguru import logger
 from typing import Any
 
 from .base import IsaacLabBackendAdapter
+from .physx_config import physx_scene_kwargs
 
 
 class IsaacLab2Backend(IsaacLabBackendAdapter):
@@ -66,11 +70,6 @@ class IsaacLab2Backend(IsaacLabBackendAdapter):
     def root_view(asset: Any) -> Any:
         return asset.root_physx_view
 
-    @staticmethod
-    def native_tensor(value: Any) -> Any:
-        """PhysX views return Torch tensors in Lab 2."""
-        return value
-
     def physics_property(self, asset: Any, name: str) -> Any:
         return getattr(self.root_view(asset), f"get_{name}")()
 
@@ -85,17 +84,25 @@ class IsaacLab2Backend(IsaacLabBackendAdapter):
 
     @staticmethod
     def default_root_pose(asset: Any) -> Any:
-        return asset.data.default_root_state[..., [0, 1, 2, 4, 5, 6, 3]]
+        import torch
+        from holosoma.simulator.isaacsim.state_utils import quat_wxyz_to_xyzw
+
+        state = asset.data.default_root_state
+        return torch.cat((state[..., :3], quat_wxyz_to_xyzw(state[..., 3:7])), dim=-1)
 
     @staticmethod
     def body_quat(asset: Any) -> Any:
-        return asset.data.body_quat_w[..., [1, 2, 3, 0]]
+        from holosoma.simulator.isaacsim.state_utils import quat_wxyz_to_xyzw
+
+        return quat_wxyz_to_xyzw(asset.data.body_quat_w)
 
     @staticmethod
     def write_root_pose(asset: Any, pose: Any, env_ids: Any) -> None:
         import torch
 
-        native = torch.cat((pose[:, :3], pose[:, [6, 3, 4, 5]]), dim=-1)
+        from holosoma.simulator.isaacsim.state_utils import quat_xyzw_to_wxyz
+
+        native = torch.cat((pose[:, :3], quat_xyzw_to_wxyz(pose[:, 3:7])), dim=-1)
         asset.write_root_pose_to_sim(native, env_ids)
 
     @staticmethod
@@ -130,13 +137,7 @@ class IsaacLab2Backend(IsaacLabBackendAdapter):
             dt=1.0 / config.fps,
             render_interval=config.control_decimation_steps,
             device=device,
-            physx=sim_utils.PhysxCfg(
-                bounce_threshold_velocity=config.physx.bounce_threshold_velocity,
-                solver_type=config.physx.solver_type,
-                max_position_iteration_count=config.physx.num_position_iterations,
-                max_velocity_iteration_count=config.physx.num_velocity_iterations,
-                gpu_max_rigid_patch_count=10 * 2**15,
-            ),
+            physx=sim_utils.PhysxCfg(**physx_scene_kwargs(config.physx)),
             physics_material=sim_utils.RigidBodyMaterialCfg(static_friction=1.0, dynamic_friction=1.0, restitution=0.0),
         )
 
@@ -199,3 +200,61 @@ class IsaacLab2Backend(IsaacLabBackendAdapter):
         """Extract requested products from the completed Kit render without advancing time."""
         for camera in cameras:
             camera.update(dt=0.0, force_recompute=True)
+
+    @staticmethod
+    def enable_offscreen_rendering() -> None:
+        import carb
+
+        settings = carb.settings.get_settings()
+        if not settings.get("/isaaclab/render/offscreen"):
+            settings.set_bool("/isaaclab/render/offscreen", True)
+
+    @staticmethod
+    def close_app(app: Any, exit_code: int) -> None:
+        from holosoma.utils.sim_utils import _flush_simulation_logs
+
+        if exit_code:
+            try:
+                app.app.post_uncancellable_quit(exit_code)
+            except Exception as exc:
+                with suppress(Exception):
+                    logger.warning("Could not set Isaac Sim exit status to {}: {}", exit_code, exc)
+
+        with suppress(Exception):
+            logger.info("Shutting down simulation app...")
+        try:
+            # Closing a headless USD stage can hang during SDK shutdown.
+            import omni.usd
+
+            context = omni.usd.get_context()
+            context_class = context.__class__
+
+            def noop_close_stage(self: Any, *args: Any, **kwargs: Any) -> bool:
+                with suppress(Exception):
+                    logger.debug("Skipping close_stage() to avoid hanging")
+                return True
+
+            context_class.close_stage = noop_close_stage
+            with suppress(Exception):
+                logger.debug("Successfully patched close_stage method")
+        except Exception as e:
+            with suppress(Exception):
+                logger.warning(f"Could not patch close_stage method: {e}")
+
+        try:
+            # The stop callback waits for timeline restart during shutdown unless disabled.
+            from isaaclab.sim import SimulationContext
+
+            sim_context = SimulationContext.instance()
+            if sim_context is not None:
+                sim_context._disable_app_control_on_stop_handle = True
+                with suppress(Exception):
+                    logger.debug("Disabled SimulationContext app_control_on_stop_handle to prevent shutdown hang")
+        except Exception as e:
+            with suppress(Exception):
+                logger.warning(f"Could not disable app_control_on_stop_handle: {e}")
+
+        _flush_simulation_logs()
+        app.close(wait_for_replicator=False)
+        with suppress(Exception):
+            logger.info("Simulation app closed.")

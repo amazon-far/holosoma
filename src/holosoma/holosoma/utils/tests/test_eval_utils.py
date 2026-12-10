@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 import io
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -14,6 +14,7 @@ from omegaconf import OmegaConf
 
 from holosoma.config_types.experiment import ExperimentConfig
 from holosoma.config_types.mujoco import MujocoConfig, MujocoWarpConfig
+from holosoma.config_types.simulator import IsaacLab3Config
 from holosoma.config_values.simulator import SIMULATOR_REGISTRY
 from holosoma.utils.config_registry import parse_config
 from holosoma.utils.config_utils import CONFIG_NAME
@@ -587,38 +588,7 @@ def test_previous_schema_configs_load_with_backend_settings_intact(
     # New backend fields must default to the previous API when loading an old
     # checkpoint, including in a Lab 3 environment.
     assert loaded_simulator["config"].pop("isaaclab_backend") == "isaaclab2"
-    assert loaded_simulator["config"]["sim"].pop("isaaclab3") == {
-        "physics_backend": "physx",
-        "renderer": "isaac_rtx",
-        "require_kit": False,
-        "newton": {
-            "use_cuda_graph": True,
-            "default_shape_margin": 0.01,
-            "collision_source": "mujoco",
-            "collision": {
-                "broad_phase": "explicit",
-                "reduce_contacts": True,
-                "rigid_contact_max": None,
-                "max_triangle_pairs": 1_000_000,
-                "soft_contact_max": None,
-                "soft_contact_margin": 0.01,
-            },
-            "deterministic_mode": "not_guaranteed",
-            "debug_mode": False,
-            "collision_decimation": 0,
-        },
-        "renderer_options": {
-            "enable_shadows": None,
-            "use_cuda_graph": None,
-            "enable_textures": None,
-            "enable_ambient_lighting": None,
-            "enable_backface_culling": None,
-        },
-        "use_fabric": True,
-        "create_stage_in_memory": False,
-        "use_newton_actuators": True,
-        "contact_force_mode": "normal",
-    }
+    assert loaded_simulator["config"]["sim"].pop("isaaclab3") == asdict(IsaacLab3Config())
     assert loaded_simulator == saved_simulator
     assert loaded_cfg.simulator.config.sim.mujoco.warp.nconmax_per_env == saved_warp["nconmax_per_env"]
     assert loaded_cfg.simulator.config.sim.mujoco.warp.njmax_per_env == saved_warp["njmax_per_env"]

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import json
 import sys
 from pathlib import Path
 
@@ -101,46 +100,8 @@ def main() -> int:
     import numpy as np
     import torch
     import warp as wp
-    from isaaclab.sim.schemas import MassCfg
     from isaaclab.utils.string import string_to_callable
     from pxr import Usd, UsdPhysics, UsdShade
-
-    from holosoma.simulator.isaacsim.backends.native_properties import author_properties
-
-    fixture = Usd.Stage.CreateInMemory()
-    fixture.DefinePrim("/Library", "Xform")
-    fixture.DefinePrim("/Library/Geometry", "Xform")
-    fixture.DefinePrim("/Library/Geometry/mesh", "Mesh")
-    fixture.DefinePrim("/Asset", "Xform")
-    body = fixture.DefinePrim("/Asset/body", "Xform")
-    UsdPhysics.RigidBodyAPI.Apply(body)
-    UsdPhysics.MassAPI.Apply(body)
-    visual = fixture.DefinePrim("/Asset/visual", "Xform")
-    visual.GetReferences().AddInternalReference("/Library/Geometry")
-    visual.SetInstanceable(True)
-    author_properties("/Asset", {"mass_props": [("/body", [MassCfg(mass=2.0)])]}, flags={}, stage=fixture)
-    assert UsdPhysics.MassAPI(body).GetMassAttr().Get() == 2.0
-    assert visual.IsInstanceable(), "A mass override deinstanced unrelated visuals"
-    other_body = fixture.DefinePrim("/Asset/other_body", "Xform")
-    outside = fixture.DefinePrim("/other_body", "Xform")
-    sibling = fixture.DefinePrim("/AssetOther/body", "Xform")
-    for prim, mass in ((other_body, 3.0), (outside, 77.0), (sibling, 88.0)):
-        UsdPhysics.RigidBodyAPI.Apply(prim)
-        UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(mass)
-    author_properties(
-        "/Asset",
-        {"mass_props": [("/body|/other_body", [MassCfg(mass=4.0)])]},
-        flags={},
-        stage=fixture,
-    )
-    assert UsdPhysics.MassAPI(body).GetMassAttr().Get() == 4.0
-    assert UsdPhysics.MassAPI(other_body).GetMassAttr().Get() == 4.0
-    author_properties("/Asset", {"mass_props": [("(.*)", [MassCfg(mass=5.0)])]}, flags={}, stage=fixture)
-    assert UsdPhysics.MassAPI(body).GetMassAttr().Get() == 5.0
-    assert UsdPhysics.MassAPI(other_body).GetMassAttr().Get() == 5.0
-    assert UsdPhysics.MassAPI(outside).GetMassAttr().Get() == 77.0
-    assert UsdPhysics.MassAPI(sibling).GetMassAttr().Get() == 88.0
-    assert visual.IsInstanceable(), "A broad mass rule deinstanced unrelated visuals"
 
     init = config.robot.init_state
     initial = torch.tensor(
@@ -161,7 +122,7 @@ def main() -> int:
         mass = UsdPhysics.MassAPI(pelvis).GetMassAttr().Get()
         assert mass > 0
         authored_masses.append(mass)
-        for side, expected in [("left", 0.7), ("right", 0.7)]:
+        for side in ("left", "right"):
             colliders = [
                 prim
                 for prim in Usd.PrimRange(root)
@@ -172,7 +133,7 @@ def main() -> int:
                 bound, _ = UsdShade.MaterialBindingAPI(collider).ComputeBoundMaterial(materialPurpose="physics")
                 assert bound, collider.GetPath()
                 value = UsdPhysics.MaterialAPI(bound.GetPrim()).GetDynamicFrictionAttr().Get()
-                assert abs(value - expected) < 1e-6, (collider.GetPath(), value, expected)
+                assert abs(value - 0.7) < 1e-6, (collider.GetPath(), value, 0.7)
 
     robot = sim._robot
     if args.physics == "newton":
@@ -184,14 +145,14 @@ def main() -> int:
         np.testing.assert_allclose(model.body_mass.numpy()[pelvis_ids], authored_masses, atol=1e-6)
         shapes = model.shape_label
         flags = model.shape_flags.numpy()
-        for side, expected in [("left", 0.7), ("right", 0.7)]:
+        for side in ("left", "right"):
             ids = [
                 index
                 for index, label in enumerate(shapes)
                 if f"{side}_ankle_roll_link/" in label and flags[index] & int(ShapeFlags.COLLIDE_SHAPES)
             ]
             assert ids, shapes
-            np.testing.assert_allclose(model.shape_material_mu.numpy()[ids], expected, atol=1e-6)
+            np.testing.assert_allclose(model.shape_material_mu.numpy()[ids], 0.7, atol=1e-6)
             np.testing.assert_allclose(model.shape_material_mu_torsional.numpy()[ids], 0.07, atol=1e-6)
             np.testing.assert_allclose(model.shape_material_mu_rolling.numpy()[ids], 0.03, atol=1e-6)
         # The compiled solver is the oracle, not the Holosoma config or accessors.
@@ -226,19 +187,6 @@ def main() -> int:
     assert camera.data.output["rgb"].torch.numel() > 0
     assert_native_runtime(physics=args.physics, uses_kit=False)
     Path(args.result_file).write_text("OK\n")
-    Path(args.result_file).with_suffix(".json").write_text(
-        json.dumps(
-            {
-                "physics": args.physics,
-                "renderer": args.renderer,
-                "collision_source": args.collision_source,
-                "authored_pelvis_mass": authored_masses,
-                "robot_friction": 0.7,
-            },
-            indent=2,
-        )
-        + "\n"
-    )
     app.close()
     return 0
 

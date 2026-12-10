@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import importlib.util
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from holosoma.config_types.full_sim import FullSimConfig
@@ -22,12 +22,8 @@ def _installed_isaaclab_major() -> int | None:
     # Isaac Lab's extension metadata versions (e.g. 0.54.2 and 28.0.0)
     # are unrelated to the v2/v3 release tags. The separate PhysX package
     # is the defining Lab 3 API boundary and can be detected without import.
-    try:
-        if importlib.util.find_spec("isaaclab_physx") is not None:
-            return 3
-    except ValueError:
-        # External-boundary tests can provide modules without import specs.
-        pass
+    if importlib.util.find_spec("isaaclab_physx") is not None:
+        return 3
     try:
         importlib.metadata.version("isaaclab")
     except importlib.metadata.PackageNotFoundError:
@@ -36,26 +32,32 @@ def _installed_isaaclab_major() -> int | None:
 
 
 def get_backend(
-    backend: str, *, native: IsaacLab3Config | None = None, rendering: bool = True
+    backend: str,
+    *,
+    native: IsaacLab3Config | None = None,
+    rendering: bool = True,
+    camera_rendering: bool | None = None,
+    video_enabled: bool = False,
 ) -> IsaacLabBackendAdapter:
-    """Construct the explicit API family and validate the installed runtime.
+    """Select the configured API family and reject an incompatible installed SDK.
 
-    Selection comes from the simulator config. Installed package capabilities
-    validate that choice; they never choose a backend. Each owner receives its
-    own adapter and native options, without process-shared mutable state.
-    ``rendering`` includes cameras, movies, viewers and explicit Kit settings;
-    physics-only Isaac Sim 6 runs do not load their configured renderer preference.
+    ``rendering`` includes cameras, movies, viewers and explicit Kit arguments.
+    ``camera_rendering`` identifies captures that require offscreen output.
     """
     lab_major = _installed_isaaclab_major()
-    name = "isaaclab2" if backend == "isaacsim" else backend
+    name = backend
     if name == "isaaclab2":
         from .isaaclab2 import IsaacLab2Backend
 
-        selected: IsaacLabBackendAdapter = IsaacLab2Backend()
+        selected: IsaacLabBackendAdapter = IsaacLab2Backend(
+            rendering=rendering, camera_rendering=camera_rendering, video_enabled=video_enabled
+        )
     elif name == "isaaclab3":
         from .isaaclab3 import IsaacLab3Backend
 
-        selected = IsaacLab3Backend(native, rendering=rendering)
+        selected = IsaacLab3Backend(
+            native, rendering=rendering, camera_rendering=camera_rendering, video_enabled=video_enabled
+        )
     else:
         raise ValueError(f"Unknown Isaac Sim backend {name!r}; expected 'isaaclab2' or 'isaaclab3'.")
     if lab_major is not None and lab_major != selected.isaaclab_major:
@@ -79,14 +81,26 @@ def get_backend_for_config(config: EnvConfig | FullSimConfig) -> IsaacLabBackend
         is_isaacsim_raycast_camera(sensor) for sensor in config.sensors.values()
     ):
         raise ValueError("Ray-cast depth cameras currently require isaaclab2; choose a native isaaclab3 renderer.")
-    rendering = (
-        config.logger.video.enabled
-        or config.logger.headless_recording
-        or any(
-            isinstance(sensor, CameraSensorConfig) and not is_isaacsim_raycast_camera(sensor)
-            for sensor in config.sensors.values()
-        )
-        or not config.training.headless
-        or bool(simulator.isaacsim.app_launcher_args())
+    video_enabled = config.logger.video.enabled or config.logger.headless_recording
+    camera_rendering = video_enabled or any(
+        isinstance(sensor, CameraSensorConfig) and not is_isaacsim_raycast_camera(sensor)
+        for sensor in config.sensors.values()
     )
-    return get_backend(simulator.isaaclab_backend, native=simulator.sim.isaaclab3, rendering=rendering)
+    rendering = camera_rendering or not config.training.headless or bool(simulator.isaacsim.app_launcher_args())
+    return get_backend(
+        simulator.isaaclab_backend,
+        native=simulator.sim.isaaclab3,
+        rendering=rendering,
+        camera_rendering=camera_rendering,
+        video_enabled=video_enabled,
+    )
+
+
+def close_app(app: Any, exit_code: int) -> None:
+    """Close an SDK application through its owning adapter."""
+    from .isaaclab2 import IsaacLab2Backend
+
+    adapter = getattr(app, "_holosoma_backend", None)
+    if adapter is None:
+        adapter = IsaacLab2Backend()
+    adapter.close_app(app, exit_code)

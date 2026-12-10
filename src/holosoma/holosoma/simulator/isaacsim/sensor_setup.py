@@ -34,7 +34,6 @@ from holosoma.simulator.isaacsim.raycast_targets import (
     assemble_default_mesh_prim_paths,
 )
 from holosoma.simulator.isaacsim.prim_utils import (
-    _DISABLED_RIGID_BODY_LINK_KEY,
     get_current_stage,
     is_rigid_body_enabled,
     resolve_robot_link_prim_expression,
@@ -66,10 +65,6 @@ def build_cameras(sim: IsaacSim) -> None:
         if not isinstance(cam, CameraSensorConfig):
             continue
         if is_isaacsim_raycast_camera(cam):
-            if backend.is_isaaclab3:
-                raise ValueError(
-                    "Ray-cast depth cameras currently require isaaclab2; choose a native isaaclab3 renderer."
-                )
             from isaaclab.sensors import MultiMeshRayCasterCfg
             from .backends.ray_casters import legacy_scene_mesh_ray_caster_class
 
@@ -96,7 +91,7 @@ def build_cameras(sim: IsaacSim) -> None:
             height=cam.height,
             # Lab 3 publishes poses to native renderers through this SDK option.
             # Fixed world mounts retain the cheaper cached-pose path.
-            update_latest_camera_pose=backend.is_isaaclab3 and cam.mount.target_kind != "world",
+            update_latest_camera_pose=backend.camera_updates_pose(cam.mount),
             # Keep raw +inf no-return data; CameraRecord applies Holosoma's common depth policy.
             depth_clipping_behavior="none",
         )
@@ -139,8 +134,7 @@ def register_cameras(sim: IsaacSim, manager: SensorManager) -> None:
             record.rerender = partial(sim.raycast_cameras[name].render, record)
             record.write_mount_pose = sim.raycast_cameras[name].write_mount_pose
             continue
-        if sim.backend.is_isaaclab3:
-            # Lab 3's different FrameView API is not wired to runtime mount-offset edits here.
+        if not sim.backend.supports_mount_pose_edit:
             continue
         record.write_mount_pose = partial(_write_camera_mount_pose, sim, name)
         # clone_environments(copy_from_source=False) inherits env_0's USD opinions. Author
@@ -179,7 +173,7 @@ def sync_camera_fabric_transforms(
     wrist camera); which cameras are hit is not explained. The USD offset stays correct, so it is
     copied back into Fabric for every camera.
     """
-    if sim.backend.is_isaaclab3:
+    if not sim.backend.supports_mount_pose_edit:
         return
     import carb
     import usdrt
@@ -380,11 +374,7 @@ def _default_mesh_prim_paths(sim: IsaacSim, body_filter: LidarBodyFilterConfig, 
         actor_names=sim.scene.rigid_objects,
         discover_mesh_prim_paths=_visual_mesh_prim_paths,
         env_regex_ns=sim.backend.env_regex_ns,
-        terrain_mesh_prim_paths=(
-            _visual_mesh_prim_paths(TERRAIN_PRIM_PATH, TERRAIN_PRIM_PATH)
-            if sim.backend.is_isaaclab3
-            else [TERRAIN_PRIM_PATH]
-        ),
+        terrain_mesh_prim_paths=sim.backend.raycast_terrain_paths(_visual_mesh_prim_paths),
     )
 
 
@@ -432,7 +422,7 @@ def build_lidars(sim: IsaacSim) -> None:
             mesh_paths = _default_mesh_prim_paths(sim, lidar.body_filter, lidar.mount)
         else:
             mesh_paths = isaacsim_config.mesh_prim_paths
-        mesh_targets = _mesh_targets(mesh_paths, is_shared=not sim.backend.is_isaaclab3)
+        mesh_targets = _mesh_targets(mesh_paths, is_shared=sim.backend.raycast_mesh_is_shared)
         cfg = MultiMeshRayCasterCfg(
             prim_path=mount_path,
             offset=offset,
@@ -451,7 +441,7 @@ def register_lidars(sim: IsaacSim, manager: SensorManager) -> None:
     for name, config in sim.sensor_config.items():
         if isinstance(config, LidarSensorConfig):
             record = manager.register_lidar(name, config)
-            if not sim.backend.is_isaaclab3:
+            if sim.backend.supports_mount_pose_edit:
                 record.write_mount_pose = partial(_write_lidar_mount_pose, sim, name)
 
 
@@ -504,29 +494,8 @@ def build_sensors(sim: IsaacSim) -> None:
     if needs_expanded_robot:
         # IsaacLab cannot author children or resolve exact targets through instance proxies.
         set_instanceable(get_current_stage(sim.backend), "/World/envs/env_0/Robot", False)
-    if sim.backend.is_isaaclab3 and any(isinstance(config, LidarSensorConfig) for config in sim.sensor_config.values()):
-        _remove_disabled_rigid_body_markers(get_current_stage(sim.backend))
     build_cameras(sim)
     build_lidars(sim)
-
-
-def _remove_disabled_rigid_body_markers(stage: Any) -> None:
-    """Let Lab 3 native LiDAR track the enabled owner of collapsed fixed-link geometry.
-
-    Some importers leave an explicitly disabled RigidBodyAPI on a fixed-link prim. PhysX ignores
-    that API, while Lab 3's native ray caster resolves owners by API presence. Removing the disabled
-    marker on the authored source makes both resolve the same owner without replacing the native
-    Warp ray/mesh pipeline or changing the prim's transform.
-    """
-    from pxr import Usd, UsdPhysics
-
-    root = stage.GetPrimAtPath("/World/envs/env_0")
-    for prim in Usd.PrimRange(root):
-        if prim.HasAPI(UsdPhysics.RigidBodyAPI) and not is_rigid_body_enabled(prim):
-            # Preserve the imported link's identity when visual descendants share
-            # its name, while native LiDAR still sees only the enabled physics owner.
-            prim.SetCustomDataByKey(_DISABLED_RIGID_BODY_LINK_KEY, True)
-            prim.RemoveAPI(UsdPhysics.RigidBodyAPI)
 
 
 def create_sensors(sim: IsaacSim) -> None:

@@ -22,9 +22,25 @@ from holosoma.utils import sim_utils
 from holosoma.utils.sim_utils import format_simulation_performance
 
 
-@pytest.mark.parametrize("camera_enabled", [False, True])
+@pytest.mark.parametrize(
+    ("camera_enabled", "movie_enabled", "headless", "kit_args", "expected_rendering", "expected_capture"),
+    [
+        (False, False, True, "", False, False),
+        (True, False, True, "", True, True),
+        (False, True, True, "", True, True),
+        (False, False, False, "", True, False),
+        (False, False, True, "--/rtx/shadows/enabled=false", True, False),
+    ],
+    ids=["physics-only", "camera", "movie", "viewer", "explicit-kit"],
+)
 def test_launcher_uses_task_sensors_resolved_device_and_per_process_env_count(
-    monkeypatch: pytest.MonkeyPatch, camera_enabled: bool
+    monkeypatch: pytest.MonkeyPatch,
+    camera_enabled: bool,
+    movie_enabled: bool,
+    headless: bool,
+    kit_args: str,
+    expected_rendering: bool,
+    expected_capture: bool,
 ) -> None:
     """Replace SDK argument/launch boundaries while exercising real task-config conversion."""
     launched: list[tuple[argparse.Namespace, bool]] = []
@@ -34,9 +50,11 @@ def test_launcher_uses_task_sensors_resolved_device_and_per_process_env_count(
     def add_args(_backend: IsaacLab3Backend, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("--enable_cameras", action="store_true")
         parser.add_argument("--distributed", action="store_true")
+        parser.add_argument("--video", action="store_true")
 
     def launch(backend: IsaacLab3Backend, args: argparse.Namespace, *, sim_config: Any) -> object:
-        launched.append((args, backend._rendering))
+        assert backend.uses_kit is bool(kit_args)
+        launched.append((args, backend.needs_rendering))
         return app
 
     monkeypatch.setattr(IsaacLab3Backend, "add_launcher_args", add_args)
@@ -46,7 +64,7 @@ def test_launcher_uses_task_sensors_resolved_device_and_per_process_env_count(
     physx = ModuleType("isaaclab_physx")
     physx.__spec__ = ModuleSpec("isaaclab_physx", loader=None)
     monkeypatch.setitem(sys.modules, "isaaclab_physx", physx)
-    monkeypatch.setattr(sim_utils, "_ensure_render_pipeline_active", lambda *, isaaclab3: activated.append(isaaclab3))
+    monkeypatch.setattr(IsaacLab3Backend, "enable_offscreen_rendering", lambda _backend: activated.append(True))
     monkeypatch.setattr(sys, "argv", ["test-launcher"])
     monkeypatch.setenv("WORLD_SIZE", "2")
     config = RunSimConfig(
@@ -54,22 +72,31 @@ def test_launcher_uses_task_sensors_resolved_device_and_per_process_env_count(
             isaaclab3,
             config=dataclasses.replace(
                 isaaclab3.config,
+                isaacsim=dataclasses.replace(isaaclab3.config.isaacsim, kit_args=kit_args),
                 sim=dataclasses.replace(
-                    isaaclab3.config.sim, isaaclab3=IsaacLab3Config(physics_backend="newton", renderer="ovrtx")
+                    isaaclab3.config.sim,
+                    isaaclab3=IsaacLab3Config(physics_backend="newton", renderer="isaac_rtx" if kit_args else "ovrtx"),
                 ),
             ),
         ),
         sensor={"front": CameraSensorConfig(mount=SensorMountConfig(target_kind="world"))} if camera_enabled else {},
     )
-    config = dataclasses.replace(config, training=dataclasses.replace(config.training, num_envs=8, headless=True))
+    config = dataclasses.replace(
+        config,
+        training=dataclasses.replace(config.training, num_envs=8, headless=headless),
+        logger=dataclasses.replace(
+            config.logger, video=dataclasses.replace(config.logger.video, enabled=movie_enabled)
+        ),
+    )
     assert sim_utils.setup_isaaclab_launcher(get_run_sim_env_config(config), "cuda:1") is app
     args, rendering = launched[0]
     assert args.device == "cuda:1"
     assert args.num_envs == 8
     assert args.distributed
-    assert args.enable_cameras is camera_enabled
-    assert rendering is camera_enabled
-    assert activated == ([True] if camera_enabled else [])
+    assert args.enable_cameras is expected_capture
+    assert args.video is movie_enabled
+    assert rendering is expected_rendering
+    assert activated == ([True] if expected_capture else [])
 
 
 def test_format_simulation_performance_names_rates_and_time_ratio() -> None:

@@ -133,7 +133,6 @@ class FixedObject(AssetBase):
         self._data.default_root_pose.torch[:] = torch.tensor(
             (*self.cfg.init_state.pos, *self.cfg.init_state.rot), device=self.device
         )
-        # Materials are selected by shape ownership, not an artificial articulation.
         shape_bodies = model.shape_body.numpy()
         self.shape_ids = torch.tensor(
             [[i for i, owner in enumerate(shape_bodies) if owner == body] for _, body in bodies],

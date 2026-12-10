@@ -49,7 +49,12 @@ from holosoma.simulator.isaacsim.converters import (
     physics_to_rigid_body_props,
 )
 from holosoma.simulator.isaacsim.prim_naming import distinguishing_names
-from holosoma.simulator.isaacsim.prim_utils import compute_world_transform, get_pose, is_rigid_body_enabled
+from holosoma.simulator.isaacsim.prim_utils import (
+    compute_world_transform,
+    enabled_rigid_body_owner,
+    get_pose,
+    is_rigid_body_enabled,
+)
 from holosoma.simulator.isaacsim.spawners.from_files_cfg import CustomUsdFileCfg
 from holosoma.simulator.isaacsim.spawners.from_files import spawn_from_usd
 from holosoma.simulator.shared.asset_format import select_asset_format
@@ -136,11 +141,8 @@ def select_spawn_cfg(
             **shared,
         )
         if physics_material is None and not (fixed and backend.uses_newton):
-            # No friction/restitution to apply — spawn the URDF directly (the converter authors
-            # the geometry/joints; the shared rigid/mass/collision props land at spawn).
-            return _native_spawn(urdf_cfg, physics_cfg, backend)
-        # Friction/restitution IS set. The URDF importer authors no physics material, so reach USD
-        # via the same converter and let the USD spawner bind the material at spawn (below).
+            return _native_spawn(urdf_cfg, physics_cfg, backend, physics_material)
+        # Materials and Newton world attachments require the converted USD overlay.
         resolved_path = _convert_urdf_to_usd(urdf_cfg)
         source_prim_path = None
 
@@ -157,7 +159,7 @@ def select_spawn_cfg(
         disable_instanceable=True,
         **shared,
     )
-    cfg = _native_spawn(cfg, physics_cfg, backend)
+    cfg = _native_spawn(cfg, physics_cfg, backend, physics_material)
     if fixed and backend.uses_newton:
         from .backends.fixed_object import spawn_fixed
 
@@ -165,15 +167,15 @@ def select_spawn_cfg(
     return cfg
 
 
-def _native_spawn(cfg: Any, physics: PhysicsConfig, backend: IsaacLabBackendAdapter) -> Any:
-    if backend.is_isaaclab3:
+def _native_spawn(cfg: Any, physics: PhysicsConfig, backend: IsaacLabBackendAdapter, material_defaults: Any) -> Any:
+    if backend.uses_newton:
         from holosoma.simulator.isaacsim.backends.native_properties import physics_settings, wrap_spawn
 
         return wrap_spawn(
             cfg,
             physics_settings(physics, backend),
             backend=backend,
-            material_defaults=physics_material_cfg(physics),
+            material_defaults=material_defaults,
         )
     return cfg
 
@@ -197,13 +199,9 @@ def physics_material_cfg(physics_cfg: PhysicsConfig) -> "sim_utils.RigidBodyMate
 
 
 def _convert_urdf_to_usd(urdf_cfg: "sim_utils.UrdfFileCfg") -> str:
-    """Run the IsaacLab URDF->USD converter and return the generated USD path (URDF material path).
+    """Convert a URDF to USD for material or world-attachment authoring.
 
-    Used ONLY when ``physics.isaacsim`` (friction/restitution) is set on a URDF object: the URDF
-    importer authors no physics material, so we must reach USD ourselves to bake+bind the material
-    the same way the USD branch does. ``UrdfConverter`` does the exact conversion the spawner would
-    have done internally (same cfg, so same geometry/joints/fix_base) — we just intercept its USD
-    output instead of letting the spawner reference it directly. Raises loud on converter failure.
+    Return the generated path. Raise if the converter produces no file.
     """
     from isaaclab.sim import converters
 
@@ -240,45 +238,44 @@ def _assert_asset_exists(resolved_path: str, what: str) -> None:
         raise ValueError(f"{what} asset not found at path: '{resolved_path}'.")
 
 
-def _structural_static(prim: "Usd.Prim") -> bool:
-    """The file-structural static default for a body prim (overridable by ``resolve_fixed``).
+def _world_anchored_paths(stage: "Usd.Stage") -> set[str]:
+    """Index fixed-to-world bodies and their enclosing asset paths."""
+    paths = set()
+    for prim in stage.Traverse():
+        if not prim.IsA(UsdPhysics.FixedJoint):
+            continue
+        joint = UsdPhysics.FixedJoint(prim)
+        if not joint.GetJointEnabledAttr().Get():
+            continue
+        first, second = joint.GetBody0Rel().GetTargets(), joint.GetBody1Rel().GetTargets()
+        targets = second if not first else first if not second else []
+        for path in targets:
+            while path != Sdf.Path.absoluteRootPath:
+                paths.add(str(path))
+                path = path.GetParentPath()
+    return paths
 
-    Recognizes kinematic/disabled rigid bodies and joints attaching a body to
-    world. The rigid-body API can sit on a descendant; the world joint can be
-    a sibling. Authored kinematic motion is preserved separately by the caller.
-    """
+
+def _structural_static(prim: "Usd.Prim", *, newton: bool, world_anchored: set[str]) -> bool:
+    """Read authored kinematic defaults and Newton's static geometry semantics."""
     for descendant in Usd.PrimRange(prim):
         if not descendant.HasAPI(UsdPhysics.RigidBodyAPI):
             continue
+        enabled = is_rigid_body_enabled(descendant)
+        if newton and not enabled and enabled_rigid_body_owner(descendant) is not None:
+            continue
         body = UsdPhysics.RigidBodyAPI(descendant)
-        if body.GetKinematicEnabledAttr().Get() or not body.GetRigidBodyEnabledAttr().Get():
+        if body.GetKinematicEnabledAttr().Get() or (newton and not enabled):
             return True
-    return _world_attachment(prim)
+    return newton and str(prim.GetPath()) in world_anchored
 
 
-def _world_attachment(prim: "Usd.Prim") -> bool:
-    """Whether an authored fixed joint anchors this body/subtree to world."""
-    # A fixed-to-world joint can be a sibling of the body it anchors.
-    path = prim.GetPath()
-    for joint_prim in prim.GetStage().Traverse():
-        if joint_prim.IsA(UsdPhysics.FixedJoint):
-            joint = UsdPhysics.FixedJoint(joint_prim)
-            first, second = joint.GetBody0Rel().GetTargets(), joint.GetBody1Rel().GetTargets()
-            if (not first and any(target.HasPrefix(path) for target in second)) or (
-                not second and any(target.HasPrefix(path) for target in first)
-            ):
-                return True
-    return False
-
-
-def _structural_kinematic(prim: "Usd.Prim") -> bool:
-    """Whether the source explicitly authors a pose-driven, enabled rigid body."""
-    return any(
-        p.HasAPI(UsdPhysics.RigidBodyAPI)
-        and UsdPhysics.RigidBodyAPI(p).GetRigidBodyEnabledAttr().Get()
-        and UsdPhysics.RigidBodyAPI(p).GetKinematicEnabledAttr().Get()
+def _structural_kinematic(prim: "Usd.Prim", world_anchored: set[str]) -> bool:
+    """Return whether an enabled body has authored motion without a world attachment."""
+    return str(prim.GetPath()) not in world_anchored and any(
+        is_rigid_body_enabled(p) and UsdPhysics.RigidBodyAPI(p).GetKinematicEnabledAttr().Get()
         for p in Usd.PrimRange(prim)
-    ) and not _world_attachment(prim)
+    )
 
 
 def _enabled_rigid_body_prims(stage: "Usd.Stage") -> list["Usd.Prim"]:
@@ -357,7 +354,11 @@ def _discover_scene_body_prim_paths(
     Returns prim paths (unsorted; not yet include/exclude-filtered).
     """
     authored = (
-        [p for p in stage.Traverse() if p.HasAPI(UsdPhysics.RigidBodyAPI)]
+        [
+            p
+            for p in stage.Traverse()
+            if p.HasAPI(UsdPhysics.RigidBodyAPI) and (is_rigid_body_enabled(p) or enabled_rigid_body_owner(p) is None)
+        ]
         if include_static
         else _enabled_rigid_body_prims(stage)
     )
@@ -589,6 +590,7 @@ def expand_scene_file(
                     f"to one level, or author RigidBodyAPI only on the intended bodies."
                 )
 
+    world_anchored = _world_anchored_paths(stage) if backend.uses_newton else set()
     objects: dict[str, RigidObject] = {}
     static_names: set[str] = set()
     for prim_path in selected:
@@ -596,7 +598,7 @@ def expand_scene_file(
         actor_name = f"{scene_file_name}_{body}"
         prim = stage.GetPrimAtPath(prim_path)
 
-        structural_static = _structural_static(prim)
+        structural_static = _structural_static(prim, newton=backend.uses_newton, world_anchored=world_anchored)
         if backend.uses_newton:
             # USD collider-only geometry is native static geometry.
             structural_static |= not any(p.HasAPI(UsdPhysics.RigidBodyAPI) for p in Usd.PrimRange(prim)) and any(
@@ -608,7 +610,7 @@ def expand_scene_file(
         # an unchanged structural default without another configuration option.
         kinematic = (
             backend.uses_newton
-            and _structural_kinematic(prim)
+            and _structural_kinematic(prim, world_anchored)
             and not scene_file.resolve_fixed(body, structural_default=False)
             and scene_file.resolve_fixed(body, structural_default=True)
         )

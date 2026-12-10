@@ -1,5 +1,5 @@
 # Isaac Lab 3.0's root pyproject/uv.lock owns this runtime stack.
-# Keep Holosoma installation from replacing the tested versions after uv sync.
+# Override the core NumPy 1 requirement only in the Isaac Lab 3 environment.
 numpy>=2
 torch==2.11.0
 torchvision==0.26.0

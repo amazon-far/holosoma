@@ -62,6 +62,7 @@ class EvalPushCallback(RLEvalCallback):
         self._idle_steps_remaining: int = 0
         self._current_force_w: torch.Tensor | None = None
         self._current_body_names_idx: int = -1
+        self._current_body_name: str | None = None
 
         self._step_count: int = 0
 
@@ -177,6 +178,7 @@ class EvalPushCallback(RLEvalCallback):
     def _activate_push(self) -> None:
         name, body_names_idx = random.choice(self._resolved_bodies)
         self._current_body_names_idx = body_names_idx
+        self._current_body_name = name
 
         # Random force magnitude
         mag = random.uniform(*self.config.force_range)
@@ -205,6 +207,7 @@ class EvalPushCallback(RLEvalCallback):
         self._push_active = False
         self._current_force_w = None
         self._current_body_names_idx = -1
+        self._current_body_name = None
         logger.info("PUSH END")
 
     # ------------------------------------------------------------------
@@ -214,10 +217,11 @@ class EvalPushCallback(RLEvalCallback):
     def _apply_push_force(self) -> None:
         if not self._push_active:
             return
+        assert self._current_body_name is not None
         self._sim.apply_external_force(
             "robot",
             forces=self._current_force_w,
-            body_names=[self._sim.body_names[self._current_body_names_idx]],
+            body_names=[self._current_body_name],
             env_ids=[self.env_id],
         )
 

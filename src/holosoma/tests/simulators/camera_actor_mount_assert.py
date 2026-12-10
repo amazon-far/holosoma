@@ -3,7 +3,7 @@
 Exercises the ``target_kind="actor"`` mount resolver (a camera mounted on a spawned scene
 object rather than a robot link). A camera outside its parent panel observes a separate,
 stationary reference panel. Moving the parent must change the reference's measured depth by
-the same distance in every environment. Exits 0 PASS, 1 FAIL, 77 SKIP.
+the same distance in every environment. Exits 0 PASS or 1 FAIL.
 """
 
 from __future__ import annotations
@@ -28,8 +28,6 @@ from tests.simulators._sim_harness import (
 
 if TYPE_CHECKING:
     from holosoma.config_types.sensor import CameraSensorConfig
-
-SKIP_EXIT_CODE = 77
 
 
 def main() -> int:
@@ -122,8 +120,7 @@ def main() -> int:
         depth = sim.get_camera_data("panel_cam", "depth")
         return [_panel_median_depth(rgb[e], depth[e]) for e in range(n)]
 
-    # The old fixture placed the camera inside its parent panel. Both moved together,
-    # so an unchanged image could be correct. A stationary reference constrains follow.
+    # The stationary reference panel constrains the camera's movement with its parent.
     before = reference_depths()
     for e, distance in enumerate(before):
         if distance is None or abs(distance - 0.89) > 0.04:

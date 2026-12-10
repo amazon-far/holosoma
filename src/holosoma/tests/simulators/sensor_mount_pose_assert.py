@@ -95,7 +95,7 @@ def _check(sim, offsets, label: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaaclab2", "isaacsim"])
     parser.add_argument("--num-envs", type=int, default=1)
     parser.add_argument("--result-file", required=True)
     args = parser.parse_args()

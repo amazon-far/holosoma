@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   isaaclab2:
-    name: Isaac Sim
+    name: Isaac Sim 5.1 / Isaac Lab 2
     uses: ./.github/workflows/test-simulator-image.yaml
     with:
       simulator: isaaclab2

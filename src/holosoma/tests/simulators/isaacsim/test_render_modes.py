@@ -28,9 +28,28 @@ from holosoma.config_types.env import get_run_sim_env_config
 from holosoma.config_types.run_sim import RunSimConfig
 from holosoma.config_types.simulator import IsaacLabBackend, IsaacSimRenderConfig
 from holosoma.config_values import run_sim as run_sim_values
+from holosoma.simulator.isaacsim import backends
 from holosoma.utils.sim_utils import setup_isaaclab_launcher
 
 _HARNESS = Path(__file__).resolve().parents[1] / "scene_spawn_assert.py"
+_RENDER_CONFIG_CASES = [
+    (IsaacSimRenderConfig(), "upstream-render-default", "upstream-kit-default"),
+    (IsaacSimRenderConfig(rendering_mode="performance"), "performance", "upstream-kit-default"),
+    (IsaacSimRenderConfig(rendering_mode="balanced"), "balanced", "upstream-kit-default"),
+    (
+        IsaacSimRenderConfig(
+            rendering_mode="quality",
+            kit_args="--/holosoma/tests/launcherKitArg=cpu-boundary",
+        ),
+        "quality",
+        "--/holosoma/tests/launcherKitArg=cpu-boundary",
+    ),
+    (
+        IsaacSimRenderConfig(rendering_mode="quality", kit_args="--/rtx/post/dlss/execMode=0"),
+        "quality",
+        "--/rtx/post/dlss/execMode=0",
+    ),
+]
 
 
 def _has_isaacsim() -> bool:
@@ -53,39 +72,12 @@ def _run_config(
     return RunSimConfig(simulator=simulator)
 
 
-@pytest.mark.no_sim
-@pytest.mark.parametrize("backend", list(IsaacLabBackend))
-@pytest.mark.parametrize("headless_requires_kit", [False, True], ids=["viewer", "explicit-kit"])
-@pytest.mark.parametrize(
-    ("render_config", "expected_rendering_mode", "expected_kit_args"),
-    [
-        (IsaacSimRenderConfig(), "upstream-render-default", "upstream-kit-default"),
-        (IsaacSimRenderConfig(rendering_mode="performance"), "performance", "upstream-kit-default"),
-        (IsaacSimRenderConfig(rendering_mode="balanced"), "balanced", "upstream-kit-default"),
-        (
-            IsaacSimRenderConfig(
-                rendering_mode="quality",
-                kit_args="--/holosoma/tests/launcherKitArg=cpu-boundary",
-            ),
-            "quality",
-            "--/holosoma/tests/launcherKitArg=cpu-boundary",
-        ),
-        (
-            IsaacSimRenderConfig(rendering_mode="quality", kit_args="--/rtx/post/dlss/execMode=0"),
-            "quality",
-            "--/rtx/post/dlss/execMode=0",
-        ),
-    ],
-)
-def test_launcher_config_reaches_app_launcher_namespace(
+def _launch_with_render_config(
     monkeypatch: pytest.MonkeyPatch,
     render_config: IsaacSimRenderConfig,
-    expected_rendering_mode: str,
-    expected_kit_args: str,
     backend: IsaacLabBackend,
     headless_requires_kit: bool,
-) -> None:
-    """Exercise Holosoma's real launcher setup with Isaac Lab replaced only at its import boundary."""
+) -> tuple[Any, object, dict[str, Any], list[Any], list[int], RunSimConfig]:
     # SDK modules below are fake; activation paths from a real installation
     # must not influence their argument and lifecycle contracts.
     monkeypatch.delenv("ISAACSIM_ROOT_PATH", raising=False)
@@ -93,6 +85,7 @@ def test_launcher_config_reaches_app_launcher_namespace(
     monkeypatch.setenv(
         "HOLOSOMA_ISAACSIM_BACKEND", "isaaclab2" if backend == IsaacLabBackend.ISAACLAB3 else "isaaclab3"
     )
+    monkeypatch.setattr(backends, "_installed_isaaclab_major", lambda: 3 if backend == IsaacLabBackend.ISAACLAB3 else 2)
     captured_args: dict[str, Any] = {}
     captured_config: list[Any] = []
     app_sentinel = object()
@@ -185,52 +178,75 @@ def test_launcher_config_reaches_app_launcher_namespace(
         ),
     )
     app = setup_isaaclab_launcher(get_run_sim_env_config(config), "cuda:0")
-    assert app is not None
-    from holosoma.simulator.isaacsim.backends import get_backend
+    return app, app_sentinel, captured_args, captured_config, closed_statuses, config
 
-    assert get_backend(backend).isaaclab_major == (3 if backend == IsaacLabBackend.ISAACLAB3 else 2)
 
-    if backend == IsaacLabBackend.ISAACLAB3:
-        assert app._app is app_sentinel
-        assert len(captured_config) == 1
-        # A viewer or explicit integration requirement needs Kit without
-        # initializing an unused camera renderer.
-        assert captured_config[0].renderer is None
-        assert vars(captured_config[0].physics) == {
-            "bounce_threshold_velocity": config.simulator.config.sim.physx.bounce_threshold_velocity,
-            "solver_type": config.simulator.config.sim.physx.solver_type,
-            "max_position_iteration_count": config.simulator.config.sim.physx.num_position_iterations,
-            "max_velocity_iteration_count": config.simulator.config.sim.physx.num_velocity_iterations,
-            "gpu_max_rigid_patch_count": 10 * 2**15,
-        }
-        assert captured_args["require_kit"] is True
-        assert captured_args.get("visualizer") == (None if headless_requires_kit else "kit")
-        app.close(exit_code=1)
-        assert closed_statuses == [1]
-        assert "rendering_mode" not in captured_args
-        native_kit_args = captured_args["kit_args"].split()
-        assert native_kit_args[-2:] == [
-            expected_kit_args,
-            "--/exts/omni.kit.telemetry/skipDeferredStartup=true",
-        ]
-        if render_config.rendering_mode is None:
-            assert len(native_kit_args) == 2
-        else:
-            expected_dlss, expected_quality = {
-                "performance": (0, "false"),
-                "balanced": (1, "false"),
-                "quality": (2, "true"),
-            }[render_config.rendering_mode]
-            assert f"--/rtx/post/dlss/execMode={expected_dlss}" in native_kit_args
-            assert f"--/rtx/reflections/enabled={expected_quality}" in native_kit_args
-            assert f"--/rtx/indirectDiffuse/enabled={expected_quality}" in native_kit_args
-            if expected_kit_args == "--/rtx/post/dlss/execMode=0":
-                dlss_args = [arg for arg in native_kit_args if arg.startswith("--/rtx/post/dlss/execMode=")]
-                assert dlss_args == ["--/rtx/post/dlss/execMode=2", "--/rtx/post/dlss/execMode=0"]
+@pytest.mark.no_sim
+@pytest.mark.parametrize(("render_config", "expected_rendering_mode", "expected_kit_args"), _RENDER_CONFIG_CASES)
+def test_lab2_launcher_preserves_native_render_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+    render_config: IsaacSimRenderConfig,
+    expected_rendering_mode: str,
+    expected_kit_args: str,
+) -> None:
+    app, sentinel, args, _configs, _closed, _config = _launch_with_render_config(
+        monkeypatch, render_config, IsaacLabBackend.ISAACLAB2, True
+    )
+    assert app is sentinel
+    assert args["rendering_mode"] == expected_rendering_mode
+    assert args["kit_args"] == expected_kit_args
+
+
+@pytest.mark.no_sim
+@pytest.mark.parametrize("headless_requires_kit", [False, True], ids=["viewer", "explicit-kit"])
+@pytest.mark.parametrize(
+    ("render_config", "expected_kit_args"), [(cfg, args) for cfg, _mode, args in _RENDER_CONFIG_CASES]
+)
+def test_lab3_launcher_translates_render_presets_and_uses_its_launch_context(
+    monkeypatch: pytest.MonkeyPatch,
+    render_config: IsaacSimRenderConfig,
+    expected_kit_args: str,
+    headless_requires_kit: bool,
+) -> None:
+    app, app_sentinel, captured_args, captured_config, closed_statuses, config = _launch_with_render_config(
+        monkeypatch, render_config, IsaacLabBackend.ISAACLAB3, headless_requires_kit
+    )
+    assert app._app is app_sentinel
+    assert len(captured_config) == 1
+    # A viewer or explicit integration requirement needs Kit without
+    # initializing an unused camera renderer.
+    assert captured_config[0].renderer is None
+    assert vars(captured_config[0].physics) == {
+        "bounce_threshold_velocity": config.simulator.config.sim.physx.bounce_threshold_velocity,
+        "solver_type": config.simulator.config.sim.physx.solver_type,
+        "max_position_iteration_count": config.simulator.config.sim.physx.num_position_iterations,
+        "max_velocity_iteration_count": config.simulator.config.sim.physx.num_velocity_iterations,
+        "gpu_max_rigid_patch_count": 10 * 2**15,
+    }
+    assert captured_args["require_kit"] is True
+    assert captured_args.get("visualizer") == (None if headless_requires_kit else "kit")
+    app.close(exit_code=1)
+    assert closed_statuses == [1]
+    assert "rendering_mode" not in captured_args
+    native_kit_args = captured_args["kit_args"].split()
+    assert native_kit_args[-2:] == [
+        expected_kit_args,
+        "--/exts/omni.kit.telemetry/skipDeferredStartup=true",
+    ]
+    if render_config.rendering_mode is None:
+        assert len(native_kit_args) == 2
     else:
-        assert app is app_sentinel
-        assert captured_args["rendering_mode"] == expected_rendering_mode
-        assert captured_args["kit_args"] == expected_kit_args
+        expected_dlss, expected_quality = {
+            "performance": (0, "false"),
+            "balanced": (1, "false"),
+            "quality": (2, "true"),
+        }[render_config.rendering_mode]
+        assert f"--/rtx/post/dlss/execMode={expected_dlss}" in native_kit_args
+        assert f"--/rtx/reflections/enabled={expected_quality}" in native_kit_args
+        assert f"--/rtx/indirectDiffuse/enabled={expected_quality}" in native_kit_args
+        if expected_kit_args == "--/rtx/post/dlss/execMode=0":
+            dlss_args = [arg for arg in native_kit_args if arg.startswith("--/rtx/post/dlss/execMode=")]
+            assert dlss_args == ["--/rtx/post/dlss/execMode=2", "--/rtx/post/dlss/execMode=0"]
 
 
 @pytest.mark.no_sim
@@ -246,8 +262,6 @@ def test_render_headless(tmp_path, run_isaacsim_harness):
     result_file = tmp_path / "render_headless.txt"
     run_isaacsim_harness(
         _HARNESS,
-        "--simulator",
-        "isaacsim",
         "--scene",
         "g1-largebox",
         "--headless",

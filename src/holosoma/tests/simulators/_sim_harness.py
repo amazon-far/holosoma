@@ -23,6 +23,8 @@ import tyro
 
 from holosoma.config_types.run_sim import RunSimConfig
 
+ISAACLAB_SIMULATORS = ("isaaclab2", "isaaclab3", "isaacsim")
+
 
 def add_isaaclab3_arguments(parser: argparse.ArgumentParser) -> None:
     """Expose engine selection to shared harnesses without changing released defaults."""

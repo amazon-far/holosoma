@@ -28,6 +28,7 @@ import sys
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
+from tests.simulators._sim_harness import ISAACLAB_SIMULATORS
 from tests.simulators.contact_substep_assert import _build
 
 SETTLE_CONTROL_STEPS = 20
@@ -103,7 +104,7 @@ def _fresh_mujoco(sim):
 
 def _fresh(sim, simulator: str):
     """An independent read of the backend buffers per served name; other names re-run their bound read."""
-    fresh = _fresh_isaacsim(sim) if simulator in ("isaaclab2", "isaaclab3", "isaacsim") else _fresh_mujoco(sim)
+    fresh = _fresh_isaacsim(sim) if simulator in ISAACLAB_SIMULATORS else _fresh_mujoco(sim)
     for name in sim.state.names():
         if name not in fresh:
             fresh[name] = sim.state._read_fresh(name)
@@ -181,7 +182,7 @@ def _check(sim, simulator: str, *, contact_force_mode: str = "normal") -> tuple[
     motions: list[float] = []
     checks = 0
     previous: list[torch.Tensor] = []
-    native_contacts = simulator in ("isaaclab2", "isaaclab3", "isaacsim") and sim.backend.is_isaaclab3
+    native_contacts = simulator in ISAACLAB_SIMULATORS and sim.backend.is_isaaclab3
     contact_modes_distinct = False
     contact_mode_difference = 0.0
 
@@ -253,9 +254,7 @@ def _check(sim, simulator: str, *, contact_force_mode: str = "normal") -> tuple[
             error = (reached - target).abs().max().item()
             failures.append(f"in-place dof_pos write did not reach the simulator (max error {error:.3e})")
         references = (
-            _reference_bodies_isaacsim(sim)
-            if simulator in ("isaaclab2", "isaaclab3", "isaacsim")
-            else _reference_bodies_mujoco(sim)
+            _reference_bodies_isaacsim(sim) if simulator in ISAACLAB_SIMULATORS else _reference_bodies_mujoco(sim)
         )
         for name, reference in references.items():
             expected = torch.as_tensor(reference, dtype=torch.float32)

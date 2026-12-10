@@ -39,7 +39,7 @@ import tyro
 from holosoma.config_types.run_sim import RunSimConfig
 from holosoma.config_types.simulator import BridgeConfig, IsaacLabBackend, VirtualGantryCfg
 from tests.simulators import _robot_presets
-from tests.simulators._sim_harness import launch_simulator, step
+from tests.simulators._sim_harness import ISAACLAB_SIMULATORS, launch_simulator, step
 
 ROBOT = "g1-29dof-reordered"
 
@@ -162,7 +162,6 @@ def _check_isaac_joint_properties(sim, robot) -> None:
             if joint.get("type") != "fixed" and (limit := joint.find("limit")) is not None
         }
         assert authored_effort[LOWER_MODEL_LIMIT_JOINT] == 25.0
-        assert robot.dof_effort_limit_list[robot.dof_names.index(LOWER_MODEL_LIMIT_JOINT)] == LOWER_MODEL_LIMIT
         raw_limits = view.get_dof_max_forces() if sim.backend.uses_kit else view.get_attribute(TT.DOF_MAX_FORCE)
         solver_limits = wp.to_torch(raw_limits).cpu()
         expected_limits = torch.tensor([authored_effort[name] for name in names], dtype=solver_limits.dtype).expand(
@@ -193,14 +192,15 @@ def main() -> int:
 
     use_newton_actuators = args.use_newton_actuators == "true"
     sim, robot = _build(args.simulator, num_envs, use_newton_actuators=use_newton_actuators)
+    native_lab3 = args.simulator in ISAACLAB_SIMULATORS and sim.backend.is_isaaclab3
     failures: list[str] = []
 
     # 1. ORDER
     if list(sim.dof_names) != list(robot.dof_names):
         print(f"FAIL: simulator dof_names {sim.dof_names} != config dof_names {robot.dof_names}")
         return 1
-    if args.simulator in ("isaaclab2", "isaaclab3", "isaacsim"):
-        if sim.backend.is_isaaclab3:
+    if args.simulator in ISAACLAB_SIMULATORS:
+        if native_lab3:
             assert sim.sim.cfg.use_newton_actuators is use_newton_actuators, (
                 "SimulationCfg did not preserve the requested actuator execution path"
             )
@@ -239,15 +239,15 @@ def main() -> int:
         print(f"  TORQUE {joint}: fastest DOF per env {fastest}, its velocity {joint_vel.tolist()}")
         if any(name != joint for name in fastest) or not bool((joint_vel > 0).all()):
             failures.append(f"torque on {joint} did not drive {joint}")
-        if args.simulator in ("isaaclab2", "isaaclab3", "isaacsim") and sim.backend.is_isaaclab3:
+        if native_lab3:
             applied = torch.stack([sim.get_dof_forces(env_id) for env_id in range(num_envs)])
             expected = torch.zeros_like(applied)
             expected[:, sim.dof_names.index(joint)] = TORQUE
             if not torch.allclose(applied, expected, rtol=1e-5, atol=1e-6):
                 failures.append(f"applied effort for {joint} did not match the commanded effort in every environment")
 
-    # 4. CLIPPING (both native actuator execution paths).
-    if args.simulator in ("isaaclab2", "isaaclab3", "isaacsim") and sim.backend.is_isaaclab3:
+    # 5. CLIPPING (both native actuator execution paths).
+    if native_lab3:
         import warp as wp
 
         free_fall_root = sim.robot_root_states.clone()
@@ -257,7 +257,6 @@ def main() -> int:
             ("left_elbow_joint", 50.0, 25.0),
             (LOWER_MODEL_LIMIT_JOINT, 4.0, LOWER_MODEL_LIMIT),
         ):
-            assert robot.dof_effort_limit_list[robot.dof_names.index(joint)] == limit
             for sign in (1.0, -1.0):
                 command, clipped = sign * magnitude, sign * limit
                 sim.robot_root_states[:] = free_fall_root

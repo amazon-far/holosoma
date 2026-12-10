@@ -1,11 +1,18 @@
 """Rendered outcomes through the shared geometry and mount harnesses, with real Newton dynamics."""
 
+import os
 from pathlib import Path
 
 import pytest
 
 pytestmark = pytest.mark.isaacsim
 _HARNESS_DIR = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _require_isaaclab3(isaaclab_backend):
+    if isaaclab_backend != "isaaclab3":
+        pytest.skip("This suite requires the Isaac Lab 3 profile.")
 
 
 @pytest.mark.parametrize("renderer", ["isaac_rtx", "ovrtx"])
@@ -19,9 +26,7 @@ _HARNESS_DIR = Path(__file__).resolve().parents[1]
     ],
     ids=["geometry", "robot-mount", "articulated-link-mount", "actor-mount"],
 )
-def test_newton_rendered_outcomes(harness, args, renderer, isaaclab_backend, run_isaacsim_harness, tmp_path):
-    if isaaclab_backend != "isaaclab3":
-        pytest.skip("Newton renderer selection requires Isaac Lab 3")
+def test_newton_rendered_outcomes(harness, args, renderer, run_isaacsim_harness, tmp_path):
     result_file = tmp_path / "rendered-outcomes.txt"
     result = run_isaacsim_harness(
         _HARNESS_DIR / harness,
@@ -45,9 +50,7 @@ def test_newton_rendered_outcomes(harness, args, renderer, isaaclab_backend, run
     "scene",
     ["usd-box", "g1-largebox", "static-box", "static-box-usd", "velocity-box", "friction-slide", "multibody-override"],
 )
-def test_newton_scene_spawn(scene, isaaclab_backend, run_isaacsim_harness, tmp_path):
-    if isaaclab_backend != "isaaclab3":
-        pytest.skip("Newton requires Isaac Lab 3")
+def test_newton_scene_spawn(scene, run_isaacsim_harness, tmp_path):
     result_file = tmp_path / "scene-spawn.txt"
     try:
         run_isaacsim_harness(
@@ -78,9 +81,7 @@ def test_newton_scene_spawn(scene, isaaclab_backend, run_isaacsim_harness, tmp_p
 
 @pytest.mark.parametrize("renderer", ["isaac_rtx", "ovrtx"])
 @pytest.mark.parametrize("scenario", ["collide-into-fixed", "momentum-transfer"])
-def test_newton_physics_with_active_movie(scenario, renderer, isaaclab_backend, run_isaacsim_harness, tmp_path):
-    if isaaclab_backend != "isaaclab3":
-        pytest.skip("Newton requires Isaac Lab 3")
+def test_newton_physics_with_active_movie(scenario, renderer, run_isaacsim_harness, tmp_path):
     result_file = tmp_path / "rendered-physics.txt"
     run_isaacsim_harness(
         _HARNESS_DIR / "behavior_assert.py",
@@ -107,10 +108,8 @@ def test_newton_physics_with_active_movie(scenario, renderer, isaaclab_backend, 
 @pytest.mark.parametrize(
     "renderer", [None, "isaac_rtx", "ovrtx", "newton_warp"], ids=["physics-only", "rtx", "ovrtx", "warp"]
 )
-def test_newton_fixed_fixtures(renderer, isaaclab_backend, run_isaacsim_harness, tmp_path):
+def test_newton_fixed_fixtures(renderer, run_isaacsim_harness, tmp_path):
     """Exact fixed topology plus contacts, relocation, isolation and reset outcomes."""
-    if isaaclab_backend != "isaaclab3":
-        pytest.skip("Newton requires Isaac Lab 3")
     result_file = tmp_path / "fixed-fixtures.txt"
     run_isaacsim_harness(
         _HARNESS_DIR / "fixed_object_assert.py",
@@ -126,14 +125,15 @@ def test_newton_fixed_fixtures(renderer, isaaclab_backend, run_isaacsim_harness,
 
 
 @pytest.mark.parametrize("renderer", [None, "isaac_rtx", "ovrtx"], ids=["physics-only", "rtx", "ovrtx"])
-def test_newton_uca1_fixed_fixtures(renderer, isaaclab_backend, run_isaacsim_harness, tmp_path):
+def test_newton_apartment_fixed_fixtures(renderer, run_isaacsim_harness, tmp_path):
     """Full external apartment dataset; skip explicitly when its assets are absent."""
-    if isaaclab_backend != "isaaclab3":
-        pytest.skip("Newton requires Isaac Lab 3")
-    scene_config = Path("/session/resolved-config.json")
+    supplied_config = os.environ.get("HOLOSOMA_TEST_APARTMENT_CONFIG")
+    if not supplied_config:
+        pytest.skip("Set HOLOSOMA_TEST_APARTMENT_CONFIG to an apartment scene configuration with accessible assets.")
+    scene_config = Path(supplied_config)
     if not scene_config.is_file():
-        pytest.skip("UCA1 dataset requires the existing /session/resolved-config.json and referenced assets")
-    result_file = tmp_path / "uca1-fixtures.txt"
+        pytest.fail(f"HOLOSOMA_TEST_APARTMENT_CONFIG does not name a file: {scene_config}")
+    result_file = tmp_path / "apartment-fixtures.txt"
     run_isaacsim_harness(
         _HARNESS_DIR / "apartment_fixed_assert.py",
         "--scene-config",
@@ -143,7 +143,7 @@ def test_newton_uca1_fixed_fixtures(renderer, isaaclab_backend, run_isaacsim_har
         "--result-file",
         str(result_file),
         *(["--renderer", renderer] if renderer else []),
-        label=f"isaaclab3/newton/{renderer or 'physics-only'}/uca1-fixed-fixtures",
+        label=f"isaaclab3/newton/{renderer or 'physics-only'}/apartment-fixed-fixtures",
         timeout=900,
         result_file=result_file,
     )

@@ -109,8 +109,6 @@ def write_materials(asset: Any, full_materials: Tensor, env_ids: Tensor) -> None
     indices = env_ids.to(device=friction.device, dtype=torch.int64).contiguous()
     selected = full_materials.to(friction.device).index_select(0, indices)
     global_ids = shape_ids.index_select(0, indices).flatten()
-    # Newton's articulation material view assumes contiguous shapes. Native
-    # model ownership also handles interleaved shapes from other scene actors.
     friction.index_copy_(0, global_ids, selected[..., 0].reshape(-1))
     restitution.index_copy_(0, global_ids, selected[..., 1].reshape(-1))
     manager.add_model_change(ModelFlags.SHAPE_PROPERTIES)

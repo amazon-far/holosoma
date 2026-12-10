@@ -24,8 +24,8 @@ under each backend's launcher (MuJoCo venv, IsaacSim). Mirrors scene_spawn_asser
 Usage:
   python static_move_assert.py --simulator mujoco                 # ClassicBackend, 1 env, cpu
   python static_move_assert.py --simulator mjwarp   --num-envs 4  # WarpBackend, cuda
-  python static_move_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
-  python static_move_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
+  python static_move_assert.py --simulator isaaclab2 --num-envs 4  # IsaacSim, cuda
+  python static_move_assert.py --simulator isaaclab3 --num-envs 4  # IsaacSim, cuda
 """
 
 from __future__ import annotations

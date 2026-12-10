@@ -9,8 +9,7 @@ from typing import Any, Literal
 import pytest
 from pydantic import ValidationError
 
-from holosoma.config_types.simulator import IsaacLab3RendererConfig
-from holosoma.config_types.simulator import IsaacLab3Config, IsaacLab3NewtonConfig
+from holosoma.config_types.simulator import IsaacLab3Config, IsaacLab3NewtonConfig, IsaacLab3RendererConfig
 from holosoma.simulator.isaacsim.backends.isaaclab3 import IsaacLab3Backend
 
 pytestmark = pytest.mark.no_sim
@@ -36,7 +35,7 @@ def test_newton_rejects_duplicate_shared_solver_options(field: str) -> None:
 
 @pytest.mark.parametrize("value", [-0.01, float("inf"), float("nan")])
 def test_newton_rejects_invalid_default_shape_margin(value: float) -> None:
-    with pytest.raises(ValidationError, match="default_shape_margin must be finite and nonnegative"):
+    with pytest.raises(ValidationError, match="default_shape_margin"):
         IsaacLab3NewtonConfig(default_shape_margin=value)
 
 

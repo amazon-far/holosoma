@@ -1,4 +1,4 @@
-"""UCA1 dataset regression: exact fixed topology, support and rendered relocation.
+"""External apartment regression: fixed topology, support and rendered relocation.
 
 Loads the existing resolved scene and assets supplied with --scene-config. The
 pytest wrapper skips explicitly when this external dataset is unavailable.
@@ -20,7 +20,7 @@ from tests.simulators import _camera_presets, _robot_presets, _scene_presets
 from tests.simulators._native_runtime_assertions import (
     assert_native_runtime,
     assert_newton_fixed_objects,
-    snapshot_native_physics,
+    assert_render_preserves_physics,
 )
 from tests.simulators._sim_harness import (
     build_run_sim_config,
@@ -141,11 +141,7 @@ def main() -> int:
     def capture(expected: list[float], table_expected: list[float]) -> tuple[torch.Tensor, torch.Tensor]:
         from tests.simulators.camera_follow_assert import _panel_median_depth
 
-        before = snapshot_native_physics(sim)
-        count = sim.sim.get_physics_step_count()
-        sim.render_sensors()
-        assert count == sim.sim.get_physics_step_count()
-        assert all(torch.equal(x, y) for x, y in zip(before, snapshot_native_physics(sim), strict=True))
+        assert_render_preserves_physics(sim)
         rgb = sim.get_camera_data("camera", "rgb")
         depth = sim.get_camera_data("camera", "depth")
         distances = [_panel_median_depth(rgb[e], depth[e]) for e in range(num_envs)]
@@ -174,9 +170,7 @@ def main() -> int:
                 stable[name],
             )
     for name in dynamic:
-        # Every prop must remain on its authored support. Four tray/toy props must
-        # settle strictly; the detailed meshes have residual jitter also reproduced
-        # with true fixed bodies in standalone CPU MuJoCo and MJWarp controls.
+        # Detailed meshes retain contact jitter. The four tray/toy props must settle strictly.
         if name in ["sheet_pan", "gumby", "office_sheet_pan", "fish"]:
             assert (stable[name][:, :3] - settled[name][:, :3]).norm(dim=-1).max() < 0.005, (
                 name,

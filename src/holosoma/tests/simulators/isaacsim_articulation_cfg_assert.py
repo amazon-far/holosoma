@@ -35,11 +35,21 @@ def _synthetic_robot_config():
     )
 
 
+def _limit_name(name, backend):
+    return f"actuator_{name}" if backend.is_isaaclab3 and name in {"effort_limit", "velocity_limit"} else name
+
+
+def _actuator_class(cfg):
+    from isaaclab.utils import string_to_callable
+
+    return string_to_callable(cfg.class_type) if isinstance(cfg.class_type, str) else cfg.class_type
+
+
 def _legacy_actuator_cfgs(robot, *, backend):
     from isaaclab.actuators import IdealPDActuatorCfg
 
-    effort_key = "actuator_effort_limit" if backend.is_isaaclab3 else "effort_limit"
-    velocity_key = "actuator_velocity_limit" if backend.is_isaaclab3 else "velocity_limit"
+    effort_key = _limit_name("effort_limit", backend)
+    velocity_key = _limit_name("velocity_limit", backend)
     return [
         IdealPDActuatorCfg(
             joint_names_expr=[joint_name],
@@ -58,7 +68,6 @@ def _legacy_actuator_cfgs(robot, *, backend):
 
 def _instantiate_actuator(cfg, joint_names, *, backend):
     import torch
-    from isaaclab.utils import string_to_callable
 
     count = len(joint_names)
     defaults = torch.zeros((2, count), dtype=torch.float32)
@@ -70,9 +79,9 @@ def _instantiate_actuator(cfg, joint_names, *, backend):
             "dynamic_friction": defaults,
             "viscous_friction": defaults,
         }
-    actuator_class = string_to_callable(cfg.class_type) if isinstance(cfg.class_type, str) else cfg.class_type
-    effort_key = "actuator_effort_limit" if backend.is_isaaclab3 else "effort_limit"
-    velocity_key = "actuator_velocity_limit" if backend.is_isaaclab3 else "velocity_limit"
+    actuator_class = _actuator_class(cfg)
+    effort_key = _limit_name("effort_limit", backend)
+    velocity_key = _limit_name("velocity_limit", backend)
     return actuator_class(
         cfg=copy.deepcopy(cfg),
         joint_names=joint_names,
@@ -92,7 +101,6 @@ def _instantiate_actuator(cfg, joint_names, *, backend):
 def _check_grouped_actuator_config(*, backend) -> None:
     import torch
     from isaaclab.actuators import IdealPDActuator
-    from isaaclab.utils import string_to_callable
     from isaaclab.utils.types import ArticulationActions
 
     from holosoma.simulator.isaacsim.isaacsim_articulation_cfg import build_robot_articulation_cfg
@@ -102,11 +110,7 @@ def _check_grouped_actuator_config(*, backend) -> None:
     articulation_cfg = build_robot_articulation_cfg(robot, backend=backend)
     assert list(articulation_cfg.actuators) == ["all_dofs"]
     grouped_cfg = articulation_cfg.actuators["all_dofs"]
-    actuator_class = (
-        string_to_callable(grouped_cfg.class_type)
-        if isinstance(grouped_cfg.class_type, str)
-        else grouped_cfg.class_type
-    )
+    actuator_class = _actuator_class(grouped_cfg)
     assert actuator_class is IdealPDActuator
     assert grouped_cfg.joint_names_expr == robot.dof_names
 
@@ -120,11 +124,7 @@ def _check_grouped_actuator_config(*, backend) -> None:
     }
     for property_name, values in expected_properties.items():
         expected_mapping = dict(zip(robot.dof_names, values, strict=False))
-        cfg_name = (
-            f"actuator_{property_name}"
-            if native and property_name in {"effort_limit", "velocity_limit"}
-            else property_name
-        )
+        cfg_name = _limit_name(property_name, backend)
         assert getattr(grouped_cfg, cfg_name) == expected_mapping, f"{property_name} mapping changed"
     if native:
         assert grouped_cfg.joint_effort_limit is None, "authored solver effort limits must remain authoritative"
@@ -137,18 +137,13 @@ def _check_grouped_actuator_config(*, backend) -> None:
         source_mapping = dict(zip(robot.dof_names, values, strict=False))
         expected = torch.tensor([[source_mapping[name] for name in simulator_names]] * 2)
         if native and property_name in {"armature", "friction"}:
-            # These values moved from actuator runtime buffers to articulation
-            # joint properties. The live DOF-order harness checks their application.
+            # Lab 3 applies armature and friction through articulation joint properties.
             from isaaclab.actuators import resolve_joint_parameter
 
             actual = resolve_joint_parameter(getattr(grouped_cfg, property_name), 0.0, simulator_names, 2, "cpu")
             assert torch.equal(actual, expected), f"{property_name} resolved by source order"
             continue
-        runtime_name = (
-            f"actuator_{property_name}"
-            if native and property_name in {"effort_limit", "velocity_limit"}
-            else property_name
-        )
+        runtime_name = _limit_name(property_name, backend)
         assert torch.equal(getattr(grouped, runtime_name), expected), f"{property_name} resolved by source order"
 
     # Compare the grouped model against the former one-model-per-joint implementation. Include

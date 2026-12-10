@@ -131,7 +131,7 @@ jobs:
     uses: ./.github/workflows/test-simulator-image.yaml
     with:
       simulator: isaaclab3
-      image: ${{ vars.ECR_REGISTRY }}/holosoma-isaaclab3:candidate-${{ github.event.pull_request.head.sha }}-${{ github.run_id }}
+      image: ${{ vars.ECR_REGISTRY || '982423663241.dkr.ecr.us-west-2.amazonaws.com' }}/holosoma-isaaclab3:candidate-${{ github.event.pull_request.head.sha }}-${{ github.run_id }}
       multigpu: '["False", "True"]'
     secrets: inherit
 

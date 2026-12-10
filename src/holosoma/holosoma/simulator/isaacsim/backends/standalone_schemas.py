@@ -7,25 +7,9 @@ from pathlib import Path
 
 
 def register_standalone_schemas() -> None:
-    """Register the full PhysX schema catalog before standalone stage creation.
-
-    The Isaac Sim 6.2 URDF importer authors PhysX joint attributes even when
-    Newton supplies physics. Creating a typed USD physics scene before the
-    importer's schema initialization can make conversion fail with an unknown
-    ``PhysxJointAPI``. Register these resources before SDK launch initializes
-    the scene; schema metadata does not load the PhysX engine.
-
-    The importer supplies minimal fallback schemas when the full catalog is
-    absent. Registering that fallback first conflicts with OVPhysX's later full
-    catalog, which declares the same types. Our combined installation includes
-    OVPhysX, so registering its codeless resources first gives both standalone
-    engines the same catalog without importing OVPhysX's native bindings.
-    """
+    """Register codeless PhysX schemas before the standalone URDF importer creates a stage."""
     from pxr import Plug
 
-    # The standalone URDF importer authors PhysX joint schemas even for
-    # Newton. Locate their codeless resources through wheel metadata, so schema
-    # registration cannot initialize the OVPhysX native bindings.
     distribution = importlib.metadata.distribution("ovphysx")
     schema_root = Path(str(distribution.locate_file("ovphysx/schemas/physx")))
     resources = sorted(schema_root.glob("*/resources/plugInfo.json"))

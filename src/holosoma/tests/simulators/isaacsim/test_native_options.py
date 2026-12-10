@@ -7,23 +7,27 @@ import pytest
 pytestmark = pytest.mark.isaacsim
 
 
+@pytest.fixture(autouse=True)
+def _require_isaaclab3(isaaclab_backend):
+    if isaaclab_backend != "isaaclab3":
+        pytest.skip("This suite requires the Isaac Lab 3 profile.")
+
+
 @pytest.mark.parametrize(
-    ("physics", "renderer"),
+    ("physics", "renderer", "decimations"),
     [
-        ("physx", "isaac_rtx"),
-        ("newton", "isaac_rtx"),
-        ("physx", "ovrtx"),
-        ("newton", "ovrtx"),
-        ("physx", "newton_warp"),
-        ("newton", "newton_warp"),
+        ("newton", renderer, rates)
+        for renderer in ("ovrtx", "newton_warp")
+        for rates in ("1,5", "2,3", "1,5,2", "3,3", "3")
+    ]
+    + [
+        ("physx", "isaac_rtx", "1,5,2"),
+        ("newton", "isaac_rtx", "1,5,2"),
+        ("physx", "ovrtx", "1,5,2"),
+        ("physx", "newton_warp", "1,5,2"),
     ],
 )
-@pytest.mark.parametrize("decimations", ["1,5", "2,3", "1,5,2", "3,3", "3"])
-def test_native_camera_observation_cadence(
-    physics, renderer, decimations, isaaclab_backend, run_isaacsim_harness, tmp_path
-):
-    if isaaclab_backend != "isaaclab3":
-        pytest.skip("Native camera batching requires Isaac Lab 3.")
+def test_native_camera_observation_cadence(physics, renderer, decimations, run_isaacsim_harness, tmp_path):
     result_file = tmp_path / "camera-cadence.txt"
     result = run_isaacsim_harness(
         Path(__file__).resolve().parents[1] / "camera_cadence_assert.py",
@@ -44,9 +48,7 @@ def test_native_camera_observation_cadence(
 
 @pytest.mark.parametrize("physics", ["physx", "newton"])
 @pytest.mark.parametrize("renderer", ["isaac_rtx", "ovrtx", "newton_warp"])
-def test_camera_cadence_with_movie(physics, renderer, isaaclab_backend, run_isaacsim_harness, tmp_path):
-    if isaaclab_backend != "isaaclab3":
-        pytest.skip("Native camera batching requires Isaac Lab 3.")
+def test_camera_cadence_with_movie(physics, renderer, run_isaacsim_harness, tmp_path):
     result_file = tmp_path / "camera-cadence-movie.txt"
     result = run_isaacsim_harness(
         Path(__file__).resolve().parents[1] / "camera_cadence_assert.py",
@@ -67,9 +69,7 @@ def test_camera_cadence_with_movie(physics, renderer, isaaclab_backend, run_isaa
     assert result.returncode == 0, result.stderr[-3000:]
 
 
-def test_newton_without_cuda_graph_uses_shared_solver_settings(isaaclab_backend, run_isaacsim_harness, tmp_path):
-    if isaaclab_backend != "isaaclab3":
-        pytest.skip("Newton requires Isaac Lab 3")
+def test_newton_without_cuda_graph_uses_shared_solver_settings(run_isaacsim_harness, tmp_path):
     result_file = tmp_path / "newton-without-cuda-graph.txt"
     run_isaacsim_harness(
         Path(__file__).resolve().parents[1] / "isaaclab3_schema_assert.py",
@@ -91,10 +91,8 @@ def test_newton_without_cuda_graph_uses_shared_solver_settings(isaaclab_backend,
     [("newton", "newton_warp", "mujoco"), ("newton", "ovrtx", "newton"), ("physx", "ovrtx", "mujoco")],
 )
 def test_native_schema_solver_and_renderer_overrides(
-    physics, renderer, collision_source, isaaclab_backend, run_isaacsim_harness, tmp_path
+    physics, renderer, collision_source, run_isaacsim_harness, tmp_path
 ):
-    if isaaclab_backend != "isaaclab3":
-        pytest.skip("native schema fragments require Isaac Lab 3")
     result_file = tmp_path / "native-schema.txt"
     run_isaacsim_harness(
         Path(__file__).resolve().parents[1] / "isaaclab3_schema_assert.py",
@@ -114,9 +112,7 @@ def test_native_schema_solver_and_renderer_overrides(
 
 @pytest.mark.parametrize("physics", ["physx", "newton"])
 @pytest.mark.parametrize("renderer", ["isaac_rtx", "newton_warp", "ovrtx"])
-def test_physics_and_camera_renderer_matrix(physics, renderer, isaaclab_backend, run_isaacsim_harness, tmp_path):
-    if isaaclab_backend != "isaaclab3":
-        pytest.skip("physics/renderer selection requires the explicit Isaac Lab 3 profile")
+def test_physics_and_camera_renderer_matrix(physics, renderer, run_isaacsim_harness, tmp_path):
     result_file = tmp_path / "native-options.txt"
     result = run_isaacsim_harness(
         Path(__file__).resolve().parents[1] / "isaaclab3_options_assert.py",
@@ -139,9 +135,7 @@ def test_physics_and_camera_renderer_matrix(physics, renderer, isaaclab_backend,
 
 @pytest.mark.parametrize("physics", ["physx", "newton"])
 @pytest.mark.parametrize("renderer", ["isaac_rtx", "newton_warp", "ovrtx"])
-def test_native_logger_movie(physics, renderer, isaaclab_backend, run_isaacsim_harness, tmp_path):
-    if isaaclab_backend != "isaaclab3":
-        pytest.skip("OVRTX requires the explicit Isaac Lab 3 profile")
+def test_native_logger_movie(physics, renderer, run_isaacsim_harness, tmp_path):
     result_file = tmp_path / "native-movie.txt"
     run_isaacsim_harness(
         Path(__file__).resolve().parents[1] / "scene_spawn_assert.py",
@@ -164,9 +158,7 @@ def test_native_logger_movie(physics, renderer, isaaclab_backend, run_isaacsim_h
 
 @pytest.mark.parametrize("physics", ["physx", "newton"])
 @pytest.mark.parametrize("renderer", ["isaac_rtx", "newton_warp", "ovrtx"])
-def test_physics_only_startup(physics, renderer, isaaclab_backend, run_isaacsim_harness, tmp_path):
-    if isaaclab_backend != "isaaclab3":
-        pytest.skip("standalone startup requires the explicit Isaac Lab 3 profile")
+def test_physics_only_startup(physics, renderer, run_isaacsim_harness, tmp_path):
     result_file = tmp_path / "physics-only.txt"
     result = run_isaacsim_harness(
         Path(__file__).resolve().parents[1] / "isaaclab3_startup_assert.py",
@@ -184,9 +176,7 @@ def test_physics_only_startup(physics, renderer, isaaclab_backend, run_isaacsim_
 
 
 @pytest.mark.parametrize("physics", ["physx", "newton"])
-def test_ovrtx_fisheye_projection(physics, isaaclab_backend, run_isaacsim_harness, tmp_path):
-    if isaaclab_backend != "isaaclab3":
-        pytest.skip("OVRTX requires the explicit Isaac Lab 3 profile")
+def test_ovrtx_fisheye_projection(physics, run_isaacsim_harness, tmp_path):
     result_file = tmp_path / "ovrtx-fisheye.txt"
     run_isaacsim_harness(
         Path(__file__).resolve().parents[1] / "camera_projection_assert.py",

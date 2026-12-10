@@ -48,6 +48,7 @@ class EvalPayloadCallback(RLEvalCallback):
 
         # Resolved at on_pre_evaluate_policy
         self._resolved_bodies: list[tuple[str, int]] = []
+        self._resolved_names: list[str] = []
         self._force_per_body: float = 0.0
         self._sim: Any = None
         self._force_hook: HookHandle | None = None
@@ -90,6 +91,7 @@ class EvalPayloadCallback(RLEvalCallback):
         self._force_per_body = total_force / len(self._resolved_bodies)
 
         resolved_names = [name for name, _ in self._resolved_bodies]
+        self._resolved_names = resolved_names
         logger.info(
             f"EvalPayloadCallback: {len(self._resolved_bodies)} payload bodies: {resolved_names}, "
             f"mass={self.config.mass_kg}kg, total_force={total_force:.1f}N, "
@@ -148,7 +150,7 @@ class EvalPayloadCallback(RLEvalCallback):
         self._sim.apply_external_force(
             "robot",
             forces=force_world,
-            body_names=[name for name, _ in self._resolved_bodies],
+            body_names=self._resolved_names,
             env_ids=[self.env_id],
         )
 

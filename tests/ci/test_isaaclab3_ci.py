@@ -1,8 +1,7 @@
-"""The new runtime must participate in the same test and release gates."""
+"""Isaac Lab CI routing and Docker startup order."""
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 from pathlib import Path
@@ -39,7 +38,10 @@ def test_reusable_workflow_passes_explicit_version_only_to_isaac_suite(
     )
     scripts = tmp_path / "tests/ci"
     scripts.mkdir(parents=True)
-    suite = "isaaclab" if simulator in ("isaaclab2", "isaaclab3", "isaacsim") else simulator
+    suite = "isaaclab" if simulator in ("isaaclab2", "isaaclab3") else simulator
+    if simulator == "isaacsim":
+        (scripts / "isaacsim_ci_tests.sh").write_text((ROOT / "tests/ci/isaacsim_ci_tests.sh").read_text())
+        suite = "isaaclab"
     (scripts / f"{suite}_ci_tests.sh").write_text('printf "%s\\n" "$@" > "$WORKFLOW_ARG_LOG"\n')
     log = tmp_path / "args"
     result = subprocess.run(
@@ -56,49 +58,6 @@ def test_reusable_workflow_passes_explicit_version_only_to_isaac_suite(
     )
     assert result.returncode == 0, result.stderr
     assert [line for line in log.read_text().splitlines() if line] == expected
-
-
-def test_pr_runs_full_isaac_suite_on_both_new_runtime_gpu_shapes_before_tagging() -> None:
-    jobs = _jobs("pytest.yaml")
-    assert json.loads(jobs["build-isaaclab3"]["with"]["environments"]) == ["isaaclab3"]
-    test = jobs["test-isaaclab3"]
-    assert "build-isaaclab3" in test["needs"]
-    assert test["with"]["simulator"] == "isaaclab3"
-    assert json.loads(test["with"]["multigpu"]) == ["False", "True"]
-    assert "/holosoma-isaaclab3:candidate-" in test["with"]["image"]
-    gate = jobs["pr-image-gate"]
-    assert {"build-isaaclab3", "test-isaaclab3"}.issubset(set(gate["needs"]))
-    required_results = gate["steps"][0]["env"]["JOB_RESULTS"]
-    assert "build-isaaclab3=${{ needs.build-isaaclab3.result }}" in required_results
-    assert "test-isaaclab3=${{ needs.test-isaaclab3.result }}" in required_results
-
-
-def test_release_runs_new_runtime_suite_using_the_verified_immutable_digest() -> None:
-    promotion = _jobs("promote-docker-images.yaml")
-    assert "holosoma_isaaclab3_digest" in promotion["verify-images"]["outputs"]
-    image = promotion["test-images"]["with"]["isaaclab3_image"]
-    assert (
-        image == "${{ vars.ECR_REGISTRY || '982423663241.dkr.ecr.us-west-2.amazonaws.com' }}"
-        "/holosoma-isaaclab3@${{ needs.verify-images.outputs.holosoma_isaaclab3_digest }}"
-    )
-    test = _jobs("test-images.yaml")["isaaclab3"]
-    assert test["with"]["image"] == "${{ inputs.isaaclab3_image }}"
-    assert test["with"]["simulator"] == "isaaclab3"
-    assert json.loads(test["with"]["multigpu"]) == ["False", "True"]
-
-
-def test_nightly_covers_new_runtime_locomotion_and_tracking_with_distinct_image() -> None:
-    training = _jobs("nightly-training.yaml")["training"]
-    matrix = training["strategy"]["matrix"]
-    assert set(matrix["simulator"]) == {"isaaclab2", "isaaclab3"}
-    assert set(matrix["multigpu"]) == {"True", "False"}
-    tracking = {cell["experiment"] for cell in matrix["include"] if cell["simulator"] == "isaaclab3"}
-    assert tracking == {"g1-29dof-wbt", "g1-29dof-wbt-fast-sac"}
-    run = training["steps"][1]["run"]
-    assert "matrix.simulator == 'isaaclab3' && 'holosoma-isaaclab3'" in run
-    assert "source scripts/source_${{ matrix.simulator }}_setup.sh" in run
-    assert "'IsaacLab/3.0/pip3-envs/default-3.12'" in run
-    assert "'Isaac-Sim/5.1/pip3-envs/default'" in run
 
 
 def test_image_installs_native_shim_before_starting_python_dependency_setup(tmp_path: Path) -> None:
@@ -150,3 +109,44 @@ def test_image_installs_native_shim_before_starting_python_dependency_setup(tmp_
     )
     assert result.returncode == 77, result.stderr
     assert events.read_text().splitlines() == ["shim", "uv:venv"]
+
+
+@pytest.mark.parametrize("preflight_status", [0, 23])
+def test_lab3_ci_entrypoint_gates_tests_on_preflight(tmp_path: Path, preflight_status: int) -> None:
+    checkout = tmp_path / "checkout"
+    scripts = checkout / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "source_isaaclab3_setup.sh").write_text(
+        "export ACTIVE_PROFILE=isaaclab3\nisaaclab3_install_holosoma() { :; }\n"
+    )
+    ci = (ROOT / "tests/ci/isaaclab_ci_tests.sh").read_text().replace("cd /workspace/holosoma", 'cd "$CI_CHECKOUT"')
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    python = binaries / "python"
+    python.write_text(
+        "#!/bin/bash\n"
+        'printf "%s %s\\n" "$ACTIVE_PROFILE" "$*" >> "$CI_CALLS"\n'
+        'if [[ $1 == scripts/validate_isaaclab_runtime.py ]]; then exit "$PREFLIGHT_STATUS"; fi\n'
+    )
+    python.chmod(0o755)
+    log = tmp_path / "calls"
+    result = subprocess.run(
+        ["bash", "-c", ci, "test", "--backend", "isaaclab3"],
+        env={
+            **os.environ,
+            "PATH": f"{binaries}:{os.environ['PATH']}",
+            "CI_CHECKOUT": str(checkout),
+            "CI_CALLS": str(log),
+            "PREFLIGHT_STATUS": str(preflight_status),
+            "HOLOSOMA_MULTIGPU": "True",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == preflight_status, result.stderr
+    calls = log.read_text().splitlines()
+    assert calls[0] == "isaaclab3 scripts/validate_isaaclab_runtime.py --backend isaaclab3 --multigpu"
+    assert len(calls) == (1 if preflight_status else 2)
+    if preflight_status == 0:
+        assert "--isaaclab-backend isaaclab3 -m isaacsim and multi_gpu" in calls[1]

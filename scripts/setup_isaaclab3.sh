@@ -2,7 +2,6 @@
 set -eo pipefail
 
 ISAACLAB3_SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
-ISAACLAB3_ROOT_DIR=$(dirname "$ISAACLAB3_SCRIPT_DIR")
 source "$ISAACLAB3_SCRIPT_DIR/source_common.sh"
 source "$ISAACLAB3_SCRIPT_DIR/versions.sh"
 export ISAACLAB3_DIR=${ISAACLAB3_DIR:-$WORKSPACE_DIR/IsaacLab3}
@@ -58,7 +57,6 @@ isaaclab3_setup_main() {
     local python_exe=3.12
     local extras=(--extra video --extra ov --extra importers)
     local runtime_requirements=$ISAACLAB3_ENV_ROOT/isaacsim-runtime-requirements.txt
-    local runtime_packages=()
     if [[ -n ${ISAACSIM_ROOT_PATH:-} ]]; then
         python_exe=$ISAACSIM_ROOT_PATH/kit/python/bin/python3
         export UV_PYTHON_PREFERENCE=only-system
@@ -91,11 +89,8 @@ PY
             # The standalone importer also needs this codeless schema wheel.
             if [[ $package != isaacsim-robot-schema ]]; then
                 extras+=(--no-install-package "$package")
-                runtime_packages+=("$package")
             fi
         done < "$runtime_requirements"
-        # Also repair environments created by this PR's earlier mixed layout.
-        uv pip uninstall --python "$UV_PYTHON" "${runtime_packages[@]}"
     fi
     (
         cd "$ISAACLAB3_DIR"
@@ -116,9 +111,7 @@ PY
         "$ISAACLAB3_DIR/isaaclab.sh" -p -c \
             'from isaaclab.cli.commands.install import _repoint_prebundle_packages; _repoint_prebundle_packages()'
     fi
-    uv pip install --python "$ISAACLAB3_ENV_ROOT/bin/python" \
-        -c "$ISAACLAB3_SCRIPT_DIR/isaaclab3_constraints.txt" \
-        -e "$ISAACLAB3_ROOT_DIR/src/holosoma[unitree,booster]"
+    isaaclab3_install_holosoma
     touch "$ISAACLAB3_SENTINEL"
 }
 

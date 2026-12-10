@@ -26,7 +26,10 @@ if PROJECT_ROOT not in sys.path:
 
 from holosoma.simulator.base_simulator.hooks import Phase  # noqa: E402
 from tests.simulators._sim_harness import (  # noqa: E402
+    ISAACLAB_SIMULATORS,
+    add_isaaclab3_arguments,
     build_run_sim_config,
+    configure_isaaclab3,
     launch_simulator,
     run_and_hard_exit,
     step,
@@ -55,23 +58,6 @@ def _expected_cyclic_directions(sim_time: float, ray_count: int, device):
     indices = torch.arange(ray_count, device=device)
     indices = torch.remainder(indices + snapshot_index * ray_count, len(sequence))
     return sequence.index_select(0, indices)
-
-
-def _quat_mul_xyzw(left, right):
-    """Compose XYZW quaternions with test-local Hamilton-product math."""
-    import torch
-
-    lx, ly, lz, lw = left.unbind(-1)
-    rx, ry, rz, rw = right.unbind(-1)
-    return torch.stack(
-        (
-            lw * rx + lx * rw + ly * rz - lz * ry,
-            lw * ry - lx * rz + ly * rw + lz * rx,
-            lw * rz + lx * ry - ly * rx + lz * rw,
-            lw * rw - lx * rx - ly * ry - lz * rz,
-        ),
-        dim=-1,
-    )
 
 
 def _check_cloud(sim, name: str, expected_rays: int, sensor_heights, plane_normal) -> list[str]:
@@ -171,27 +157,21 @@ def _check_isaacsim_prim_resolution_helpers(backend) -> list[str]:
     expected_owner = f"{env_ns}/Robot/owner"
     if resolve_robot_link_rigid_body_prim_expression("fixed_link", stage, backend=backend) != expected_owner:
         failures.append("disabled RigidBodyAPI did not resolve to its nearest enabled owner")
-    # Lab 3's native mesh tracker identifies physics owners by API presence. Exercise the
-    # source normalization against real USD, preserving enabled owners and local transforms.
-    from holosoma.simulator.isaacsim.sensor_setup import _remove_disabled_rigid_body_markers
+    from holosoma.simulator.isaacsim.backends.ray_casters import _enabled_owner
 
     fixed_transform = UsdGeom.Xformable(fixed_link)
     fixed_transform.AddTranslateOp().Set((0.2, -0.3, 0.4))
-    before = fixed_transform.GetLocalTransformation()
-    _remove_disabled_rigid_body_markers(stage)
-    _remove_disabled_rigid_body_markers(stage)  # repeated setup is harmless
-    if fixed_link.HasAPI(UsdPhysics.RigidBodyAPI):
-        failures.append("disabled rigid-body marker survived native LiDAR source normalization")
-    if not owner.HasAPI(UsdPhysics.RigidBodyAPI):
-        failures.append("native LiDAR source normalization removed an enabled physics owner")
-    if fixed_transform.GetLocalTransformation() != before:
-        failures.append("native LiDAR source normalization changed the fixed-link transform")
-    if resolve_robot_link_rigid_body_prim_expression("fixed_link", stage, backend=backend) != expected_owner:
-        failures.append("native LiDAR source normalization changed enabled-owner resolution")
+    before = stage.GetRootLayer().ExportToString()
+    if _enabled_owner(fixed_link) != owner:
+        failures.append("native LiDAR did not skip a disabled rigid-body owner")
+    if stage.GetRootLayer().ExportToString() != before:
+        failures.append("native LiDAR owner resolution changed the authored stage")
+    if not fixed_link.HasAPI(UsdPhysics.RigidBodyAPI):
+        failures.append("native LiDAR removed the disabled rigid-body schema")
     if resolve_robot_link_prim_expression("fixed_link", stage, backend=backend) != f"{env_ns}/Robot/owner/fixed_link":
-        failures.append("native LiDAR source normalization lost the imported fixed-link identity")
+        failures.append("native LiDAR owner resolution lost the imported fixed-link identity")
 
-    # Normalized link identity must not hide unrelated visuals or another fixed link.
+    # Link identity must not hide unrelated visuals or another fixed link.
     unrelated_path = f"{robot_path}/unrelated"
     UsdGeom.Xform.Define(stage, f"{unrelated_path}/fixed_link")
     try:
@@ -199,7 +179,7 @@ def _check_isaacsim_prim_resolution_helpers(backend) -> list[str]:
     except ValueError:
         pass
     else:
-        failures.append("normalized fixed-link identity incorrectly hid an unrelated same-name visual")
+        failures.append("fixed-link identity incorrectly hid an unrelated same-name visual")
     stage.RemovePrim(unrelated_path)
 
     sibling_path = f"{robot_path}/sibling_owner"
@@ -207,13 +187,12 @@ def _check_isaacsim_prim_resolution_helpers(backend) -> list[str]:
     UsdPhysics.RigidBodyAPI.Apply(sibling_owner).CreateRigidBodyEnabledAttr(True)
     sibling_link = UsdGeom.Xform.Define(stage, f"{sibling_path}/fixed_link").GetPrim()
     UsdPhysics.RigidBodyAPI.Apply(sibling_link).CreateRigidBodyEnabledAttr(False)
-    _remove_disabled_rigid_body_markers(stage)
     try:
         resolve_robot_link_rigid_body_prim_expression("fixed_link", stage, backend=backend)
     except ValueError:
         pass
     else:
-        failures.append("ambiguous normalized fixed links did not fail")
+        failures.append("ambiguous fixed links did not fail")
     stage.RemovePrim(sibling_path)
 
     geometry_link = UsdGeom.Cube.Define(stage, f"{robot_path}/geometry_link").GetPrim()
@@ -837,8 +816,11 @@ def main() -> int:
     parser.add_argument(
         "--simulator", required=True, choices=["mujoco", "mjwarp", "isaaclab2", "isaaclab3", "isaacsim"]
     )
-    parser.add_argument("--physics-backend", choices=["physx", "newton"], default="physx")
-    parser.add_argument("--renderer", choices=["isaac_rtx", "newton_warp", "ovrtx"], default="isaac_rtx")
+    add_isaaclab3_arguments(parser)
+    parser.add_argument(
+        "--disabled-child-target", action="store_true", help="exercise the nested disabled-body SDK limit"
+    )
+    parser.add_argument("--require-kit", action="store_true", help="exercise the Isaac Lab 3 Kit ray caster")
     parser.add_argument("--num-envs", type=int, default=1)
     parser.add_argument("--result-file", default=None)
     parser.add_argument(
@@ -849,16 +831,19 @@ def main() -> int:
     args = parser.parse_args()
     if args.physics_backend == "newton" and args.simulator != "isaaclab3":
         parser.error("--physics-backend newton requires --simulator isaaclab3")
+    if args.require_kit and args.simulator != "isaaclab3":
+        parser.error("--require-kit requires --simulator isaaclab3")
 
     from tests.simulators import _camera_presets, _lidar_presets
 
+    if args.disabled_child_target and args.simulator != "isaaclab3":
+        parser.error("--disabled-child-target requires --simulator isaaclab3")
     sim_arg = "mujoco" if args.simulator == "mjwarp" else args.simulator
-    native_disabled_child = False
-    if args.simulator in ("isaaclab2", "isaaclab3", "isaacsim"):
+    native_disabled_child = args.disabled_child_target
+    if native_disabled_child:
         from holosoma.simulator.isaacsim.backends import get_backend
 
-        backend = get_backend("isaaclab3" if args.simulator == "isaaclab3" else "isaaclab2")
-        native_disabled_child = backend.is_isaaclab3
+        backend = get_backend("isaaclab3")
     sensors = dict(_lidar_presets.LIDAR_RIG)
     if args.simulator in {"mujoco", "mjwarp"}:
         sensors["downward_filtered"] = _lidar_presets.downward_filtered_lidar
@@ -889,7 +874,9 @@ def main() -> int:
         "terrain_locomotion_plane",
         sensors=sensors,
     )
-    if args.simulator == "isaaclab3":
+    config = configure_isaaclab3(config, args)
+    if args.require_kit:
+        sim_config = config.simulator.config.sim
         config = dataclasses.replace(
             config,
             simulator=dataclasses.replace(
@@ -897,12 +884,7 @@ def main() -> int:
                 config=dataclasses.replace(
                     config.simulator.config,
                     sim=dataclasses.replace(
-                        config.simulator.config.sim,
-                        isaaclab3=dataclasses.replace(
-                            config.simulator.config.sim.isaaclab3,
-                            physics_backend=args.physics_backend,
-                            renderer=args.renderer,
-                        ),
+                        sim_config, isaaclab3=dataclasses.replace(sim_config.isaaclab3, require_kit=True)
                     ),
                 ),
             ),
@@ -923,7 +905,7 @@ def main() -> int:
             simulator=dataclasses.replace(config.simulator, _target_="tests.simulators.lidar_assert.IsaacSim"),
         )
 
-    if args.simulator in ("isaaclab2", "isaaclab3", "isaacsim"):
+    if args.simulator in ISAACLAB_SIMULATORS:
         isaaclab_spec = find_spec("isaaclab")
         isaaclab_roots = () if isaaclab_spec is None else (isaaclab_spec.submodule_search_locations or ())
         has_multi_mesh_ray_caster = any(
@@ -965,7 +947,7 @@ def main() -> int:
     if manager is None:
         failures.append("sensor manager was not created")
     else:
-        if args.simulator in ("isaaclab2", "isaaclab3", "isaacsim"):
+        if args.simulator in ISAACLAB_SIMULATORS:
             failures += _check_isaacsim_prim_resolution_helpers(sim.backend)
             failures += _check_isaacsim_native_configs(sim, manager)
         manager.get_lidar("cyclic_target")  # registration assertion: raises if the preset omitted it
@@ -1088,6 +1070,9 @@ def main() -> int:
                 second_target_direction,
                 distance=2.0,
             )
+            if args.simulator in ISAACLAB_SIMULATORS:
+                # A viewer can read the old scan before FRAME_END changes its directions.
+                _ = sim.scene.sensors[cyclic_record.name].data
             sim.hooks.emit(Phase.FRAME_END)
             if cyclic_record.name in manager.last_lidar_due:
                 captured_next_cyclic_window = True

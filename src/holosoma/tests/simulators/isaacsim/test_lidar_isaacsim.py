@@ -68,3 +68,58 @@ def test_lidar_ovrtx_runtime(physics, tmp_path, run_isaacsim_harness, isaaclab_b
         timeout=900,
         result_file=result_file,
     )
+
+
+def test_lidar_kit_runtime(tmp_path, run_isaacsim_harness, isaaclab_backend):
+    if isaaclab_backend != "isaaclab3":
+        pytest.skip("Explicit Kit LiDAR coverage requires the Isaac Lab 3 profile")
+    result_file = tmp_path / "lidar-kit.txt"
+    run_isaacsim_harness(
+        _HARNESS,
+        "--require-kit",
+        "--num-envs",
+        "3",
+        "--result-file",
+        str(result_file),
+        label="isaaclab3/physx/kit-lidar",
+        timeout=900,
+        result_file=result_file,
+    )
+
+
+@pytest.mark.parametrize(("physics", "require_kit"), [("physx", False), ("physx", True), ("newton", False)])
+def test_lidar_disabled_child_sdk_limit(physics, require_kit, tmp_path, run_isaacsim_harness, isaaclab_backend):
+    """Keep the unsupported nested-body asset separate from working LiDAR coverage."""
+    if isaaclab_backend != "isaaclab3":
+        pytest.skip("Nested disabled-body coverage requires the Isaac Lab 3 profile")
+    result_file = tmp_path / "lidar-disabled-child.txt"
+    try:
+        run_isaacsim_harness(
+            _HARNESS,
+            "--disabled-child-target",
+            "--physics-backend",
+            physics,
+            *(["--require-kit"] if require_kit else []),
+            "--num-envs",
+            "3",
+            "--result-file",
+            str(result_file),
+            label=f"isaaclab3/{physics}/disabled-child-lidar",
+            timeout=900,
+            result_file=result_file,
+        )
+    except AssertionError as error:
+        output = str(error)
+        if physics == "newton":
+            expected = (
+                "SolverMuJoCo cannot convert bodies that are outside articulations "
+                "and have no standalone joint to world. "
+                "Bodies: ['/World/envs/env_0/scan_target/disabled_ray_target']. Related joints: []."
+            )
+            if expected in output and "solver_mujoco.py" in output:
+                pytest.xfail("Pinned Newton importer creates a disconnected body for the disabled rigid child")
+        else:
+            expected = "Expected 1 prims at '/World/envs/env_[^/]+/scan_target', found 2."
+            if expected in output and "resolve_matching_prims_from_source" in output:
+                pytest.xfail("Pinned PhysX rigid-object view counts the disabled child as another rigid body")
+        raise

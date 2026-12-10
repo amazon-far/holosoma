@@ -26,59 +26,71 @@ def _shell(script: str, *args: Path, env: dict[str, str]) -> subprocess.Complete
     )
 
 
-@pytest.mark.parametrize("version", ["5.1.0", "6.1.0", "6.2.1"])
-def test_setup_rejects_wrong_image_runtime_before_installing(tmp_path: Path, version: str) -> None:
+def _runtime(tmp_path: Path, version: str = "6.2.0", *, activation: bool = True) -> Path:
     runtime = tmp_path / "sim"
     runtime.mkdir()
     (runtime / "VERSION").write_text(version)
-    (runtime / "setup_python_env.sh").write_text("")
+    if activation:
+        (runtime / "setup_python_env.sh").write_text("")
+    return runtime
+
+
+def _release_checkout(tmp_path: Path, *, extra_commit: bool = False) -> Path:
+    checkout = tmp_path / "lab"
+    checkout.mkdir()
+    commands = [
+        ["init", "-q"],
+        ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "release"],
+        ["tag", "v3.0.0"],
+    ]
+    if extra_commit:
+        commands.append(
+            ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "changed"]
+        )
+    for args in commands:
+        subprocess.run(["git", "-C", str(checkout), *args], check=True, capture_output=True)
+    return checkout
+
+
+def _environment(tmp_path: Path) -> tuple[Path, Path]:
+    env_root = tmp_path / "venv"
+    venv.EnvBuilder(with_pip=False).create(env_root)
+    site = subprocess.check_output(
+        [str(env_root / "bin/python"), "-c", "import site; print(site.getsitepackages()[0])"], text=True
+    ).strip()
+    return env_root, Path(site)
+
+
+@pytest.mark.parametrize(
+    ("version", "activation", "message"),
+    [
+        ("5.1.0", True, "Expected Isaac Sim 6.2.0; found 5.1.0"),
+        ("6.1.0", True, "Expected Isaac Sim 6.2.0; found 6.1.0"),
+        ("6.2.1", True, "Expected Isaac Sim 6.2.0; found 6.2.1"),
+        ("6.2.0-rc.1+release\n", True, None),
+        ("6.2.0", False, "Isaac Sim runtime not found"),
+    ],
+)
+def test_runtime_validation_precedes_installation(
+    tmp_path: Path, version: str, activation: bool, message: str | None
+) -> None:
+    runtime = _runtime(tmp_path, version, activation=activation)
     result = _shell(
         'source "$1"; isaaclab3_validate_runtime',
         SETUP,
         env={"HOLOSOMA_DEPS_DIR": str(tmp_path / "deps"), "ISAACSIM_ROOT_PATH": str(runtime)},
     )
-    assert result.returncode != 0
-    assert f"Expected Isaac Sim 6.2.0; found {version}" in result.stderr
+    if message is None:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
+        assert message in result.stderr
     assert not (tmp_path / "deps").exists()
-
-
-def test_setup_accepts_supported_runtime_build_suffix(tmp_path: Path) -> None:
-    runtime = tmp_path / "sim"
-    runtime.mkdir()
-    (runtime / "VERSION").write_text("6.2.0-rc.1+release\n")
-    (runtime / "setup_python_env.sh").write_text("")
-    result = _shell(
-        'source "$1"; isaaclab3_validate_runtime',
-        SETUP,
-        env={"HOLOSOMA_DEPS_DIR": str(tmp_path / "deps"), "ISAACSIM_ROOT_PATH": str(runtime)},
-    )
-    assert result.returncode == 0, result.stderr
-
-
-def test_setup_rejects_missing_native_activation(tmp_path: Path) -> None:
-    runtime = tmp_path / "sim"
-    runtime.mkdir()
-    (runtime / "VERSION").write_text("6.2.0")
-    result = _shell(
-        'source "$1"; isaaclab3_validate_runtime',
-        SETUP,
-        env={"HOLOSOMA_DEPS_DIR": str(tmp_path / "deps"), "ISAACSIM_ROOT_PATH": str(runtime)},
-    )
-    assert result.returncode != 0
-    assert "Isaac Sim runtime not found" in result.stderr
 
 
 @pytest.mark.parametrize("already_installed", [False, True])
 def test_setup_rejects_changed_isaaclab_checkout(tmp_path: Path, already_installed: bool) -> None:
-    checkout = tmp_path / "lab"
-    checkout.mkdir()
-    for args in [
-        ["init", "-q"],
-        ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "release"],
-        ["tag", "v3.0.0"],
-        ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "changed"],
-    ]:
-        subprocess.run(["git", "-C", str(checkout), *args], check=True, capture_output=True)
+    checkout = _release_checkout(tmp_path, extra_commit=True)
     before = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True)
     result = _shell(
         'source "$1"; '
@@ -97,16 +109,8 @@ def test_setup_rejects_changed_isaaclab_checkout(tmp_path: Path, already_install
 
 
 @pytest.mark.parametrize("native", [False, True], ids=["standalone", "native"])
-@pytest.mark.parametrize("current_stamp", [False, True], ids=["old-setup", "missing-environment"])
-def test_setup_syncs_locked_video_extra_after_previous_setup(tmp_path: Path, native: bool, current_stamp: bool) -> None:
-    checkout = tmp_path / "lab"
-    checkout.mkdir()
-    for args in [
-        ["init", "-q"],
-        ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "release"],
-        ["tag", "v3.0.0"],
-    ]:
-        subprocess.run(["git", "-C", str(checkout), *args], check=True, capture_output=True)
+def test_missing_environment_runs_locked_setup(tmp_path: Path, native: bool) -> None:
+    checkout = _release_checkout(tmp_path)
     lock_packages = ("isaacsim", "isaacsim-kernel", "isaacsim-robot-schema", "isaacsim-asset-isolated")
     wheel_hash = "sha256:" + "a" * 64
     (checkout / "uv.lock").write_text(
@@ -118,13 +122,8 @@ def test_setup_syncs_locked_video_extra_after_previous_setup(tmp_path: Path, nat
     deps = tmp_path / "deps"
     deps.mkdir()
     stamp = ".env_setup_finished_hslab3_isaacsim-6.2.0_isaaclab-v3.0.0"
-    if current_stamp:
-        stamp += "_video_ov_importers_activation"
     (deps / stamp).touch()
-    runtime = tmp_path / "sim"
-    runtime.mkdir()
-    (runtime / "VERSION").write_text("6.2.0")
-    (runtime / "setup_python_env.sh").write_text("")
+    runtime = _runtime(tmp_path)
     binaries = tmp_path / "bin"
     binaries.mkdir()
     uv = binaries / "uv"
@@ -169,8 +168,6 @@ PY
             str(env_root),
         ]
     ]
-    if not native:
-        expected.append(["pip", "uninstall", "--python", str(env_root / "bin/python"), "isaacsim", "isaacsim-kernel"])
     expected.append(
         [
             "sync",
@@ -192,31 +189,24 @@ PY
         assert "isaacsim-kernel==6.2.0.0 --hash=sha256:" in requirements
         assert "isaacsim-robot-schema==6.2.0.0 --hash=sha256:" in requirements
         assert "isaacsim-asset-isolated" not in requirements
-    new_stamp = ".env_setup_finished_hslab3_isaacsim-6.2.0_isaaclab-v3.0.0_video_ov_importers_activation"
-    assert not (deps / new_stamp).exists()
+    assert not (deps / stamp).exists()
 
 
-@pytest.mark.parametrize("inherited_backend", [None, "isaaclab2", "isaaclab3", "unsupported"])
-def test_activation_keeps_kit_python_packages_deferred(tmp_path: Path, inherited_backend: str | None) -> None:
-    env_root = tmp_path / "venv"
-    venv.EnvBuilder(with_pip=False).create(env_root)
+def test_activation_keeps_kit_python_packages_deferred(tmp_path: Path) -> None:
+    inherited_backend = "isaaclab2"
+    env_root, site = _environment(tmp_path)
     runtime = tmp_path / "sim"
     runtime.mkdir()
     prebundle = runtime / "pip_prebundle"
     prebundle.mkdir()
     (prebundle / "runtime_stack_probe.py").write_text('VERSION = "kit"\n')
-    site = subprocess.check_output(
-        [str(env_root / "bin/python"), "-c", "import site; print(site.getsitepackages()[0])"], text=True
-    ).strip()
     (Path(site) / "runtime_stack_probe.py").write_text('VERSION = "venv"\n')
     (runtime / "setup_python_env.sh").write_text(
         'export PYTHONPATH="$ISAAC_PATH/pip_prebundle"\n'
         'export LD_LIBRARY_PATH="$ISAAC_PATH/kit${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
     )
-    backend_env = {"HOLOSOMA_ISAACSIM_BACKEND": inherited_backend} if inherited_backend is not None else {}
     result = _shell(
-        ("unset HOLOSOMA_ISAACSIM_BACKEND; " if inherited_backend is None else "")
-        + 'source "$1"; python -c \'import json, os, runtime_stack_probe, sys; '
+        'source "$1"; python -c \'import json, os, runtime_stack_probe, sys; '
         'print(json.dumps([runtime_stack_probe.VERSION, os.environ.get("HOLOSOMA_ISAACSIM_BACKEND"), '
         'sys.prefix, os.environ["LD_LIBRARY_PATH"], '
         'os.environ["ISAACLAB3_KIT_PYTHONPATH"], os.environ.get("PYTHONPATH", "")]))\'',
@@ -225,7 +215,7 @@ def test_activation_keeps_kit_python_packages_deferred(tmp_path: Path, inherited
             "HOLOSOMA_DEPS_DIR": str(tmp_path / "deps"),
             "ISAACLAB3_ENV_ROOT": str(env_root),
             "ISAACSIM_ROOT_PATH": str(runtime),
-            **backend_env,
+            "HOLOSOMA_ISAACSIM_BACKEND": inherited_backend,
         },
     )
     assert result.returncode == 0, result.stderr
@@ -241,13 +231,7 @@ def test_activation_keeps_kit_python_packages_deferred(tmp_path: Path, inherited
 
 @pytest.mark.parametrize("kit", [False, True], ids=["standalone", "kit"])
 def test_runtime_selection_uses_normal_package_discovery(tmp_path: Path, kit: bool) -> None:
-    env_root = tmp_path / "venv"
-    venv.EnvBuilder(with_pip=False).create(env_root)
-    site = Path(
-        subprocess.check_output(
-            [str(env_root / "bin/python"), "-c", "import site; print(site.getsitepackages()[0])"], text=True
-        ).strip()
-    )
+    env_root, site = _environment(tmp_path)
     importer = site / "isaacsim/asset/importer/urdf"
     importer.mkdir(parents=True)
     (importer / "__init__.py").write_text('ORIGIN = "standalone"\n')

@@ -91,9 +91,7 @@ def build_terrain_fixtures(
     if terrain_state.mesh_type not in ["fake", None]:
         # Add a height scanner to the torso to detect the height of the terrain mesh
         # TODO: Scene USD files need ground mapping
-        alignment_kwargs: dict[str, str | bool] = (
-            {"ray_alignment": "yaw"} if backend.is_isaaclab3 else {"attach_yaw_only": True}
-        )
+        alignment_kwargs = backend.height_scanner_alignment
         height_scanner_cfg = RayCasterCfg(
             prim_path=resolve_robot_link_prim_expression(robot_base_body_name, backend=backend),
             offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 0.0)),
@@ -151,9 +149,7 @@ def build_terrain_fixtures(
     return TerrainFixtures(global_collision_prims, height_scanner_cfg, terrain)
 
 
-def register_terrain_mesh_cache(
-    terrain_manager: TerrainManager, scene: InteractiveScene, *, backend: IsaacLabBackendAdapter
-) -> None:
+def register_terrain_mesh_cache(terrain_manager: TerrainManager, scene: InteractiveScene) -> None:
     """Register the ground's ray-cast mesh at ``/World/ground`` in IsaacLab's ray-caster cache.
 
     Trimesh/OBJ terrain shares the terrain manager's mesh; plane terrain gets a flat square
@@ -161,9 +157,6 @@ def register_terrain_mesh_cache(
     constructed, since IsaacLab's config validator would recurse into a populated
     ``RayCaster.meshes``, and before they initialize.
     """
-    if backend.is_isaaclab3:
-        # Lab 3 concrete casters extract/cache the actual ground geometry themselves.
-        return
     from isaaclab.sensors import RayCaster
 
     terrain_state = terrain_manager.get_state("locomotion_terrain")

@@ -32,6 +32,7 @@ if sys.path and sys.path[0].endswith("simulators"):
     sys.path.pop(0)
 
 from tests.simulators._sim_harness import (
+    ISAACLAB_SIMULATORS,
     add_isaaclab3_arguments,
     build_run_sim_config,
     configure_isaaclab3,
@@ -177,7 +178,7 @@ def main() -> int:
 
     def _hold_dof() -> None:
         # Restore joints to the spawn pose with zero velocity. MuJoCo is unaffected by this flake.
-        if args.simulator in ("isaaclab2", "isaaclab3", "isaacsim"):
+        if args.simulator in ISAACLAB_SIMULATORS:
             sim.dof_pos[_all_ids] = _spawn_dof_pos
             sim.dof_vel[_all_ids] = 0.0
             sim.forward_kinematics()

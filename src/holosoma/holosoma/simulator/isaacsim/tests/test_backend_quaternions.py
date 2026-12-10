@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from collections.abc import Callable
 from types import ModuleType
 
 import numpy as np
@@ -14,7 +13,7 @@ import torch
 
 from holosoma.simulator.isaacsim.backends.isaaclab2 import IsaacLab2Backend
 from holosoma.simulator.isaacsim.backends.isaaclab3 import IsaacLab3Backend
-from holosoma.simulator.isaacsim.state_utils import fullstate_wxyz_to_xyzw, fullstate_xyzw_to_wxyz
+from holosoma.simulator.isaacsim.state_utils import fullstate_wxyz_to_xyzw
 
 pytestmark = pytest.mark.no_sim
 
@@ -81,20 +80,12 @@ def test_runtime_quaternions_keep_batched_values_dtype_and_native_identity(famil
         assert backend.quat_from_native(xyzw) is xyzw
 
 
-@pytest.mark.parametrize(
-    ("convert", "state", "expected"),
-    [
-        (fullstate_wxyz_to_xyzw, [[10, 20, 30, 4, 1, 2, 3, 40, 50]], [[10, 20, 30, 1, 2, 3, 4, 40, 50]]),
-        (fullstate_xyzw_to_wxyz, [[10, 20, 30, 1, 2, 3, 4, 40, 50]], [[10, 20, 30, 4, 1, 2, 3, 40, 50]]),
-    ],
-)
-def test_full_state_helpers_reuse_quaternion_conversion_without_changing_other_columns(
-    convert: Callable[[torch.Tensor], torch.Tensor], state: list[list[int]], expected: list[list[int]]
-) -> None:
-    values = torch.tensor(state, dtype=torch.float32)
+def test_full_state_helper_preserves_other_columns_and_input() -> None:
+    values = torch.tensor([[10, 20, 30, 4, 1, 2, 3, 40, 50]], dtype=torch.float32)
     original = values.clone()
-    result = convert(values)
-    torch.testing.assert_close(result, torch.tensor(expected, dtype=torch.float32), rtol=0, atol=0)
+    result = fullstate_wxyz_to_xyzw(values)
+    expected = torch.tensor([[10, 20, 30, 1, 2, 3, 4, 40, 50]], dtype=torch.float32)
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)
     torch.testing.assert_close(values, original, rtol=0, atol=0)
     assert result.data_ptr() != values.data_ptr()
 

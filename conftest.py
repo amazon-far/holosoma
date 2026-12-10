@@ -43,8 +43,7 @@ _ALL_MARKERS = {
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--isaaclab-backend",
-        "--isaacsim-backend",
-        choices=["isaaclab2", "isaaclab3", "isaacsim"],
+        choices=["isaaclab2", "isaaclab3"],
         default="isaaclab2",
         help="Isaac Sim version for the simulator tests (default: isaaclab2)",
     )
@@ -52,21 +51,15 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 @pytest.fixture(scope="session")
 def isaaclab_backend(pytestconfig: pytest.Config) -> str:
-    selected = pytestconfig.getoption("--isaaclab-backend")
-    return "isaaclab2" if selected == "isaacsim" else selected
-
-
-@pytest.fixture(scope="session")
-def isaacsim_simulator(isaaclab_backend: str) -> str:
-    return isaaclab_backend
+    return pytestconfig.getoption("--isaaclab-backend")
 
 
 @pytest.fixture
-def run_isaacsim_harness(isaacsim_simulator: str) -> Callable[..., subprocess.CompletedProcess[str]]:
+def run_isaacsim_harness(isaaclab_backend: str) -> Callable[..., subprocess.CompletedProcess[str]]:
     """Run each native child with the explicitly selected pytest profile."""
     from tests.simulators._run_harness import run_isaacsim_harness as run_selected_harness
 
-    return partial(run_selected_harness, simulator=isaacsim_simulator)
+    return partial(run_selected_harness, simulator=isaaclab_backend)
 
 
 def pytest_configure(config):

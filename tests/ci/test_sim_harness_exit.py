@@ -11,18 +11,20 @@ pytestmark = pytest.mark.no_sim
 
 
 @pytest.mark.parametrize(
-    ("action", "status", "error_text"),
+    ("action", "status", "error_text", "traceback"),
     [
-        ("return 0", 0, None),
-        ("return 19", 19, None),
-        ("raise RuntimeError('controlled harness failure')", 1, "RuntimeError: controlled harness failure"),
-        ("raise KeyboardInterrupt", 130, None),
-        ("raise SystemExit(17)", 17, None),
-        ("raise SystemExit()", 0, None),
-        ("raise SystemExit('controlled explicit failure')", 1, "controlled explicit failure"),
+        ("return 0", 0, None, False),
+        ("return 19", 19, None, False),
+        ("raise RuntimeError('controlled harness failure')", 1, "RuntimeError: controlled harness failure", True),
+        ("raise KeyboardInterrupt", 130, None, False),
+        ("raise SystemExit(17)", 17, None, False),
+        ("raise SystemExit()", 0, None, False),
+        ("raise SystemExit('controlled explicit failure')", 1, "controlled explicit failure", False),
     ],
 )
-def test_hard_exit_preserves_real_child_verdict(action: str, status: int, error_text: str | None) -> None:
+def test_hard_exit_preserves_real_child_verdict(
+    action: str, status: int, error_text: str | None, traceback: bool
+) -> None:
     script = f"""
 import atexit
 import os
@@ -52,5 +54,5 @@ run_and_hard_exit(main)
     assert "buffered harness stderr" in child.stderr
     if error_text is not None:
         assert error_text in child.stderr
-    if action.startswith("raise RuntimeError"):
+    if traceback:
         assert "Traceback (most recent call last)" in child.stderr

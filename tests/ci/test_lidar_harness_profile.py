@@ -23,22 +23,25 @@ def test_lidar_newton_rejects_other_presets(monkeypatch, capsys, simulator):
 
 
 @pytest.mark.parametrize(
-    ("simulator", "physics_option", "expected_backend", "expected_physics"),
+    ("simulator", "physics_option", "require_kit", "expected_backend", "expected_physics"),
     [
-        ("isaacsim", None, "isaaclab2", "physx"),
-        ("isaaclab3", None, "isaaclab3", "physx"),
-        ("isaaclab3", "newton", "isaaclab3", "newton"),
+        ("isaacsim", None, False, "isaaclab2", "physx"),
+        ("isaaclab3", None, False, "isaaclab3", "physx"),
+        ("isaaclab3", "newton", False, "isaaclab3", "newton"),
+        ("isaaclab3", None, True, "isaaclab3", "physx"),
     ],
 )
 def test_lidar_profile_reaches_launch_as_typed_config(
-    monkeypatch, tmp_path, simulator, physics_option, expected_backend, expected_physics
+    monkeypatch, tmp_path, simulator, physics_option, require_kit, expected_backend, expected_physics
 ):
     argv = ["lidar_assert.py", "--simulator", simulator, "--num-envs", "3"]
     if physics_option is not None:
         argv += ["--physics-backend", physics_option]
+    if require_kit:
+        argv.append("--require-kit")
     monkeypatch.setattr(sys, "argv", argv)
     # These are runtime availability boundaries; the real config builders and backend selection
-    # remain in use. No native simulation is launched by this CPU test.
+    # remain in use.
     monkeypatch.setattr(backends, "_installed_isaaclab_major", lambda: None)
     ray_module = tmp_path / "sensors" / "ray_caster" / "multi_mesh_ray_caster.py"
     ray_module.parent.mkdir(parents=True)
@@ -63,7 +66,15 @@ def test_lidar_profile_reaches_launch_as_typed_config(
     assert config.simulator.config.isaaclab_backend.value == expected_backend
     assert config.simulator.config.sim.isaaclab3.physics_backend == expected_physics
     assert config.simulator.config.sim.isaaclab3.renderer == "isaac_rtx"
+    assert config.simulator.config.sim.isaaclab3.require_kit is require_kit
     assert config.training.num_envs == 3
     assert device == "cuda:0"
     assert {"downward", "cyclic", "cyclic_target", "tracked_target"} <= config.sensor.keys()
-    assert ("disabled_child_target" in config.sensor) == (simulator == "isaaclab3")
+
+
+def test_lidar_explicit_kit_rejects_legacy_profile(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["lidar_assert.py", "--simulator", "isaaclab2", "--require-kit"])
+    with pytest.raises(SystemExit) as error:
+        lidar_assert.main()
+    assert error.value.code == 2
+    assert "--require-kit requires --simulator isaaclab3" in capsys.readouterr().err

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from argparse import Namespace
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Any
 
@@ -15,16 +15,69 @@ if TYPE_CHECKING:
 
 
 class IsaacLabBackendAdapter(ABC):
-    """Native operations that changed between Isaac Lab releases.
-
-    The frontend owns scene authoring, state registration and scheduling. An
-    adapter retains only the selected runtime options and whether rendering is
-    needed; it does not own simulation state. Instances keep these choices local
-    rather than storing them on a process-wide class.
-    """
+    """SDK operations and runtime requirements, without simulation state."""
 
     isaaclab_major: int
     env_regex_ns: str
+
+    def __init__(self, *, rendering: bool = True, camera_rendering: bool | None = None, video_enabled: bool = False):
+        self._rendering = rendering
+        self.needs_camera_rendering = rendering if camera_rendering is None else camera_rendering
+        self.video_enabled = video_enabled
+
+    @property
+    def needs_rendering(self) -> bool:
+        """Whether cameras, movies, a viewer or explicit Kit arguments need visual runtimes."""
+        return self._rendering
+
+    supports_mount_pose_edit = True
+    raycast_mesh_is_shared = True
+    movie_camera_is_scene_sensor = False
+    requires_viewer_scene_update = True
+    requires_robot_physics = False
+
+    @property
+    def height_scanner_alignment(self) -> dict[str, str | bool]:
+        return {"attach_yaw_only": True}
+
+    def register_terrain_mesh_cache(self, terrain_manager: Any, scene: Any) -> None:
+        from ..scene_fixtures import register_terrain_mesh_cache
+
+        register_terrain_mesh_cache(terrain_manager, scene)
+
+    def camera_updates_pose(self, mount: Any) -> bool:
+        """Whether a mounted native camera must publish its latest pose."""
+        return False
+
+    def raycast_terrain_paths(self, discover: Callable[[str, str], list[str]]) -> list[str]:
+        from ..raycast_targets import TERRAIN_PRIM_PATH
+
+        return [TERRAIN_PRIM_PATH]
+
+    def movie_camera_path(self, name: str) -> str:
+        return f"/World/{name}"
+
+    def movie_camera_index(self, record_env_id: int) -> int:
+        return 0
+
+    def create_movie_pose_view(self, frontend: Any, name: str, record_env_id: int) -> Any:
+        """Create a separate USD pose publisher when native cameras need one."""
+        return None
+
+    def author_robot_physics(self, prim_path: str, asset_config: Any, *, stage: Any, material_defaults: Any) -> None:
+        """Author engine-specific robot schemas before scene replication."""
+
+    def configure_launcher_args(self, args: Any) -> None:
+        if self.needs_camera_rendering:
+            args.enable_cameras = True
+
+    @abstractmethod
+    def enable_offscreen_rendering(self) -> None:
+        """Enable native camera output before constructing the simulation context."""
+
+    @abstractmethod
+    def close_app(self, app: Any, exit_code: int) -> None:
+        """Close the runtime with the requested process exit status."""
 
     @property
     def is_isaaclab3(self) -> bool:
@@ -75,10 +128,6 @@ class IsaacLabBackendAdapter(ABC):
     @abstractmethod
     def tensor(self, value: Any) -> Tensor:
         """Return a zero-copy Torch view of a native data field."""
-
-    @abstractmethod
-    def native_tensor(self, value: Any) -> Tensor:
-        """Return a Torch view of a raw physics view's buffer."""
 
     @abstractmethod
     def config_quat_to_native(self, quat: Sequence[float]) -> tuple[float, float, float, float]:

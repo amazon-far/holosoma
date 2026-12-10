@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import isaaclab.sim as sim_utils
 import torch
 from isaaclab.utils.math import quat_apply
 
-from holosoma.simulator.isaacsim.prim_utils import is_rigid_body_enabled
+from holosoma.simulator.isaacsim.prim_utils import enabled_rigid_body_owner, is_rigid_body_enabled
 from holosoma.simulator.isaacsim.raycast_targets import RobotMeshPoses, _is_path_at_or_below
 
 if TYPE_CHECKING:
@@ -154,46 +154,49 @@ def legacy_mutable_ray_caster_class() -> type[Any]:
     return MutableMultiMeshRayCaster
 
 
-@lru_cache(maxsize=1)
-def physx_mutable_ray_caster_class() -> type[Any]:
-    """Keep Lab 3's persistent Warp ray/mesh buffers and native pose tracking.
-
-    A concrete PhysX class is used because subclassing the backend-dispatch factory does not
-    retain our overrides. Only the fixed-shape scan-pattern update is added; native kernels
-    continue to handle tracked mesh offsets and final-pose ray casting.
-    """
-    from isaaclab_physx.sensors import MultiMeshRayCaster
-
-    class MutableWarpMultiMeshRayCaster(_MutableWarpRayDirections, MultiMeshRayCaster):
-        pass
-
-    return MutableWarpMultiMeshRayCaster
+@lru_cache(maxsize=None)
+def mutable_warp_ray_caster_class(base: type[Any]) -> type[Any]:
+    """Add mutable scan directions and enabled-body tracking to a native caster."""
+    return type("Mutable" + base.__name__, (_MutableWarpRayDirections, base), {})
 
 
-@lru_cache(maxsize=1)
-def ovphysx_mutable_ray_caster_class() -> type[Any]:
-    """Use the OVPhysX caster's native views without loading Kit physics."""
-    from isaaclab_ov.sensors.ray_caster import MultiMeshRayCaster
-
-    class MutableOvPhysxMultiMeshRayCaster(_MutableWarpRayDirections, MultiMeshRayCaster):
-        pass
-
-    return MutableOvPhysxMultiMeshRayCaster
+def _enabled_owner(prim: Any) -> Any:
+    owner = enabled_rigid_body_owner(prim)
+    if owner is not None:
+        return owner
+    raise RuntimeError(f"Ray-cast target {str(prim.GetPath())!r} has no enabled rigid-body owner.")
 
 
-@lru_cache(maxsize=1)
-def newton_mutable_ray_caster_class() -> type[Any]:
-    """Retain configured visual targets through Newton's concrete mesh caster."""
-    from isaaclab_newton.sensors import LegacyMultiMeshRayCaster
-
-    class MutableNewtonMultiMeshRayCaster(_MutableWarpRayDirections, LegacyMultiMeshRayCaster):
-        pass
-
-    return MutableNewtonMultiMeshRayCaster
+def _enabled_owner_expressions(expressions: list[str]) -> list[str]:
+    owners = []
+    for expression in expressions:
+        matches = sim_utils.resolve_matching_prims_from_source(expression, raise_if_no_matches=False)
+        if not matches:
+            owners.append(expression)
+        for prim, destination in matches:
+            owner = _enabled_owner(prim)
+            suffix = str(prim.GetPath())[len(str(owner.GetPath())) :]
+            owners.append(destination.removesuffix(suffix) if suffix else destination)
+    return list(dict.fromkeys(owners))
 
 
 class _MutableWarpRayDirections:
-    """Update either native caster's fixed-size Warp pattern in place."""
+    """Keep native Warp buffers and resolve targets without changing physics schemas."""
+
+    def _load_target_prim_warp_mesh(self: Any, target_prim: Any, target_cfg: Any, reference_prim: Any = None) -> int:
+        if target_cfg.track_mesh_transforms and reference_prim is not None:
+            reference_prim = _enabled_owner(reference_prim)
+        return int(
+            cast(Any, super())._load_target_prim_warp_mesh(target_prim, target_cfg, reference_prim=reference_prim)
+        )
+
+    def _create_tracked_target_view(self: Any, target_prim_paths: str | list[str]) -> Any:
+        paths = [target_prim_paths] if isinstance(target_prim_paths, str) else target_prim_paths
+        return cast(Any, super())._create_tracked_target_view(_enabled_owner_expressions(paths))
+
+    def _resolve_target_owner_exprs(self: Any, prim_expr: str) -> list[str]:
+        # Newton registers target sites before its mesh views initialize.
+        return _enabled_owner_expressions(cast(Any, super())._resolve_target_owner_exprs(prim_expr))
 
     @property
     def ray_starts_w(self: Any) -> torch.Tensor:
@@ -213,6 +216,7 @@ class _MutableWarpRayDirections:
 
     def mark_outdated(self: Any) -> None:
         self._is_outdated.fill_(True)
+        self._data_dirty = True
 
 
 @lru_cache(maxsize=1)

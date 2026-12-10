@@ -18,8 +18,9 @@ import pytest
 
 from holosoma.simulator.isaacsim import backends
 
+pytestmark = pytest.mark.no_sim
 
-@pytest.mark.no_sim
+
 @pytest.mark.parametrize("backend_name", ["isaaclab2", "isaaclab3"])
 def test_simulation_config_uses_control_cadence(monkeypatch: pytest.MonkeyPatch, backend_name: str) -> None:
     """Translate the current engine config at the SDK boundary for either version."""
@@ -45,7 +46,6 @@ def test_simulation_config_uses_control_cadence(monkeypatch: pytest.MonkeyPatch,
     assert translated.device == "cuda:1"
 
 
-@pytest.mark.no_sim
 @pytest.mark.parametrize(
     ("metadata_version", "physx_package", "expected_family", "expected_backend"),
     [("0.54.2", False, 2, "isaaclab2"), ("28.0.0", True, 3, "isaaclab3")],
@@ -75,7 +75,6 @@ def test_source_extension_versions_validate_the_explicit_api_family(
         backends.get_backend(conflicting_backend)
 
 
-@pytest.mark.no_sim
 def test_optional_runtime_absent_leaves_explicit_selection_available(monkeypatch: pytest.MonkeyPatch) -> None:
     def missing(_name: str) -> str:
         raise importlib.metadata.PackageNotFoundError("isaaclab")
@@ -89,13 +88,11 @@ def test_optional_runtime_absent_leaves_explicit_selection_available(monkeypatch
         backends.get_backend()  # type: ignore[call-arg]
 
 
-@pytest.mark.no_sim
 def test_unknown_selection_fails_with_the_supported_choices() -> None:
     with pytest.raises(ValueError, match="'isaaclab2' or 'isaaclab3'"):
         backends.get_backend("physx")
 
 
-@pytest.mark.no_sim
 @pytest.mark.parametrize("family", [2, 3])
 def test_backend_selection_accepts_the_config_enum(monkeypatch: pytest.MonkeyPatch, family: int) -> None:
     from holosoma.config_types.simulator import IsaacLabBackend
@@ -106,7 +103,6 @@ def test_backend_selection_accepts_the_config_enum(monkeypatch: pytest.MonkeyPat
     assert backends.get_backend(selection).isaaclab_major == family
 
 
-@pytest.mark.no_sim
 @pytest.mark.parametrize("family", [2, 3])
 def test_tensor_boundary_keeps_the_native_torch_view(family: int) -> None:
     """An adapter must return the native tensor itself, preserving writes and storage."""
@@ -123,7 +119,6 @@ def test_tensor_boundary_keeps_the_native_torch_view(family: int) -> None:
     assert native_torch.tolist() == [1.0, 17.0, 3.0]
 
 
-@pytest.mark.no_sim
 @pytest.mark.parametrize(("family", "expected_namespace"), [(2, "/World/envs/env_.*"), (3, "/World/envs/env_[^/]+")])
 def test_environment_namespace_keeps_native_clone_roots_in_one_path_segment(
     family: int, expected_namespace: str
@@ -144,7 +139,6 @@ def test_environment_namespace_keeps_native_clone_roots_in_one_path_segment(
         )
 
 
-@pytest.mark.no_sim
 def test_native_physics_clock_uses_steps_when_the_manager_clock_is_stopped() -> None:
     """Lab 3 PhysxManager's inherited clock stays zero while physical steps advance."""
     from holosoma.simulator.isaacsim.backends.isaaclab3 import IsaacLab3Backend
@@ -162,7 +156,6 @@ def test_native_physics_clock_uses_steps_when_the_manager_clock_is_stopped() -> 
         assert backend.physics_time(sim) == pytest.approx(expected_seconds), "reading time must not advance it"
 
 
-@pytest.mark.no_sim
 @pytest.mark.parametrize(("namespace_args", "exit_code"), [(False, 0), (True, 23)])
 def test_native_launch_context_outlives_the_returned_app(
     monkeypatch: pytest.MonkeyPatch, namespace_args: bool, exit_code: int
@@ -247,7 +240,6 @@ def test_native_launch_context_outlives_the_returned_app(
     assert events == [("enter", None), ("exit", exit_code)]
 
 
-@pytest.mark.no_sim
 @pytest.mark.parametrize("launcher_failure", [False, True])
 def test_native_teardown_failure_still_exits_launch_context(
     monkeypatch: pytest.MonkeyPatch, launcher_failure: bool

@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import json
 import sys
-import time
 from pathlib import Path
 
 if sys.path and sys.path[0].endswith("simulators"):
@@ -20,7 +18,6 @@ from tests.simulators._sim_harness import build_run_sim_config, launch_simulator
 
 
 def main() -> int:
-    started = time.perf_counter()
     parser = argparse.ArgumentParser()
     parser.add_argument("--simulator", choices=["isaaclab3"], required=True)
     parser.add_argument("--physics", choices=["physx", "newton"], required=True)
@@ -49,7 +46,6 @@ def main() -> int:
     sim = app = None
     try:
         sim, _device, app = launch_simulator(config, device="cuda:0")
-        launched = time.perf_counter()
         sim.set_headless(True)
         sim.setup()
         sim.setup_terrain()
@@ -67,7 +63,6 @@ def main() -> int:
         )
         sim.create_envs(2, torch.zeros(2, 3, device="cuda:0"), initial)
         sim.prepare_sim()
-        ready = time.perf_counter()
         manager = string_to_callable(sim.sim.cfg.physics.class_type)
         if args.physics == "newton":
             from isaaclab_newton.physics import NewtonMJWarpManager
@@ -81,19 +76,7 @@ def main() -> int:
         assert "isaaclab_ov.renderers.ovrtx_renderer" not in sys.modules
         assert "isaaclab_newton.renderers.newton_warp_renderer" not in sys.modules
         assert not any("ovrtx" in str(path).lower() for path in dependencies["libraries"])
-        report = {
-            "physics": args.physics,
-            "renderer_preference": args.renderer,
-            "launch_seconds": launched - started,
-            "ready_seconds": ready - started,
-            **dependencies,
-        }
-        Path(args.result_file).with_suffix(".startup.json").write_text(json.dumps(report, indent=2) + "\n")
-        print(
-            f"PASS: physics-only {args.physics}/{args.renderer}; launch={launched - started:.3f}s, "
-            f"ready={ready - started:.3f}s, no Kit or renderer",
-            flush=True,
-        )
+        print(f"PASS: physics-only {args.physics}/{args.renderer}, no Kit or renderer", flush=True)
     finally:
         close_simulation_resources(sim, app)
     from isaaclab.sim import SimulationContext

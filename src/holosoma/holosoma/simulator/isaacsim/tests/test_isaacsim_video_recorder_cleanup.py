@@ -19,7 +19,9 @@ pytestmark = pytest.mark.no_sim
 
 
 @pytest.mark.parametrize("major", [5, 6])
-def test_sdk_movie_reuses_capture_and_keeps_owned_selected_environment(major: int) -> None:
+def test_sdk_movie_reuses_capture_and_keeps_owned_selected_environment(
+    major: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
     source = torch.zeros((2, 3, 4, 4), dtype=torch.uint8)
     source[0] = 17
     source[1] = 93
@@ -51,10 +53,7 @@ def test_sdk_movie_reuses_capture_and_keeps_owned_selected_environment(major: in
 
     submitted: list[list[Any]] = []
 
-    def refresh(cameras: list[Any]) -> None:
-        submitted.append(cameras)
-
-    backend.refresh_cameras = refresh  # type: ignore[method-assign]
+    monkeypatch.setattr(backend, "refresh_cameras", submitted.append)
     recorder.prepare_frame = lambda: events.append("pose")  # type: ignore[method-assign]
     simulator._sim_step_counter += 1
     recorder._capture_frame_impl()

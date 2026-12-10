@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.simulators._sim_harness import ISAACLAB_SIMULATORS
+
 # Autotools-convention "skip" exit code. A harness that hits a genuinely-runtime skip condition
 # (one the wrapper cannot predict statically — a feature probe / library-availability check)
 # exits with this code and prints a ``SKIP: <reason>`` line; run_harness turns that into a real
@@ -86,8 +88,7 @@ def run_harness(
         check=False,
     )
     if result_file is not None:
-        # Keep actual per-environment outcomes, including failed runs, beside
-        # the verdict for GPU validation. Pytest's failure tail is not the evidence.
+        # Keep full harness output beside the result file, including failed runs.
         Path(result_file).with_suffix(".stdout.log").write_text(result.stdout)
         Path(result_file).with_suffix(".stderr.log").write_text(result.stderr)
     # Runtime skip: the harness signalled (via the autotools-convention exit 77) that this cell is
@@ -119,7 +120,7 @@ def run_isaacsim_harness(
     result_file: str | Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Route a native harness to one explicit preset, preserving all success checks."""
-    if simulator not in {"isaaclab2", "isaaclab3", "isaacsim"}:
+    if simulator not in ISAACLAB_SIMULATORS:
         raise ValueError(f"Expected an Isaac Sim preset, got {simulator!r}.")
     routed_args = []
     arguments = iter(args)

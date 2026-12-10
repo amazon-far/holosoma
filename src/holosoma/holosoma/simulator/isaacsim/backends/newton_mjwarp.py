@@ -39,17 +39,12 @@ class _ConfiguredSolver(SolverMuJoCo):
             sensor_disabled = bool(mask & int(mujoco.mjtDisableBit.mjDSBL_SENSOR))
             if kwargs.get("disable_sensors") and not sensor_disabled:
                 raise ValueError("sim.mujoco.disableflags must include sensor when Newton determinism is requested")
-            # These flags also control Newton's conversion/allocation policy.
-            # Resolve them before the constructor computes its CCD margin and
-            # contact workarounds; changing only MjOption would leave those stale.
             kwargs["enable_multiccd"] = not bool(mask & int(mujoco.mjtDisableBit.mjDSBL_MULTICCD))
             kwargs["disable_contacts"] = bool(mask & int(mujoco.mjtDisableBit.mjDSBL_CONTACT))
             kwargs["disable_sensors"] = sensor_disabled
         super().__init__(model, **kwargs)
 
     def _convert_to_mjc(self, model: Any, state: Any = None, **kwargs: Any) -> Any:
-        # Flags must reach compilation/upload, rather than merely mutate the
-        # CPU model after MJWarp has specialized kernels and allocated buffers.
         cfg = self._holosoma_config
         for name in ("disableflags", "enableflags"):
             value = getattr(cfg, name)
@@ -80,7 +75,6 @@ class NewtonMJWarpManagerAdapter(NewtonMJWarpManager):
         kwargs = cls._filter_solver_kwargs(SolverMuJoCo, solver_cfg)
         kwargs.pop("ls_parallel", None)
         # Public MjOption controls accepted by the pinned Newton constructor.
-        # Keep this boundary explicit instead of probing arbitrary signatures.
         constructor_options = {
             "ccd_iterations",
             "ccd_tolerance",

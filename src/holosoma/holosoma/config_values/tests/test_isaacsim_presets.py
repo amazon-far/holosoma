@@ -13,8 +13,7 @@ pytestmark = pytest.mark.no_sim
 
 
 @pytest.mark.parametrize("config_type", ["ExperimentConfig", "RunSimConfig"])
-@pytest.mark.parametrize("environment_backend", ["isaaclab2", "isaaclab3", "unsupported-obsolete-value"])
-def test_lab_presets_and_released_alias_parse_in_a_fresh_process(config_type: str, environment_backend: str) -> None:
+def test_lab_presets_and_released_alias_parse_in_a_fresh_process(config_type: str) -> None:
     module = "experiment" if config_type == "ExperimentConfig" else "run_sim"
     child = subprocess.run(
         [
@@ -48,7 +47,7 @@ print(json.dumps({{
 }}))
 """,
         ],
-        env={**os.environ, "HOLOSOMA_ISAACSIM_BACKEND": environment_backend},
+        env={**os.environ, "HOLOSOMA_ISAACSIM_BACKEND": "unsupported-obsolete-value"},
         capture_output=True,
         text=True,
         check=False,

@@ -137,26 +137,28 @@ class _IsaacSimReader:
         single-body RigidObject view is [num_envs, k] (no body axis) — handle both."""
         return view[0, bidx] if view.ndim == 3 else view[0]
 
+    @staticmethod
+    def _attribute(asset, name: str):
+        from isaaclab_ov import tensor_types as TT
+
+        articulation = hasattr(asset, "num_joints")
+        attributes = {
+            "masses": TT.BODY_MASS if articulation else TT.RIGID_BODY_MASS,
+            "coms": TT.BODY_COM_POSE if articulation else TT.RIGID_BODY_COM_POSE,
+            "inertias": TT.BODY_INERTIA if articulation else TT.RIGID_BODY_INERTIA,
+            "material_properties": (
+                TT.SHAPE_FRICTION_AND_RESTITUTION if articulation else TT.RIGID_BODY_SHAPE_FRICTION_AND_RESTITUTION
+            ),
+        }
+        return attributes[name]
+
     def _property(self, asset, name: str):
         """Read PhysX directly, without the production randomization adapter."""
         if self._sim.backend.is_isaaclab3:
             import warp as wp
 
             if not self._sim.backend.uses_kit:
-                from isaaclab_ov import tensor_types as TT
-
-                articulation = hasattr(asset, "num_joints")
-                attributes = {
-                    "masses": TT.BODY_MASS if articulation else TT.RIGID_BODY_MASS,
-                    "coms": TT.BODY_COM_POSE if articulation else TT.RIGID_BODY_COM_POSE,
-                    "inertias": TT.BODY_INERTIA if articulation else TT.RIGID_BODY_INERTIA,
-                    "material_properties": (
-                        TT.SHAPE_FRICTION_AND_RESTITUTION
-                        if articulation
-                        else TT.RIGID_BODY_SHAPE_FRICTION_AND_RESTITUTION
-                    ),
-                }
-                return wp.to_torch(asset.root_view.get_attribute(attributes[name]))
+                return wp.to_torch(asset.root_view.get_attribute(self._attribute(asset, name)))
             return wp.to_torch(getattr(asset.root_view, f"get_{name}")())
         return getattr(asset.root_physx_view, f"get_{name}")()
 
@@ -189,13 +191,7 @@ class _IsaacSimReader:
         view = asset.root_view if self._sim.backend.is_isaaclab3 else asset.root_physx_view
         mats = self._property(asset, "material_properties")
         if self._sim.backend.is_isaaclab3 and not self._sim.backend.uses_kit:
-            from isaaclab_ov import tensor_types as TT
-
-            attribute = (
-                TT.SHAPE_FRICTION_AND_RESTITUTION
-                if hasattr(asset, "num_joints")
-                else TT.RIGID_BODY_SHAPE_FRICTION_AND_RESTITUTION
-            )
+            attribute = self._attribute(asset, "material_properties")
             shape = tuple(view.binding_for(attribute).shape)
         else:
             shape = (view.count, view.max_shapes, 3)
@@ -219,6 +215,7 @@ _READERS = {
     "mujoco": _MujocoReader,
     "mjwarp": _MujocoReader,
     "isaacsim": _IsaacSimReader,
+    "isaaclab2": _IsaacSimReader,
     "isaaclab3": _IsaacSimReader,
 }
 

@@ -15,8 +15,6 @@ from pxr import Gf, Usd, UsdGeom, UsdPhysics
 if TYPE_CHECKING:
     from holosoma.simulator.isaacsim.backends.base import IsaacLabBackendAdapter
 
-_DISABLED_RIGID_BODY_LINK_KEY = "holosoma:disabledRigidBodyLink"
-
 
 def get_current_stage(backend: IsaacLabBackendAdapter) -> Usd.Stage:
     """Read the active stage through the selected SDK's stage utility."""
@@ -29,6 +27,15 @@ def is_rigid_body_enabled(prim: Usd.Prim) -> bool:
         return False
     attr = UsdPhysics.RigidBodyAPI(prim).GetRigidBodyEnabledAttr()
     return not (attr and attr.HasAuthoredValue()) or bool(attr.Get())
+
+
+def enabled_rigid_body_owner(prim: Usd.Prim) -> Usd.Prim | None:
+    """Return the nearest enabled rigid body, including the supplied prim."""
+    while prim and prim.IsValid():
+        if is_rigid_body_enabled(prim):
+            return prim
+        prim = prim.GetParent()
+    return None
 
 
 def _find_robot_link_prim(link_name: str, stage: Usd.Stage) -> Usd.Prim:
@@ -50,11 +57,7 @@ def _find_robot_link_prim(link_name: str, stage: Usd.Stage) -> Usd.Prim:
         # Sim 6.2's URDF importer can give the body, visual Xform, and visual
         # Mesh the same name. Accept the body's own descendants, while keeping
         # unrelated names and multiple physics bodies ambiguous.
-        bodies = [
-            prim
-            for prim in matches
-            if prim.HasAPI(UsdPhysics.RigidBodyAPI) or prim.GetCustomDataByKey(_DISABLED_RIGID_BODY_LINK_KEY) is True
-        ]
+        bodies = [prim for prim in matches if prim.HasAPI(UsdPhysics.RigidBodyAPI)]
         if len(bodies) == 1 and all(prim.GetPath().HasPrefix(bodies[0].GetPath()) for prim in matches):
             return bodies[0]
     if len(matches) != 1:

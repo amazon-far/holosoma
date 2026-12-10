@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import TypedDict
 
@@ -31,6 +32,18 @@ def snapshot_native_physics(sim):
         wp.to_torch(view.get_attribute(name)).clone()
         for name in (TT.ROOT_POSE, TT.ROOT_VELOCITY, TT.DOF_POSITION, TT.DOF_VELOCITY)
     )
+
+
+def assert_render_preserves_physics(sim, render: Callable[[], None] | None = None) -> None:
+    """Render sensor frames without advancing physics or changing native state."""
+    import torch
+
+    before = snapshot_native_physics(sim)
+    count = sim.sim.get_physics_step_count()
+    (render or sim.render_sensors)()
+    assert sim.sim.get_physics_step_count() == count, "Sensor rendering advanced physics."
+    for expected, actual in zip(before, snapshot_native_physics(sim), strict=True):
+        assert torch.equal(expected, actual), "Sensor rendering changed native physics state."
 
 
 def assert_newton_fixed_objects(sim, names):

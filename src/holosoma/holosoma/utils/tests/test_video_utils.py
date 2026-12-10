@@ -114,8 +114,9 @@ def test_create_video_h264_encodes_in_one_pass(tmp_path: Path, monkeypatch: pyte
     assert len(_decode(path)[0]) == 3
 
 
+@pytest.mark.parametrize("failure", ["missing-package", "missing-executable", "failed-encoder", "corrupt-output"])
 def test_create_video_mp4_raises_when_both_encoders_are_unavailable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     class _UnopenedWriter:
         def __init__(self, *args: object) -> None:
@@ -128,12 +129,26 @@ def test_create_video_mp4_raises_when_both_encoders_are_unavailable(
             pass
 
     monkeypatch.setattr("holosoma.utils.video_utils.cv2.VideoWriter", _UnopenedWriter)
-    monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(tmp_path / "missing-ffmpeg"))
+    executable = tmp_path / "ffmpeg"
+    if failure == "missing-package":
+        monkeypatch.setitem(sys.modules, "imageio_ffmpeg", None)
+    else:
+        pytest.importorskip("imageio_ffmpeg")
+        monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(executable))
+        if failure != "missing-executable":
+            executable.write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" != "-y" ]; then exit 1; fi\n'
+                "for output do :; done\n"
+                "cat >/dev/null\n"
+                + ('printf "invalid video" > "$output"\nexit 0\n' if failure == "corrupt-output" else "exit 1\n")
+            )
+            executable.chmod(0o755)
     frames = np.zeros((3, 16, 16, 3), dtype=np.uint8)
-    with pytest.raises(RuntimeError, match="Video creation failed") as excinfo:
+    message = "Install imageio-ffmpeg" if failure == "missing-package" else "Video creation failed"
+    with pytest.raises(RuntimeError, match=message):
         create_video(frames, fps=30, save_dir=tmp_path, output_format="mp4", wandb_logging=False)
-    assert isinstance(excinfo.value.__cause__, FileNotFoundError)
-    assert list(tmp_path.iterdir()) == []
+    assert list(tmp_path.glob("*.mp4")) == []
 
 
 def test_create_video_mp4_removes_partial_file_on_bad_frame(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

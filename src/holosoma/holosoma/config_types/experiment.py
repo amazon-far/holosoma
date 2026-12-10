@@ -245,7 +245,6 @@ class ExperimentConfig:
 
     def to_serializable_dict(self) -> dict[str, Any]:
         """Return a JSON-friendly representation of the config."""
-        data = dataclasses.asdict(self)
         # Directly using yaml.safe_dump does not handle string enums properly,
         # so round-trip through JSON to coerce typing objects into primitives.
-        return cast("dict[str, Any]", json.loads(json.dumps(data)))
+        return cast("dict[str, Any]", json.loads(json.dumps(dataclasses.asdict(self))))

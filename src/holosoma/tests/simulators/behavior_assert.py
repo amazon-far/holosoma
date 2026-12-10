@@ -129,7 +129,7 @@ def _step(sim, n):
 
 
 def _render(sim):
-    """Capture native movies on control boundaries and prove captures leave dynamics untouched."""
+    """Capture native movies on control boundaries without advancing physics."""
     recorder = getattr(sim, "video_recorder", None)
     capturing = (
         recorder is not None
@@ -138,19 +138,15 @@ def _render(sim):
         and sim._sim_step_counter % sim.simulator_config.sim.control_decimation_steps == 0
     )
     if capturing:
-        from tests.simulators._native_runtime_assertions import snapshot_native_physics
+        from tests.simulators._native_runtime_assertions import assert_render_preserves_physics
 
-        count = sim.sim.get_physics_step_count()
-        before = snapshot_native_physics(sim)
-    sim.render()
-    if capturing:
-        recorder.capture_frame(env_id=recorder.config.record_env_id)
-        assert sim.sim.get_physics_step_count() == count, "movie capture advanced the physics clock"
-        import torch
+        def capture():
+            sim.render()
+            recorder.capture_frame(env_id=recorder.config.record_env_id)
 
-        assert all(torch.equal(a, b) for a, b in zip(before, snapshot_native_physics(sim), strict=True)), (
-            "movie rendering changed native dynamics"
-        )
+        assert_render_preserves_physics(sim, capture)
+    else:
+        sim.render()
 
 
 def _focus_camera_on_objects(sim, scene_config):

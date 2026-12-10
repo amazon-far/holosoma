@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# Isaac Sim 6.2 / Isaac Lab 3.0, alongside the existing 5.1 / 2.3 image.
+# Isaac Sim 6.2 / Isaac Lab 3.0 image.
 FROM ghcr.io/astral-sh/uv:0.12.9@sha256:8b940d3a9d65bed080436972241af2e21c84b5e8c9193f7014ed71479ee795ff AS uv
 FROM nvcr.io/nvidia/isaac-sim:6.2.0 AS dependencies
 
@@ -30,7 +30,6 @@ RUN mkdir -p src/holosoma/holosoma && touch src/holosoma/holosoma/__init__.py
 
 # Install Lab's Carbonite environment shim before Kit Python imports can start
 # worker threads. /etc/ld.so.preload survives python.sh overwriting LD_PRELOAD.
-# Keep this system-wide installation out of the standalone setup script.
 RUN --mount=type=cache,target=/root/.cache/uv \
     source scripts/setup_isaaclab3.sh \
     && isaaclab3_validate_runtime \

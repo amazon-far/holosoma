@@ -42,3 +42,10 @@ else
     # Pip's full runtime lives outside the standalone namespace directory.
     export ISAACLAB3_KIT_PYTHONPATH="$ISAACLAB3_ENV_ROOT/isaacsim-runtime"
 fi
+
+isaaclab3_install_holosoma() {
+    # Lab 3's locked NumPy replaces the core package's NumPy 1 requirement.
+    uv pip install --python "$ISAACLAB3_ENV_ROOT/bin/python" \
+        --overrides "$ISAACLAB3_SCRIPT_DIR/isaaclab3_constraints.txt" \
+        -e "$ISAACLAB3_SCRIPT_DIR/../src/holosoma[unitree,booster]" imageio-ffmpeg
+}

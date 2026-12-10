@@ -1,19 +1,18 @@
 from __future__ import annotations
 
 import datetime
-import math
 import warnings
 from dataclasses import field
 from enum import Enum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import ConfigDict, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 from pydantic.dataclasses import dataclass
 from pydantic_core import ArgsKwargs
 
 from holosoma.config_types.frequency import DecimationLike, resolve_decimation, validate_decimation_like
 from holosoma.config_types.mujoco import MujocoConfig
-from holosoma.config_types.newton import NewtonCollisionConfig
+from holosoma.config_types.newton import NewtonCollisionConfig, Nonnegative
 from holosoma.config_types.viewer import ViewerConfig
 
 _RENDER_INTERVAL_REMOVAL_DATE = datetime.date(2027, 3, 1)
@@ -36,7 +35,7 @@ class IsaacLabBackend(str, Enum):
     """Isaac Lab API version used by the shared simulator frontend."""
 
     ISAACLAB2 = "isaaclab2"
-    """Isaac Sim 5.1 / Isaac Lab 2.3 (existing backend)."""
+    """Isaac Sim 5.1 / Isaac Lab 2.3."""
 
     ISAACLAB3 = "isaaclab3"
     """Isaac Sim 6.2 / Isaac Lab 3.0."""
@@ -145,7 +144,7 @@ class IsaacLab3NewtonConfig:
     use_cuda_graph: bool = True
     """Capture physics execution on CUDA rather than launching every kernel from Python."""
 
-    default_shape_margin: float = 0.01
+    default_shape_margin: Nonnegative = 0.01
     """Default collision margin in meters; individual shape settings can override it."""
 
     collision_source: Literal["mujoco", "newton"] = "mujoco"
@@ -156,7 +155,7 @@ class IsaacLab3NewtonConfig:
     """Newton determinism policy. Deterministic MJWarp runs disable solver sensors."""
     debug_mode: bool = False
     """Log Newton solver convergence diagnostics."""
-    collision_decimation: int = 0
+    collision_decimation: Annotated[int, Field(ge=0)] = 0
     """Recompute collisions every N solver substeps within a physics tick.
 
     Zero computes once per tick. Positive values require
@@ -165,10 +164,6 @@ class IsaacLab3NewtonConfig:
 
     @model_validator(mode="after")
     def _validate_newton_options(self) -> IsaacLab3NewtonConfig:
-        if not math.isfinite(self.default_shape_margin) or self.default_shape_margin < 0:
-            raise ValueError("default_shape_margin must be finite and nonnegative")
-        if self.collision_decimation < 0:
-            raise ValueError("collision_decimation must be nonnegative")
         if self.collision_source == "mujoco" and self.collision != NewtonCollisionConfig():
             raise ValueError("newton.collision requires collision_source='newton'")
         return self
@@ -208,8 +203,8 @@ class IsaacLab3Config:
     """Use Lab 3's native actuator execution and its PhysX host adapter."""
 
     contact_force_mode: Literal["normal", "total"] = "normal"
-    """Contact-force observation. ``normal`` preserves the existing reward contract;
-    ``total`` includes the tangential forces available in Isaac Sim 6.2.
+    """Contact-force observation. ``normal`` reports normal contact force only.
+    ``total`` includes tangential friction forces.
     """
 
     renderer_options: IsaacLab3RendererConfig = field(default_factory=IsaacLab3RendererConfig)

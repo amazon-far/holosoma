@@ -6,7 +6,9 @@ import argparse
 import importlib.metadata
 import importlib.util
 import json
+import re
 import sys
+from pathlib import Path
 
 from holosoma.simulator.isaacsim.backends import get_backend
 
@@ -19,7 +21,12 @@ def validate_runtime(backend_name: str, *, multigpu: bool = False) -> dict[str, 
     backend = get_backend(backend_name)
     torch_version = importlib.metadata.version("torch")
     warp_version = importlib.metadata.version("warp-lang")
-    expected_torch, expected_warp = ("2.11.0", "1.17.0") if backend.is_isaaclab3 else ("2.7.0", "1.16.0")
+    scripts = Path(__file__).resolve().parent
+    requirements = (
+        line.split("#", 1)[0].strip() for line in (scripts / f"{backend_name}_constraints.txt").read_text().splitlines()
+    )
+    pins = dict(requirement.split("==", 1) for requirement in requirements if "==" in requirement)
+    expected_torch, expected_warp = pins["torch"], pins["warp-lang"]
     if torch_version.split("+", 1)[0] != expected_torch:
         raise RuntimeError(f"{backend_name} requires torch {expected_torch}; found {torch_version}.")
     if warp_version != expected_warp:
@@ -30,8 +37,12 @@ def validate_runtime(backend_name: str, *, multigpu: bool = False) -> dict[str, 
             importer_version = importlib.metadata.version("isaacsim-asset-isolated")
         except importlib.metadata.PackageNotFoundError as exc:
             raise RuntimeError("Isaac Lab importer extra is missing; rerun scripts/setup_isaaclab3.sh.") from exc
-        if importer_version != "6.2.0.0":
-            raise RuntimeError(f"Isaac Lab requires standalone importers 6.2.0.0; found {importer_version}.")
+        versions = dict(re.findall(r"^([A-Z0-9_]+)=([^\s#]+)", (scripts / "versions.sh").read_text(), re.MULTILINE))
+        expected_importer = f"{versions['ISAACLAB3_ISAACSIM_VERSION']}.0"
+        if importer_version != expected_importer:
+            raise RuntimeError(
+                f"Isaac Lab requires standalone importers {expected_importer}; found {importer_version}."
+            )
         for package in ("moviepy", "imageio_ffmpeg", "ovrtx", "ovphysx", "ovstage"):
             if importlib.util.find_spec(package) is None:
                 raise RuntimeError(

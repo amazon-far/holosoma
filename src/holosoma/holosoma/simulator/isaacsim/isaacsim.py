@@ -46,7 +46,7 @@ from holosoma.simulator.isaacsim.object_spawner import (
     expand_scene_file,
     physics_material_cfg,
 )
-from holosoma.simulator.isaacsim.scene_fixtures import build_terrain_fixtures, register_terrain_mesh_cache
+from holosoma.simulator.isaacsim.scene_fixtures import build_terrain_fixtures
 from holosoma.simulator.base_simulator.state import Columns
 from holosoma.simulator.shared.dof_limits import build_dof_limits_from_config
 from holosoma.simulator.shared.external_wrench import WrenchTarget
@@ -225,7 +225,7 @@ class IsaacSim(BaseSimulator):
         """
         link_physics = self.robot_config.asset.link_physics
         mat_cfg = physics_material_cfg(link_physics) if link_physics is not None else None
-        if mat_cfg is None and not self.backend.is_isaaclab3:
+        if mat_cfg is None and not self.backend.requires_robot_physics:
             return
         robot_prim_path = "/World/envs/env_0/Robot"
         material_path = f"{robot_prim_path}/linkPhysicsMaterial"
@@ -240,8 +240,6 @@ class IsaacSim(BaseSimulator):
             for prim in Usd.PrimRange(stage.GetPrimAtPath(robot_prim_path)):
                 if prim.IsInstanceable():
                     prim.SetInstanceable(False)
-
-        if mat_cfg is not None:
             mat_cfg.func(material_path, mat_cfg)
             bind_physics_material(robot_prim_path, material_path)
             logger.info(
@@ -249,16 +247,12 @@ class IsaacSim(BaseSimulator):
                 f"dynamic_friction={mat_cfg.dynamic_friction} restitution={mat_cfg.restitution} "
                 f"friction_combine={mat_cfg.friction_combine_mode} restitution_combine={mat_cfg.restitution_combine_mode}"
             )
-        if self.backend.is_isaaclab3:
-            from holosoma.simulator.isaacsim.backends.native_properties import author_robot_physics
-
-            author_robot_physics(
-                robot_prim_path,
-                self.robot_config.asset,
-                self.backend,
-                stage=stage,
-                material_defaults=mat_cfg,
-            )
+        self.backend.author_robot_physics(
+            robot_prim_path,
+            self.robot_config.asset,
+            stage=stage,
+            material_defaults=mat_cfg,
+        )
 
     def _setup_scene(self) -> None:
         self.backend.prepare_scene(self.scene)
@@ -303,7 +297,7 @@ class IsaacSim(BaseSimulator):
         # empty rig authors nothing, leaving only the scene asset's baked lights.
         light_setup.build_lights(self)
 
-        register_terrain_mesh_cache(self.terrain_manager, self.scene, backend=self.backend)
+        self.backend.register_terrain_mesh_cache(self.terrain_manager, self.scene)
 
         # clone, filter, and replicate
         self.backend.clone_environments(self.scene)
@@ -768,8 +762,7 @@ class IsaacSim(BaseSimulator):
 
     def _forward_kinematics(self) -> None:
         self.scene.write_data_to_sim()
-        # Runs physics_sim_view.update_articulations_kinematic() and flushes fabric, so body/camera
-        # prims match the written joint/root state without integrating.
+        # Body and camera poses match the written state without advancing physics.
         self.backend.forward_kinematics(self.sim, self._robot)
 
     def _write_external_wrench_native(self, targets: list[WrenchTarget]) -> None:
@@ -819,7 +812,7 @@ class IsaacSim(BaseSimulator):
         step (pose writes, ``forward_kinematics``) does not show until the next render.
         Isaac Sim 6 prepares SDK camera batches separately from the viewer.
         """
-        if not self.backend.is_isaaclab3 and self._viewer_render_step != self._sim_step_counter:
+        if self.backend.requires_viewer_scene_update and self._viewer_render_step != self._sim_step_counter:
             self._render_frame()
 
     def _render_frame(self) -> None:

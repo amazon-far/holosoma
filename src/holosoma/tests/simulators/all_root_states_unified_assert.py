@@ -31,8 +31,8 @@ Exits 0 on success, non-zero with a message on failure. Run under each backend's
 Usage:
   python all_root_states_unified_assert.py --simulator mujoco                 # ClassicBackend, 1 env, cpu
   python all_root_states_unified_assert.py --simulator mjwarp   --num-envs 4  # WarpBackend, cuda
-  python all_root_states_unified_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
-  python all_root_states_unified_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
+  python all_root_states_unified_assert.py --simulator isaaclab2 --num-envs 4  # IsaacSim, cuda
+  python all_root_states_unified_assert.py --simulator isaaclab3 --num-envs 4  # IsaacSim, cuda
 """
 
 from __future__ import annotations

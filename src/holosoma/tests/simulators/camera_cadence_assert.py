@@ -6,10 +6,7 @@ import argparse
 import dataclasses
 import json
 import math
-import statistics
-import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -21,19 +18,6 @@ from holosoma.config_types.simulator import IsaacLab3Config
 from tests.simulators import _camera_presets
 from tests.simulators._native_runtime_assertions import snapshot_native_physics
 from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit, step
-
-
-def gpu_process_memory() -> dict[str, int]:
-    """Deduplicate native graphics/compute entries for the same host process."""
-    rows = subprocess.check_output(
-        ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"], text=True
-    )
-    memory: dict[str, int] = {}
-    for row in rows.splitlines():
-        pid, value = row.split(",")
-        if value.strip().isdigit():
-            memory[pid.strip()] = max(memory.get(pid.strip(), 0), int(value.strip()))
-    return memory
 
 
 def main() -> int:
@@ -158,8 +142,6 @@ def main() -> int:
 
         IsaacLab3Backend.create_camera_cfg = movie_depth_cfg  # type: ignore[method-assign]
 
-    memory_before = gpu_process_memory()
-    startup_start = time.perf_counter()
     sim, device, _app = launch_simulator(config, device=config.device)
     sim.set_headless(True)
     sim.setup()
@@ -174,10 +156,6 @@ def main() -> int:
     sim.create_envs(args.num_envs, torch.zeros(args.num_envs, 3, device=device), state)
     sim.prepare_sim()
 
-    def physics_state() -> tuple[torch.Tensor, ...]:
-        return snapshot_native_physics(sim)
-
-    startup_seconds = time.perf_counter() - startup_start
     recorder = sim.video_recorder
     snapshots: dict[int, Any] = {}
     if args.record:
@@ -249,7 +227,6 @@ def main() -> int:
     previous_completed = completed.copy()
     count_before = sim.sim.get_physics_step_count()
     time_before = sim.backend.physics_time(sim.sim)
-    capture_seconds = []
     measured_completed = completed.copy()
     warmup = 10
     for frame in range(args.frames):
@@ -266,13 +243,8 @@ def main() -> int:
             for cam in cameras.values():
                 cam.reset(env_ids=[0])
         count = sim.sim.get_physics_step_count()
-        dynamics_before = physics_state()
-        torch.cuda.synchronize()
-        start = time.perf_counter()
+        dynamics_before = snapshot_native_physics(sim)
         sim.render_sensors()
-        torch.cuda.synchronize()
-        if frame >= warmup:
-            capture_seconds.append(time.perf_counter() - start)
         if args.record:
             recorder.capture_frame(env_id=0)
             movie_frame = recorder.video_frames[-1]
@@ -302,7 +274,7 @@ def main() -> int:
             if frame in (0, args.frames - 1):
                 snapshots[frame] = movie_frame.copy()
         assert sim.sim.get_physics_step_count() == count, "Capture integrated physics."
-        for before, after in zip(dynamics_before, physics_state(), strict=True):
+        for before, after in zip(dynamics_before, snapshot_native_physics(sim), strict=True):
             assert torch.equal(before, after), "Rendering changed native dynamics without a physics step."
         shared_capture = args.record is not None or any(frame % value == 0 for value in decimations)
         for name, decimation in zip(cameras, decimations, strict=True):
@@ -382,12 +354,10 @@ def main() -> int:
         for movie in movies:
             _check_saved_video(movie, snapshots, args.frames)
         recorder.cleanup()
-    memory_after = gpu_process_memory()
     subscriptions.clear()
     # STOP invalidates scene-owned camera data before the registry closes its
     # renderers. Direct renderer.cleanup is not an idempotent SDK lifecycle API.
     sim.sim.stop()
-    sim.sim.clear_instance()
     sim.sim.clear_instance()
     assert all(not cam.is_initialized for cam in cameras.values())
     for name, (rgb, depth) in borrowed.items():
@@ -401,14 +371,6 @@ def main() -> int:
                     name: count - measured_completed[name] for name, count in completed.items()
                 },
                 "decimations": decimations,
-                "capture_seconds": sum(capture_seconds),
-                "measured_cycles": len(capture_seconds),
-                "capture_p50_ms": statistics.median(capture_seconds) * 1000,
-                "capture_p95_ms": sorted(capture_seconds)[math.ceil(0.95 * len(capture_seconds)) - 1] * 1000,
-                "startup_seconds": startup_seconds,
-                "gpu_process_memory_mib": sum(
-                    memory for pid, memory in memory_after.items() if pid not in memory_before
-                ),
                 "num_envs": args.num_envs,
                 "resolution": args.resolution,
                 "policy": "shared" if sim.backend.shared_camera_rendering else "independent",

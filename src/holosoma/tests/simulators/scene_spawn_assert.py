@@ -48,7 +48,14 @@ from holosoma.config_types.run_sim import RunSimConfig
 from holosoma.config_types.simulator import IsaacSimRenderConfig
 from holosoma.simulator.shared.object_registry import ObjectType
 from tests.simulators import _scene_presets
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit
+from tests.simulators._sim_harness import (
+    ISAACLAB_SIMULATORS,
+    add_isaaclab3_arguments,
+    build_run_sim_config,
+    configure_isaaclab3,
+    launch_simulator,
+    run_and_hard_exit,
+)
 
 _KIT_ARG_SETTING = "/holosoma/tests/launcherKitArg"
 _DEFAULT_SUN_INTENSITY = 1000.0
@@ -388,29 +395,19 @@ def main() -> int:
     parser.add_argument("--record", default=None, metavar="DIR", help="save a video of the run to DIR")
     parser.add_argument("--probe-video-freshness", action="store_true", help="check video-only headless motion")
     parser.add_argument("--create-stage-in-memory", action="store_true", help="use the native Lab 3 memory stage")
-    parser.add_argument("--physics-backend", choices=["physx", "newton"], default="physx")
-    parser.add_argument("--renderer", choices=["isaac_rtx", "newton_warp", "ovrtx"], default="isaac_rtx")
+    add_isaaclab3_arguments(parser)
     parser.add_argument("--result-file", default=None, help="write 'OK' after all checks pass")
     args = parser.parse_args()
     headless = args.headless == "true"
 
     if args.probe_video_freshness:
-        if args.simulator not in ("isaaclab2", "isaaclab3", "isaacsim") or args.record is None:
+        if args.simulator not in ISAACLAB_SIMULATORS or args.record is None:
             parser.error("--probe-video-freshness requires an Isaac Sim preset and --record DIR")
         from tests.simulators import _camera_presets  # noqa: F401  # Registers the panel-target scene.
 
         args.scene = "panel-target"
     config = _build_run_sim_config(args.simulator, args.scene, args.robot, args.terrain, args.record)
-    if args.simulator == "isaaclab3":
-        native = dataclasses.replace(
-            config.simulator.config.sim.isaaclab3,
-            physics_backend=args.physics_backend,
-            renderer=args.renderer,
-        )
-        simulator_config = dataclasses.replace(
-            config.simulator.config, sim=dataclasses.replace(config.simulator.config.sim, isaaclab3=native)
-        )
-        config = dataclasses.replace(config, simulator=dataclasses.replace(config.simulator, config=simulator_config))
+    config = configure_isaaclab3(config, args)
     if args.probe_video_freshness:
         from holosoma.config_types.video import FixedCameraConfig
 
@@ -435,7 +432,7 @@ def main() -> int:
         )
         config = dataclasses.replace(config, simulator=dataclasses.replace(config.simulator, config=simulator_config))
     if args.probe_isaacsim_render_config:
-        if args.simulator not in ("isaaclab2", "isaaclab3", "isaacsim"):
+        if args.simulator not in ISAACLAB_SIMULATORS:
             parser.error("--probe-isaacsim-render-config requires an Isaac Sim preset")
         render_config = IsaacSimRenderConfig(
             rendering_mode=args.rendering_mode,
@@ -454,7 +451,7 @@ def main() -> int:
             scene = dataclasses.replace(scene, lights={DEFAULT_LIGHT_KEY: DefaultLightConfig()})
         config = dataclasses.replace(config, simulator=simulator, scene=scene)
     if args.probe_lights:
-        if args.simulator not in ("isaaclab2", "isaaclab3", "isaacsim"):
+        if args.simulator not in ISAACLAB_SIMULATORS:
             parser.error("--probe-lights requires an Isaac Sim preset")
         # One light per type, each exercising a distinct field the probe then checks on the authored
         # prim: distant carries color-temperature + angle, dome an HDRI texture, sphere a radius, rect

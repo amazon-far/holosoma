@@ -204,7 +204,12 @@ def create_video(
             else:
                 out.release()
                 # Kit's OpenCV bundle omits FFmpeg; preserve the requested mp4v codec.
-                from imageio_ffmpeg import count_frames_and_secs, write_frames
+                try:
+                    from imageio_ffmpeg import count_frames_and_secs, write_frames
+                except ImportError as error:
+                    raise RuntimeError(
+                        "OpenCV cannot encode MP4. Install imageio-ffmpeg in the active environment."
+                    ) from error
 
                 encoder = write_frames(
                     str(final_video),
@@ -239,7 +244,7 @@ def create_video(
 
     except Exception as e:
         final_video.unlink(missing_ok=True)
-        raise RuntimeError("Video creation failed") from e
+        raise RuntimeError(f"Video creation failed: {e}") from e
 
 
 PARTIAL_SUFFIX = ".partial"

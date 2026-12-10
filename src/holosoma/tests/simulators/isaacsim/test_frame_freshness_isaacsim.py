@@ -1,16 +1,10 @@
-"""Live Isaac Sim regression: a frame egressed at FRAME_END shows the state written for that frame.
+"""Require fresh RGB and depth at FRAME_END in every environment.
 
-The task control frame closes on the control step's LAST substep, on the premise that the scheduled
-render has drawn by then, so a camera consumer sees the state that step wrote and not the previous
-step's. The unit tests in ``envs/base_task/tests/test_frame_egress.py`` assert that against a fake
-renderer — which cannot notice the backend changing underneath it. This measures the premise on the
-real renderer instead, through a real ``SimulationTask``.
+The robot carries a camera that alternately faces a red panel or moves outside its view.
+The final physics substep writes each pose. Every environment must show that pose in the
+same control frame. Partial resets must preserve other environments and retained images.
 
-Method: the robot carries the camera and faces a red panel. One control step writes the pose that
-frames the panel, the next writes one 10 m to the side. If the loop's frame boundary is right, the
-second frame's capture has already lost the panel; a one-control-step lag would still show it.
-
-Run the harness half directly with:
+Run directly with:
     python tests/simulators/isaacsim/test_frame_freshness_isaacsim.py [--result-file /tmp/r.txt]
 """
 
@@ -27,6 +21,9 @@ if sys.path and Path(sys.path[0]).resolve() == Path(__file__).parent.resolve():
 
 SIDESTEP_M = 10.0
 """How far to move the camera-carrying robot so the panel leaves its field of view entirely."""
+
+PANEL_DEPTH_M = 0.89
+DEPTH_TOLERANCE_M = 0.06
 
 VISIBLE_FRACTION = 0.02
 """Red coverage that counts as 'panel in frame'; the geometry harness uses the same floor."""
@@ -119,19 +116,23 @@ def _check_frames(task, config, check, failures: list[str], result_file: str | N
     task.hooks.add(Phase.FRAME_BEGIN, start_frame, name="test.start_frame")
     task.hooks.add(Phase.PRE_STEP, write_on_last_substep, name="test.write_pose")
 
-    def frame(offset_y: float) -> float:
-        """Drive one real task control frame; return the red fraction egressed at its FRAME_END."""
+    def frame(offset_y: float, *, measure_depth: bool = False) -> float:
+        """Step the task and return the minimum visible or maximum absent red coverage across environments."""
         offset[0] = offset_y
         task.step()
         rgb = sim.get_camera_data(camera, "rgb")
         depth = sim.get_camera_data(camera, "depth")
         fractions = [_red_fraction(image) for image in rgb]
-        if offset_y == 0:
+        if measure_depth:
             from tests.simulators.camera_follow_assert import _panel_median_depth
 
             for tile in range(sim.num_envs):
                 distance = _panel_median_depth(rgb[tile], depth[tile])
-                check(f"frame-depth-env{tile}", distance is not None and abs(distance - 0.89) < 0.06, str(distance))
+                check(
+                    f"frame-depth-env{tile}",
+                    distance is not None and abs(distance - PANEL_DEPTH_M) < DEPTH_TOLERANCE_M,
+                    str(distance),
+                )
         return min(fractions) if offset_y == 0 else max(fractions)
 
     task.reset_envs_idx()
@@ -140,7 +141,7 @@ def _check_frames(task, config, check, failures: list[str], result_file: str | N
     for _ in range(6):
         frame(0.0)
 
-    facing = frame(0.0)
+    facing = frame(0.0, measure_depth=True)
     check("panel-visible-when-framed", facing > VISIBLE_FRACTION, f"red fraction {facing:.4f}")
 
     # The very next frame writes a pose from which the panel cannot be seen. Its own capture must
@@ -152,7 +153,7 @@ def _check_frames(task, config, check, failures: list[str], result_file: str | N
         f"red fraction {moved:.4f} (previous frame {facing:.4f})",
     )
 
-    back = frame(0.0)
+    back = frame(0.0, measure_depth=True)
     check("returning-frame-shows-its-own-pose", back > VISIBLE_FRACTION, f"red fraction {back:.4f}")
     state = sim.get_actor_states(["robot"], env_ids).clone()
     held_rgb, held_depth = sim.get_camera_data(camera, "rgb"), sim.get_camera_data(camera, "depth")
@@ -162,7 +163,7 @@ def _check_frames(task, config, check, failures: list[str], result_file: str | N
         "partial-task-reset-isolation",
         torch.allclose(sim.get_actor_states(["robot"], env_ids)[1], state[1], atol=1e-5, rtol=0),
     )
-    frame(0.0)
+    frame(0.0, measure_depth=True)
     check(
         "frame-buffers-survive-reset-and-capture",
         torch.equal(held_rgb, owned_rgb) and torch.equal(held_depth, owned_depth),

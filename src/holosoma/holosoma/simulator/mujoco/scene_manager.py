@@ -757,12 +757,12 @@ class MujocoSceneManager:
         if self.robot_config is None:
             return
         asset = self.robot_config.asset
-        configs = [asset.link_physics]
-        if asset.enable_self_collisions or not any(
-            physics is not None
-            and physics.mujoco is not None
-            and (physics.mujoco.contype is not None or physics.mujoco.conaffinity is not None)
-            for physics in configs
+        physics = asset.link_physics
+        if (
+            asset.enable_self_collisions
+            or physics is None
+            or physics.mujoco is None
+            or (physics.mujoco.contype is None and physics.mujoco.conaffinity is None)
         ):
             return
         # Compiled body IDs follow tree order; retained worldbody geoms are environment.

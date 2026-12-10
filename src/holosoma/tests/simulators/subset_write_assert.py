@@ -10,8 +10,8 @@ for a strided subset rather than the full arange.
 Exits 0 on success, non-zero with a message on failure. Run under each backend's launcher.
 
 Usage:
-  python subset_write_assert.py --simulator isaacsim
-  python subset_write_assert.py --simulator isaacsim
+  python subset_write_assert.py --simulator isaaclab2
+  python subset_write_assert.py --simulator isaaclab3
   python subset_write_assert.py --simulator mjwarp
 """
 

@@ -7,14 +7,15 @@ Lab 3 already uses Holosoma's XYZW convention and cached zero-copy Torch views.
 from __future__ import annotations
 
 from contextlib import ExitStack
+from collections.abc import Callable
 from dataclasses import asdict
 from argparse import Namespace
 from typing import Any
 
-from holosoma.config_types.simulator import IsaacLab3Config, IsaacLab3NewtonConfig
-from holosoma.config_types.mujoco import MujocoConfig
+from holosoma.config_types.simulator import IsaacLab3Config
 
 from .base import IsaacLabBackendAdapter
+from .physics_engines import NewtonEngine, OvPhysxEngine, PhysxEngine
 
 
 _RUNTIME = ExitStack()
@@ -44,53 +45,11 @@ _RTX_PRESETS = {
 }
 
 
-def newton_solver_settings(shared: MujocoConfig, newton: IsaacLab3NewtonConfig) -> dict[str, Any]:
-    """Map shared solver controls and reject unsupported explicit settings."""
-    if shared.solver == "pgs":
-        raise ValueError("sim.mujoco.solver='pgs' is unsupported by Newton MJWarp; use cg or newton")
-    if shared.integrator == "implicit":
-        raise ValueError("sim.mujoco.integrator='implicit' is unsupported by Newton MJWarp; use implicitfast")
-    if shared.noslip_iterations not in (None, 0):
-        raise ValueError("sim.mujoco.noslip_iterations: Newton MJWarp supports only zero")
-    if shared.warp.naconmax is not None:
-        raise ValueError(
-            "sim.mujoco.warp.naconmax: Newton's solver does not expose total-pool allocation; use nconmax_per_env"
-        )
-    result = {
-        name: getattr(shared, name)
-        for name in (
-            "integrator",
-            "solver",
-            "cone",
-            "jacobian",
-            "impratio",
-            "iterations",
-            "tolerance",
-            "ls_iterations",
-            "ls_tolerance",
-        )
-        if getattr(shared, name) is not None
-    }
-    # Newton's automatic estimate underallocates contacts in configured G1
-    # scenes. Keep this backend default out of the shared user configuration.
-    result["nconmax"] = shared.warp.nconmax_per_env if shared.warp.nconmax_per_env is not None else 128
-    if shared.warp.njmax_per_env is not None:
-        result["njmax"] = shared.warp.njmax_per_env
-    result["use_mujoco_contacts"] = newton.collision_source == "mujoco"
-    result["disable_sensors"] = newton.deterministic_mode != "not_guaranteed"
-    return result
-
-
 class IsaacLab3Runtime:
-    """Retain either runtime through Lab 3's supported launch context.
+    """Close the retained SDK launch context with the requested exit status."""
 
-    ``launch_simulation`` owns the runtime and preserves failure status during
-    shutdown. Closing its yielded physics config or Kit app directly bypasses
-    that contract. The process ExitStack retains contexts when assertion
-    harnesses keep only the constructed simulator.
-    """
-
-    def __init__(self, app: Any = None):
+    def __init__(self, app: Any = None, *, backend: IsaacLab3Backend | None = None):
+        self._holosoma_backend = backend if backend is not None else IsaacLab3Backend()
         self._app = app
         self._closed = False
 
@@ -128,9 +87,23 @@ class IsaacLab3Backend(IsaacLabBackendAdapter):
     isaaclab_major = 3
     env_regex_ns = "/World/envs/env_[^/]+"
 
-    def __init__(self, native: IsaacLab3Config | None = None, *, rendering: bool = True):
+    def __init__(
+        self,
+        native: IsaacLab3Config | None = None,
+        *,
+        rendering: bool = True,
+        camera_rendering: bool | None = None,
+        video_enabled: bool = False,
+    ):
+        super().__init__(rendering=rendering, camera_rendering=camera_rendering, video_enabled=video_enabled)
         self.options = native if native is not None else IsaacLab3Config()
-        self._rendering = rendering
+        self.physics = (
+            NewtonEngine()
+            if self.options.physics_backend == "newton"
+            else PhysxEngine()
+            if self.uses_kit
+            else OvPhysxEngine()
+        )
 
     @property
     def uses_kit(self) -> bool:
@@ -140,35 +113,21 @@ class IsaacLab3Backend(IsaacLabBackendAdapter):
 
     @property
     def uses_kit_physx(self) -> bool:
-        return self.uses_kit and self.options.physics_backend == "physx"
+        return self.physics.uses_kit_physx
 
     @property
     def uses_newton(self) -> bool:
-        return self.options.physics_backend == "newton"
+        return self.physics.uses_newton
 
     def mutable_ray_caster_class(self) -> type[Any]:
-        from .ray_casters import (
-            newton_mutable_ray_caster_class,
-            ovphysx_mutable_ray_caster_class,
-            physx_mutable_ray_caster_class,
-        )
-
-        if self.options.physics_backend == "newton":
-            factory = newton_mutable_ray_caster_class
-        elif self.uses_kit:
-            factory = physx_mutable_ray_caster_class
-        else:
-            factory = ovphysx_mutable_ray_caster_class
-        return factory()
+        return self.physics.ray_caster_class()
 
     def world_lidar_mount(self, name: str, position: Any, orientation: Any) -> tuple[str, Any]:
-        if self.options.physics_backend != "newton":
+        if not self.physics.lidar_uses_env_root:
             return super().world_lidar_mount(name, position, orientation)
         from isaaclab.sensors import MultiMeshRayCasterCfg
 
-        # Newton's supported env-root path registers a bodyless site per world.
-        # An arbitrary child Xform is interpreted as a physics body by its
-        # legacy mesh caster. Put the fixed mount in the ray offset instead.
+        # Newton represents an environment-root mount as a bodyless site.
         return self.env_regex_ns, MultiMeshRayCasterCfg.OffsetCfg(
             pos=tuple(position), rot=self.config_quat_to_native(orientation)
         )
@@ -230,19 +189,15 @@ class IsaacLab3Backend(IsaacLabBackendAdapter):
 
         args = vars(args) if isinstance(args, Namespace) else args
         args["require_kit"] = self.uses_kit
-        # The declared Holosoma config owns physics selection, rather than an
-        # additional SDK CLI override changing only the launcher's prototype.
+        # SDK arguments must select the configured physics engine.
         requested_physics = args.pop("physics", None)
-        expected_physics = "newton_mjwarp" if self.options.physics_backend == "newton" else "isaacsim_physx"
-        if self.options.physics_backend == "physx" and not self.uses_kit:
-            expected_physics = "ovphysx"
+        expected_physics = self.physics.launch_name
         if requested_physics not in (None, expected_physics):
             raise ValueError(
                 f"SDK --physics {requested_physics!r} conflicts with configured {expected_physics!r}; "
                 "select --simulator.config.sim.isaaclab3.physics-backend instead."
             )
-        # Holosoma's viewer contract predates Lab 3's independent --viz switch.
-        # Native visualizers preserve the standalone runtime for Warp/OVRTX.
+        # Interactive runs use the selected renderer's visualizer.
         if not args.get("headless", False) and args.get("visualizer") is None:
             args["visualizer"] = (
                 "kit" if self.uses_kit else "newton_rtx" if self.options.renderer == "ovrtx" else "newton_gl"
@@ -250,16 +205,16 @@ class IsaacLab3Backend(IsaacLabBackendAdapter):
         # Only cameras/movies need a camera renderer. A physics-only run must
         # not initialize OVRTX (or any other unused renderer) at launch.
         renderer = self.renderer_config() if args.get("enable_cameras") or args.get("video") else None
+        if not self.uses_kit and (args.get("rendering_mode") is not None or args.get("kit_args")):
+            raise ValueError(
+                "This run is Kit-less; rendering_mode and kit_args configure the Kit renderer. "
+                "Leave them unset, or enable an Isaac RTX camera, movie or viewer."
+            )
+        launch_cfg = Namespace(physics=self.physics_config(sim_config), renderer=renderer)
         if not self.uses_kit:
-            if args.get("rendering_mode") is not None or args.get("kit_args"):
-                raise ValueError(
-                    "This run is Kit-less; rendering_mode and kit_args configure the Kit renderer. "
-                    "Leave them unset, or enable an Isaac RTX camera, movie or viewer."
-                )
             # Movie capture uses native Camera sensors, avoiding the SDK's
             # video-only hook which would automatically start Kit.
             args["video"] = False
-            launch_cfg = Namespace(physics=self.physics_config(sim_config), renderer=renderer)
             from isaaclab.app import validate_launch
 
             from .standalone_schemas import register_standalone_schemas
@@ -272,7 +227,7 @@ class IsaacLab3Backend(IsaacLabBackendAdapter):
                 )
             register_standalone_schemas()
             _RUNTIME.enter_context(launch_simulation(launch_cfg, args))
-            return IsaacLab3Runtime()
+            return IsaacLab3Runtime(backend=self)
         # Sim 6.2's deferred telemetry CPU-info startup can race native
         # interface initialization. Use Kit's supported serial startup mode.
         telemetry_setting = "/exts/omni.kit.telemetry/skipDeferredStartup"
@@ -293,173 +248,33 @@ class IsaacLab3Backend(IsaacLabBackendAdapter):
         if telemetry_setting not in kit_args:
             kit_args = f"{kit_args} --{telemetry_setting}=true".strip()
         args["kit_args"] = kit_args
-        launch_cfg = Namespace(physics=self.physics_config(sim_config), renderer=renderer)
         _RUNTIME.enter_context(launch_simulation(launch_cfg, args))
         import omni.kit.app
 
-        return IsaacLab3Runtime(omni.kit.app.get_app())
+        return IsaacLab3Runtime(omni.kit.app.get_app(), backend=self)
 
     def physics_config(self, config: Any = None) -> Any:
-        """Build the explicitly selected physics engine's supported config."""
-        if self.options.physics_backend == "newton":
-            from isaaclab_newton.physics import NewtonCfg, NewtonShapeCfg, NewtonCollisionPipelineCfg
-            from .newton_mjwarp_cfg import HolosomaMJWarpSolverCfg
-
-            newton = self.options.newton
-            shared = config.mujoco if config is not None else MujocoConfig()
-            return NewtonCfg(
-                num_substeps=config.substeps if config is not None else 1,
-                use_cuda_graph=newton.use_cuda_graph,
-                debug_mode=newton.debug_mode,
-                deterministic_mode=newton.deterministic_mode,
-                collision_decimation=newton.collision_decimation,
-                solver_cfg=HolosomaMJWarpSolverCfg(
-                    shared_config=asdict(shared), **newton_solver_settings(shared, newton)
-                ),
-                collision_cfg=(
-                    NewtonCollisionPipelineCfg(
-                        **{name: value for name, value in asdict(newton.collision).items() if value is not None}
-                    )
-                    if newton.collision_source == "newton"
-                    else None
-                ),
-                default_shape_cfg=NewtonShapeCfg(margin=newton.default_shape_margin),
-            )
-        if not self.uses_kit:
-            from isaaclab_ov.physics import OvPhysxCfg
-
-            return OvPhysxCfg(gpu_max_rigid_patch_count=10 * 2**15)
-        from isaaclab_physx.physics import PhysxCfg
-
-        defaults = {}
-        if config is not None:
-            defaults = {
-                "bounce_threshold_velocity": config.physx.bounce_threshold_velocity,
-                "solver_type": config.physx.solver_type,
-                "max_position_iteration_count": config.physx.num_position_iterations,
-                "max_velocity_iteration_count": config.physx.num_velocity_iterations,
-                "gpu_max_rigid_patch_count": 10 * 2**15,
-            }
-        return PhysxCfg(**defaults)
+        """Build the selected engine's SDK configuration."""
+        return self.physics.config(config, self.options)
 
     def configure_physics_scene(self, sim: Any, config: Any) -> None:
-        if self.uses_kit or self.options.physics_backend != "physx":
-            return
-        from pxr import Sdf
-
-        # OVPhysX consumes PhysX scene policy from USD; its config owns the
-        # detached runtime and buffer capacities, rather than these attributes.
-        prim = sim.stage.GetPrimAtPath(sim.cfg.physics_prim_path)
-        fields = (
-            ("bounceThreshold", Sdf.ValueTypeNames.Float, config.physx.bounce_threshold_velocity),
-            ("solverType", Sdf.ValueTypeNames.Token, "TGS" if config.physx.solver_type == 1 else "PGS"),
-            ("maxPositionIterationCount", Sdf.ValueTypeNames.Int, config.physx.num_position_iterations),
-            ("maxVelocityIterationCount", Sdf.ValueTypeNames.Int, config.physx.num_velocity_iterations),
-        )
-        for name, value_type, value in fields:
-            prim.CreateAttribute(f"physxScene:{name}", value_type).Set(value)
+        self.physics.configure_scene(sim, config)
 
     @staticmethod
     def root_view(asset: Any) -> Any:
         return asset.root_view
 
-    @staticmethod
-    def native_tensor(value: Any) -> Any:
-        """PhysX native views return Warp arrays, distinct from data proxies."""
-        import warp as wp
-
-        return wp.to_torch(value)
-
     def physics_property(self, asset: Any, name: str) -> Any:
-        data_names = {"masses": "body_mass", "coms": "body_com_pose_b", "inertias": "body_inertia"}
-        if self.options.physics_backend == "newton":
-            # Newton aligns the CoM frame with the body frame. Its pose accessor
-            # allocates dummy unit quaternions; DR only needs the actual XYZ view.
-            data_names["coms"] = "body_com_pos_b"
-        if name in data_names:
-            # The public data views carry user body ordering. The native view
-            # is ordered by PhysX and should only be used for shape materials.
-            value = getattr(asset.data, data_names[name]).torch.cpu().clone()
-            if name == "inertias" and asset.num_bodies == 1 and not hasattr(asset, "num_joints"):
-                return value[:, 0]
-            return value
-        if self.options.physics_backend == "newton" and name == "material_properties":
-            from .newton_properties import read_materials
-
-            return read_materials(asset)
-        if not self.uses_kit and name == "material_properties":
-            return self.native_tensor(self.root_view(asset).get_attribute(self._ov_material_attribute(asset)))
-        return self.native_tensor(getattr(self.root_view(asset), f"get_{name}")())
-
-    @staticmethod
-    def _ov_material_attribute(asset: Any) -> Any:
-        from isaaclab_ov import tensor_types
-
-        if hasattr(asset, "num_joints"):
-            return tensor_types.SHAPE_FRICTION_AND_RESTITUTION
-        return tensor_types.RIGID_BODY_SHAPE_FRICTION_AND_RESTITUTION
+        return self.physics.read_property(asset, name)
 
     def write_physics_property(self, asset: Any, name: str, value: Any, env_ids: Any) -> None:
-        import torch
-        import warp as wp
-
-        if self.options.physics_backend == "newton":
-            if name == "material_properties":
-                from .newton_properties import write_materials
-
-                write_materials(asset, value, env_ids)
-                return
-            # Newton takes selected rows without PhysX's full_data argument.
-            indices = env_ids.to(device=asset.device, dtype=torch.int64).contiguous()
-            selected = value.to(asset.device).index_select(0, indices)
-            native_ids = wp.from_torch(indices, dtype=wp.int64)
-            if name == "masses":
-                asset.set_masses_index(masses=selected, env_ids=native_ids)
-            elif name == "coms":
-                # Newton's CoM frame stays aligned with the link frame.
-                asset.set_coms_index(coms=selected[..., :3].contiguous(), env_ids=native_ids)
-            elif name == "inertias":
-                if selected.ndim == 2:
-                    selected = selected.unsqueeze(1)
-                asset.set_inertias_index(inertias=selected, env_ids=native_ids)
-            else:
-                raise ValueError(f"Unsupported Newton body property {name!r}.")
-            return
-        if name in ("masses", "coms", "inertias"):
-            if name == "inertias" and value.ndim == 2:
-                value = value.unsqueeze(1)
-            # Native setters launch Warp kernels on the asset's device before
-            # staging indices for PhysX. CPU Torch selectors cannot cross that
-            # kernel boundary, unlike the raw material setter below.
-            native_ids = wp.from_torch(env_ids.to(device=asset.device, dtype=torch.int64).contiguous(), dtype=wp.int64)
-            if self.uses_kit:
-                getattr(asset, f"set_{name}_index")(
-                    **{name: value.to(asset.device)}, env_ids=native_ids, full_data=True
-                )
-            else:
-                # OVPhysX's indexed asset setters consume selected rows, while
-                # its raw material binding below requires the complete buffer.
-                selected = value[env_ids.to(value.device)].to(asset.device)
-                getattr(asset, f"set_{name}_index")(**{name: selected}, env_ids=native_ids)
-        else:
-            native_value = wp.from_torch(value.contiguous(), dtype=wp.float32)
-            native_ids = wp.from_torch(env_ids.to(device="cpu", dtype=torch.int32).contiguous())
-            if not self.uses_kit and name == "material_properties":
-                self.root_view(asset).set_attribute(
-                    self._ov_material_attribute(asset), native_value, indices=native_ids
-                )
-            else:
-                getattr(self.root_view(asset), f"set_{name}")(native_value, native_ids)
+        self.physics.write_property(asset, name, value, env_ids)
 
     @staticmethod
     def restore_initial_articulation_state(asset: Any, env_origins: Any) -> None:
-        """Set the experiment's initial state after native views are initialized.
+        """Restore configured state after the SDK's startup integration.
 
-        Kit PhysX's ``PhysxManager._warmup_and_create_views`` calls
-        ``update_simulation(dt, 0.0)`` before and after creating tensor views.
-        Those advance dynamics without incrementing SimulationContext's counter. Set
-        defaults after reset and before startup randomization, as native
-        examples do, so the first observation belongs to experiment time zero.
+        Native PhysX warmup integrates without advancing the public step counter.
         """
         root_pose = asset.data.default_root_pose.torch.clone()
         root_pose[:, :3] += env_origins
@@ -509,8 +324,7 @@ class IsaacLab3Backend(IsaacLabBackendAdapter):
 
     @staticmethod
     def contact_forces(sensor: Any, config: Any) -> Any:
-        # Lab 2's net_forces_w meant normal force. Sim 6.2 adds friction to
-        # net_forces_w; keep the prior reward/termination contract by default.
+        # The total force includes tangential friction, while the default uses only normal force.
         if config.isaaclab3.contact_force_mode == "total":
             return sensor.data.net_forces_w.torch
         return sensor.data.net_normal_forces_w.torch
@@ -543,35 +357,16 @@ class IsaacLab3Backend(IsaacLabBackendAdapter):
 
     def write_scene_data(self, sim: Any, scene: Any) -> None:
         super().write_scene_data(sim, scene)
-        if self.options.physics_backend == "newton":
-            # Root writers invalidate FK. Native mesh casters read body_q
-            # directly, so an explicit flush must publish the authored pose
-            # before a capture that does not first step physics. Newton
-            # forward consumes only dirty articulations and advances no time.
-            sim.forward()
+        self.physics.after_scene_write(sim)
 
     def prepare_scene(self, scene: Any) -> None:
         from isaaclab import cloner
         from isaaclab.assets import AssetBaseCfg
         from ..scene_fixtures import TERRAIN_PRIM_PATH
 
-        # Holosoma owns a complete env subtree, including expanded scene-file
-        # bodies, material bindings and lights. Declare that ownership before
-        # authoring assets, so one native plan clones the whole subtree.
-        if self.options.physics_backend == "newton":
-            from isaaclab_newton.cloner import NewtonReplicateContext
-
-            physics_context = NewtonReplicateContext
-        elif self.uses_kit:
-            from isaaclab_physx.cloner import PhysxReplicateContext
-
-            physics_context = PhysxReplicateContext
-        else:
-            from isaaclab_ov.cloner import OvPhysxReplicateContext
-
-            physics_context = OvPhysxReplicateContext
+        physics_context = self.physics.replication_context()
         contexts: tuple[Any, ...] = (cloner.UsdReplicateContext, physics_context)
-        if self._rendering and self.options.renderer == "newton_warp" and self.options.physics_backend != "newton":
+        if self._rendering and self.options.renderer == "newton_warp" and not self.uses_newton:
             from isaaclab_newton.cloner import NewtonReplicateContext
 
             # Warp's render-only Newton model must include the same scene subtree.
@@ -668,10 +463,7 @@ class IsaacLab3Backend(IsaacLabBackendAdapter):
 
     @property
     def material_channels(self) -> tuple[str, ...]:
-        """Actual engine channels; Newton has one Coulomb friction coefficient."""
-        if self.options.physics_backend == "newton":
-            return ("static_friction", "restitution")
-        return ("static_friction", "dynamic_friction", "restitution")
+        return self.physics.material_channels
 
     def camera_depth(self, value: Any) -> Any:
         """Normalize native camera misses before Holosoma's shared depth policy."""
@@ -701,3 +493,61 @@ class IsaacLab3Backend(IsaacLabBackendAdapter):
         # Scene.update already advanced the sensor timestamps. Refresh with
         # zero elapsed time so all due poses are prepared before capture.
         SensorBase.update_batch(cameras, dt=0.0)
+
+    supports_mount_pose_edit = False
+    raycast_mesh_is_shared = False
+    movie_camera_is_scene_sensor = True
+    requires_viewer_scene_update = False
+    requires_robot_physics = True
+
+    @property
+    def height_scanner_alignment(self) -> dict[str, str | bool]:
+        return {"ray_alignment": "yaw"}
+
+    def register_terrain_mesh_cache(self, terrain_manager: Any, scene: Any) -> None:
+        """Lab 3 casters populate their concrete engine's mesh cache."""
+
+    def camera_updates_pose(self, mount: Any) -> bool:
+        return mount.target_kind != "world"
+
+    def raycast_terrain_paths(self, discover: Callable[[str, str], list[str]]) -> list[str]:
+        from ..raycast_targets import TERRAIN_PRIM_PATH
+
+        return discover(TERRAIN_PRIM_PATH, TERRAIN_PRIM_PATH)
+
+    def movie_camera_path(self, name: str) -> str:
+        return f"{self.env_regex_ns}/{name}"
+
+    def movie_camera_index(self, record_env_id: int) -> int:
+        return record_env_id
+
+    def create_movie_pose_view(self, frontend: Any, name: str, record_env_id: int) -> Any:
+        if not (self.uses_kit and self.uses_newton):
+            return None
+        from isaaclab.sim.views import UsdFrameView
+
+        path = f"{frontend.scene.env_prim_paths[record_env_id]}/{name}"
+        return UsdFrameView(path, device=frontend.device, stage=frontend.sim.stage)
+
+    def author_robot_physics(self, prim_path: str, asset_config: Any, *, stage: Any, material_defaults: Any) -> None:
+        from .native_properties import author_robot_physics
+
+        author_robot_physics(prim_path, asset_config, self, stage=stage, material_defaults=material_defaults)
+
+    def configure_launcher_args(self, args: Any) -> None:
+        super().configure_launcher_args(args)
+        if self.video_enabled:
+            args.video = True
+
+    @staticmethod
+    def enable_offscreen_rendering() -> None:
+        from isaaclab.app import get_settings_manager
+
+        get_settings_manager().set("/isaaclab/render/offscreen", True)
+
+    @staticmethod
+    def close_app(app: Any, exit_code: int) -> None:
+        from holosoma.utils.sim_utils import _flush_simulation_logs
+
+        _flush_simulation_logs()
+        app.close(exit_code=exit_code)

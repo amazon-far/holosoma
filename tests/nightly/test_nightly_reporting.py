@@ -8,6 +8,7 @@ the fetch is stubbed where a caller would make one.
 from __future__ import annotations
 
 import importlib.util
+import statistics
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,11 +49,12 @@ def test_throughput_baseline_uses_matching_physics_version(simulator: str) -> No
     runner = _load_script("nightly")
     # The server deliberately returns every cell; the local guard must preserve
     # Lab 2 history while excluding Lab 3, different GPU counts and experiments.
+    offsets = {"isaacsim": 100, "isaaclab2": 200, "isaaclab3": 1000}
     runs = [
         SimpleNamespace(
             id=f"{backend}-{index}",
             tags=["g1_29dof_manager", backend, "gpus-1"],
-            summary={runner.PERF_FPS_MEAN_KEY: float(100 + index)},
+            summary={runner.PERF_FPS_MEAN_KEY: float(offsets[backend] + index)},
         )
         for index in range(6)
         for backend in ("isaacsim", "isaaclab2", "isaaclab3")
@@ -76,7 +78,9 @@ def test_throughput_baseline_uses_matching_physics_version(simulator: str) -> No
         "current",
     )
     assert result is not None
-    assert 100 < result[0] < 106
+    backends = ("isaaclab3",) if simulator == "isaaclab3" else ("isaacsim", "isaaclab2")
+    expected = [float(offsets[backend] + index) for index in range(6) for backend in backends]
+    assert result == pytest.approx((statistics.fmean(expected), statistics.stdev(expected)))
     if simulator == "isaaclab3":
         assert captured["filters"] == {"tags": {"$all": ["g1_29dof_manager", simulator, "gpus-1"]}}
     else:

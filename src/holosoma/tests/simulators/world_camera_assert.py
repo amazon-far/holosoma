@@ -13,8 +13,8 @@ camera sits at that env's origin). Exits 0 PASS, 1 FAIL, 77 SKIP.
 
   python world_camera_assert.py --simulator mujoco
   python world_camera_assert.py --simulator mjwarp   --num-envs 3
-  python world_camera_assert.py --simulator isaacsim --num-envs 3
-  python world_camera_assert.py --simulator isaacsim --num-envs 3
+  python world_camera_assert.py --simulator isaaclab2 --num-envs 3
+  python world_camera_assert.py --simulator isaaclab3 --num-envs 3
 """
 
 from __future__ import annotations

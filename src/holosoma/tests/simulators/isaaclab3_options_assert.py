@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import json
 import sys
-import time
 from pathlib import Path
 
 if sys.path and sys.path[0].endswith("simulators"):
@@ -18,7 +16,6 @@ from tests.simulators._sim_harness import build_run_sim_config, launch_simulator
 
 
 def main() -> int:
-    started = time.perf_counter()
     parser = argparse.ArgumentParser()
     parser.add_argument("--simulator", choices=["isaaclab3"], required=True)
     parser.add_argument("--physics", choices=["physx", "newton"], required=True)
@@ -50,7 +47,6 @@ def main() -> int:
         training=dataclasses.replace(config.training, num_envs=2),
     )
     sim, device, _app = launch_simulator(config, device="cuda:0")
-    launched = time.perf_counter()
     sim.set_headless(True)
     sim.setup()
     sim.setup_terrain()
@@ -79,7 +75,6 @@ def main() -> int:
     )
     sim.create_envs(2, torch.zeros(2, 3, device=device), initial)
     sim.prepare_sim()
-    ready = time.perf_counter()
     sim.install_plugins()
     manager = string_to_callable(sim.sim.cfg.physics.class_type)
     assert ("newton" in manager.__module__) == (args.physics == "newton"), manager
@@ -121,16 +116,19 @@ def main() -> int:
             return wp.to_torch(robot.root_view.get_attribute("articulation_body_mass")).clone()
         return wp.to_torch(robot.root_view.get_masses()).clone()
 
+    def newton_materials():
+        model = manager.get_model()
+        values = torch.stack(
+            (wp.to_torch(model.shape_material_mu), wp.to_torch(model.shape_material_restitution)), dim=-1
+        )
+        robot_shapes = torch.tensor(
+            ["/Robot/" in label for label in model.shape_label], device=values.device, dtype=torch.bool
+        )
+        return values, robot_shapes, wp.to_torch(model.shape_world)
+
     def materials():
         if args.physics == "newton":
-            model = manager.get_model()
-            native = torch.stack(
-                (wp.to_torch(model.shape_material_mu), wp.to_torch(model.shape_material_restitution)), dim=-1
-            )
-            robot_shapes = torch.tensor(
-                ["/Robot/" in label for label in model.shape_label], device=native.device, dtype=torch.bool
-            )
-            worlds = wp.to_torch(model.shape_world)
+            native, robot_shapes, worlds = newton_materials()
             # Labels/worlds are independent of the adapter's articulation ownership map.
             return torch.stack([native[robot_shapes & (worlds == row)] for row in range(2)]).clone()
         if args.renderer != "isaac_rtx":
@@ -204,19 +202,9 @@ def main() -> int:
 
     before_material = materials()
     global_materials = None
-    selected_shapes = None
     if args.physics == "newton":
-        model = manager.get_model()
-        global_materials = torch.stack(
-            (wp.to_torch(model.shape_material_mu), wp.to_torch(model.shape_material_restitution)), dim=-1
-        ).clone()
-        robot_shapes = torch.tensor(
-            ["/Robot/" in label for label in model.shape_label],
-            device=global_materials.device,
-            dtype=torch.bool,
-        )
-        # Native replication may retain template labels in every world.
-        selected_shapes = torch.nonzero(robot_shapes & (wp.to_torch(model.shape_world) == 1), as_tuple=True)[0]
+        global_materials, robot_shapes, worlds = newton_materials()
+        selected_shapes = torch.nonzero(robot_shapes & (worlds == 1), as_tuple=True)[0]
         assert selected_shapes.numel() == before_material.shape[1] > 0
         global_materials[selected_shapes, 0] = 0.37
         global_materials[selected_shapes, 1] = 0.23
@@ -238,20 +226,7 @@ def main() -> int:
         expected_material[1, :, 1].clamp_(max=0.37)
     torch.testing.assert_close(materials(), expected_material, rtol=0, atol=1e-6)
     if global_materials is not None:
-        actual_global = torch.stack(
-            (wp.to_torch(model.shape_material_mu), wp.to_torch(model.shape_material_restitution)), dim=-1
-        )
-        changed = torch.nonzero((actual_global - global_materials).abs().amax(dim=-1) > 1e-6, as_tuple=True)[0]
-        if changed.numel():
-            worlds = wp.to_torch(model.shape_world)
-            print(
-                "UNEXPECTED_MATERIAL_SHAPES",
-                [
-                    (i, model.shape_label[i], int(worlds[i]), actual_global[i].tolist(), global_materials[i].tolist())
-                    for i in changed.tolist()
-                ],
-                flush=True,
-            )
+        actual_global, _, _ = newton_materials()
         torch.testing.assert_close(actual_global, global_materials, rtol=0, atol=1e-6)
 
     # Forward propagates an authored root state without integrating gravity or advancing time.
@@ -356,20 +331,7 @@ def main() -> int:
         torch.testing.assert_close(sim.backend.contact_forces(sim.contact_sensor, total_config), total)
     assert bool((peak_normal > 1.0).all()), (peak_normal, sim.get_actor_states(["robot"], ids))
     assert bool((peak_tangential > 0.1).all()), peak_tangential
-    dependencies = assert_native_runtime(physics=args.physics, uses_kit=args.renderer == "isaac_rtx")
-    Path(args.result_file).with_suffix(".startup.json").write_text(
-        json.dumps(
-            {
-                "physics": args.physics,
-                "renderer": args.renderer,
-                "launch_seconds": launched - started,
-                "ready_seconds": ready - started,
-                **dependencies,
-            },
-            indent=2,
-        )
-        + "\n"
-    )
+    assert_native_runtime(physics=args.physics, uses_kit=args.renderer == "isaac_rtx")
     if args.renderer != "isaac_rtx":
         from isaaclab.sim import SimulationContext
 

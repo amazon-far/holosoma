@@ -22,7 +22,7 @@ from tests.simulators import _camera_presets, _robot_presets, _scene_presets
 from tests.simulators._native_runtime_assertions import (
     assert_native_runtime,
     assert_newton_fixed_objects,
-    snapshot_native_physics,
+    assert_render_preserves_physics,
 )
 from tests.simulators._sim_harness import (
     build_run_sim_config,
@@ -191,19 +191,15 @@ def main() -> int:
     )
 
     if args.renderer:
-        from tests.simulators.camera_follow_assert import _panel_median_depth, _red_mask
+        from tests.simulators.camera_follow_assert import _panel_median_depth
+        from tests.simulators.camera_geometry_assert import _red_mask
 
         def panel_extents(image):
             mask = _red_mask(image)
             return torch.stack([mask.any(dim=0).sum(), mask.any(dim=1).sum()]).float()
 
         def capture():
-            before = snapshot_native_physics(sim)
-            count = sim.sim.get_physics_step_count()
-            sim.render_sensors()
-            assert count == sim.sim.get_physics_step_count()
-            for old, new in zip(before, snapshot_native_physics(sim), strict=True):
-                assert torch.equal(old, new), "render advanced or rewrote physics"
+            assert_render_preserves_physics(sim)
             rgb = sim.get_camera_data("camera", "rgb")
             depth = sim.get_camera_data("camera", "depth")
             return rgb, depth, [_panel_median_depth(rgb[e], depth[e]) for e in range(n)]
