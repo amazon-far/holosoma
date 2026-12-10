@@ -251,7 +251,6 @@ class BaseTask:
         if env_ids.numel() == 0:
             # Managers' reset hooks run every control frame, resets or not; there is no state to apply.
             self._reset_task_managers(env_ids)
-            self.termination_manager.reset(env_ids)
             return
 
         # Initial reset starts an episode without inventing a preceding episode end.
@@ -266,8 +265,6 @@ class BaseTask:
         # keyed by episode == k (independent of when, or alongside whom, it reset).
         self.episode_count[env_ids.to("cpu")] += 1
         self._reset_task_managers(env_ids)
-        # After the task's managers: command terms read termination_manager.terminated for the episode that just ended.
-        self.termination_manager.reset(env_ids)
 
         # Call manager-based reset events
         self.reset_manager.reset_scene(env_ids)
@@ -418,6 +415,7 @@ class BaseTask:
     def _reset_task_managers(self, env_ids: torch.Tensor) -> None:
         """Reset the task's managers; specializations extend it to reset their own."""
         self.randomization_manager.reset(env_ids)
+        self.termination_manager.reset(env_ids)
 
     def _after_reset_synchronization(self, env_ids: torch.Tensor) -> None:
         """Update task state after reset writes have been synchronized."""

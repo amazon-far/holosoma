@@ -359,7 +359,6 @@ def test_episode_start_hooks_run_after_reset_randomization() -> None:
 
     task._reset_envs_idx_impl = record("write state")  # type: ignore[method-assign]
     task._reset_task_managers = record("reset managers")  # type: ignore[method-assign]
-    task.termination_manager = SimpleNamespace(reset=record("clear termination flags"))  # type: ignore[assignment]
     task.reset_manager = SimpleNamespace(reset_scene=record("reset events"))  # type: ignore[assignment]
     task._refresh_envs_after_reset = record("forward kinematics")  # type: ignore[method-assign]
     task.hooks.add(Phase.EPISODE_START, record("episode start"), name="t.start")
@@ -369,7 +368,6 @@ def test_episode_start_hooks_run_after_reset_randomization() -> None:
     assert order == [
         "write state",
         "reset managers",
-        "clear termination flags",
         "reset events",
         "forward kinematics",
         "episode start",
