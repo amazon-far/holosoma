@@ -15,6 +15,7 @@ from holosoma.agents.base_algo.base_algo import BaseAlgo, require_joint_aligned_
 from holosoma.agents.fast_sac.fast_sac import Actor, CNNActor, CNNCritic, Critic
 from holosoma.agents.fast_sac.fast_sac_utils import (
     EmpiricalNormalization,
+    IdentityNormalization,
     SimpleReplayBuffer,
     save_params,
 )
@@ -270,8 +271,8 @@ class FastSACAgent(BaseAlgo):
             self.obs_normalizer: nn.Module = EmpiricalNormalization(shape=actor_obs_dim, device=device)
             self.critic_obs_normalizer: nn.Module = EmpiricalNormalization(shape=critic_obs_dim, device=device)
         else:
-            self.obs_normalizer = nn.Identity()
-            self.critic_obs_normalizer = nn.Identity()
+            self.obs_normalizer = IdentityNormalization()
+            self.critic_obs_normalizer = IdentityNormalization()
 
         # Get action scaling parameters from the environment
         action_scale = env._action_boundaries if args.use_tanh else torch.ones(n_act, device=device)
