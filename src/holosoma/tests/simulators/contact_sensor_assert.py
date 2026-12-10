@@ -90,14 +90,17 @@ def _build(backend: str, num_envs: int, device: str | None = None, *, configured
             "floor_box": dataclasses.replace(asset, position=[2.5, 0, 0.3], physics=PhysicsConfig(mass=3)),
         }
     )
+    sim_config = dataclasses.replace(config.simulator.config, debug_viz=False)
+    if backend == "mjwarp":
+        # Use the primitive box-box collider: the default convex path can return no contacts for a resting box.
+        mujoco_config = dataclasses.replace(sim_config.sim.mujoco, disableflags=("nativeccd",))
+        sim_config = dataclasses.replace(sim_config, sim=dataclasses.replace(sim_config.sim, mujoco=mujoco_config))
     config = dataclasses.replace(
         config,
         scene=scene,
         device=device or ("cpu" if backend == "mujoco" else "cuda:0"),
         training=dataclasses.replace(config.training, num_envs=num_envs, headless=True),
-        simulator=dataclasses.replace(
-            config.simulator, config=dataclasses.replace(config.simulator.config, debug_viz=False)
-        ),
+        simulator=dataclasses.replace(config.simulator, config=sim_config),
     )
     sim, device, _ = launch_simulator(config, device=config.device)
     sim.set_headless(True)
