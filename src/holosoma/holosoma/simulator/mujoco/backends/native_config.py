@@ -21,9 +21,9 @@ UNSUPPORTED_ENABLE_FLAGS = {
 def validate_warp_options(model: mujoco.MjModel, overrides: dict[str, Any]) -> None:
     """Reject known Holosoma limitations and options conversion would silently omit.
 
-    ``put_model`` already rejects unsupported integrators, solvers, flags and the
-    no-slip solver. API coverage comes from Option, with allowances for transformed
-    or compilation inputs; the blacklist covers known state-handling limitations.
+    ``put_model`` already rejects unsupported integrators, solvers and flags.
+    API coverage comes from Option, with allowances for transformed or compilation
+    inputs; the blacklist covers known state-handling limitations.
     """
     import mujoco_warp as mjw
 
@@ -32,7 +32,7 @@ def validate_warp_options(model: mujoco.MjModel, overrides: dict[str, Any]) -> N
             raise ValueError(
                 f"simulator.config.sim.mujoco.enableflags: Holosoma's Warp backend does not support {name}: {reason}"
             )
-    supported = {f.name for f in fields(mjw.Option)} | {"impratio", "jacobian", "noslip_iterations"}
+    supported = {f.name for f in fields(mjw.Option)} | {"impratio", "jacobian"}
     for name in overrides:
         if name not in supported:
             raise ValueError(f"simulator.config.sim.mujoco.extra.{name}: not implemented by MJWarp")

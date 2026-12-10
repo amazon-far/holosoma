@@ -205,6 +205,7 @@ def test_captured_queries_keep_empty_opposite_and_delayed_previous_force_samples
         """
         <mujoco>
           <option gravity="0 0 0" timestep=".001" integrator="Euler"/>
+          <default><geom condim="1"/></default>
           <worldbody>
             <body name="source">
               <freejoint/><geom name="source" type="sphere" size=".1" mass="1"/>

@@ -53,6 +53,10 @@ bash scripts/setup_inference.sh
 bash scripts/setup_retargeting.sh
 ```
 
+MuJoCo and MJWarp require Python 3.11 or later. The uv setup uses Python 3.12 on Ubuntu 24.04 for ROS2 Jazzy.
+On Ubuntu 22.04, it uses Python 3.11 without ROS2 Humble because Humble requires Python 3.10.
+MJWarp uses Warp 1.20, which requires an NVIDIA R580-series or newer driver and a Turing or newer GPU.
+
 ### Training
 
 Train a G1 robot with FastSAC on IsaacSim:

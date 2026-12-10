@@ -600,7 +600,7 @@ def test_mjwarp_replayed_graph_reads_current_directions_and_updates_cloud(monkey
         mjw_model=object(),
         mjw_data=SimpleNamespace(
             site_xpos=torch.zeros((1, 1, 3)),
-            site_xmat=torch.eye(3).reshape(1, 1, 3, 3),
+            site_xquat=torch.tensor([[[1.0, 0.0, 0.0, 0.0]]]),
         ),
     )
     sim = SimpleNamespace(

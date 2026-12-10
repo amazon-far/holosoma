@@ -69,7 +69,7 @@ if TYPE_CHECKING:
 # Quaternion helpers on MuJoCo-convention (wxyz, scalar-first) quaternions, reimplemented locally so
 # the WarpBackend does not depend on mujoco_warp's private `_src.math` module (whose internal path
 # varies across mujoco_warp revisions and breaks the optional import — see backends/__init__.py).
-# These are byte-for-byte equivalent to mujoco_warp's rot_vec_quat / quat_to_mat / mul_quat.
+# These are byte-for-byte equivalent to mujoco_warp's rot_vec_quat / mul_quat.
 @wp.func
 def _mul_quat(u: wp.quat, v: wp.quat) -> wp.quat:
     return wp.quat(
@@ -87,32 +87,6 @@ def _rot_vec_quat(vec: wp.vec3, quat: wp.quat) -> wp.vec3:
     return 2.0 * (wp.dot(u, vec) * u) + (s * s - wp.dot(u, u)) * vec + 2.0 * s * wp.cross(u, vec)
 
 
-@wp.func
-def _quat_to_mat(quat: wp.quat) -> wp.mat33:
-    q00 = quat[0] * quat[0]
-    q01 = quat[0] * quat[1]
-    q02 = quat[0] * quat[2]
-    q03 = quat[0] * quat[3]
-    q11 = quat[1] * quat[1]
-    q12 = quat[1] * quat[2]
-    q13 = quat[1] * quat[3]
-    q22 = quat[2] * quat[2]
-    q23 = quat[2] * quat[3]
-    q33 = quat[3] * quat[3]
-
-    return wp.mat33(
-        q00 + q11 - q22 - q33,
-        2.0 * (q12 - q03),
-        2.0 * (q13 + q02),
-        2.0 * (q12 + q03),
-        q00 - q11 + q22 - q33,
-        2.0 * (q23 - q01),
-        2.0 * (q13 - q02),
-        2.0 * (q23 + q01),
-        q00 - q11 - q22 + q33,
-    )
-
-
 @wp.kernel
 def _static_geom_local_to_global(
     worlds: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
@@ -123,7 +97,7 @@ def _static_geom_local_to_global(
     xpos: wp.array2d(dtype=wp.vec3),  # type: ignore[valid-type]
     xquat: wp.array2d(dtype=wp.quat),  # type: ignore[valid-type]
     geom_xpos: wp.array2d(dtype=wp.vec3),  # type: ignore[valid-type]
-    geom_xmat: wp.array2d(dtype=wp.mat33),  # type: ignore[valid-type]
+    geom_xquat: wp.array2d(dtype=wp.quat),  # type: ignore[valid-type]
 ) -> None:
     """Compose world geom poses for the given geoms and worlds.
 
@@ -140,7 +114,7 @@ def _static_geom_local_to_global(
     bpos = xpos[worldid, bodyid]
     bquat = xquat[worldid, bodyid]
     geom_xpos[worldid, geomid] = bpos + _rot_vec_quat(geom_pos[worldid % geom_pos.shape[0], geomid], bquat)
-    geom_xmat[worldid, geomid] = _quat_to_mat(_mul_quat(bquat, geom_quat[worldid % geom_quat.shape[0], geomid]))
+    geom_xquat[worldid, geomid] = _mul_quat(bquat, geom_quat[worldid % geom_quat.shape[0], geomid])
 
 
 @wp.kernel
@@ -835,7 +809,7 @@ class WarpBackend(IMujocoBackend):
         the writes here are in-place into the arrays the captured graph references.
         ``mjw.forward`` runs outside the graph, into the same data the graph uses, so the next
         ``step()`` sees the new pose. Forward kinematics does not refresh a welded geom's collision
-        pose, so :meth:`_sync_static_geom_xpos` writes ``geom_xpos``/``geom_xmat`` for these bodies.
+        pose, so :meth:`_sync_static_geom_xpos` writes ``geom_xpos``/``geom_xquat`` for these bodies.
         """
         import warp as wp
 
@@ -916,7 +890,7 @@ class WarpBackend(IMujocoBackend):
                 _static_geom_local_to_global,
                 dim=(worlds.shape[0], geom_ids.shape[0]),  # type: ignore[attr-defined]
                 inputs=[worlds, geom_ids, m.geom_bodyid, m.geom_pos, m.geom_quat, d.xpos, d.xquat],
-                outputs=[d.geom_xpos, d.geom_xmat],
+                outputs=[d.geom_xpos, d.geom_xquat],
             )
 
     def _geom_ids_for_bodies(self, body_ids: list[int]) -> object:

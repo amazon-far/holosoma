@@ -77,6 +77,22 @@ def reference_poses(
     return tuple(np.stack(parts) for parts in zip(*results, strict=False))
 
 
+def geom_rotation_matrices(quaternions: npt.NDArray[np.float32]) -> npt.NDArray[np.float64]:
+    """Convert native Warp rotations through the independent MuJoCo CPU API."""
+    matrices = np.empty((*quaternions.shape[:-1], 9))
+    for index in np.ndindex(quaternions.shape[:-1]):
+        mujoco.mju_quat2Mat(matrices[index], quaternions[index].astype(np.float64))
+    return matrices
+
+
+def geom_quaternions(matrices: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """Convert CPU reference rotations to native Warp quaternions through MuJoCo."""
+    quaternions = np.empty((*matrices.shape[:-1], 4))
+    for index in np.ndindex(matrices.shape[:-1]):
+        mujoco.mju_mat2Quat(quaternions[index], matrices[index])
+    return quaternions
+
+
 @pytest.fixture
 def warp_backend_module(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ModuleType:
     """Load the actual module under a test-local name without changing optional-backend discovery."""
@@ -91,8 +107,8 @@ def warp_backend_module(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Modu
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, name, module)
     spec.loader.exec_module(module)
-    monkeypatch.setattr(wp.config, "kernel_cache_dir", str(tmp_path / "warp-cache"))
     wp.init()
+    monkeypatch.setattr(wp.config, "kernel_cache_dir", str(tmp_path / "warp-cache"))
     return module
 
 
@@ -127,6 +143,7 @@ def test_repair_translates_and_rotates_only_selected_welded_geometry(
     quats = np.tile([1.0, 0.0, 0.0, 0.0], (num_envs, 1))
     joints = np.array([[0.2], [0.4], [0.6]])
     _, _, old_positions, old_matrices = reference_poses(positions, quats, joints)
+    old_geom_quats = geom_quaternions(old_matrices)
 
     # FK inputs for all environments move. The repair must write only the selected
     # environment's owned geoms, preserving other worlds' pending geometry updates.
@@ -146,7 +163,7 @@ def test_repair_translates_and_rotates_only_selected_welded_geometry(
             xpos=wp.array(xpos, dtype=wp.vec3),
             xquat=wp.array(xquat, dtype=wp.quat),
             geom_xpos=wp.array(old_positions, dtype=wp.vec3),
-            geom_xmat=wp.array(old_matrices.reshape(num_envs, -1, 3, 3), dtype=wp.mat33),
+            geom_xquat=wp.array(old_geom_quats, dtype=wp.quat),
         )
         backend._sync_static_geom_xpos([root], None if selected is None else torch.tensor(selected))
 
@@ -156,4 +173,4 @@ def test_repair_translates_and_rotates_only_selected_welded_geometry(
     expected_pos[np.ix_(worlds, geoms)] = new_positions[np.ix_(worlds, geoms)]
     expected_mat[np.ix_(worlds, geoms)] = new_matrices[np.ix_(worlds, geoms)]
     np.testing.assert_allclose(backend.mjw_data.geom_xpos.numpy(), expected_pos, atol=2e-6)
-    np.testing.assert_allclose(backend.mjw_data.geom_xmat.numpy().reshape(num_envs, -1, 9), expected_mat, atol=2e-6)
+    np.testing.assert_allclose(geom_rotation_matrices(backend.mjw_data.geom_xquat.numpy()), expected_mat, atol=2e-6)
