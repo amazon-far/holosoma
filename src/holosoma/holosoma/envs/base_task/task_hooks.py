@@ -38,9 +38,9 @@ class TaskHook(Enum):
     COUNT_EPISODE = auto()
     REWARD_RESET = auto()  # policy
     RANDOMIZATION_RESET = auto()
-    TERMINATION_RESET = auto()
     ACTION_RESET = auto()  # policy
     COMMAND_RESET = auto()  # policy
+    TERMINATION_RESET = auto()
     REFRESH = auto()
     RESET_PRE_COMPUTE_OBSERVATIONS = auto()  # policy
     RESET_CONTACTS = auto()

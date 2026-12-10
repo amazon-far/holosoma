@@ -119,9 +119,10 @@ class PolicyTask(BaseTask):
             (TaskHook.COUNT_EPISODE, base[TaskHook.COUNT_EPISODE]),
             (TaskHook.REWARD_RESET, lambda env_ids: self._set_episode_extras(self.reward_manager.reset(env_ids))),
             (TaskHook.RANDOMIZATION_RESET, base[TaskHook.RANDOMIZATION_RESET]),
-            (TaskHook.TERMINATION_RESET, base[TaskHook.TERMINATION_RESET]),
             (TaskHook.ACTION_RESET, lambda env_ids: self.action_manager.reset(env_ids)),
             (TaskHook.COMMAND_RESET, lambda env_ids: self.command_manager.reset(env_ids)),
+            # After the command reset: command terms read the ended episodes' termination flags.
+            (TaskHook.TERMINATION_RESET, base[TaskHook.TERMINATION_RESET]),
             (TaskHook.REFRESH, base[TaskHook.REFRESH]),
             (TaskHook.RESET_PRE_COMPUTE_OBSERVATIONS, lambda _env_ids: self._pre_compute_observations_callback()),
             (TaskHook.RESET_CONTACTS, base[TaskHook.RESET_CONTACTS]),
