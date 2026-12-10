@@ -126,10 +126,9 @@ class WbtPolicy {
     kEncoderIndex,
     // Tracker contract terms.
     kConstant,
-    kBaseLinVel,         // root linear velocity in the base frame
-    kJointPosVelFuture,  // all lookahead joint positions, then all joint velocities
-    kAnchorPosDelta,     // aligned reference anchor position minus the root, in the base frame
-    kPoseValidity,       // 1 with a world root pose, 0 without one
+    kBaseLinVel,      // root linear velocity in the base frame
+    kAnchorPosDelta,  // aligned reference anchor position minus the root, in the base frame
+    kPoseValidity,    // 1 with a world root pose, 0 without one
   };
 
   struct Term {

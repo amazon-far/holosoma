@@ -66,21 +66,6 @@ Eigen::Vector3d Vec3(const std::array<float, 3> &v) { return {v[0], v[1], v[2]};
 // Rounds each component to float, as a float32 cast of a float64 intermediate does.
 Eigen::Vector3d Float32(const Eigen::Vector3d &v) { return v.cast<float>().cast<double>(); }
 
-// Kinds of earlier exports, as the generic kinds they amount to in the full-body mode the core runs: the
-// inactive keypoint targets are zeros of their declared width and the encoder selector is the constant [1, 0].
-json GenericTerm(const json &term) {
-  const json kind = term.contains("kind") ? term.at("kind") : json();
-  json generic = term;
-  if (kind == "keypoint_poses" || kind == "keypoint_masks") {
-    generic["kind"] = "zeros";
-    generic.erase("frames");
-  } else if (kind == "encoder_select" && !term.contains("value")) {
-    generic["kind"] = "constant";
-    generic["value"] = {1.0, 0.0};
-  }
-  return generic;
-}
-
 // Reads protobuf fields up to the next length-delimited one and returns its number and size; false at the
 // end of the message. Fields of the other wire types are skipped.
 bool NextLengthDelimited(std::istream &in, std::uint64_t &field, std::uint64_t &size) {
@@ -265,12 +250,11 @@ bool WbtPolicy::ParseTrackerContract(const std::unordered_map<std::string, std::
       {"zeros", {TermKind::kZeroBlock, 0}},
       {"constant", {TermKind::kConstant, 0}},
       {"base_lin_vel", {TermKind::kBaseLinVel, 3}},
-      {"ref_joint_pos_vel", {TermKind::kJointPosVelFuture, 2 * kActionDim}},
       {"ref_anchor_pos_delta", {TermKind::kAnchorPosDelta, 3}},
       {"pose_validity", {TermKind::kPoseValidity, 1}}};
   // Reference kinds read the clip at the listed frames; global kinds need a global tracker.
-  static const std::set<std::string> reference_kinds{"ref_joint_pos", "ref_joint_vel", "ref_joint_pos_vel",
-                                                     "ref_anchor_ori_6d", "ref_anchor_pos_delta"};
+  static const std::set<std::string> reference_kinds{"ref_joint_pos", "ref_joint_vel", "ref_anchor_ori_6d",
+                                                     "ref_anchor_pos_delta"};
   static const std::set<std::string> global_kinds{"base_lin_vel", "ref_anchor_pos_delta", "pose_validity"};
   static const std::set<std::string> term_fields{"name", "kind", "dim", "scale", "frames", "value"};
   tracker_kind_ = kind;
@@ -294,12 +278,11 @@ bool WbtPolicy::ParseTrackerContract(const std::unordered_map<std::string, std::
         error = "tracker observation group \"" + group_name + "\" is malformed";
         return false;
       }
-      for (const json &declared : group.at("terms")) {
-        if (!declared.is_object()) {
+      for (const json &raw : group.at("terms")) {
+        if (!raw.is_object()) {
           error = "tracker observation term must be an object";
           return false;
         }
-        const json raw = GenericTerm(declared);
         for (auto it = raw.begin(); it != raw.end(); ++it) {
           if (term_fields.count(it.key()) == 0) {
             error = "tracker observation term has unknown field \"" + it.key() + "\"";
@@ -420,19 +403,6 @@ bool WbtPolicy::ParseTrackerContract(const std::unordered_map<std::string, std::
 bool WbtPolicy::BuildTrackerTermValue(const Term &term, const RobotObservation &obs,
                                       const WbtReferenceSequence &reference, std::vector<float> &value) const {
   switch (term.kind) {
-    case TermKind::kJointPosVelFuture: {
-      if (static_cast<int>(reference.lookahead.size()) != LookaheadSlots()) return false;
-      std::size_t offset = 0;
-      for (const auto &frame : reference.lookahead) {
-        std::copy(frame.dof_pos.begin(), frame.dof_pos.end(), value.begin() + static_cast<std::ptrdiff_t>(offset));
-        offset += kActionDim;
-      }
-      for (const auto &frame : reference.lookahead) {
-        std::copy(frame.dof_vel.begin(), frame.dof_vel.end(), value.begin() + static_cast<std::ptrdiff_t>(offset));
-        offset += kActionDim;
-      }
-      break;
-    }
     case TermKind::kAnchorPosDelta: {
       if (static_cast<int>(reference.lookahead.size()) != LookaheadSlots()) return false;
       if (!obs.base_pos_w || !alignment_initialized_) break;  // no world root pose: zero

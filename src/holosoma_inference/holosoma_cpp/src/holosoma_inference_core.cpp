@@ -735,7 +735,6 @@ bool WbtPolicy::BuildTermValue(const Term &term, const RobotObservation &obs, co
       break;
     case TermKind::kConstant:
     case TermKind::kBaseLinVel:
-    case TermKind::kJointPosVelFuture:
     case TermKind::kAnchorPosDelta:
     case TermKind::kPoseValidity:
       if (!BuildTrackerTermValue(term, obs, reference, value)) return false;

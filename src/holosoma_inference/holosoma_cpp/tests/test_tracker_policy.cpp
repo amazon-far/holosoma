@@ -123,10 +123,10 @@ TEST(WbtPolicyTrackerContract, ClipsRawActionsAtTheContractBound) {
 }
 
 TEST(WbtPolicyTrackerContract, RejectsContractsTheCoreCannotHonour) {
-  for (const char* name : {"tracker_bad_version.onnx", "tracker_bad_unknown_key.onnx", "tracker_bad_missing_rate.onnx",
-                           "tracker_bad_anchor.onnx", "tracker_bad_names.onnx", "tracker_bad_lin_vel.onnx",
-                           "tracker_bad_frames.onnx", "tracker_bad_dim.onnx", "tracker_bad_frame_order.onnx",
-                           "tracker_bad_global_local.onnx", "tracker_bad_global_legacy_encoder_value.onnx"}) {
+  for (const char* name :
+       {"tracker_bad_version.onnx", "tracker_bad_unknown_key.onnx", "tracker_bad_missing_rate.onnx",
+        "tracker_bad_anchor.onnx", "tracker_bad_names.onnx", "tracker_bad_lin_vel.onnx", "tracker_bad_frames.onnx",
+        "tracker_bad_dim.onnx", "tracker_bad_frame_order.onnx", "tracker_bad_global_local.onnx"}) {
     SCOPED_TRACE(name);
     WbtPolicy policy;
     EXPECT_FALSE(policy.Initialize(Model(name)));
@@ -240,22 +240,6 @@ TEST(WbtPolicyGlobalContract, WithoutAWorldRootPoseTheRootTermsAndPoseValidityRe
   EXPECT_EQ(with.back(), 1.0f);
   EXPECT_NE(with[kGlobalLinVel], 0.0f);
   EXPECT_NE(with[kGlobalRootPos + 3], 0.0f);
-}
-
-TEST(WbtPolicyGlobalContract, LegacyKeypointAndEncoderKindsReadAsZerosAndAConstant) {
-  WbtPolicy generic, legacy;
-  GlobalPolicy(generic);
-  GlobalPolicy(legacy, "tracker_global_legacy_kinds.onnx");
-  SonicRobotObs obs = ObsAt(2);
-  obs.base_pos_w = std::array<float, 3>{{-3.0f, 0.5f, 0.78f}};
-  obs.base_lin_vel_w = std::array<float, 3>{{0.4f, -0.2f, 0.05f}};
-  for (int tick = 0; tick < 3; ++tick) {
-    std::array<float, kActionDim> a{}, b{};
-    ASSERT_TRUE(generic.ComputeAction(obs, GlobalSequence(-0.4f, tick), a.data()));
-    ASSERT_TRUE(legacy.ComputeAction(obs, GlobalSequence(-0.4f, tick), b.data()));
-    EXPECT_EQ(generic.LastObservation(), legacy.LastObservation()) << "tick " << tick;
-    EXPECT_EQ(a, b);
-  }
 }
 
 TEST(WbtPolicyGlobalContract, TheContractDecidesTheHistoryInitialization) {

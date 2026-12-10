@@ -63,32 +63,25 @@ def _contract_layout() -> list[dict]:
     ]
 
 
-def _global_contract_layout(pose_validity: bool, legacy_kinds: bool = False) -> list[dict]:
+def _global_contract_layout(pose_validity: bool) -> list[dict]:
     """The released global layout: root linear velocity, [pos frames, vel frames], root translation, then the
-    full-body mode's inactive keypoint targets (zeros) and encoder selector (a constant); ``legacy_kinds`` spells
-    those three as earlier exports did."""
+    full-body mode's inactive keypoint targets (zeros) and encoder selector (a constant)."""
     layout = _contract_layout()
     layout[0]["terms"].append({"name": "obs5_base_lin_vel", "kind": "base_lin_vel", "dim": 3, "scale": 1.0})
     targets = [
-        ("obs0a_dense_joints", "ref_joint_pos_vel", 10 * ACTION_DIM),
+        ("obs0a_dense_joints_pos", "ref_joint_pos", 5 * ACTION_DIM),
+        ("obs0a_dense_joints_vel", "ref_joint_vel", 5 * ACTION_DIM),
         ("obs0b_dense_root_pos", "ref_anchor_pos_delta", 15),
         ("obs0c_dense_root_ori", "ref_anchor_ori_6d", 30),
     ]
     layout[1]["terms"] = [
         {"name": name, "kind": kind, "dim": dim, "scale": 1.0, "frames": CONTRACT_FRAMES} for name, kind, dim in targets
     ]
-    keypoints = [("obs1_sparse_poses", "keypoint_poses", 270), ("obs2_sparse_masks", "keypoint_masks", 30)]
-    if legacy_kinds:
-        layout[1]["terms"] += [
-            {"name": name, "kind": kind, "dim": dim, "scale": 1.0, "frames": CONTRACT_FRAMES}
-            for name, kind, dim in keypoints
-        ]
-        layout[1]["terms"].append({"name": "obs3_encoder_select", "kind": "encoder_select", "dim": 2, "scale": 1.0})
-    else:
-        layout[1]["terms"] += [{"name": name, "kind": "zeros", "dim": dim, "scale": 1.0} for name, _, dim in keypoints]
-        layout[1]["terms"].append(
-            {"name": "obs3_encoder_select", "kind": "constant", "dim": 2, "scale": 1.0, "value": [1.0, 0.0]}
-        )
+    keypoints = [("obs1_sparse_poses", 270), ("obs2_sparse_masks", 30)]
+    layout[1]["terms"] += [{"name": name, "kind": "zeros", "dim": dim, "scale": 1.0} for name, dim in keypoints]
+    layout[1]["terms"].append(
+        {"name": "obs3_encoder_select", "kind": "constant", "dim": 2, "scale": 1.0, "value": [1.0, 0.0]}
+    )
     if pose_validity:
         layout[1]["terms"].append({"name": "obs4_pose_validity", "kind": "pose_validity", "dim": 1, "scale": 1.0})
     return layout
@@ -195,13 +188,10 @@ def _write_contract_models(output: Path) -> None:
         _write_contract_model(output / f"tracker_bad_{name}.onnx", **kwargs)
     _write_contract_model(output / "tracker_global.onnx", global_layout=_global_contract_layout(False))
     _write_contract_model(output / "tracker_global_pose_validity.onnx", global_layout=_global_contract_layout(True))
-    legacy = _global_contract_layout(False, legacy_kinds=True)
-    _write_contract_model(output / "tracker_global_legacy_kinds.onnx", global_layout=legacy)
     global_variants = {
         "global_no_modes": {"edits": {"holosoma_tracker_tracking_modes": None}},
         "global_other_modes": {"edits": {"holosoma_tracker_tracking_modes": json.dumps(["five_point"])}},
         "bad_global_local": {"edits": {"holosoma_tracker_kind": "local", "holosoma_tracker_tracking_modes": None}},
-        "bad_global_legacy_encoder_value": {"global_layout": legacy, "layout_edit": _set_term(1, 5, value=[0.0, 1.0])},
     }
     for name, variant in global_variants.items():
         _write_contract_model(
