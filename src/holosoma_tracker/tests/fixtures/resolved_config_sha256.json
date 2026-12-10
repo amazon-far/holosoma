@@ -1,0 +1,22 @@
+{
+  "holosoma-global": {
+    "json": "f6a962d28d6181f43a9a9799a4f31f3aa74480e8e992eb19cdc740e3dc017527",
+    "yaml": "544871820c0ae88b72480d6a2d446bda9f39eba37a442e84df85ff5c693e4c39"
+  },
+  "holosoma-global-superodom": {
+    "json": "0a47af8bd4500428f813b4079cb047782c2ffebfd5e0146f5fe427d396da78bd",
+    "yaml": "964da45713f2f53290dd8ab7cdd785bbf8d1782f8b83180b700b80fedb259c0f"
+  },
+  "holosoma-local": {
+    "json": "c4d4d45036ce182c7f4d032193560a4b79d66ce3b54ee75ab766ff4d08563dbf",
+    "yaml": "c3666e94e1d9e9e76328b8f13e829bafb528ec0ffe08d7fb063e407d29abaea8"
+  },
+  "holosoma-local-base": {
+    "json": "429ae07b647a84b2a5cd2b05f86b3cbfa79b1754717780668143b892eac9ec95",
+    "yaml": "ec93f8b19110b5bca81532d095b4d8c8f4fbf65bb3698180734becf4d5912659"
+  },
+  "holosoma-local-fastsac": {
+    "json": "50d462675ac00dc7c33c09dfb46038575deeb7b5a197003c6c675ffdadbf21d8",
+    "yaml": "317334fc5f35f9dccf05726c1159d07a192382a9acac3fbe1ee7f6488593b75d"
+  }
+}
