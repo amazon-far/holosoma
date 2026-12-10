@@ -87,6 +87,24 @@ def _rot_vec_quat(vec: wp.vec3, quat: wp.quat) -> wp.vec3:
     return 2.0 * (wp.dot(u, vec) * u) + (s * s - wp.dot(u, u)) * vec + 2.0 * s * wp.cross(u, vec)
 
 
+@wp.func
+def _static_geom_pose(
+    worldid: int,
+    geomid: int,
+    geom_bodyid: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
+    geom_pos: wp.array2d(dtype=wp.vec3),  # type: ignore[valid-type]
+    geom_quat: wp.array2d(dtype=wp.quat),  # type: ignore[valid-type]
+    xpos: wp.array2d(dtype=wp.vec3),  # type: ignore[valid-type]
+    xquat: wp.array2d(dtype=wp.quat),  # type: ignore[valid-type]
+) -> tuple[wp.vec3, wp.quat]:
+    """Compose one world geom pose from its body's pose and batched local pose."""
+    bodyid = geom_bodyid[geomid]
+    bquat = xquat[worldid, bodyid]
+    pos = xpos[worldid, bodyid] + _rot_vec_quat(geom_pos[worldid % geom_pos.shape[0], geomid], bquat)
+    quat = _mul_quat(bquat, geom_quat[worldid % geom_quat.shape[0], geomid])
+    return pos, quat
+
+
 @wp.kernel
 def _static_geom_local_to_global(
     worlds: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
@@ -110,11 +128,9 @@ def _static_geom_local_to_global(
     wi, gi = wp.tid()  # type: ignore[misc]
     worldid = worlds[wi]
     geomid = geom_ids[gi]
-    bodyid = geom_bodyid[geomid]
-    bpos = xpos[worldid, bodyid]
-    bquat = xquat[worldid, bodyid]
-    geom_xpos[worldid, geomid] = bpos + _rot_vec_quat(geom_pos[worldid % geom_pos.shape[0], geomid], bquat)
-    geom_xquat[worldid, geomid] = _mul_quat(bquat, geom_quat[worldid % geom_quat.shape[0], geomid])
+    pos, quat = _static_geom_pose(worldid, geomid, geom_bodyid, geom_pos, geom_quat, xpos, xquat)
+    geom_xpos[worldid, geomid] = pos
+    geom_xquat[worldid, geomid] = quat
 
 
 @wp.kernel
@@ -133,12 +149,8 @@ def _static_geom_local_to_global_matrix(
     wi, gi = wp.tid()  # type: ignore[misc]
     worldid = worlds[wi]
     geomid = geom_ids[gi]
-    bodyid = geom_bodyid[geomid]
-    bquat = xquat[worldid, bodyid]
-    geom_xpos[worldid, geomid] = xpos[worldid, bodyid] + _rot_vec_quat(
-        geom_pos[worldid % geom_pos.shape[0], geomid], bquat
-    )
-    quat = _mul_quat(bquat, geom_quat[worldid % geom_quat.shape[0], geomid])
+    pos, quat = _static_geom_pose(worldid, geomid, geom_bodyid, geom_pos, geom_quat, xpos, xquat)
+    geom_xpos[worldid, geomid] = pos
     # Warp's public conversion takes xyzw, while MuJoCo stores wxyz.
     geom_xmat[worldid, geomid] = wp.quat_to_matrix(wp.quat(quat[1], quat[2], quat[3], quat[0]))
 

@@ -661,16 +661,19 @@ def test_warp_device_array_conversion_on_cpu_does_not_claim_gpu_execution():
     np.testing.assert_allclose(uploaded.opt.impratio_invsqrt.numpy(), [1 / np.sqrt(mujoco.mjMINVAL)])
 
 
-def test_warp_noslip_validation_tracks_the_installed_option_fields():
+def test_warp_noslip_validation_defers_solver_support_to_upstream():
     mjw = pytest.importorskip("mujoco_warp")
+    wp = pytest.importorskip("warp")
     model = compiled(MujocoConfig(noslip_iterations=0))
     validate_warp_options(model, {"noslip_iterations": 0})
     model.opt.noslip_iterations = 1
-    if "noslip_iterations" in {field.name for field in fields(mjw.Option)}:
-        validate_warp_options(model, {"noslip_iterations": 1})
-    else:
-        with pytest.raises(ValueError, match="noslip_iterations: not supported by the installed MJWarp"):
-            validate_warp_options(model, {"noslip_iterations": 1})
+    validate_warp_options(model, {"noslip_iterations": 1})
+    with wp.ScopedDevice("cpu"):
+        if "noslip_iterations" in {field.name for field in fields(mjw.Option)}:
+            assert mjw.put_model(model).opt.noslip_iterations == 1
+        else:
+            with pytest.raises(NotImplementedError, match="noslip solver not implemented"):
+                mjw.put_model(model)
 
 
 @pytest.mark.parametrize("authored", [False, True])
