@@ -459,7 +459,10 @@ def test_mjwarp_lidar_reuses_camera_bvh_without_duplicate_same_frame_refit(
     assert rendered == [(sim, lidar, backend, camera_context, 1.25)]
 
 
-def test_mjwarp_replayed_graph_reads_current_directions_and_updates_cloud(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("rotation_format", ["matrix", "quaternion"])
+def test_mjwarp_replayed_graph_reads_current_directions_and_updates_cloud(
+    monkeypatch: pytest.MonkeyPatch, rotation_format: str
+) -> None:
     """A captured ray graph must consume current buffers, not directions from its capture tick."""
     active_capture = None
     capture_count = 0
@@ -600,9 +603,12 @@ def test_mjwarp_replayed_graph_reads_current_directions_and_updates_cloud(monkey
         mjw_model=object(),
         mjw_data=SimpleNamespace(
             site_xpos=torch.zeros((1, 1, 3)),
-            site_xquat=torch.tensor([[[1.0, 0.0, 0.0, 0.0]]]),
         ),
     )
+    if rotation_format == "quaternion":
+        backend.mjw_data.site_xquat = torch.tensor([[[2**-0.5, 0.0, 2**-0.5, 0.0]]])
+    else:
+        backend.mjw_data.site_xmat = torch.tensor([[[[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]]])
     sim = SimpleNamespace(
         root_model=SimpleNamespace(site_bodyid=np.array([0])),
         num_envs=1,
@@ -611,12 +617,12 @@ def test_mjwarp_replayed_graph_reads_current_directions_and_updates_cloud(monkey
     )
 
     sensor_setup._render_warp(sim, record, backend, object(), 0.0)
-    torch.testing.assert_close(record.buffers["ranges"], torch.tensor([[2.0]]))
-    torch.testing.assert_close(record.buffers["points"], torch.tensor([[[0.0, 0.0, -2.0]]]))
+    torch.testing.assert_close(record.buffers["ranges"], torch.tensor([[1.0]]))
+    torch.testing.assert_close(record.buffers["points"], torch.tensor([[[0.0, 0.0, -1.0]]]))
 
     sensor_setup._render_warp(sim, record, backend, object(), 1.0)
-    torch.testing.assert_close(record.buffers["ranges"], torch.tensor([[3.0]]))
-    torch.testing.assert_close(record.buffers["points"], torch.tensor([[[3.0, 0.0, 0.0]]]))
+    torch.testing.assert_close(record.buffers["ranges"], torch.tensor([[2.0]]))
+    torch.testing.assert_close(record.buffers["points"], torch.tensor([[[2.0, 0.0, 0.0]]]))
     assert record.buffers["geom_ids"].item() == 7
     assert capture_count == 1
     assert ray_calls == 1

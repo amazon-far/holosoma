@@ -118,6 +118,32 @@ def _static_geom_local_to_global(
 
 
 @wp.kernel
+def _static_geom_local_to_global_matrix(
+    worlds: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
+    geom_ids: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
+    geom_bodyid: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
+    geom_pos: wp.array2d(dtype=wp.vec3),  # type: ignore[valid-type]
+    geom_quat: wp.array2d(dtype=wp.quat),  # type: ignore[valid-type]
+    xpos: wp.array2d(dtype=wp.vec3),  # type: ignore[valid-type]
+    xquat: wp.array2d(dtype=wp.quat),  # type: ignore[valid-type]
+    geom_xpos: wp.array2d(dtype=wp.vec3),  # type: ignore[valid-type]
+    geom_xmat: wp.array2d(dtype=wp.mat33),  # type: ignore[valid-type]
+) -> None:
+    """Compose legacy MJWarp geom poses, with matrix orientations."""
+    wi, gi = wp.tid()  # type: ignore[misc]
+    worldid = worlds[wi]
+    geomid = geom_ids[gi]
+    bodyid = geom_bodyid[geomid]
+    bquat = xquat[worldid, bodyid]
+    geom_xpos[worldid, geomid] = xpos[worldid, bodyid] + _rot_vec_quat(
+        geom_pos[worldid % geom_pos.shape[0], geomid], bquat
+    )
+    quat = _mul_quat(bquat, geom_quat[worldid % geom_quat.shape[0], geomid])
+    # Warp's public conversion takes xyzw, while MuJoCo stores wxyz.
+    geom_xmat[worldid, geomid] = wp.quat_to_matrix(wp.quat(quat[1], quat[2], quat[3], quat[0]))
+
+
+@wp.kernel
 def _accumulate_contact_forces(
     active_contact_count: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
     contact_worldid: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
@@ -809,7 +835,7 @@ class WarpBackend(IMujocoBackend):
         the writes here are in-place into the arrays the captured graph references.
         ``mjw.forward`` runs outside the graph, into the same data the graph uses, so the next
         ``step()`` sees the new pose. Forward kinematics does not refresh a welded geom's collision
-        pose, so :meth:`_sync_static_geom_xpos` writes ``geom_xpos``/``geom_xquat`` for these bodies.
+        pose, so :meth:`_sync_static_geom_xpos` refreshes these bodies' native geom pose arrays.
         """
         import warp as wp
 
@@ -885,12 +911,16 @@ class WarpBackend(IMujocoBackend):
             else wp.from_torch(env_ids.to(self.device, torch.int32).contiguous(), dtype=wp.int32)
         )
         m, d = self.mjw_model, self.mjw_data
+        if hasattr(d, "geom_xquat"):
+            kernel, rotation = _static_geom_local_to_global, d.geom_xquat
+        else:
+            kernel, rotation = _static_geom_local_to_global_matrix, d.geom_xmat
         with wp.ScopedDevice(self.mjw_device):
             wp.launch(
-                _static_geom_local_to_global,
+                kernel,
                 dim=(worlds.shape[0], geom_ids.shape[0]),  # type: ignore[attr-defined]
                 inputs=[worlds, geom_ids, m.geom_bodyid, m.geom_pos, m.geom_quat, d.xpos, d.xquat],
-                outputs=[d.geom_xpos, d.geom_xquat],
+                outputs=[d.geom_xpos, rotation],
             )
 
     def _geom_ids_for_bodies(self, body_ids: list[int]) -> object:

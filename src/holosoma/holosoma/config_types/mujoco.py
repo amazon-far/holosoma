@@ -8,7 +8,7 @@ import math
 from dataclasses import field
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, ConfigDict, Field, model_validator
 from pydantic.dataclasses import dataclass
 from tyro.constructors import PrimitiveConstructorSpec
 
@@ -129,7 +129,7 @@ class MujocoConfig:
     ls_tolerance: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
     """CG/Newton line-search stopping tolerance; zero disables early stopping. None preserves it."""
     noslip_iterations: Count | None = None
-    """No-slip post-solver iterations on either backend; zero disables it."""
+    """No-slip post-solver iterations; zero disables it. MJWarp 3.10 supports only zero."""
     disableflags: tuple[str, ...] | None = None
     """Replace the disable mask with upstream names (e.g. contact); () clears it, None preserves it.
     Advanced flags may affect behavior Holosoma does not support."""
@@ -179,8 +179,8 @@ class MujocoGeomPhysicsConfig:
     priority: SignedInt | None = None
     """Higher-priority geom supplies mixed contact parameters; equal priority uses native mixing.
     None preserves each geom's priority."""
-    solmix: None = None
-    """Legacy null field for saved configurations. Remove at the next configuration schema migration."""
+    solmix: Finite | None = None
+    """Per-geom solver mixing for MuJoCo 3.x. MuJoCo 4.1 rejects non-null overrides during scene setup."""
     margin: Finite | None = None
     """Contact detection distance in metres; contacts activate below margin-gap. None preserves each geom's value."""
     gap: Finite | None = None
@@ -188,12 +188,6 @@ class MujocoGeomPhysicsConfig:
     None preserves each geom's value."""
     extra: ExtraSettings = field(default_factory=dict)
     """Other native geom physics properties, using bare names; asset authoring and shared mass/density are excluded."""
-
-    @field_validator("solmix", mode="before")
-    @classmethod
-    def reject_removed_solmix(cls, value: object) -> None:
-        if value is not None:
-            raise ValueError("MuJoCo 4.1 removed per-geom solmix. Remove this setting.")
 
     @model_validator(mode="after")
     def validate_contact(self) -> MujocoGeomPhysicsConfig:

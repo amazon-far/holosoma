@@ -133,8 +133,9 @@ def test_selection_excludes_articulated_and_unrelated_bodies_and_reuses_cache(
 
 
 @pytest.mark.parametrize("selected", [[1], None], ids=["one-environment", "all-environments"])
+@pytest.mark.parametrize("rotation_format", ["matrix", "quaternion"])
 def test_repair_translates_and_rotates_only_selected_welded_geometry(
-    warp_backend_module: ModuleType, selected: list[int] | None
+    warp_backend_module: ModuleType, selected: list[int] | None, rotation_format: str
 ) -> None:
     model = mujoco.MjModel.from_xml_string(WELDED_ROBOT_XML)
     root = model.body("base").id
@@ -163,8 +164,11 @@ def test_repair_translates_and_rotates_only_selected_welded_geometry(
             xpos=wp.array(xpos, dtype=wp.vec3),
             xquat=wp.array(xquat, dtype=wp.quat),
             geom_xpos=wp.array(old_positions, dtype=wp.vec3),
-            geom_xquat=wp.array(old_geom_quats, dtype=wp.quat),
         )
+        if rotation_format == "quaternion":
+            backend.mjw_data.geom_xquat = wp.array(old_geom_quats, dtype=wp.quat)
+        else:
+            backend.mjw_data.geom_xmat = wp.array(old_matrices.reshape(num_envs, model.ngeom, 3, 3), dtype=wp.mat33)
         backend._sync_static_geom_xpos([root], None if selected is None else torch.tensor(selected))
 
     worlds = list(range(num_envs)) if selected is None else selected
@@ -173,4 +177,9 @@ def test_repair_translates_and_rotates_only_selected_welded_geometry(
     expected_pos[np.ix_(worlds, geoms)] = new_positions[np.ix_(worlds, geoms)]
     expected_mat[np.ix_(worlds, geoms)] = new_matrices[np.ix_(worlds, geoms)]
     np.testing.assert_allclose(backend.mjw_data.geom_xpos.numpy(), expected_pos, atol=2e-6)
-    np.testing.assert_allclose(geom_rotation_matrices(backend.mjw_data.geom_xquat.numpy()), expected_mat, atol=2e-6)
+    actual_mat = (
+        geom_rotation_matrices(backend.mjw_data.geom_xquat.numpy())
+        if rotation_format == "quaternion"
+        else backend.mjw_data.geom_xmat.numpy().reshape(num_envs, model.ngeom, 9)
+    )
+    np.testing.assert_allclose(actual_mat, expected_mat, atol=2e-6)

@@ -66,9 +66,12 @@ def test_welded_child_follows_selected_root_through_placement_and_step():
             expected_pos, _, expected_geom_pos, expected_geom_mat = reference_poses(positions, quats, joints)
             np.testing.assert_allclose(backend.mjw_data.xpos.numpy(), expected_pos, atol=2e-5)
             np.testing.assert_allclose(backend.mjw_data.geom_xpos.numpy(), expected_geom_pos, atol=2e-5)
-            np.testing.assert_allclose(
-                geom_rotation_matrices(backend.mjw_data.geom_xquat.numpy()), expected_geom_mat, atol=2e-5
+            actual_geom_mat = (
+                geom_rotation_matrices(backend.mjw_data.geom_xquat.numpy())
+                if hasattr(backend.mjw_data, "geom_xquat")
+                else backend.mjw_data.geom_xmat.numpy().reshape(num_envs, model.ngeom, 9)
             )
+            np.testing.assert_allclose(actual_geom_mat, expected_geom_mat, atol=2e-5)
 
         check_native_poses()
         for position, quat in [

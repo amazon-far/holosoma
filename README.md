@@ -53,9 +53,20 @@ bash scripts/setup_inference.sh
 bash scripts/setup_retargeting.sh
 ```
 
-MuJoCo and MJWarp require Python 3.11 or later. The uv setup uses Python 3.12 on Ubuntu 24.04 for ROS2 Jazzy.
+The default MuJoCo and MJWarp installation requires Python 3.11 or later. The uv setup uses Python 3.12 on Ubuntu 24.04 for ROS2 Jazzy.
 On Ubuntu 22.04, it uses Python 3.11 without ROS2 Humble because Humble requires Python 3.10.
 MJWarp uses Warp 1.20, which requires an NVIDIA R580-series or newer driver and a Turing or newer GPU.
+
+For MuJoCo 3.10 and Warp 1.15, use the legacy uv installation:
+
+```bash
+bash scripts/setup_mujoco_via_uv.sh --legacy
+source scripts/source_mujoco_uv_setup.sh --legacy
+```
+
+This installation uses `.venv/hsmujoco_legacy` and the previous pinned MJWarp commit.
+It requires Python 3.10 or later and uses Python 3.10 on Ubuntu 22.04 for ROS2 Humble.
+Docker images and CI use the default MuJoCo 4.1 installation.
 
 ### Training
 
