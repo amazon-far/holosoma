@@ -15,8 +15,8 @@ from holosoma_tracker import fetch_checkpoints
 PUBLIC = {
     "holosoma_local.onnx": "21554e94a7fc81fbb7e04e3836addd01bc93fa03759a79ce4fbd56287a9d5b46",
     "holosoma_local_fastsac.onnx": "60da9bc2a20e8f3c3f561b7a3e8c36d4e1aaf21b725a3409b9d52b6e416a0aee",
-    "holosoma_global_mocap.onnx": "b056983f8e109903d36f32266ac313c41243299993c9e8285a57f3b82809874a",
-    "holosoma_global_superodom.onnx": "12fbe3ce71a911f2781051596d6aa4a777eac3f550b169c9a0886784e81d038e",
+    "holosoma_global_mocap.onnx": "b33d87e09bce1db6ec0d25bed8322de7f677b26646f5d9ea43000c54cd50cd14",
+    "holosoma_global_superodom.onnx": "04c0ebb0e04f67e19ddbfd56e2d570109a0631c99577bea822fe868f7c5ea072",
 }
 TAG = "holosoma-tracker-v9.9"
 

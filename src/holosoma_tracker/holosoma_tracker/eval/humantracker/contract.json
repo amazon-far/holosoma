@@ -134,7 +134,7 @@
   "holosoma_global_mocap": {
    "tracker": "holosoma_global",
    "onnx": "holosoma_global_mocap.onnx",
-   "sha256": "b056983f8e109903d36f32266ac313c41243299993c9e8285a57f3b82809874a",
+   "sha256": "b33d87e09bce1db6ec0d25bed8322de7f677b26646f5d9ea43000c54cd50cd14",
    "extras": [
     "--root_source=global",
     "--tracking_mode=dense_29dof"
