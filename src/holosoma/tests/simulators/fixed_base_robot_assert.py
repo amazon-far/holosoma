@@ -44,7 +44,7 @@ MIXED_DZ = 0.5
 
 POSE_ATOL = 1e-5  # agreement between the spawn pose and every read path
 STAY_ATOL = 1e-6  # base pose drift over the zero-torque window
-TIP_STILL_ATOL = 5e-3  # tip creep allowed across a same-pose write (IsaacSim steps physics to refresh reads)
+TIP_STILL_ATOL = 5e-3  # tip movement allowed across a same-pose write
 FREEFALL_SECONDS = 1.0
 TIP_DROP_MIN = 0.01  # metres the tip must fall in FREEFALL_SECONDS
 TELEPORT_DZ = 0.5
@@ -54,8 +54,6 @@ SLIDE_FORCE = 2.0  # N on slide_joint
 SLIDE_SECONDS = 0.3
 SLIDE_MIN, SLIDE_MAX = 0.01, 0.055  # joint range is [0, 0.05]; 5 mm soft-limit slack
 HOLD_KP, HOLD_KD = 20.0, 1.0  # harness-side PD hold on the hinge joints while the slider is driven
-# IsaacSim refreshes its read cache from PhysX on a sim step; MuJoCo reflects writes immediately.
-ISAACSIM_REFRESH_STEPS = 2
 
 
 def _build(simulator: str, num_envs: int) -> tuple[Any, Any]:
@@ -144,11 +142,6 @@ class _Arm:
     def run(self, seconds: float, torques: Callable[[], torch.Tensor]) -> None:
         self.run_steps(steps_for_seconds(self.sim, seconds), torques)
 
-    def settle_reads(self) -> None:
-        """IsaacSim only: step so the PhysX read cache reflects a write (see ISAACSIM_REFRESH_STEPS)."""
-        if self.is_isaacsim:
-            self.run_steps(ISAACSIM_REFRESH_STEPS, self.zero_torques)
-
     def write_dof_pos(self, target: torch.Tensor) -> None:
         """Write ``target`` joint positions with zero velocity and apply them now."""
         self.sim.dof_pos[self.env_ids] = target
@@ -193,10 +186,8 @@ def _check_same_pose(arm: _Arm) -> list[str]:
     target[:, 3:7] = -root_before[:, 3:7]  # -q == q; root_pose_changed must treat it as the same pose
     target[:, 7:13] = 0.0
     arm.write_root(target)
-    arm.settle_reads()
     fails = _base_unchanged(arm, root_before, base_before, "same-pose write")
     tip = arm.body_pos(arm.tip_idx)
-    # settle_reads steps IsaacSim briefly, so the free-hanging tip may creep under gravity; a teleport is not small.
     if not torch.allclose(tip, tip_before, atol=TIP_STILL_ATOL):
         fails.append(f"same-pose write moved the tip: {_fmt(tip_before)} -> {_fmt(tip)}")
     print(f"  SAME-POSE root={_fmt(arm.root()[0, :3])} vel={_fmt(arm.root()[0, 7:])} ok={not fails}")
@@ -283,7 +274,6 @@ def _check_teleport(arm: _Arm) -> list[str]:
     target[:, 2] += TELEPORT_DZ
     target[:, 7:] = 0.0
     arm.write_root(target)
-    arm.settle_reads()
     root, tip = arm.root(), arm.body_pos(arm.tip_idx)
     fails: list[str] = []
     if not torch.allclose(root[:, :7], target[:, :7], atol=POSE_ATOL):
@@ -310,7 +300,6 @@ def _check_mixed_write(arm: _Arm) -> list[str]:
     target[:, 2] += MIXED_DZ
     target[:n, 7:13] = 0.0
     sim.set_actor_states(names, arm.env_ids, target)
-    arm.settle_reads()
     after = sim.get_actor_states(names, arm.env_ids)
     fails = []
     if not torch.allclose(after[:, :7], target[:, :7], atol=POSE_ATOL):
@@ -332,7 +321,6 @@ def _check_unified_write(arm: _Arm) -> list[str]:
     torch, sim, spawn = arm.torch, arm.sim, arm.spawn
     target = spawn.clone()  # back to the spawn pose with zero velocity
     sim.set_actor_states(["robot"], arm.env_ids, target)
-    arm.settle_reads()
     fails: list[str] = []
     reads = (("get_actor_states", sim.get_actor_states(["robot"], arm.env_ids)), ("robot_root_states", arm.root()))
     for label, state in reads:

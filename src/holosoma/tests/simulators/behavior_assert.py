@@ -918,29 +918,14 @@ def assert_actor_set_states_robot_object(ctx):
 
     sim.set_actor_states(names, ctx.env_ids, states)  # <-- the unified seam, robot + objects together
     sim.write_state_updates()
-    is_isaacsim = sim.get_simulator_type().value == "isaacsim"
 
-    # (c) WORLD-frame velocity round-trip FIRST, read BEFORE stepping so the written value is exact
-    # (no dynamics drift). MuJoCo (classic+warp) reflects the write immediately; IsaacSim
-    # refreshes its read cache (.data.root_state_w) only on a sim step, so a pre-step read is stale
-    # there — skip the strict velocity read for IsaacSim (the all_root_states harness covers IsaacSim
-    # velocity with its dedicated stepped, gravity-aware, frame-checked test).
-    if is_isaacsim:
-        lin_ok = ang_ok = True
-        vel_note = "skip(isaacsim cache; covered by all_root_states harness)"
-    else:
-        vb = sim.get_actor_states(names, ctx.env_ids)
-        lin_ok = _all((vb[:, 7:10] - world_lin).abs().amax(dim=1) < 1e-3)
-        ang_ok = _all((vb[:, 10:13] - world_ang).abs().amax(dim=1) < 1e-3)
-        vel_note = f"lin_ok={lin_ok} ang_ok={ang_ok}"
+    # (c) WORLD-frame velocity round-trip, read BEFORE stepping so the written value is exact.
+    vb = sim.get_actor_states(names, ctx.env_ids)
+    lin_ok = _all((vb[:, 7:10] - world_lin).abs().amax(dim=1) < 1e-3)
+    ang_ok = _all((vb[:, 10:13] - world_ang).abs().amax(dim=1) < 1e-3)
 
-    # (a)+(b) Per-actor world position landed at its own per-env target. IsaacSim's pose read cache
-    # is also stale until a sim step, so refresh with a couple steps there (the actors were lifted
-    # 1.5 m and given zero vertical velocity, so they barely move over 2 steps). We assert on the X
-    # column, which is gravity-invariant AND the per-env/per-actor-distinct discriminator (a
-    # transposition lands at the wrong x), so the refresh step doesn't perturb the check.
-    if is_isaacsim:
-        _step(sim, 2)  # refresh IsaacSim's PhysX read cache (negligible horizontal drift)
+    # (a)+(b) Per-actor world position landed at its own per-env target. X is the per-env/per-actor
+    # discriminator: a transposition lands at the wrong x.
     pos_ok = True
     robot_moved_ok = True
     for nm in names:
@@ -949,14 +934,13 @@ def assert_actor_set_states_robot_object(ctx):
         landed = _all((got[:, 0] - want_x).abs() < 2e-2)
         pos_ok = pos_ok and landed
         if nm == "robot":
-            # Robot rose to the lifted z via set_actor_states (a small gravity drop over the IsaacSim
-            # refresh steps is well within tolerance; the point is it MOVED there, not stayed at spawn).
+            # Robot rose to the lifted z via set_actor_states rather than staying at spawn.
             robot_moved_ok = landed and _all((got[:, 2] - (ctx.env_origins[:, 2] + 1.5)).abs() < 1e-1)
 
     ok = pos_ok and robot_moved_ok and lin_ok and ang_ok
     print(
         f"  actor-set-states: per_actor_per_env_pos_ok={pos_ok} robot_moved_via_set_actor_states={robot_moved_ok} "
-        f"vel[{vel_note}]"
+        f"vel[lin_ok={lin_ok} ang_ok={ang_ok}]"
     )
     return ok
 
