@@ -22,7 +22,7 @@ from holosoma.managers.observation.terms.common import (  # noqa: F401
     gravity_vector,
     projected_gravity,
 )
-from holosoma.utils.rotations import quaternion_to_matrix, subtract_frame_transforms
+from holosoma.utils.rotations import quat_rotate_inverse, quaternion_to_matrix, subtract_frame_transforms
 
 if TYPE_CHECKING:
     from holosoma.envs.policy_task import PolicyTask
@@ -114,11 +114,5 @@ def obj_ori_b(env: PolicyTask) -> torch.Tensor:
 
 def obj_lin_vel_b(env: PolicyTask) -> torch.Tensor:
     motion_command = get_motion_command(env)
-    unit_quat = torch.tensor([0.0, 0.0, 0.0, 1.0], device=env.device).unsqueeze(0).repeat(env.num_envs, 1)
-    vel_b, _ = subtract_frame_transforms(
-        motion_command.robot_ref_pos_w.clone(),
-        motion_command.robot_ref_quat_w.clone(),
-        motion_command.simulator_object_lin_vel_w,
-        unit_quat,
-    )
+    vel_b = quat_rotate_inverse(motion_command.robot_ref_quat_w, motion_command.simulator_object_lin_vel_w, w_last=True)
     return vel_b.view(env.num_envs, -1)
