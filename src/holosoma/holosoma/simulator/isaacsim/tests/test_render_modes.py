@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import sys
 from types import ModuleType
@@ -51,11 +52,11 @@ def test_launcher_config_reaches_app_launcher_namespace(
 
     class FakeAppLauncher:
         @staticmethod
-        def add_app_launcher_args(parser) -> None:
+        def add_app_launcher_args(parser: argparse.ArgumentParser) -> None:
             parser.add_argument("--rendering_mode", default="upstream-render-default")
             parser.add_argument("--kit_args", default="upstream-kit-default")
 
-        def __init__(self, args) -> None:
+        def __init__(self, args: argparse.Namespace) -> None:
             captured_args.update(vars(args))
             self.app = app_sentinel
 

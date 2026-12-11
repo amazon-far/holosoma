@@ -18,6 +18,7 @@ from holosoma.config_types.light import (
     DEFAULT_LIGHT_KEY,
     DefaultLightConfig,
     DistantLightConfig,
+    LightConfig,
     RectLightConfig,
     SphereLightConfig,
 )
@@ -30,9 +31,7 @@ pytestmark = pytest.mark.mujoco_classic
 
 
 def _manager() -> MujocoSceneManager:
-    # MujocoSceneManager annotates its arg as SimulatorConfig but reads .sim.fps off the inner
-    # SimulatorInitConfig (.config); the real backend passes it with the same type: ignore.
-    return MujocoSceneManager(run_sim_values.mujoco.config)  # type: ignore[arg-type]
+    return MujocoSceneManager(run_sim_values.mujoco.config)
 
 
 def test_add_lighting_builds_supported_and_skips_unsupported() -> None:
@@ -73,7 +72,7 @@ def test_default_light_keeps_headlight_and_authors_nothing() -> None:
 
 
 @pytest.mark.parametrize("lights", [{}, {"sun": DistantLightConfig()}], ids=["empty_rig", "populated_rig"])
-def test_non_default_rig_turns_headlight_off(lights) -> None:
+def test_non_default_rig_turns_headlight_off(lights: dict[str, LightConfig]) -> None:
     # Without the default rig the headlight is off: only authored or baked lights remain.
     mgr = _manager()
     light_setup.build_lights(mgr.world_spec, lights)

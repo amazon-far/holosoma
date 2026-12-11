@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from loguru import logger
@@ -140,7 +141,7 @@ def _reference(stage: Usd.Stage, path: str, asset: Path, target: str) -> Usd.Pri
     return prim
 
 
-def _bound_state(stage: Usd.Stage, mesh_path: str, purpose: str = "") -> dict:
+def _bound_state(stage: Usd.Stage, mesh_path: str, purpose: str = "") -> dict[str, Any]:
     material, relationship = UsdShade.MaterialBindingAPI(stage.GetPrimAtPath(mesh_path)).ComputeBoundMaterial(purpose)
     shader, _, _ = material.ComputeSurfaceSource()
     texture_output = shader.GetInput("roughness").GetAttr().GetConnections()[0]
@@ -309,7 +310,7 @@ def test_strong_binding_above_coloured_branches_is_skipped_without_changes(
 def _root_branch(stage: Usd.Stage, path: str) -> str:
     snapshot = Sdf.Layer.CreateAnonymous()
     Sdf.CopySpec(stage.GetRootLayer(), path, snapshot, "/Branch")
-    return snapshot.ExportToString()
+    return str(snapshot.ExportToString())
 
 
 def test_skipped_branch_stays_unchanged_while_supported_branches_paint(
@@ -668,7 +669,7 @@ def test_prior_inline_material_reuse_reaches_both_bound_visuals(tmp_path: Path) 
 
 
 def test_optional_colour_failure_restores_cached_layer_and_keeps_asset_usable(
-    tmp_path: Path, monkeypatch, colour_warnings
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, colour_warnings: list[str]
 ) -> None:
     from holosoma.simulator.isaacsim import urdf_visual_colors as colors
 
@@ -679,7 +680,7 @@ def test_optional_colour_failure_restores_cached_layer_and_keeps_asset_usable(
     original = stage.GetRootLayer().ExportToString()
     original_bytes = usd.read_bytes()
 
-    def fail_after_partial_edit(urdf_path, usd_path):
+    def fail_after_partial_edit(urdf_path: str, usd_path: str) -> int:
         cached = Usd.Stage.Open(usd_path)
         UsdGeom.Sphere.Define(cached, "/UnwantedPartialEdit")
         raise ValueError("unsupported colour metadata")

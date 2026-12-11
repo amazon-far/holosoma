@@ -23,7 +23,7 @@ from holosoma.simulator.mujoco.tests.test_robot_dof_props_mujoco import (  # noq
 
 
 @pytest.mark.parametrize("effort", [None, [10.0, 20.0, 30.0]])
-def test_joint_force_limits_reach_warp_physics(effort):
+def test_joint_force_limits_reach_warp_physics(effort: list[float] | None) -> None:
     model, meta = _compile_robot(_JOINT_CLAMPED_MJCF)
     robot = _robot(_DOFS, effort=effort)
     apply_dof_properties_from_config(model, meta, robot)

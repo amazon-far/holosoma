@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -85,7 +86,7 @@ class TestStateAccessors:
 
     # fmt: on
 
-    def _create_mock_object(self, wxyz_state: torch.Tensor):
+    def _create_mock_object(self, wxyz_state: torch.Tensor) -> Mock:
         """Test helper to create a mock object (robot or rigid_object) with functional write methods."""
 
         # Create a mutable tensor that can be updated by write operations
@@ -102,10 +103,10 @@ class TestStateAccessors:
         mock_data.root_state_w = state_tensor  # For rigid objects
 
         # Functional write methods that update the internal tensor
-        def write_root_pose_to_sim(pose_tensor, env_ids):
+        def write_root_pose_to_sim(pose_tensor: torch.Tensor, env_ids: torch.Tensor) -> None:
             state_tensor[env_ids, 0:7] = pose_tensor
 
-        def write_root_velocity_to_sim(velocity_tensor, env_ids):
+        def write_root_velocity_to_sim(velocity_tensor: torch.Tensor, env_ids: torch.Tensor) -> None:
             state_tensor[env_ids, 7:13] = velocity_tensor
 
         # Attach the working write methods
@@ -116,13 +117,13 @@ class TestStateAccessors:
 
         return mock_object
 
-    def _create_mock_robot_states(self, xyzw_state: torch.Tensor):
+    def _create_mock_robot_states(self, xyzw_state: torch.Tensor) -> Mock:
         """Read-only robot states mock returning ``xyzw_state``; see ``_bind_robot_states_to_write_tensor``."""
         mock_robot_states = Mock()
         mock_robot_states.__getitem__ = Mock(return_value=xyzw_state)
         return mock_robot_states
 
-    def _bind_robot_states_to_write_tensor(self, adapter):
+    def _bind_robot_states_to_write_tensor(self, adapter: IsaacSimStateAdapter) -> None:
         """Back the robot-states *read* path with the wxyz tensor the robot *write* path mutates.
 
         The adapter reads the robot from ``robot_root_states`` (xyzw) but writes the robot handle
@@ -131,12 +132,17 @@ class TestStateAccessors:
         """
         write_tensor_wxyz = adapter._robot._internal_state  # mutated by write_root_*_to_sim
 
-        def read_xyzw(env_ids):
+        def read_xyzw(env_ids: torch.Tensor) -> torch.Tensor:
             return fullstate_wxyz_to_xyzw(write_tensor_wxyz[env_ids])
 
         adapter._state.get("robot_root_states").__getitem__ = Mock(side_effect=read_xyzw)
 
-    def _create_state_adapter(self, object_configs: list[tuple], default_robot_wxyz_state=None, num_envs=1):
+    def _create_state_adapter(
+        self,
+        object_configs: list[tuple[str, dict[str, Any]]],
+        default_robot_wxyz_state: torch.Tensor | None = None,
+        num_envs: int = 1,
+    ) -> IsaacSimStateAdapter:
         """Test helper to create a IsaacSimStateAdapter with mocks
 
            Simplifies each test case, avoids repetition.
@@ -148,7 +154,7 @@ class TestStateAccessors:
             ]
         """
 
-        def create_object_registry():
+        def create_object_registry() -> ObjectRegistry:
             # Create real ObjectRegistry with minimal setup
             object_registry = ObjectRegistry(device="cpu")
 
@@ -221,7 +227,7 @@ class TestStateAccessors:
             state=Mock(get=Mock(return_value=robot_states_mock)),
         )
 
-    def test_robot_state_roundtrip_via_index_path(self):
+    def test_robot_state_roundtrip_via_index_path(self) -> None:
         """Robot state read/write through the adapter index path (get/write_states_by_index)."""
 
         # Create StateAdapter with internal IsaacSim robot states
@@ -242,7 +248,7 @@ class TestStateAccessors:
         actual_result_after_write = adapter.get_states_by_index(indices)
         torch.testing.assert_close(actual_result_after_write, self.robot_new_xyzw)
 
-    def test_object_states_roundtrip_via_index_path(self):
+    def test_object_states_roundtrip_via_index_path(self) -> None:
         """Individual object read/write through the adapter index path."""
         # Create adapter with individual object
         object_configs = [("individual", {"box": self.box_wxyz})]
@@ -260,7 +266,7 @@ class TestStateAccessors:
         actual_after_write = adapter.get_states_by_index(indices)
         torch.testing.assert_close(actual_after_write, self.box_new_xyzw)
 
-    def test_multiple_envs_and_objects_roundtrip_via_index_path(self):
+    def test_multiple_envs_and_objects_roundtrip_via_index_path(self) -> None:
         """Multi-object, multi-env read/write through the adapter index path."""
         # Create real adapter with multiple object types and 2 environments
         mock_robot_states = self._create_mock_robot_states(self.multi_robot_xyzw)
@@ -285,7 +291,7 @@ class TestStateAccessors:
         actual_states_after_write = adapter.get_states_by_index(nobjects)
         torch.testing.assert_close(actual_states_after_write, new_states)
 
-    def test_reset_environments_via_index_path(self):
+    def test_reset_environments_via_index_path(self) -> None:
         """Multi-env, multi-object partial/batch reset through the adapter index path.
 
         Covers strided per-env subset writes, read-modify-write of pose-only columns, and the
@@ -378,7 +384,7 @@ class TestStateAccessors:
         adapter.clear_dirty()
         assert not adapter.is_dirty(), "Adapter should be clean after clear_dirty"
 
-    def test_error_recovery_and_edge_cases(self):
+    def test_error_recovery_and_edge_cases(self) -> None:
         """Test error handling in realistic scenarios."""
 
         adapter = self._create_state_adapter([("individual", {"box": self.box_wxyz})])
@@ -410,7 +416,7 @@ class TestStateAccessors:
         with pytest.raises(KeyError, match="not found"):
             adapter.get_object_states("nonexistent_object", torch.tensor([0]))
 
-    def test_register_object_after_finalization_raises_error(self):
+    def test_register_object_after_finalization_raises_error(self) -> None:
         """Test that registering objects after finalization raises RuntimeError."""
         registry = ObjectRegistry(device="cpu")
         registry.setup_ranges(num_envs=1, robot_count=1, scene_count=0, individual_count=0)

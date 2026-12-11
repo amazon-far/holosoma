@@ -48,7 +48,7 @@ def test_distinguishing_names(paths: list[str], expected: dict[str, str]) -> Non
     assert distinguishing_names(paths) == expected
 
 
-def test_mixed_depths_leave_each_a_leaf():
+def test_mixed_depths_leave_each_a_leaf() -> None:
     # A path that is a prefix of another must still keep a trailing segment for itself; the cap
     # (min length - 1) guarantees it.
     names = distinguishing_names(["/r/a", "/r/a/b"])
@@ -56,7 +56,7 @@ def test_mixed_depths_leave_each_a_leaf():
     assert names["/r/a"] != names["/r/a/b"]
 
 
-def test_post_join_collision_fails_loud():
+def test_post_join_collision_fails_loud() -> None:
     # Pathological names where the '_' join is ambiguous: after trimming the common '/root', the
     # tails [a, b_c] and [a_b, c] both join to 'a_b_c'. Surface loudly rather than silently
     # shadow one body.

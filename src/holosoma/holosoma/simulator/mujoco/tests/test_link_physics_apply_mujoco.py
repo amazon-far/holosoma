@@ -8,6 +8,8 @@ whole-robot path does not write mass, and that foreign-backend sub-configs are i
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 mujoco = pytest.importorskip("mujoco")
@@ -17,6 +19,7 @@ pytestmark = pytest.mark.mujoco_classic
 
 from dataclasses import replace  # noqa: E402
 
+from holosoma.config_types.robot import RobotConfig  # noqa: E402
 from holosoma.config_types.scene import (  # noqa: E402
     IsaacSimPhysicsConfig,
     MujocoPhysicsConfig,
@@ -65,16 +68,16 @@ def _make_robot_spec(link_masses: list[float] | None = None, *, explicit_mass: b
     return spec
 
 
-def _robot_stub(link_physics: PhysicsConfig | None):
+def _robot_stub(link_physics: PhysicsConfig | None) -> RobotConfig:
     return replace(g1_29dof, asset=replace(g1_29dof.asset, link_physics=link_physics))
 
 
-def _apply_whole_robot(spec, link_physics):
+def _apply_whole_robot(spec: Any, link_physics: PhysicsConfig | None) -> None:
     """Run the whole-robot seam (``apply_mass=False``)."""
     MujocoSceneManager(preset.config)._apply_link_physics_to_robot(spec, _robot_stub(link_physics))
 
 
-def _all_geom_friction(model):
+def _all_geom_friction(model: Any) -> list[list[float]]:
     return [[round(float(model.geom_friction[g, k]), 6) for k in range(3)] for g in range(model.ngeom)]
 
 
@@ -83,7 +86,7 @@ def _all_geom_friction(model):
 # --------------------------------------------------------------------------------------------
 
 
-def test_whole_robot_geom_props_reach_every_geom():
+def test_whole_robot_geom_props_reach_every_geom() -> None:
     lp = PhysicsConfig(mujoco=MujocoPhysicsConfig(friction=[0.9, 0.01, 0.002], condim=4))
     spec = _make_robot_spec()
     _apply_whole_robot(spec, lp)
@@ -96,7 +99,7 @@ def test_whole_robot_geom_props_reach_every_geom():
         assert int(model.geom_condim[g]) == 4
 
 
-def test_density_routed_to_geoms_changes_mass():
+def test_density_routed_to_geoms_changes_mass() -> None:
     # density is a per-geom write; on a geom-mass-derived spec, total mass rises versus a no-density
     # build.
     baseline_mass = float(_make_robot_spec(explicit_mass=False).compile().body_mass.sum())
@@ -107,7 +110,7 @@ def test_density_routed_to_geoms_changes_mass():
     assert dense_mass > baseline_mass * 1.5
 
 
-def test_solref_solimp_routed():
+def test_solref_solimp_routed() -> None:
     lp = PhysicsConfig(mujoco=MujocoPhysicsConfig(solref=[0.01, 1.5], solimp=[0.8, 0.95, 0.001, 0.5, 2.0]))
     spec = _make_robot_spec()
     _apply_whole_robot(spec, lp)
@@ -123,7 +126,7 @@ def test_solref_solimp_routed():
 # --------------------------------------------------------------------------------------------
 
 
-def test_apply_mass_false_never_writes_mass():
+def test_apply_mass_false_never_writes_mass() -> None:
     # apply_mass=False with a mass-carrying config writes the geom props but leaves body mass alone.
     spec = _make_robot_spec()
     body = spec.body("link_a")
@@ -140,7 +143,7 @@ def test_apply_mass_false_never_writes_mass():
     assert model.geom_friction[a_geom, 0] == pytest.approx(2.0, abs=1e-6)  # geom prop was written
 
 
-def test_whole_robot_apply_does_not_collapse_distinct_link_masses():
+def test_whole_robot_apply_does_not_collapse_distinct_link_masses() -> None:
     # Distinct per-link masses stay distinct through the whole-robot seam (geom material only,
     # apply_mass=False).
     masses = [3.0, 2.0, 1.0]
@@ -154,7 +157,7 @@ def test_whole_robot_apply_does_not_collapse_distinct_link_masses():
     assert got == pytest.approx(masses, abs=1e-6)  # masses preserved, not smeared to one value
 
 
-def test_apply_mass_true_writes_mass():
+def test_apply_mass_true_writes_mass() -> None:
     # apply_mass=True writes the explicit mass and sets explicitinertial.
     spec = _make_robot_spec()
     body = spec.body("link_a")
@@ -169,7 +172,7 @@ def test_apply_mass_true_writes_mass():
 # --------------------------------------------------------------------------------------------
 
 
-def test_foreign_sub_configs_ignored():
+def test_foreign_sub_configs_ignored() -> None:
     # physx / isaacsim carry a 9.0 sentinel and mujoco=None; MuJoCo reads none of them,
     # so the compiled geoms match the un-applied baseline.
     baseline = _all_geom_friction(_make_robot_spec().compile())
@@ -183,7 +186,7 @@ def test_foreign_sub_configs_ignored():
     assert _all_geom_friction(spec.compile()) == baseline
 
 
-def test_link_physics_none_is_noop():
+def test_link_physics_none_is_noop() -> None:
     # No link_physics: the seam touches nothing.
     baseline = _all_geom_friction(_make_robot_spec().compile())
     spec = _make_robot_spec()

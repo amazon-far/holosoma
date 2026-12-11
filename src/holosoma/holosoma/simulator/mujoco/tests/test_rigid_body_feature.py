@@ -16,6 +16,8 @@ The erroneous behaviors guarded against:
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 mujoco = pytest.importorskip("mujoco")
@@ -54,7 +56,7 @@ def _capture_meta(spec: mujoco.MjSpec, prefix: str, root_body: str) -> ActorSpec
     return MujocoSceneManager._capture_spec_meta(spec, prefix, root_body)
 
 
-def _build_world(object_name: str, object_dof_joint: str | None):
+def _build_world(object_name: str, object_dof_joint: str | None) -> tuple[Any, ActorSpecMeta, ActorSpecMeta]:
     """Attach a robot + one rigid object, returning (model, robot_meta, obj_meta).
 
     Replicates the add_robot/add_rigid_object attach + pre-attach capture order.
@@ -79,7 +81,7 @@ def _build_world(object_name: str, object_dof_joint: str | None):
 # ---------------------------------------------------------------------------
 
 
-def test_capture_spec_meta_excludes_worldbody_and_freejoint():
+def test_capture_spec_meta_excludes_worldbody_and_freejoint() -> None:
     spec = _make_actor_spec("pelvis", "hip_joint")
     meta = _capture_meta(spec, "robot_", "pelvis")
 
@@ -98,7 +100,7 @@ def test_capture_spec_meta_excludes_worldbody_and_freejoint():
 
 
 @pytest.mark.parametrize("object_name", ["box", "robot_decoy"])
-def test_prefix_collision_does_not_leak_bodies(object_name):
+def test_prefix_collision_does_not_leak_bodies(object_name: str) -> None:
     """Robot body set is identical whether the object name collides or not."""
     model, robot_meta, _ = _build_world(object_name, object_dof_joint="lid_joint")
 
@@ -119,7 +121,7 @@ def test_prefix_collision_does_not_leak_bodies(object_name):
 
 
 @pytest.mark.parametrize(("object_dof_joint", "expected_obj_dofs"), [("lid_joint", ["lid_joint"]), (None, [])])
-def test_object_joint_does_not_leak_dof(object_dof_joint, expected_obj_dofs):
+def test_object_joint_does_not_leak_dof(object_dof_joint: str | None, expected_obj_dofs: list[str]) -> None:
     """An object's internal joint is captured under the object, never as a robot DOF."""
     _, robot_meta, obj_meta = _build_world("box", object_dof_joint=object_dof_joint)
     assert robot_meta.dof_joint_names == ["hip_joint"]
@@ -132,7 +134,7 @@ def test_object_joint_does_not_leak_dof(object_dof_joint, expected_obj_dofs):
 
 
 @pytest.mark.parametrize("object_name", ["box", "robot_decoy"])
-def test_robot_body_ids_gather_index_is_valid(object_name):
+def test_robot_body_ids_gather_index_is_valid(object_name: str) -> None:
     """``resolve_robot_body_ids`` gathers exactly the robot's bodies, in ``body_names`` order.
 
     World and every object body are excluded, including an object whose prefix starts
