@@ -18,14 +18,7 @@ class BasicCommandSender(ABC):
         self.kp_level = 1.0
         self.kd_level = 1.0
 
-        # Initialize weak motor joint index
-        self.weak_motor_joint_index = []
-        weak_motor_cfg = self.config.weak_motor_joint_index
-        if weak_motor_cfg:
-            for value in self.robot.WeakMotorJointIndex.values():
-                self.weak_motor_joint_index.append(value)
-
-        self.no_action = 0
+        self.weak_motor_joint_index = list((self.config.weak_motor_joint_index or {}).values())
 
         # Initialize SDK-specific components
         self._init_sdk_components()
@@ -58,7 +51,7 @@ class BasicCommandSender(ABC):
         """Set motor command for a specific motor."""
         default_q = self.config.default_motor_angles
 
-        if joint_id == -1 or self.no_action:
+        if joint_id == -1:
             motor_cmd.q = default_q[motor_id]
             motor_cmd.dq = 0.0
             motor_cmd.tau = 0.0

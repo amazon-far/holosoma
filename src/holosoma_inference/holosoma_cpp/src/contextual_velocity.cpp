@@ -45,7 +45,7 @@ class Contract {
     throw ContractError(file_ + ": ONNX metadata " + key + " " + why);
   }
   [[noreturn]] void FailModel(const std::string &why) const { throw ContractError(file_ + ": " + why); }
-  bool Has(const std::string &key) const { return meta_.contains(key); }
+  bool Has(const std::string &key) const { return meta_.contains(key) && !meta_.at(key).is_null(); }
   const Json &Required(const std::string &key) const {
     if (!meta_.contains(key) || meta_.at(key).is_null()) Fail(key, "is missing");
     return meta_.at(key);
@@ -244,7 +244,7 @@ VelocityFamily::VelocityFamily(std::shared_ptr<OnnxModel> model, const Spec &spe
     // whenever its config names no discretizer; say how to select the other.
     const std::string primitive_hint =
         "; a model trained on primitive commands needs a discretizer (discretizer: \"simple\")";
-    if (!c.Has("policy_kind") || c.Required("policy_kind").is_null())
+    if (!c.Has("policy_kind"))
       c.Fail("policy_kind", "is missing, so this is not a continuous velocity export" + primitive_hint);
     const auto &kind = c.Required("policy_kind");
     if (!kind.is_string() || kind.get<std::string>() != kPolicyKind)

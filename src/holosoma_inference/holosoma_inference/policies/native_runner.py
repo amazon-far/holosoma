@@ -232,19 +232,13 @@ class NativeRunnerPolicy(RunnerTransport):
         self._state_ready = True
         self.native.set_state(self.interface.get_low_state(), tick_ms=self._tick_ms())
         self.native.command("START")
-        if hasattr(self.interface, "no_action"):
-            self.interface.no_action = 0
 
     def _handle_stop_policy(self):
         self._start_pending = False
         self.native.command("STOP")
-        if hasattr(self.interface, "no_action"):
-            self.interface.no_action = 0 if self.is_wbt else 1
 
     def _handle_init_state(self):
         self.native.command("INIT")
-        if hasattr(self.interface, "no_action"):
-            self.interface.no_action = 0
 
     def _step_native(self, state):
         """One native step; subclasses whose engine takes extra per-tick input override this."""

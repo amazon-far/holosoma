@@ -203,6 +203,11 @@ BROKEN = {
         "policy_kind is missing, so this is not a continuous velocity export; a model trained on primitive "
         'commands needs a discretizer (discretizer: "simple")',
     ),
+    "policy_kind_null": (
+        edit("policy_kind", lambda _: "null"),
+        "policy_kind is missing, so this is not a continuous velocity export; a model trained on primitive "
+        'commands needs a discretizer (discretizer: "simple")',
+    ),
     "policy_kind_primitive": (
         edit("policy_kind", lambda _: "contextual"),
         'needs a discretizer (discretizer: "simple")',
