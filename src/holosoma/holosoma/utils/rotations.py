@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import numpy as np
 import torch
-import torch.nn.functional as torch_nn_func
 from torch import Tensor
 
 from holosoma.utils.torch_utils import (
@@ -78,13 +77,6 @@ def quat_apply(a: Tensor, b: Tensor, w_last: bool) -> Tensor:
 def quat_apply_yaw(quat: torch.Tensor, vec: torch.Tensor, w_last: bool) -> torch.Tensor:
     quat_yaw = yaw_quat(quat, w_last)
     return quat_apply(quat_yaw, vec, w_last)
-
-
-@torch.jit.script
-def wrap_to_pi(angles: Tensor) -> Tensor:
-    angles %= 2 * np.pi
-    angles -= 2 * np.pi * (angles > np.pi)
-    return angles
 
 
 @torch.jit.script
@@ -155,47 +147,12 @@ def quat_from_angle_axis(angle: Tensor, axis: Tensor, w_last: bool) -> Tensor:
 
 
 @torch.jit.script
-def vec_to_heading(h_vec: Tensor) -> Tensor:
-    return torch.atan2(h_vec[..., 1], h_vec[..., 0])
-
-
-@torch.jit.script
-def heading_to_quat(h_theta: Tensor, w_last: bool) -> Tensor:
-    axis = torch.zeros(
-        h_theta.shape
-        + [
-            3,
-        ],
-        device=h_theta.device,
-    )
-    axis[..., 2] = 1
-    return quat_from_angle_axis(h_theta, axis, w_last=w_last)
-
-
-@torch.jit.script
-def quat_axis(q: Tensor, axis: int, w_last: bool) -> Tensor:
-    basis_vec = torch.zeros(q.shape[0], 3, device=q.device)
-    basis_vec[:, axis] = 1
-    return quat_rotate(q, basis_vec, w_last)
-
-
-@torch.jit.script
-def normalize_angle(x: Tensor) -> Tensor:
-    return torch.atan2(torch.sin(x), torch.cos(x))
-
-
-@torch.jit.script
-def get_basis_vector(q: Tensor, v: Tensor, w_last: bool) -> Tensor:
-    return quat_rotate(q, v, w_last)
-
-
-@torch.jit.script
 def quat_to_angle_axis(quat: torch.Tensor, eps: float = 1.0e-8) -> tuple[torch.Tensor, torch.Tensor]:
     """Convert rotations given as quaternions to axis/angle.
 
     Args:
         quat: The quaternion orientation in (x, y, z, w). Shape is (..., 4).
-        eps: The tolerance for Taylor approximation. Defaults to 1.0e-6.
+        eps: The tolerance for Taylor approximation. Defaults to 1.0e-8.
 
     Returns:
         Rotations given as a vector in axis angle form. Shape is (..., 3).
@@ -204,7 +161,7 @@ def quat_to_angle_axis(quat: torch.Tensor, eps: float = 1.0e-8) -> tuple[torch.T
     Reference:
         https://github.com/facebookresearch/pytorch3d/blob/main/pytorch3d/transforms/rotation_conversions.py#L526-L554
 
-        Migrated from axis_angle_from_quat in IssacLab.
+        Migrated from axis_angle_from_quat in IsaacLab.
     """
 
     # Quaternion is [q_x, q_y, q_z, q_w] = [n_x * sin(theta/2), n_y * sin(theta/2), n_z * sin(theta/2), cos(theta/2)]
@@ -264,74 +221,6 @@ def quat_slerp(q0: torch.Tensor, q1: torch.Tensor, alpha: float) -> torch.Tensor
 
 
 @torch.jit.script
-def angle_axis_to_exp_map(angle, axis):
-    # type: (Tensor, Tensor) -> Tensor
-    # compute exponential map from axis-angle
-    angle_expand = angle.unsqueeze(-1)
-    return angle_expand * axis
-
-
-@torch.jit.script
-def my_quat_rotate(q: Tensor, v: Tensor) -> Tensor:
-    shape = q.shape
-    q_w = q[:, -1]
-    q_vec = q[:, :3]
-    a = v * (2.0 * q_w**2 - 1.0).unsqueeze(-1)
-    b = torch.cross(q_vec, v, dim=-1) * q_w.unsqueeze(-1) * 2.0
-    c = q_vec * torch.bmm(q_vec.view(shape[0], 1, 3), v.view(shape[0], 3, 1)).squeeze(-1) * 2.0
-    return a + b + c
-
-
-@torch.jit.script
-def calc_heading(q):
-    # type: (Tensor) -> Tensor
-    # calculate heading direction from quaternion
-    # the heading is the direction on the xy plane
-    # q must be normalized
-    # this is the x axis heading
-    ref_dir = torch.zeros_like(q[..., 0:3])
-    ref_dir[..., 0] = 1
-    rot_dir = my_quat_rotate(q, ref_dir)
-
-    return torch.atan2(rot_dir[..., 1], rot_dir[..., 0])
-
-
-@torch.jit.script
-def quat_to_exp_map(q):
-    # type: (Tensor) -> Tensor
-    # compute exponential map from quaternion
-    # q must be normalized
-    angle, axis = quat_to_angle_axis(q)
-    return angle_axis_to_exp_map(angle, axis)
-
-
-@torch.jit.script
-def calc_heading_quat(q, w_last):
-    # type: (Tensor, bool) -> Tensor
-    # calculate heading rotation from quaternion
-    # the heading is the direction on the xy plane
-    # q must be normalized
-    heading = calc_heading(q)
-    axis = torch.zeros_like(q[..., 0:3])
-    axis[..., 2] = 1
-
-    return quat_from_angle_axis(heading, axis, w_last=w_last)
-
-
-@torch.jit.script
-def calc_heading_quat_inv(q, w_last):
-    # type: (Tensor, bool) -> Tensor
-    # calculate heading rotation from quaternion
-    # the heading is the direction on the xy plane
-    # q must be normalized
-    heading = calc_heading(q)
-    axis = torch.zeros_like(q[..., 0:3])
-    axis[..., 2] = 1
-
-    return quat_from_angle_axis(-heading, axis, w_last=w_last)
-
-
-@torch.jit.script
 def quat_inverse(x, w_last):
     # type: (Tensor, bool) -> Tensor
     """
@@ -364,26 +253,6 @@ def get_euler_xyz(q: Tensor, w_last: bool) -> tuple[Tensor, Tensor, Tensor]:
 
 
 @torch.jit.script
-def get_euler_xyz_in_tensor(q: Tensor) -> Tensor:
-    qx, qy, qz, qw = 0, 1, 2, 3
-    # roll (x-axis rotation)
-    sinr_cosp = 2.0 * (q[:, qw] * q[:, qx] + q[:, qy] * q[:, qz])
-    cosr_cosp = q[:, qw] * q[:, qw] - q[:, qx] * q[:, qx] - q[:, qy] * q[:, qy] + q[:, qz] * q[:, qz]
-    roll = torch.atan2(sinr_cosp, cosr_cosp)
-
-    # pitch (y-axis rotation)
-    sinp = 2.0 * (q[:, qw] * q[:, qy] - q[:, qz] * q[:, qx])
-    pitch = torch.where(torch.abs(sinp) >= 1, copysign(np.pi / 2.0, sinp), torch.asin(sinp))
-
-    # yaw (z-axis rotation)
-    siny_cosp = 2.0 * (q[:, qw] * q[:, qz] + q[:, qx] * q[:, qy])
-    cosy_cosp = q[:, qw] * q[:, qw] + q[:, qx] * q[:, qx] - q[:, qy] * q[:, qy] - q[:, qz] * q[:, qz]
-    yaw = torch.atan2(siny_cosp, cosy_cosp)
-
-    return torch.stack((roll, pitch, yaw), dim=-1)
-
-
-@torch.jit.script
 def quat_pos(x: Tensor) -> Tensor:
     """
     make all the real part of the quaternion positive
@@ -391,12 +260,6 @@ def quat_pos(x: Tensor) -> Tensor:
     q = x
     z = (q[..., 3:] < 0).float()
     return (1 - 2 * z) * q
-
-
-@torch.jit.script
-def is_valid_quat(q: Tensor) -> bool:
-    x, y, z, w = q[..., 0], q[..., 1], q[..., 2], q[..., 3]
-    return bool((w * w + x * x + y * y + z * z).allclose(torch.ones_like(w)))
 
 
 @torch.jit.script
@@ -457,14 +320,6 @@ def quat_identity(shape: list[int]) -> Tensor:
     xyz = torch.zeros(shape + [3])
     q = torch.cat([xyz, w], dim=-1)
     return quat_normalize(q)
-
-
-@torch.jit.script
-def quat_identity_like(x: Tensor) -> Tensor:
-    """
-    Construct identity 3D rotation with the same shape
-    """
-    return quat_identity(x.shape[:-1])
 
 
 @torch.jit.script
@@ -542,99 +397,6 @@ def quaternion_to_matrix(quaternions: torch.Tensor, w_last: bool = False) -> tor
 
 
 @torch.jit.script
-def axis_angle_to_quaternion(axis_angle: torch.Tensor) -> torch.Tensor:
-    """
-    Convert rotations given as axis/angle to quaternions.
-
-    Args:
-        axis_angle: Rotations given as a vector in axis angle form,
-            as a tensor of shape (..., 3), where the magnitude is
-            the angle turned anticlockwise in radians around the
-            vector's direction.
-
-    Returns:
-        quaternions with real part first, as tensor of shape (..., 4).
-    """
-    angles = torch.norm(axis_angle, p=2, dim=-1, keepdim=True)
-    half_angles = angles * 0.5
-    eps = 1e-6
-    small_angles = angles.abs() < eps
-    sin_half_angles_over_angles = torch.empty_like(angles)
-    sin_half_angles_over_angles[~small_angles] = torch.sin(half_angles[~small_angles]) / angles[~small_angles]
-    # for x small, sin(x/2) is about x/2 - (x/2)^3/6
-    # so sin(x/2)/x is about 1/2 - (x*x)/48
-    sin_half_angles_over_angles[small_angles] = 0.5 - (angles[small_angles] * angles[small_angles]) / 48
-    return torch.cat([torch.cos(half_angles), axis_angle * sin_half_angles_over_angles], dim=-1)
-
-
-# Keep '_sqrt_positive_part' before functions that depend on it for JIT
-@torch.jit.script
-def _sqrt_positive_part(x: torch.Tensor) -> torch.Tensor:
-    """
-    Returns torch.sqrt(torch.max(0, x))
-    but with a zero subgradient where x is 0.
-    """
-    ret = torch.zeros_like(x)
-    positive_mask = x > 0
-    ret[positive_mask] = torch.sqrt(x[positive_mask])
-    return ret
-
-
-@torch.jit.script
-def matrix_to_quaternion(matrix: torch.Tensor) -> torch.Tensor:
-    """
-    w x y z
-    Convert rotations given as rotation matrices to quaternions.
-
-    Args:
-        matrix: Rotation matrices as tensor of shape (..., 3, 3).
-
-    Returns:
-        quaternions with real part first, as tensor of shape (..., 4).
-    """
-    if matrix.size(-1) != 3 or matrix.size(-2) != 3:
-        raise ValueError(f"Invalid rotation matrix shape {matrix.shape}.")
-
-    batch_dim = matrix.shape[:-2]
-    m00, m01, m02, m10, m11, m12, m20, m21, m22 = torch.unbind(matrix.reshape(batch_dim + (9,)), dim=-1)
-
-    q_abs = _sqrt_positive_part(
-        torch.stack(
-            [
-                1.0 + m00 + m11 + m22,
-                1.0 + m00 - m11 - m22,
-                1.0 - m00 + m11 - m22,
-                1.0 - m00 - m11 + m22,
-            ],
-            dim=-1,
-        )
-    )
-
-    # we produce the desired quaternion multiplied by each of r, i, j, k
-    quat_by_rijk = torch.stack(
-        [
-            torch.stack([q_abs[..., 0] ** 2, m21 - m12, m02 - m20, m10 - m01], dim=-1),
-            torch.stack([m21 - m12, q_abs[..., 1] ** 2, m10 + m01, m02 + m20], dim=-1),
-            torch.stack([m02 - m20, m10 + m01, q_abs[..., 2] ** 2, m12 + m21], dim=-1),
-            torch.stack([m10 - m01, m20 + m02, m21 + m12, q_abs[..., 3] ** 2], dim=-1),
-        ],
-        dim=-2,
-    )
-
-    # We floor here at 0.1 but the exact level is not important; if q_abs is small,
-    # the candidate won't be picked.
-    flr = torch.tensor(0.1).to(dtype=q_abs.dtype, device=q_abs.device)
-    quat_candidates = quat_by_rijk / (2.0 * q_abs[..., None].max(flr))
-
-    # if not for numerical problems, quat_candidates[i] should be same (up to a sign),
-    # forall i; we pick the best-conditioned one (with the largest denominator)
-
-    return quat_candidates[
-        torch_nn_func.one_hot(q_abs.argmax(dim=-1), num_classes=4) > 0.5, :  # pyre-ignore[16]
-    ].reshape(batch_dim + (4,))
-
-
-@torch.jit.script
 def quat_from_euler_xyz(roll: Tensor, pitch: Tensor, yaw: Tensor) -> Tensor:
     cy = torch.cos(yaw * 0.5)
     sy = torch.sin(yaw * 0.5)
@@ -656,7 +418,7 @@ def quat_from_euler_xyz(roll: Tensor, pitch: Tensor, yaw: Tensor) -> Tensor:
 # modified for quaternion (x, y, z, w) instead of (w, x, y, z)
 #########################################################################################################
 @torch.jit.script
-def quat_error_magnitude(q1: torch.Tensor, q2: torch.Tensor, w_last: bool = True) -> torch.Tensor:
+def quat_error_magnitude(q1: torch.Tensor, q2: torch.Tensor) -> torch.Tensor:
     """Computes the rotation difference between two quaternions.
 
     Args:
@@ -666,7 +428,7 @@ def quat_error_magnitude(q1: torch.Tensor, q2: torch.Tensor, w_last: bool = True
     Returns:
         Angular error between input quaternions in radians.
     """
-    quat_diff = quat_mul(q1, quat_conjugate(q2, w_last=w_last), w_last=w_last)
+    quat_diff = quat_mul(q1, quat_conjugate(q2, w_last=True), w_last=True)
     return quat_to_angle_axis(quat_diff)[0]
 
 
@@ -728,9 +490,6 @@ def quat_rotate_inverse_batched(q: torch.Tensor, v: torch.Tensor) -> torch.Tenso
 
     Returns:
         Rotated vectors of shape [N, M, 3].
-
-    Note:
-        For standard quaternion operations, use holosoma.isaac_utils.rotations.
     """
     N, M = v.shape[:2]
 
@@ -743,33 +502,3 @@ def quat_rotate_inverse_batched(q: torch.Tensor, v: torch.Tensor) -> torch.Tenso
 
     # Reshape back to [N, M, 3]
     return rotated_flat.view(N, M, 3)
-
-
-@torch.jit.script
-def quat_rotate_batched(q: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-    """Apply quaternion rotation with batched vector support.
-
-    This is a specialized function for handling [N, M, 3] shaped vectors,
-    which is common in RL applications with multiple waypoints per environment.
-
-    Args:
-        q: Quaternion of shape [N, 4] in (x, y, z, w) order.
-        v: Vectors of shape [N, M, 3].
-
-    Returns:
-        Rotated vectors of shape [N, M, 3].
-
-    Note:
-        For standard quaternion operations, use holosoma.isaac_utils.rotations.
-    """
-    N, M = v.shape[:2]
-
-    q_vec = q[:, :3].unsqueeze(1).expand(-1, M, -1)  # [N, M, 3]
-    q_w = q[:, 3].unsqueeze(1).expand(-1, M)  # [N, M]
-
-    a = v * (2.0 * q_w**2 - 1.0).unsqueeze(-1)
-    b = torch.cross(q_vec, v, dim=-1) * q_w.unsqueeze(-1) * 2.0
-    dot = (q_vec * v).sum(dim=-1, keepdim=True)
-    c = q_vec * dot * 2.0
-
-    return a + b + c

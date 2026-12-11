@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from multiprocessing import shared_memory
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -12,34 +11,11 @@ import pytest
 from holosoma_inference.depth import DepthShmConsumer
 from holosoma_inference.run_policy import _start_depth_source
 from holosoma_inference.sensors.depth_heartbeat import STATE_FAILED, STATE_OK, DepthLiveness
+from holosoma_inference.sensors.tests.shm_fakes import FakeSharedMemory, fake_shared_memory  # noqa: F401
 
 pytestmark = pytest.mark.no_sim
 
 SHAPE = (1, 1, 2, 3)
-
-
-class _FakeSharedMemory:
-    blocks: dict[str, bytearray] = {}
-
-    def __init__(self, *, name: str, create: bool = False, size: int = 0) -> None:
-        if create:
-            self.blocks[name] = bytearray(size)
-        elif name not in self.blocks:
-            raise FileNotFoundError(name)
-        self.name = name
-        self.buf = self.blocks[name]
-        self.size = len(self.buf)
-
-    def close(self) -> None:
-        pass
-
-
-@pytest.fixture(autouse=True)
-def fake_shared_memory(monkeypatch: pytest.MonkeyPatch):
-    _FakeSharedMemory.blocks.clear()
-    monkeypatch.setattr(shared_memory, "SharedMemory", _FakeSharedMemory)
-    yield
-    _FakeSharedMemory.blocks.clear()
 
 
 class _Policy:
@@ -72,7 +48,7 @@ class _Heartbeat:
 
 
 def _write(name: str, value: float) -> None:
-    block = _FakeSharedMemory.blocks.setdefault(name, bytearray(int(np.prod(SHAPE)) * 4))
+    block = FakeSharedMemory.blocks.setdefault(name, bytearray(int(np.prod(SHAPE)) * 4))
     np.ndarray(SHAPE, dtype=np.float32, buffer=block)[:] = value
 
 
@@ -196,7 +172,7 @@ def test_waiting_for_a_restarted_producer_logs_once(logs: list[str]) -> None:
     heartbeat.beat(seq=7, t_capture=10.0)
     assert consumer.poll_once()
 
-    del _FakeSharedMemory.blocks[name]  # the producer restarts and has not recreated its block yet
+    del FakeSharedMemory.blocks[name]  # the producer restarts and has not recreated its block yet
     heartbeat.beat(seq=1, t_capture=20.0, restarted=True)
     for _ in range(50):
         assert not consumer.poll_once()

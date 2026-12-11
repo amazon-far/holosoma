@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import importlib
 from typing import Any
 
 import torch
 
 from holosoma.config_types.reward import RewardManagerCfg, RewardTermCfg
+from holosoma.managers.utils import ensure_env_ids_tensor, resolve_callable
 
 from .base import RewardTermBase
 
@@ -34,7 +34,6 @@ class RewardManager:
         self.cfg = cfg
         self.env = env
         self.device = device
-        self.logger = getattr(env, "logger", None)
 
         # Storage for resolved functions and stateful terms
         self._term_funcs: dict[str, Any] = {}
@@ -52,10 +51,8 @@ class RewardManager:
         num_terms = len(self._term_names)
         self._episode_sums_buf = torch.zeros(2, num_terms, self.env.num_envs, dtype=torch.float, device=self.device)
         self._episode_sums: dict[str, torch.Tensor] = {}
-        self._episode_sums_raw: dict[str, torch.Tensor] = {}
         for i, term_name in enumerate(self._term_names):
             self._episode_sums[term_name] = self._episode_sums_buf[0, i]
-            self._episode_sums_raw[term_name] = self._episode_sums_buf[1, i]
 
     def _initialize_terms(self) -> None:
         """Initialize reward terms and resolve their functions/classes."""
@@ -65,7 +62,7 @@ class RewardManager:
                 continue
 
             # Resolve function or class
-            func = self._resolve_function(term_cfg.func)
+            func = resolve_callable(term_cfg.func, context="reward function")
 
             # Check if it's a class (stateful) or function (stateless)
             if isinstance(func, type) and issubclass(func, RewardTermBase):
@@ -79,37 +76,6 @@ class RewardManager:
             self._term_names.append(term_name)
             self._term_cfgs.append(term_cfg)
 
-    def _resolve_function(self, func: Any | str) -> Any:
-        """Resolve a reward callable or class from a string specification.
-
-        Parameters
-        ----------
-        func : Any or str
-            Function or class reference, or a string like ``"module:object_name"``.
-
-        Returns
-        -------
-        Any
-            Resolved callable or class.
-
-        Raises
-        ------
-        ValueError
-            If the string path is malformed or the target cannot be imported.
-        """
-        if isinstance(func, str):
-            # Parse string like "module.path:function_name"
-            if ":" not in func:
-                raise ValueError(f"Function string must be in format 'module:function', got: {func}")
-
-            module_path, func_name = func.split(":", 1)
-            try:
-                module = importlib.import_module(module_path)
-                return getattr(module, func_name)
-            except (ImportError, AttributeError) as e:
-                raise ValueError(f"Failed to import function '{func}': {e}") from e
-        return func
-
     @property
     def active_terms(self) -> list[str]:
         """Names of active reward terms."""
@@ -119,11 +85,6 @@ class RewardManager:
     def episode_sums(self) -> dict[str, torch.Tensor]:
         """Episodic sums for each reward term (scaled)."""
         return self._episode_sums
-
-    @property
-    def episode_sums_raw(self) -> dict[str, torch.Tensor]:
-        """Episodic sums for each reward term (raw, unscaled)."""
-        return self._episode_sums_raw
 
     def compute(self, dt: float) -> torch.Tensor:
         """Compute the total reward as a weighted sum of individual terms.
@@ -201,7 +162,7 @@ class RewardManager:
         Returns
         -------
         dict[str, dict[str, torch.Tensor]]
-            Dictionary mirroring the direct reward path structure::
+            Dictionary of the form::
 
                 {
                     "episode": {term_name: tensor_per_reset_env},
@@ -218,12 +179,7 @@ class RewardManager:
         }
 
         # Resolve environment ids to operate on
-        if env_ids is None:
-            env_ids_tensor: torch.Tensor | None = None
-        elif isinstance(env_ids, torch.Tensor):
-            env_ids_tensor = env_ids.to(device=self.device, dtype=torch.long)
-        else:
-            env_ids_tensor = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
+        env_ids_tensor = None if env_ids is None else ensure_env_ids_tensor(env_ids, self.env.num_envs, self.device)
 
         # Per-term entries are row views of these stacked [scaled/raw, term, env] tensors.
         rew_all = self._episode_sums_buf / self.env.max_episode_length_s
@@ -249,30 +205,6 @@ class RewardManager:
             instance.reset(env_ids=env_ids_tensor)
 
         return extras
-
-    def get_term(self, name: str) -> Any:
-        """Get reward term function or instance by name.
-
-        Parameters
-        ----------
-        name : str
-            Name of the reward term.
-
-        Returns
-        -------
-        Any
-            Reward term function or instance.
-
-        Raises
-        ------
-        KeyError
-            If the term name is not found.
-        """
-        if name in self._term_instances:
-            return self._term_instances[name]
-        if name in self._term_funcs:
-            return self._term_funcs[name]
-        raise KeyError(f"Reward term '{name}' not found")
 
     def get_term_cfg(self, name: str) -> RewardTermCfg:
         """Get reward term configuration by name.

@@ -27,23 +27,19 @@ if sys.path and sys.path[0].endswith("simulators"):
 
 from tests.simulators._sim_harness import (
     build_run_sim_config,
+    finish_build,
     launch_simulator,
     run_and_hard_exit,
     step,
     steps_for_seconds,
 )
+from tests.simulators.camera_geometry_assert import _red_mask
 
 if TYPE_CHECKING:
     from holosoma.config_types.sensor import CameraSensorConfig
 
 
-def _red_mask(env_rgb):
-    """Boolean [H,W] mask of red-panel pixels (R clearly dominant), same rule as the RGB test."""
-    r, g, b = env_rgb[..., 0].to(int), env_rgb[..., 1].to(int), env_rgb[..., 2].to(int)
-    return (r > g + 40) & (r > b + 40)
-
-
-def _check_depth(rgb, depth, cam_to_panel, panel_half, fov_deg, label, *, expect_infinite_no_hit: bool):
+def _check_depth(rgb, depth, cam_to_panel, label, *, expect_infinite_no_hit: bool):
     """Depth shape/dtype + metric assertions on one env's frame. Returns failure strings."""
     import torch
 
@@ -124,18 +120,13 @@ def main() -> int:
     )
 
     sim, device, _app = launch_simulator(config, device=device)
-    sim.set_headless(headless)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     import torch
 
     n = args.num_envs
     env_origins = torch.zeros(n, 3, device=device)
     init = config.robot.init_state
     base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(n, env_origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, n, env_origins, base_init, headless=headless)
 
     # Pin the robot upright at the origin so the camera aligns with the panel ahead.
     robot_states = sim.get_actor_states(["robot"], torch.arange(n, device=device)).clone()
@@ -186,8 +177,6 @@ def main() -> int:
                 rgb_all[e],
                 depth_all[e],
                 cam_to_panel,
-                _camera_presets._PANEL_HALF_SIZE,
-                cam.vertical_fov,
                 f"{args.simulator}/{cam_name}/env{e}",
                 expect_infinite_no_hit=cam_name == "none",
             )

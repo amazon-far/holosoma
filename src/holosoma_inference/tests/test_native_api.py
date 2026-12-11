@@ -19,6 +19,7 @@ from pydantic.dataclasses import dataclass
 
 import holosoma_inference as inference
 from holosoma_inference.config.config_types.robot import RobotConfig
+from holosoma_inference.policies.tests.helpers import THREE_JOINT_ROBOT, three_joint_contextual_config, velocity_models
 
 
 @pytest.fixture
@@ -52,34 +53,7 @@ def test_library_import_has_no_robot_side_effects():
 
 
 def test_contextual_config_and_inputs_use_the_same_native_policy(tmp_path):
-    from holosoma_inference.config.config_types.contextual import ContextualConfig
-    from holosoma_inference.config.config_types.observation import ObservationConfig
-
-    generator = Path(__file__).parents[1] / "holosoma_cpp/tests/gen_contextual_models.py"
-    path = tmp_path / "contextual.onnx"
-    runpy.run_path(str(generator))["write_model"](path)
-    base = inference.get_config("g1-29dof-loco")
-    robot = RobotConfig(
-        robot_type="test",
-        robot="test",
-        num_joints=3,
-        num_motors=3,
-        dof_names=("hip", "knee", "ankle"),
-        dof_names_upper_body=(),
-        dof_names_lower_body=("hip", "knee", "ankle"),
-        default_dof_angles=(0.1, 0.2, 0.3),
-        default_motor_angles=(0.1, 0.2, 0.3),
-        motor2joint=(0, 1, 2),
-        joint2motor=(0, 1, 2),
-    )
-    config = replace(
-        base,
-        robot=robot,
-        observation=ObservationConfig({"actor_obs": []}, {}, {}, {}),
-        task=replace(base.task, model_path=str(path), use_phase=False),
-        contextual=ContextualConfig(discretizer="simple", depth_height=2, depth_width=3, imu_to_obs_joint_chain=()),
-        secondary=None,
-    )
+    config = three_joint_contextual_config(tmp_path)
     # The continuous family is the default, so a primitive export without a discretizer is
     # refused with the fix named, not with a bare missing-key error.
     with pytest.raises(RuntimeError, match='needs a discretizer \\(discretizer: "simple"\\)'):
@@ -90,7 +64,7 @@ def test_contextual_config_and_inputs_use_the_same_native_policy(tmp_path):
     inputs.monotonic_time = 1
     state = np.zeros(19)
     state[3] = 1
-    state[7:10] = robot.default_dof_angles
+    state[7:10] = THREE_JOINT_ROBOT.default_dof_angles
     first = policy.step_contextual(state, inputs)
     np.testing.assert_allclose(first.q, [15.1, -9.8, 40.3])
     np.testing.assert_array_equal(first.kp, [10, 20, 30])
@@ -110,40 +84,14 @@ def test_contextual_config_and_inputs_use_the_same_native_policy(tmp_path):
 
 
 def test_contextual_imu_to_obs_chain_and_depth_age_cross_the_native_config_boundary(tmp_path):
-    import json
-
     from holosoma_inference import _native
     from holosoma_inference.config.config_types.contextual import ContextualConfig
-    from holosoma_inference.config.config_types.observation import ObservationConfig
     from holosoma_inference.native import _native_config
 
-    generator = Path(__file__).parents[1] / "holosoma_cpp/tests/gen_contextual_models.py"
-    path = tmp_path / "contextual.onnx"
-    runpy.run_path(str(generator))["write_model"](path)
-    base = inference.get_config("g1-29dof-loco")
-    robot = RobotConfig(
-        robot_type="test",
-        robot="test",
-        num_joints=3,
-        num_motors=3,
-        dof_names=("hip", "knee", "ankle"),
-        dof_names_upper_body=(),
-        dof_names_lower_body=("hip", "knee", "ankle"),
-        default_dof_angles=(0.1, 0.2, 0.3),
-        default_motor_angles=(0.1, 0.2, 0.3),
-        motor2joint=(0, 1, 2),
-        joint2motor=(0, 1, 2),
-    )
+    base = three_joint_contextual_config(tmp_path)
 
     def config(contextual):
-        return replace(
-            base,
-            robot=robot,
-            observation=ObservationConfig({"actor_obs": []}, {}, {}, {}),
-            task=replace(base.task, model_path=str(path), use_phase=False),
-            contextual=contextual,
-            secondary=None,
-        )
+        return replace(base, contextual=contextual)
 
     # The default G1 waist chain names joints this robot does not have: loud, not skipped.
     with pytest.raises(ValueError, match="imu_to_obs_joint_chain"):
@@ -181,7 +129,7 @@ def test_continuous_velocity_command_crosses_the_native_config_boundary(tmp_path
     from holosoma_inference.config.config_types.observation import ObservationConfig
     from holosoma_inference.native import _native_config
 
-    generator = runpy.run_path(str(Path(__file__).parents[1] / "holosoma_cpp/tests/gen_velocity_models.py"))
+    generator = velocity_models()
     metadata = generator["EXPORT"]["metadata_props"]
     path = tmp_path / "velocity.onnx"
     generator["export_stub"](path, metadata)
@@ -245,7 +193,7 @@ def _continuous_export_config(tmp_path, metadata=None, *more_metadata):
     from holosoma_inference.config.config_types.contextual import ContextualConfig
     from holosoma_inference.config.config_types.observation import ObservationConfig
 
-    generator = runpy.run_path(str(Path(__file__).parents[1] / "holosoma_cpp/tests/gen_velocity_models.py"))
+    generator = velocity_models()
     paths = []
     for i, meta in enumerate((metadata, *more_metadata)):
         paths.append(tmp_path / f"velocity{i or ''}.onnx")
@@ -280,7 +228,7 @@ def _offline_depth_consumer():
 
 
 def _export_metadata(**changes):
-    generator = runpy.run_path(str(Path(__file__).parents[1] / "holosoma_cpp/tests/gen_velocity_models.py"))
+    generator = velocity_models()
     metadata = dict(generator["EXPORT"]["metadata_props"])
     for key, value in changes.items():
         if value is None:
@@ -299,14 +247,6 @@ def test_a_continuous_export_exposes_the_depth_contract_its_metadata_declares(tm
     resize, name = json.loads(metadata["depth_resize"]), json.loads(metadata["depth_contract"])
     expected = {"near_m": near, "far_m": far, "invalid_fill": fill, "raw_shape_hw": raw, "resize": resize, "name": name}
     assert runner.depth_contract == expected
-    assert runner.depth_contract == {
-        "near_m": 0.3,
-        "far_m": 2.0,
-        "invalid_fill": "near",
-        "raw_shape_hw": (63, 112),
-        "resize": "bicubic_antialias",
-        "name": "gma_zed_x_mini_v1",
-    }
 
 
 def test_the_depth_topic_preprocesses_as_the_export_declares_and_refuses_another_frame_size(tmp_path, monkeypatch):
@@ -374,7 +314,7 @@ def test_a_policy_switch_brings_the_next_exports_depth_contract_to_the_topic(tmp
 
 
 def test_a_continuous_export_that_declares_no_depth_contract_is_refused_at_load(tmp_path):
-    generator = runpy.run_path(str(Path(__file__).parents[1] / "holosoma_cpp/tests/gen_velocity_models.py"))
+    generator = velocity_models()
     for key in ("depth_clip_m", "depth_observation_params"):
         metadata = dict(generator["EXPORT"]["metadata_props"])
         del metadata[key]
@@ -384,36 +324,10 @@ def test_a_continuous_export_that_declares_no_depth_contract_is_refused_at_load(
 
 def test_a_primitive_export_declares_no_depth_contract_and_keeps_the_far_fill(tmp_path, monkeypatch):
     from holosoma_inference import depth
-    from holosoma_inference.config.config_types.contextual import ContextualConfig
-    from holosoma_inference.config.config_types.observation import ObservationConfig
     from holosoma_inference.run_policy import _start_depth_source
 
     monkeypatch.setattr(depth, "DepthConsumer", _offline_depth_consumer())
-    generator = Path(__file__).parents[1] / "holosoma_cpp/tests/gen_contextual_models.py"
-    path = tmp_path / "contextual.onnx"
-    runpy.run_path(str(generator))["write_model"](path)
-    base = inference.get_config("g1-29dof-loco")
-    robot = RobotConfig(
-        robot_type="test",
-        robot="test",
-        num_joints=3,
-        num_motors=3,
-        dof_names=("hip", "knee", "ankle"),
-        dof_names_upper_body=(),
-        dof_names_lower_body=("hip", "knee", "ankle"),
-        default_dof_angles=(0.1, 0.2, 0.3),
-        default_motor_angles=(0.1, 0.2, 0.3),
-        motor2joint=(0, 1, 2),
-        joint2motor=(0, 1, 2),
-    )
-    config = replace(
-        base,
-        robot=robot,
-        observation=ObservationConfig({"actor_obs": []}, {}, {}, {}),
-        task=replace(base.task, model_path=str(path), use_phase=False),
-        contextual=ContextualConfig(discretizer="simple", depth_height=2, depth_width=3, imu_to_obs_joint_chain=()),
-        secondary=None,
-    )
+    config = three_joint_contextual_config(tmp_path)
     from holosoma_inference.policies.native_runner import NativeContextualRunner
 
     inputs = _NoInput()
@@ -495,6 +409,30 @@ def test_state_api_advances_locomotion_phase_once_per_tick(native_config):
     dt = 2 * np.pi / (config.task.rl_rate * config.task.gait_period)
     np.testing.assert_allclose(first[start : start + 2], [np.sin(dt), -np.sin(dt)], atol=1e-6)
     np.testing.assert_allclose(second[start : start + 2], [np.sin(2 * dt), -np.sin(2 * dt)], atol=1e-6)
+
+
+def test_locomotion_gates_velocity_by_stand_command():
+    config = inference.get_config("g1-29dof-loco")
+    config = replace(config, task=replace(config.task, auto_walk_on_vel_cmd=False))
+    policy = inference.get_policy_from_preset(config)
+    state = np.zeros((1, 71))
+    state[0, 3] = 1
+    terms = sorted(config.observation.obs_dict["actor_obs"])
+
+    def command_term(name):
+        start = sum(config.observation.obs_dims[t] for t in terms[: terms.index(name)])
+        return policy.last_observation[start : start + config.observation.obs_dims[name]]
+
+    policy.command("STAND")
+    policy.velocity(0.5, -0.3, 0.8)
+    policy.step_state(state)
+    np.testing.assert_allclose(command_term("command_lin_vel"), [0, 0])
+    np.testing.assert_allclose(command_term("command_ang_vel"), [0])
+    policy.command("WALK")
+    policy.velocity(0.5, -0.3, 0.8)
+    policy.step_state(state)
+    np.testing.assert_allclose(command_term("command_lin_vel"), [0.5, -0.3])
+    np.testing.assert_allclose(command_term("command_ang_vel"), [0.8])
 
 
 def test_preset_lookup_does_not_share_mutable_observation_maps():
@@ -620,59 +558,24 @@ def test_python_runner_passes_joint_ordered_gains_to_the_sdk(native_config):
             motor_kd=tuple(range(1, 30)),
         ),
     )
-
-    class Interface:
-        kp_level = kd_level = 1.0
-
-        def get_low_state(self):
-            state = np.zeros((1, 71))
-            state[0, 3] = 1
-            return state
-
-        def send_low_command(self, *args, **kwargs):
-            self.sent = kwargs
-
-    class Input:
-        def poll_velocity(self):
-            return None
-
-        def poll_commands(self):
-            return []
-
-    interface, inputs = Interface(), Input()
+    interface, inputs = _ScriptedInterface(_low_state()), _NoInput()
     runner = NativeLocomotionRunner(config, interface=interface, velocity_input=inputs, command_provider=inputs)
     runner._handle_start_policy()
     runner.policy_action()
-    np.testing.assert_allclose(interface.sent["kp_override"], np.asarray(config.robot.motor_kp)[list(permutation)])
+    np.testing.assert_allclose(interface.sent[-1]["kp_override"], np.asarray(config.robot.motor_kp)[list(permutation)])
 
 
 def test_injected_runner_can_warm_up_without_publishing_or_engaging(native_config):
     from holosoma_inference.policies.native_runner import NativeLocomotionRunner
 
     config, width = native_config
-
-    class Interface:
-        def get_low_state(self):
-            state = np.zeros((1, 71))
-            state[0, 3] = 1
-            return state
-
-        def send_low_command(self, *_args, **_kwargs):
-            pytest.fail("warm-up published a command")
-
-    class Input:
-        def poll_velocity(self):
-            return None
-
-        def poll_commands(self):
-            return []
-
-    interface, provider = Interface(), Input()
+    interface, provider = _ScriptedInterface(_low_state()), _NoInput()
     runner = NativeLocomotionRunner(config, interface=interface, velocity_input=provider, command_provider=provider)
     result = runner.rl_inference(interface.get_low_state())
     assert result.shape == (1, 29) and np.isfinite(result).all()
     assert runner.native.last_observation.size == width
     assert not runner.use_policy_action
+    assert interface.sent == []
 
 
 @pytest.mark.parametrize(
@@ -686,27 +589,12 @@ def test_invalid_robot_output_transform_never_reaches_transport(native_config, o
         def transform_command(self, _command, _state):
             return override
 
-    class Interface:
-        def get_low_state(self):
-            state = np.zeros((1, 71))
-            state[0, 3] = 1
-            return state
-
-        def send_low_command(self, *_args, **_kwargs):
-            pytest.fail("invalid transformed command reached the SDK")
-
-    class Inputs:
-        def poll_velocity(self):
-            return None
-
-        def poll_commands(self):
-            return []
-
     config, _ = native_config
-    inputs = Inputs()
-    runner = Runner(config, interface=Interface(), velocity_input=inputs, command_provider=inputs)
+    interface, inputs = _ScriptedInterface(_low_state()), _NoInput()
+    runner = Runner(config, interface=interface, velocity_input=inputs, command_provider=inputs)
     with pytest.raises(ValueError, match=message):
         runner.policy_action()
+    assert interface.sent == []
 
 
 class _ScriptedInterface:
@@ -1033,24 +921,23 @@ def test_runner_zeroes_the_operator_velocity_input_when_the_engine_does(native_c
 
 
 def test_runner_rejects_subclasses_overriding_retired_python_policy_hooks():
-    from holosoma_inference.policies import BasePolicy, LocomotionPolicy, WholeBodyTrackingPolicy
+    from holosoma_inference.policies import BasePolicy
 
-    for alias in (BasePolicy, LocomotionPolicy, WholeBodyTrackingPolicy):
-        with pytest.raises(TypeError, match="get_current_obs_buffer_dict, rl_inference|rl_inference"):
+    with pytest.raises(TypeError, match="rl_inference"):
 
-            class _Teleop(alias):
-                def rl_inference(self, robot_state_data):
-                    return robot_state_data
+        class _Teleop(BasePolicy):
+            def rl_inference(self, robot_state_data):
+                return robot_state_data
 
-        with pytest.raises(TypeError, match="get_current_obs_buffer_dict"):
+    with pytest.raises(TypeError, match="get_current_obs_buffer_dict"):
 
-            class _Obs(alias):
-                def get_current_obs_buffer_dict(self, robot_state_data):
-                    return {}
+        class _Obs(BasePolicy):
+            def get_current_obs_buffer_dict(self, robot_state_data):
+                return {}
 
-        class _Supported(alias):
-            def transform_command(self, command, robot_state_data):
-                return None
+    class _Supported(BasePolicy):
+        def transform_command(self, command, robot_state_data):
+            return None
 
 
 def test_close_stops_only_the_providers_the_runner_created(native_config, monkeypatch):
@@ -1064,9 +951,7 @@ def test_close_stops_only_the_providers_the_runner_created(native_config, monkey
     )
     for state_input, created_stops in (("injected", 0), ("ros2", 1)):
         task = replace(config.task, velocity_input="injected", state_input=state_input)
-        runner = object.__new__(NativeLocomotionRunner)
-        runner._injected_velocity_input = runner._injected_command_provider = injected
-        runner.__init__(replace(config, task=task), interface=_ScriptedInterface(_low_state()))
+        runner = NativeLocomotionRunner(replace(config, task=task), interface=_ScriptedInterface(_low_state()))
         runner.close()
         assert injected.stopped == 0
         assert created.stopped == created_stops

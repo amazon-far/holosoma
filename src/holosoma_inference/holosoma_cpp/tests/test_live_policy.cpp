@@ -539,12 +539,6 @@ TEST(WbtPolicyHeading, PelvisHeadingIsCapturedSeparatelyAndResetOnReengage) {
 }
 
 // ── time_step comes from the clock, not the tick count ──────────────────────
-//
-// Python's TimestepUtil derives the motion phase from elapsed wall time over
-// the control interval. A tick counter is equivalent ONLY while every tick
-// lands on time, and diverges permanently the first time one is late or
-// dropped — so these bind the value against a controllable fake clock rather
-// than against the number of ComputeAction calls.
 
 TEST(WbtPolicyTimeStep, PhaseFollowsElapsedTimeAcrossDroppedTicks) {
   WbtPolicy policy;
@@ -622,8 +616,7 @@ TEST(WbtPolicyTimeStep, AClockJumpBeforeTheFirstStepReanchors) {
 }
 
 TEST(WbtPolicyTimeStep, WithNoClockWiredThePhaseStillAdvances) {
-  // The unit-test / opt-out path: no clock injected. Falling back to the tick
-  // count keeps behaviour unchanged instead of freezing the phase at 0.
+  // The unit-test / opt-out path: no clock injected, so the phase follows the tick count.
   WbtPolicy policy;
   ASSERT_TRUE(policy.Initialize(Model("split_history.onnx")));
   std::array<float, kActionDim> action{};

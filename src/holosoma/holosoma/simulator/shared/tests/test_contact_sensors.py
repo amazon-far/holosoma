@@ -83,7 +83,7 @@ def test_simulator_accepts_explicit_contact_sensor_name_without_creating_implici
     assert "contact_sensor" in sim.sensor_config
     assert sim.sensor_manager.contacts == []
     sim.sensor_manager.register_contact("contact_sensor", ContactSensorConfig(), lambda: torch.zeros(1, 1, 1, 3))
-    assert sim.get_sensor_names() == ["contact_sensor"]
+    assert sim.sensor_manager.names == ["contact_sensor"]
     assert sim.get_contact_data("contact_sensor").count_nonzero() == 0
     with pytest.raises(TypeError, match="name"):
         sim.get_contact_data()  # type: ignore[call-arg]

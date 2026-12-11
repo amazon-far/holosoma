@@ -4,6 +4,8 @@ This repository provides tools for retargeting human motion data to humanoid rob
 
 **Data Requirements**: The retargeting pipeline requires motion data in world joint positions. For custom data, you need to prepare world joint positions in shape `(T, J, 3)` where T is the number of frames and J is the number of joints, and modify `demo_joints` and `joints_mapping` defined in `config_types/data_type.py`.
 
+**Setup**: The scripts import `holosoma_retargeting` as an installed package. Install it first with `scripts/setup_retargeting.sh` (or `pip install -e src/holosoma_retargeting` from the repository root), then run the commands below from `src/holosoma_retargeting/holosoma_retargeting/`.
+
 ## Single Sequence Motion Retargeting
 
 ```bash
@@ -219,7 +221,7 @@ python data_conversion/convert_data_format_mj.py --input_file OmniRetarget/robot
 ```
 
 ## Custom Human Motion Data Format
-Please see the instructions for custom human motion data formats: [ADD_MOTION_FORMAT_README.md](ADD_MOTION_FORMAT_README.md)
+Please see the instructions for custom human motion data formats: [ADD_MOTION_FORMAT_README.md](holosoma_retargeting/ADD_MOTION_FORMAT_README.md)
 
 ## Custom Robot Type
-Please see the instructions for retargeting custom robot types: [ADD_ROBOT_TYPE_README.md](ADD_ROBOT_TYPE_README.md)
+Please see the instructions for retargeting custom robot types: [ADD_ROBOT_TYPE_README.md](holosoma_retargeting/ADD_ROBOT_TYPE_README.md)

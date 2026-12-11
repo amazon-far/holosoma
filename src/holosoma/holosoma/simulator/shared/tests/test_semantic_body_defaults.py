@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from holosoma.config_types.simulator import VirtualGantryCfg
 from holosoma.config_types.video import SphericalCameraConfig
 from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
 from holosoma.simulator.shared.camera_controller import CameraController
@@ -31,7 +30,6 @@ class _Sim(BaseSimulator):
 
 
 def test_semantic_defaults_use_base_tag() -> None:
-    assert VirtualGantryCfg().attachment_body_names == ["#base"]
     camera = CameraController(SphericalCameraConfig(), _Sim())
     camera._resolve_tracking_body()
     assert camera.robot_body_id == 1

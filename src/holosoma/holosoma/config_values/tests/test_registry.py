@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Annotated, NoReturn, Optional, TypeAlias
 
 import pytest
-from loguru import logger
 
 from holosoma.config_types.logger import DisabledLoggerConfig, LoggerConfig, WandbLoggerConfig
 from holosoma.config_types.robot import RobotConfig
@@ -19,8 +18,8 @@ from holosoma.utils import config_registry as registry
 from holosoma.utils import path as path_utils
 from holosoma.utils.config_registry import ConfigRegistry, UseRegistry
 
-# Ensure all real config_values registries are discovered before any test runs, so
-# registry_for_value_type / parse_config see the full menu set regardless of test order.
+# Discover every real config_values registry before any test runs, so the isolation fixture's snapshot and
+# parse_config see the full menu set regardless of test order.
 registry.load_plugins()
 
 
@@ -50,15 +49,6 @@ def _isolate_registry_state() -> Iterator[None]:
     registry._loaded_files.update(files_before)
 
 
-@pytest.fixture
-def warnings() -> Iterator[list[str]]:
-    """Capture loguru WARNING messages (loguru does not feed pytest's caplog)."""
-    msgs: list[str] = []
-    sink_id = logger.add(lambda m: msgs.append(m.record["message"]), level="WARNING")
-    yield msgs
-    logger.remove(sink_id)
-
-
 def _robot_registry() -> ConfigRegistry:
     return ConfigRegistry(RobotConfig, group="holosoma.config.robot")
 
@@ -70,30 +60,11 @@ def _patch_entry_points(monkeypatch: pytest.MonkeyPatch, eps: list[_FakeEP]) -> 
 # --- ConfigRegistry.add ------------------------------------------------------------------------
 
 
-def test_add_returns_value_and_registers() -> None:
-    reg = _robot_registry()
-    value = dataclasses.replace(g1_29dof)
-    assert reg.add("r", value) is value
-    assert reg["r"] is value
-
-
-def test_add_allows_none_sentinel() -> None:
-    reg = ConfigRegistry(RobotConfig)
-    assert reg.add("none", None) is None
-    assert reg["none"] is None
-
-
 def test_add_rejects_wrong_type() -> None:
     reg = _robot_registry()
+    assert reg.add("none", None) is None
     with pytest.raises(TypeError, match="expected RobotConfig"):
         reg.add("bad", object())
-
-
-def test_registry_self_registers() -> None:
-    before = len(registry.ALL_REGISTRIES)
-    reg = _robot_registry()
-    assert registry.ALL_REGISTRIES[-1] is reg
-    assert len(registry.ALL_REGISTRIES) == before + 1
 
 
 # --- entry-point loading -----------------------------------------------------------------------
@@ -181,7 +152,8 @@ def test_file_preset_adds_to_registry(tmp_path: Path) -> None:
             """
             from dataclasses import replace
             from holosoma.config_values.robot import ROBOT_REGISTRY, g1_29dof
-            ROBOT_REGISTRY.add("my_robot", replace(g1_29dof, asset=replace(g1_29dof.asset, thickness=0.05)))
+            asset = replace(g1_29dof.asset, enable_self_collisions=True)
+            ROBOT_REGISTRY.add("my_robot", replace(g1_29dof, asset=asset))
             """
         )
     )
@@ -189,7 +161,7 @@ def test_file_preset_adds_to_registry(tmp_path: Path) -> None:
 
     try:
         registry.load_file_presets([str(f)])
-        assert ROBOT_REGISTRY["my_robot"].asset.thickness == 0.05
+        assert ROBOT_REGISTRY["my_robot"].asset.enable_self_collisions is True
         assert ROBOT_REGISTRY["g1_29dof"] is g1_29dof  # imported base was NOT re-registered
     finally:
         ROBOT_REGISTRY.pop("my_robot", None)
@@ -246,8 +218,6 @@ def test_file_missing_path_raises(tmp_path: Path) -> None:
 
 
 def test_registry_from_annotated_unmarked_is_none() -> None:
-    from typing import Annotated
-
     from holosoma.utils.config_registry import registry_from_annotated
 
     # Bare type, and Annotated without a UseRegistry marker, both resolve to None.
@@ -295,10 +265,7 @@ def test_parse_unknown_variant_fails_loud() -> None:
 
 
 def test_parse_root_subcommand_preset_survives_dynamic_dict_tokens() -> None:
-    # Regression: a root subcommand alias (the exp: pattern) combined with a dynamic-dict
-    # token used to lose the selected preset entirely — _merge_dynamic_default built a bare
-    # base() as the tyro default, which overrode the subcommand's preset defaults. The merged
-    # default must be seeded from the SELECTED preset instead.
+    # A root subcommand preset (the exp: pattern) keeps its fields when dynamic-dict tokens follow it.
     import tyro as _tyro
 
     preset = _SynthConfig(num=42)
@@ -353,13 +320,6 @@ def test_parse_factory_evaluated_after_plugins(monkeypatch: pytest.MonkeyPatch) 
     assert order == ["load_plugins", "factory"]
 
 
-def test_parse_caller_default_is_merged() -> None:
-    base = _SynthConfig(num=42)
-    cfg = registry.parse_config(_SynthConfig, args=["loggers.a:disabled"], default=base)
-    assert cfg.num == 42
-    assert isinstance(cfg.loggers["a"], DisabledLoggerConfig)
-
-
 def test_parse_required_field_needs_explicit_default() -> None:
     @dataclasses.dataclass(frozen=True)
     class _Req:
@@ -375,8 +335,6 @@ def test_parse_required_field_needs_explicit_default() -> None:
 
 
 def test_parse_hyphenated_variant_matches() -> None:
-    from holosoma.config_values.logger import LOGGER_REGISTRY
-
     LOGGER_REGISTRY.add("my-logger", WandbLoggerConfig())
     try:
         cfg = registry.parse_config(_SynthConfig, args=["loggers.x:my-logger"])
@@ -386,7 +344,6 @@ def test_parse_hyphenated_variant_matches() -> None:
 
 
 def test_optional_dict_field_is_scanned() -> None:
-    from holosoma.config_values.logger import LOGGER_REGISTRY
     from holosoma.utils.config_registry import registry_from_annotated
     from holosoma.utils.tyro_utils import find_dynamic_dict_fields
 
@@ -400,10 +357,3 @@ def test_optional_dict_field_is_scanned() -> None:
     # find_dynamic_dict_fields keeps the Annotated metadata so the marker survives the Optional unwrap.
     assert registry_from_annotated(found["loggers"]) is LOGGER_REGISTRY
     assert registry_from_annotated(found["pipe"]) is LOGGER_REGISTRY
-
-
-def test_deprecated_defaults_alias_warns() -> None:
-    import holosoma.config_values.robot as robot_mod
-
-    with pytest.warns(DeprecationWarning, match="DEFAULTS is deprecated"):
-        assert robot_mod.DEFAULTS is robot_mod.ROBOT_REGISTRY

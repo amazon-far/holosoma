@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -24,57 +25,14 @@ def test_yam_links_map_to_the_two_palette_colours() -> None:
         assert per_visual and all(color == expected for color in per_visual)
 
 
-def test_g1_visual_colours_are_read_for_every_coloured_link() -> None:
-    colors = urdf_visual_color_groups(resolve_asset_path(g1_29dof.asset.urdf_file, g1_29dof.asset.asset_root))
-    # Literal oracle checked against data/robots/g1/g1_29dof.urdf, including
-    # transparent helper visuals whose RGB colour is black.
-    expected = {
-        "pelvis": (0.2, 0.2, 0.2),
-        "pelvis_contour_link": (0.7, 0.7, 0.7),
-        "left_hip_pitch_link": (0.2, 0.2, 0.2),
-        "left_hip_roll_link": (0.7, 0.7, 0.7),
-        "left_hip_yaw_link": (0.7, 0.7, 0.7),
-        "left_knee_link": (0.7, 0.7, 0.7),
-        "left_ankle_pitch_link": (0.7, 0.7, 0.7),
-        "left_ankle_roll_link": (0.2, 0.2, 0.2),
-        "left_foot_contact_point": (0.0, 0.0, 0.0),
-        "right_hip_pitch_link": (0.2, 0.2, 0.2),
-        "right_hip_roll_link": (0.7, 0.7, 0.7),
-        "right_hip_yaw_link": (0.7, 0.7, 0.7),
-        "right_knee_link": (0.7, 0.7, 0.7),
-        "right_ankle_pitch_link": (0.7, 0.7, 0.7),
-        "right_ankle_roll_link": (0.2, 0.2, 0.2),
-        "right_foot_contact_point": (0.0, 0.0, 0.0),
-        "waist_yaw_link": (0.7, 0.7, 0.7),
-        "waist_roll_link": (0.7, 0.7, 0.7),
-        "torso_link": (0.7, 0.7, 0.7),
-        "logo_link": (0.2, 0.2, 0.2),
-        "head_link": (0.2, 0.2, 0.2),
-        "imu_in_torso": (0.0, 0.0, 0.0),
-        "imu_in_pelvis": (0.0, 0.0, 0.0),
-        "mid360_link": (0.0, 0.0, 0.0),
-        "left_shoulder_pitch_link": (0.7, 0.7, 0.7),
-        "left_shoulder_roll_link": (0.7, 0.7, 0.7),
-        "left_shoulder_yaw_link": (0.7, 0.7, 0.7),
-        "left_elbow_link": (0.7, 0.7, 0.7),
-        "left_wrist_roll_link": (0.7, 0.7, 0.7),
-        "left_wrist_pitch_link": (0.7, 0.7, 0.7),
-        "left_wrist_yaw_link": (0.7, 0.7, 0.7),
-        "left_rubber_hand": (0.7, 0.7, 0.7),
-        "right_shoulder_pitch_link": (0.7, 0.7, 0.7),
-        "right_shoulder_roll_link": (0.7, 0.7, 0.7),
-        "right_shoulder_yaw_link": (0.7, 0.7, 0.7),
-        "right_elbow_link": (0.7, 0.7, 0.7),
-        "right_wrist_roll_link": (0.7, 0.7, 0.7),
-        "right_wrist_pitch_link": (0.7, 0.7, 0.7),
-        "right_wrist_yaw_link": (0.7, 0.7, 0.7),
-        "right_rubber_hand": (0.7, 0.7, 0.7),
-        "LL_FOOT": (0.0, 0.0, 0.0),
-        "LR_FOOT": (0.0, 0.0, 0.0),
+def test_g1_visual_colours_are_read_for_every_link_with_a_visual() -> None:
+    urdf = resolve_asset_path(g1_29dof.asset.urdf_file, g1_29dof.asset.asset_root)
+    colors = urdf_visual_color_groups(urdf)
+    links_with_visuals = {
+        link.get("name") for link in ET.parse(urdf).getroot().iter("link") if link.find("visual") is not None
     }
-    assert set(colors) == set(expected)
-    for name, per_visual in colors.items():
-        assert per_visual and all(color == expected[name] for color in per_visual)
+    assert set(colors) == links_with_visuals
+    assert all(colors.values())
 
 
 def test_named_material_references_and_uncoloured_links(tmp_path: Path) -> None:

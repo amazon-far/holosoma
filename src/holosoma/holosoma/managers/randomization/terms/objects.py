@@ -21,10 +21,8 @@ from loguru import logger
 
 from holosoma.config_types.randomization import InertiaScale, MaterialRandomizationConfig
 from holosoma.managers.randomization.exceptions import RandomizerNotSupportedError
-from holosoma.managers.randomization.terms._shared import (
-    _MATERIAL_NUM_BUCKETS,
-    _ensure_env_ids_tensor,
-)
+from holosoma.managers.randomization.terms._shared import _MATERIAL_NUM_BUCKETS
+from holosoma.managers.utils import ensure_env_ids_tensor
 from holosoma.simulator import mujoco_required_field
 from holosoma.simulator.shared.field_decorators import MUJOCO_FIELD_ATTR
 from holosoma.simulator.shared.object_registry import ObjectType
@@ -143,34 +141,25 @@ def randomize_object_rigid_body_material_startup(
     enabled: bool = True,
     **_: Any,
 ) -> None:
-    """Randomize free-body rigid-body material properties, with PER-BACKEND channel configs.
+    """Randomize free-body rigid-body material properties, with per-backend channel configs.
 
-    ``material`` is a :class:`MaterialRandomizationConfig` (or an equivalent nested dict) whose
-    backend sub-blocks name ONLY the channels that backend honors — no silent cross-backend drop:
-    - **isaacsim** ``{static_friction, dynamic_friction, restitution}`` — via a quantile bucket table
-      (PhysX caps unique materials per scene).
-    - **mujoco**   ``{sliding_friction, solref, solimp}`` — ``geom_friction`` tangential coefficient
-      plus the per-component ``geom_solref``/``geom_solimp`` vectors through which MuJoCo expresses
-      contact stiffness/restitution (no scalar ``[0,1]`` restitution channel; ``solref``/``solimp``
-      are dicts of {component index -> range}).
-    A backend whose sub-block is absent randomizes nothing on it; an absent channel within a present
-    block is left at the spawned value. Each channel is a config range value — a ``[lo, hi]`` pair (uniform)
-    or a ``{kind, low, high, mean, std}`` spec dict. Targets every registered free body by default;
-    pass ``object_names`` to narrow it. No-ops on a robot-only scene.
+    ``material`` is a :class:`MaterialRandomizationConfig` (or an equivalent nested dict) whose backend
+    sub-blocks name only the channels that backend honors:
+    - **isaacsim** ``{static_friction, dynamic_friction, restitution}``.
+    - **mujoco** ``{sliding_friction, solref, solimp}``: the ``geom_friction`` tangential coefficient plus
+      ``geom_solref``/``geom_solimp`` (dicts of {component index -> range}); MuJoCo has no scalar restitution.
+    An absent backend block randomizes nothing on that backend; an absent channel keeps its spawned value.
+    Each channel is a config range value (``[lo, hi]`` or a spec dict). Targets every registered free body
+    unless ``object_names`` narrows it; no-ops on a robot-only scene.
 
-    ``num_buckets`` controls VALUE QUANTIZATION uniformly across backends (mirrors the robot friction
-    term). An int (default 64) quantizes every channel's draw onto that many stratified quantile
-    values — required on IsaacSim to respect PhysX's per-scene material cap, and applied identically on
-    MuJoCo (which has no cap) so a bucketed config reads consistently everywhere. ``None``
-    draws continuously; use it when the per-object material count is safely under the cap. Granularity
-    is unchanged (per-shape on IsaacSim, per-geom on MuJoCo) — objects keep
-    their within-env material variety.
+    ``num_buckets`` quantizes each draw onto that many quantile values on every backend (PhysX caps the
+    number of materials per scene); ``None`` draws continuously.
     """
     if not enabled:
         return
     material = _coerce_material_cfg(material)
 
-    idx = _ensure_env_ids_tensor(env, env_ids)
+    idx = ensure_env_ids_tensor(env_ids, env.num_envs, env.device)
     if idx.numel() == 0:
         return
 
@@ -263,30 +252,17 @@ def randomize_object_rigid_body_mass_startup(
     recompute_inertia: bool = True,
     **_: Any,
 ) -> None:
-    """Randomize free-body rigid-body mass (additive offset), one offset per object.
+    """Randomize free-body rigid-body mass by an additive offset, one per (env, object).
 
-    Cross-backend (IsaacSim / MuJoCo Warp GPU + Classic CPU); the offset is sampled
-    from ``mass_distribution_params`` and ADDED, identically on every backend. Scene objects are
-    single rigid bodies (no articulated-object support), so "per (env, object)" and "per body" are
-    the same draw. Targets every registered free body by default; pass ``object_names`` to narrow
-    it. No-ops on a robot-only scene. MuJoCo Classic CPU is single-env.
-
-    ``recompute_inertia`` (default True): when True, each body's inertia is rescaled by the SAME
-    factor its mass changed by (``m_after / m_before``), identically on all backends (explicit
-    multiplicative ratio — NOT a from-geometry recompute — so it commutes with a separate inertia
-    DR term, order-independent). When False, mass changes and inertia is left untouched.
-
-    ``mass_distribution_params`` is a config range value — a ``[lo, hi]`` pair (uniform) or a
-    ``{kind, low, high, mean, std}`` spec dict (gaussian / log_uniform) — honored identically on ALL
-    backends (MuJoCo ``randomize_field``, project-owned IsaacSim
-    ``randomize_rigid_body_mass``), all via the shared keyed
-    :meth:`holosoma.utils.sampler.TermSampler.draw`. gaussian is a truncated normal on ``[lo, hi]``;
-    log_uniform requires positive bounds.
+    ``mass_distribution_params`` is a config range value (``[lo, hi]`` or a spec dict). With
+    ``recompute_inertia``, each body's inertia is scaled by ``m_after / m_before``, so this term and the
+    inertia DR term commute. Targets every registered free body unless ``object_names`` narrows it;
+    no-ops on a robot-only scene.
     """
     if not enabled:
         return
 
-    idx = _ensure_env_ids_tensor(env, env_ids)
+    idx = ensure_env_ids_tensor(env_ids, env.num_envs, env.device)
     if idx.numel() == 0:
         return
 
@@ -388,9 +364,8 @@ def _is_identity_scale(leaf: DistributionLike) -> bool:
 
 
 def _warn_off_diagonal_inertia_ignored(backend: str, inertia_params: dict[str, DistributionLike]) -> None:
-    """One-time warning when a backend that can only scale the diagonal moments is asked to
-    scale an off-diagonal (Ixy/Iyz/Ixz) by a non-identity factor. ``[1.0, 1.0]`` is the
-    identity scale (no-op), matching how the shipped config leaves off-diagonals untouched."""
+    """Warn when a backend that scales only the diagonal moments is given a non-identity off-diagonal
+    (Ixy/Iyz/Ixz) scale. ``[1.0, 1.0]`` is the identity scale."""
     offending = [k for k in ("Ixy", "Iyz", "Ixz") if not _is_identity_scale(inertia_params.get(k, (1.0, 1.0)))]
     if offending:
         logger.warning(
@@ -410,35 +385,18 @@ def randomize_object_rigid_body_inertia_startup(
     enabled: bool = True,
     **_: Any,
 ) -> None:
-    """Randomize free-body rigid-body inertia (scale the inertia tensor).
+    """Randomize free-body rigid-body inertia by scaling the inertia tensor.
 
-    Cross-backend. ``inertia_distribution_params_dict`` is an :class:`InertiaScale` (or an equivalent,
-    possibly partial, dict) of per-component SCALE ranges keyed [Ixx, Iyy, Izz, Ixy, Iyz, Ixz]; each
-    value is a ``[lo, hi]`` pair (uniform) or a spec dict, and an unnamed component defaults to the
-    identity scale [1.0, 1.0]:
-    - **IsaacSim** scale the full symmetric 3x3 (all 6 components).
-    - **MuJoCo** (Warp GPU or Classic CPU) stores inertia as the 3 DIAGONAL principal moments
-      in a principal frame (``body_inertia`` is [nbody, 3]; off-diagonals are 0 by construction),
-      so it scales only Ixx/Iyy/Izz and logs a one-time warning if a non-identity off-diagonal
-      range is requested. The shipped config leaves off-diagonals at [1.0, 1.0] (identity), so
-      MuJoCo reproduces it faithfully.
-
-    Order-independent w.r.t. the mass DR term: both scale inertia MULTIPLICATIVELY (this term by the
-    configured factors; mass DR by its mass ratio when ``recompute_inertia=True``), and the IsaacSim
-    write uses ``recomputeInertia=False``, so neither clobbers the other regardless of which runs
-    first. Targets every registered free body by default; pass ``object_names`` to narrow. No-ops on a
-    robot-only scene. MuJoCo classic-CPU is single-env (one sample); MuJoCo classic via the shared
-    ``randomize_field`` path.
-
-    Each scale range is honored identically on ALL backends — MuJoCo
-    ``randomize_field``, and the project-owned IsaacSim ``randomize_rigid_body_inertia`` — all via the
-    shared keyed :meth:`holosoma.utils.sampler.TermSampler.draw`. A gaussian spec is a truncated normal
-    on each ``[lo, hi]``; log_uniform requires positive bounds (satisfied by identity-and-up scales).
+    ``inertia_distribution_params_dict`` is an :class:`InertiaScale` (or a possibly partial dict) of
+    per-component scale ranges keyed Ixx, Iyy, Izz, Ixy, Iyz, Ixz; an unnamed component defaults to the
+    identity scale [1.0, 1.0]. IsaacSim scales all six components. MuJoCo stores only the diagonal
+    principal moments, so it scales Ixx/Iyy/Izz and warns if an off-diagonal scale is not the identity.
+    Targets every registered free body unless ``object_names`` narrows it; no-ops on a robot-only scene.
     """
     if not enabled:
         return
 
-    idx = _ensure_env_ids_tensor(env, env_ids)
+    idx = ensure_env_ids_tensor(env_ids, env.num_envs, env.device)
     if idx.numel() == 0:
         return
 
@@ -516,12 +474,8 @@ def _isaacsim_randomize_body_damping(
     """Set free-body linear/angular damping per (object, env) on IsaacSim via the live USD schema.
 
     Writes ``PhysxRigidBodyAPI.{axis}Damping`` on each object's per-env rigid-body prim to a keyed
-    sample (one value per (env, object), keyed by the object index). The running PhysX sim reflects
-    the edit on the next step. ``axis`` is "linear" or "angular". Unlike the mass/com/inertia paths,
-    this writes the USD attr directly, drawing through the bound ``sampler`` AND reproducibly.
-
-    The stage is traversed ONCE into a list of API-bearing prims (rather than re-walking the full
-    stage for every (name, env) pair); the per-(name, env) work then scans only that list.
+    sample (one value per (env, object), keyed by the object index); the running PhysX sim picks it up
+    on the next step. ``axis`` is "linear" or "angular".
     """
     import omni.usd
     from pxr import PhysxSchema
@@ -565,16 +519,10 @@ def _randomize_object_freejoint_damping(
 ) -> None:
     """Shared core for linear/angular body-damping DR (MuJoCo + IsaacSim).
 
-    ``axis`` is "linear" or "angular"; ``dofs`` are the freejoint-relative DOF offsets MuJoCo
-    writes (linear 0:3 / angular 3:6). One value is sampled per env and applied to the whole axis
-    group — matching PhysX's single linear/angular damping scalar, so the concept is identical on
-    every supported backend (MuJoCo shares it across the 3 freejoint DOFs; IsaacSim sets the one
-    PhysxRigidBodyAPI scalar).
-
-    ``damping_range`` is a config range value ([lo, hi] pair or spec dict), honored on BOTH MuJoCo (via
-    ``randomize_field``) and IsaacSim (the live-USD writer).
+    ``axis`` is "linear" or "angular"; ``dofs`` are the freejoint DOF offsets MuJoCo writes (linear 0:3,
+    angular 3:6). One value is drawn per env from ``damping_range`` and applied to the whole axis group.
     """
-    idx = _ensure_env_ids_tensor(env, env_ids)
+    idx = ensure_env_ids_tensor(env_ids, env.num_envs, env.device)
     if idx.numel() == 0:
         return
     names = _resolve_object_names(env, object_names)
@@ -622,18 +570,10 @@ def randomize_object_linear_damping_startup(
     enabled: bool = True,
     **_: Any,
 ) -> None:
-    """Randomize free-body LINEAR (translational) damping — drag on linear velocity.
+    """Randomize free-body linear damping, one value per env from ``damping_range``.
 
-    MuJoCo (Classic + Warp, via freejoint ``dof_damping``) and IsaacSim (via the live USD
-    ``PhysxRigidBodyAPI.linearDamping``). One value per env is applied as the body's
-    single linear-damping scalar (on MuJoCo, shared across the 3 translational freejoint DOFs), so
-    the concept matches PhysX on every backend. Targets every registered free body by default. On
-    the WarpBackend keep ``damping_range`` <= ~0.05 (freejoint dof_damping diverges above that at
-    the default dt); the ClassicBackend and IsaacSim are stable at any value.
-
-    ``damping_range`` is a config range value — a ``[lo, hi]`` pair (uniform) or a spec dict — honored on
-    both MuJoCo and IsaacSim; gaussian truncates to ``[lo, hi]`` and log_uniform requires positive
-    bounds.
+    On the MuJoCo Warp backend keep ``damping_range`` <= ~0.05; freejoint ``dof_damping`` diverges above
+    that at the default dt.
     """
     if not enabled:
         return
@@ -660,15 +600,9 @@ def randomize_object_angular_damping_startup(
     enabled: bool = True,
     **_: Any,
 ) -> None:
-    """Randomize free-body ANGULAR (rotational) damping — drag on angular velocity.
+    """Randomize free-body angular damping, one value per env from ``damping_range``.
 
-    MuJoCo (Classic + Warp) and IsaacSim (via the live USD ``PhysxRigidBodyAPI.angularDamping``).
-    One value per env is applied as the body's single angular-damping scalar (on MuJoCo, shared across the 3 rotational
-    freejoint DOFs), matching PhysX on every backend. WarpBackend stable band <= ~0.05.
-
-    ``damping_range`` is a config range value — a ``[lo, hi]`` pair (uniform) or a spec dict — honored on
-    both MuJoCo and IsaacSim; gaussian truncates to ``[lo, hi]`` and log_uniform requires positive
-    bounds.
+    On the MuJoCo Warp backend keep ``damping_range`` <= ~0.05.
     """
     if not enabled:
         return
@@ -743,7 +677,7 @@ def jitter_object_pose_on_reset(
     if xy_spec is None and yaw_spec is None:
         return
 
-    idx = _ensure_env_ids_tensor(env, env_ids)
+    idx = ensure_env_ids_tensor(env_ids, env.num_envs, env.device)
     if idx.numel() == 0:
         return
 

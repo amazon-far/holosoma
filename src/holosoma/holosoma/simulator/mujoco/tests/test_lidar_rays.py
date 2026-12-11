@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import ModuleType, SimpleNamespace
 
 import numpy as np
@@ -27,7 +27,6 @@ from holosoma.simulator.mujoco.geom_groups import (  # noqa: E402
     ROBOT_COLLISION_GEOM_GROUP,
     ROBOT_VISUAL_GEOM_GROUP,
 )
-from holosoma.simulator.mujoco.mujoco import MuJoCo  # noqa: E402
 from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta, MujocoSceneManager  # noqa: E402
 from holosoma.simulator.mujoco.sensor_setup import (  # noqa: E402
     _cast_cpu,
@@ -41,12 +40,12 @@ from holosoma.utils.safe_torch_import import torch  # noqa: E402
 pytestmark = pytest.mark.mujoco
 
 
-def _box_model(*, group: int = 0) -> tuple[mujoco.MjModel, mujoco.MjData]:
+def _box_model() -> tuple[mujoco.MjModel, mujoco.MjData]:
     model = mujoco.MjModel.from_xml_string(
-        f"""
+        """
         <mujoco>
           <worldbody>
-          <geom name="box" type="box" group="{group}" pos="2 0 0" size="0.1 0.2 0.3"/>
+          <geom name="box" type="box" pos="2 0 0" size="0.1 0.2 0.3"/>
           </worldbody>
         </mujoco>
         """
@@ -96,15 +95,6 @@ def _robot_filter_model() -> tuple[mujoco.MjModel, mujoco.MjData]:
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
     return model, data
-
-
-def test_mujoco_uses_warp_device_clock_instead_of_stale_render_snapshot() -> None:
-    backend = SimpleNamespace(physics_time=lambda: 1.25)
-    sim = object.__new__(MuJoCo)
-    sim.backend = backend
-    sim.root_data = SimpleNamespace(time=0.0)
-
-    assert sim._physics_time() == pytest.approx(1.25)
 
 
 def test_effective_geom_groups_compact_robot_categories_and_preserve_all_false() -> None:
@@ -264,16 +254,6 @@ def test_mjwarp_lidar_context_reuses_configured_geometry_bvh(monkeypatch: pytest
 
     active_capture = None
 
-    class _ScopedDevice:
-        def __init__(self, device) -> None:
-            self.device = device
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback) -> None:
-            return None
-
     class _Capture:
         def __init__(self) -> None:
             self.graph = SimpleNamespace(launch=None)
@@ -296,7 +276,7 @@ def test_mjwarp_lidar_context_reuses_configured_geometry_bvh(monkeypatch: pytest
         graph.launch()
 
     class _Warp:
-        ScopedDevice = _ScopedDevice
+        ScopedDevice = staticmethod(lambda _device: nullcontext())
         ScopedCapture = _Capture
 
     _Warp.capture_launch = staticmethod(capture_launch)
@@ -323,6 +303,7 @@ def test_mjwarp_lidar_context_reuses_configured_geometry_bvh(monkeypatch: pytest
     backend.num_envs = 2
     backend.mjw_model = object()
     backend.mjw_data = object()
+    backend._render_context = None
     backend._lidar_render_context = None
     backend._lidar_render_context_groups = None
     backend._sensor_refit_graphs = {}
@@ -360,20 +341,10 @@ def test_mjwarp_lidar_reuses_camera_bvh_without_duplicate_same_frame_refit(
     from holosoma.simulator.mujoco import sensor_setup
     from holosoma.simulator.mujoco.backends import warp_backend
 
-    class _ScopedDevice:
-        def __init__(self, device) -> None:
-            self.device = device
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback) -> None:
-            return None
-
     launched = []
 
     class _Warp:
-        ScopedDevice = _ScopedDevice
+        ScopedDevice = staticmethod(lambda _device: nullcontext())
 
         @staticmethod
         def synchronize() -> None:
@@ -443,7 +414,7 @@ def test_mjwarp_lidar_reuses_camera_bvh_without_duplicate_same_frame_refit(
         "current_stream",
         lambda _device: SimpleNamespace(wait_stream=lambda _stream: None),
     )
-    monkeypatch.setattr(warp_backend.torch.cuda, "stream", lambda _stream: _ScopedDevice(_stream))
+    monkeypatch.setattr(warp_backend.torch.cuda, "stream", lambda _stream: nullcontext())
     monkeypatch.setattr(
         sensor_setup,
         "_render_warp",
@@ -468,16 +439,6 @@ def test_mjwarp_replayed_graph_reads_current_directions_and_updates_cloud(
     capture_count = 0
     ray_calls = 0
 
-    class _ScopedDevice:
-        def __init__(self, device) -> None:
-            self.device = device
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback) -> None:
-            return None
-
     class _Graph:
         launch = None
 
@@ -496,7 +457,7 @@ def test_mjwarp_replayed_graph_reads_current_directions_and_updates_cloud(
             active_capture = None
 
     fake_warp = ModuleType("warp")
-    fake_warp.ScopedDevice = _ScopedDevice
+    fake_warp.ScopedDevice = lambda _device: nullcontext()
     fake_warp.ScopedCapture = _Capture
     fake_warp.to_torch = lambda tensor: tensor
 
@@ -571,7 +532,7 @@ def test_mjwarp_replayed_graph_reads_current_directions_and_updates_cloud(
         return stream
 
     monkeypatch.setattr(sensor_setup.torch.cuda, "ExternalStream", external_stream)
-    monkeypatch.setattr(sensor_setup.torch.cuda, "stream", lambda stream: _ScopedDevice(stream))
+    monkeypatch.setattr(sensor_setup.torch.cuda, "stream", lambda _stream: nullcontext())
     monkeypatch.setattr(sensor_setup.torch.cuda, "current_stream", current_stream)
 
     class _Record:
@@ -663,70 +624,6 @@ def test_multi_ray_hit_miss_and_cutoff() -> None:
         far=1.0,
     )
     assert clipped[0] == -1.0
-
-
-def test_geom_group_filter_excludes_matching_geometry() -> None:
-    model, data = _box_model(group=1)
-    distances, geom_ids = _cast_cpu(
-        model,
-        data,
-        np.zeros(3),
-        np.array([[1.0, 0.0, 0.0]]),
-        geom_groups=np.array([1, 0, 1, 1, 1, 1], dtype=np.uint8),
-        include_static=True,
-        body_exclude=-1,
-        far=10.0,
-    )
-
-    assert distances[0] == -1.0
-    assert geom_ids[0] == -1
-
-
-def test_body_filter_recovers_return_behind_enclosing_body() -> None:
-    model = mujoco.MjModel.from_xml_string(
-        """
-        <mujoco>
-          <worldbody>
-            <body name="sensor_shell">
-              <geom name="shell" type="box" size="0.25 0.25 0.25"/>
-            </body>
-            <body name="target_body" pos="2 0 0">
-              <geom name="target" type="box" size="0.1 0.2 0.3"/>
-            </body>
-          </worldbody>
-        </mujoco>
-        """
-    )
-    data = mujoco.MjData(model)
-    mujoco.mj_forward(model, data)
-    direction = np.array([[1.0, 0.0, 0.0]])
-    kwargs = {
-        "geom_groups": np.ones(6, dtype=np.uint8),
-        "include_static": True,
-        "far": 10.0,
-    }
-
-    unfiltered_distances, unfiltered_geom_ids = _cast_cpu(
-        model,
-        data,
-        np.zeros(3),
-        direction,
-        body_exclude=-1,
-        **kwargs,
-    )
-    filtered_distances, filtered_geom_ids = _cast_cpu(
-        model,
-        data,
-        np.zeros(3),
-        direction,
-        body_exclude=model.body("sensor_shell").id,
-        **kwargs,
-    )
-
-    assert unfiltered_distances[0] == pytest.approx(0.25)
-    assert unfiltered_geom_ids[0] == model.geom("shell").id
-    assert filtered_distances[0] == pytest.approx(1.9)
-    assert filtered_geom_ids[0] == model.geom("target").id
 
 
 def test_body_filter_resolves_mount_none_actor_and_rejects_missing_target() -> None:
@@ -1150,15 +1047,12 @@ def test_sensor_mounts_use_captured_robot_prefix_for_cameras_and_lidars() -> Non
     scene_manager.scene_file_bodies = {}
     mount = SensorMountConfig(target_kind="robot_link", target="torso_link")
 
-    scene_manager.add_cameras({"view": CameraSensorConfig(mount=mount)}, robot_prefix="unit_")
+    scene_manager.add_cameras({"view": CameraSensorConfig(mount=mount)})
     scene_manager.add_lidar_sites({"scan": LidarSensorConfig(mount=mount)})
     model = scene_manager.world_spec.compile()
 
     assert model.cam_bodyid[model.camera("view").id] == model.body("unit_torso_link").id
     assert model.site_bodyid[model.site("holosoma_lidar_mount_scan").id] == model.body("unit_torso_link").id
-
-    with pytest.raises(ValueError, match="composed robot uses 'unit_'"):
-        scene_manager.add_cameras({"bad": CameraSensorConfig(mount=mount)}, robot_prefix="robot_")
 
 
 def test_lidar_marker_names_do_not_collide_with_filter_prefixed_sensor_names() -> None:

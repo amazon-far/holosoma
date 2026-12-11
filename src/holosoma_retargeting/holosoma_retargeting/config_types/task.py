@@ -4,6 +4,22 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
+
+from holosoma_retargeting.config_types.data_type import MotionDataConfig
+from holosoma_retargeting.config_types.robot import RobotConfig
+
+
+def base_task_constants(robot_config: RobotConfig, motion_data_config: MotionDataConfig) -> SimpleNamespace:
+    """Return a mutable namespace holding the robot config's UPPER_CASE attributes and the motion data
+    config's legacy constants."""
+    namespace = SimpleNamespace()
+    for attr in dir(robot_config):
+        if attr.isupper() and not attr.startswith("_"):
+            setattr(namespace, attr, getattr(robot_config, attr))
+    for attr, value in motion_data_config.legacy_constants().items():
+        setattr(namespace, attr, value)
+    return namespace
 
 
 @dataclass(frozen=True)

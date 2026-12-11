@@ -1,7 +1,7 @@
 """Default observation configurations for holosoma_inference.
 
 This module provides pre-configured observation spaces for different
-robot types and tasks, converted from the original YAML configurations.
+robot types and tasks.
 """
 
 from __future__ import annotations

@@ -13,7 +13,6 @@ from holosoma_retargeting.config_types.viser import ViserConfig
 
 __all__ = [
     "DataConversionConfig",
-    "EvaluationConfig",
     "MotionDataConfig",
     "ParallelRetargetingConfig",
     "RetargeterConfig",

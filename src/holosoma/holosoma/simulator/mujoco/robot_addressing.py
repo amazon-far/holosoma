@@ -267,16 +267,9 @@ def resolve_dof_addresses(
     ValueError
         If a DOF joint is not present in the compiled model.
     """
-    qpos_addrs: list[int] = []
-    qvel_addrs: list[int] = []
-    for dof_name in dof_names:
-        # dof_names are clean; MuJoCo lookup needs the prefixed name
-        joint_name = clean_to_prefixed.get(dof_name, dof_name)
-        joint_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, joint_name)
-        if joint_id == -1:
-            raise ValueError(f"DOF joint '{joint_name}' (clean name: '{dof_name}') not found in model")
-        qpos_addrs.append(int(model.jnt_qposadr[joint_id]))
-        qvel_addrs.append(int(model.jnt_dofadr[joint_id]))
+    joint_ids = _dof_joint_ids(model, dof_names, clean_to_prefixed)
+    qpos_addrs = [int(model.jnt_qposadr[joint_id]) for joint_id in joint_ids]
+    qvel_addrs = [int(model.jnt_dofadr[joint_id]) for joint_id in joint_ids]
     logger.info(f"Setup {len(qpos_addrs)} DOF joint addresses")
     return qpos_addrs, qvel_addrs
 
@@ -437,44 +430,25 @@ def apply_initial_joint_angles(
     """
     logger.info("Setting initial joint angles from robot config")
 
-    joint_angles_set = 0
-    joint_angles_failed = 0
+    missing = False
     for joint_name, angle in default_joint_angles.items():
-        # Add prefix for MuJoCo lookup
         mujoco_joint_name = clean_to_prefixed.get(joint_name, joint_name)
-        joint_id = None
-        for i in range(model.njnt):
-            if model.joint(i).name == mujoco_joint_name:
-                joint_id = i
-                break
-
-        if joint_id is None:
+        joint_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, mujoco_joint_name)
+        if joint_id == -1:
             logger.warning(f"Joint '{joint_name}' (MuJoCo name: '{mujoco_joint_name}') not found in model")
-            joint_angles_failed += 1
+            missing = True
             continue
 
-        try:
-            # Get the qpos address for this joint
-            joint_qposadr = model.jnt_qposadr[joint_id]
-            data.qpos[joint_qposadr] = angle
-            joint_angles_set += 1
-            logger.info(
-                f"Set joint '{joint_name}' -> '{mujoco_joint_name}' (ID: {joint_id}, "
-                f"qpos_addr: {joint_qposadr}) to angle {angle}"
-            )
-        except Exception as e:
-            logger.warning(f"Failed to set angle for joint '{joint_name}': {e}")
-            joint_angles_failed += 1
+        joint_qposadr = model.jnt_qposadr[joint_id]
+        data.qpos[joint_qposadr] = angle
+        logger.info(
+            f"Set joint '{joint_name}' -> '{mujoco_joint_name}' (ID: {joint_id}, "
+            f"qpos_addr: {joint_qposadr}) to angle {angle}"
+        )
 
-    if joint_angles_failed > 0:
+    if missing:
         raise RuntimeError("Failed to set joint angles")
 
-    logger.info(
-        f"Joint angle setting complete: {joint_angles_set} set, {joint_angles_failed} "
-        f"failed out of {len(default_joint_angles)} total"
-    )
-
-    # Forward kinematics to update body positions based on joint angles
     mujoco.mj_forward(model, data)
     logger.info("Applied forward kinematics with initial joint angles")
 

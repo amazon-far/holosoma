@@ -10,7 +10,6 @@ if TYPE_CHECKING:
     from holosoma.config_types.simulator import BridgeConfig
     from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
 
-# Auto-discover bridge implementations from installed extensions
 _bridge_registry = {ep.name: ep.load for ep in entry_points(group="holosoma.bridge")}
 
 
@@ -46,7 +45,6 @@ def create_sdk2py_bridge(
     if sdk_type not in _bridge_registry:
         raise ValueError(f"Unsupported SDK type: {sdk_type}. Available: {list(_bridge_registry.keys())}")
 
-    # Lazy load the bridge class
     bridge_cls = _bridge_registry[sdk_type]()
     return cast("BasicSdk2Bridge", bridge_cls(simulator, robot_config, bridge_config, lcm))
 

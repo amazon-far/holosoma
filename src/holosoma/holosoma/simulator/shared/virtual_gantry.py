@@ -5,7 +5,7 @@ This module provides an 'elastic band' that implements a virtual gantry system f
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -30,21 +30,13 @@ class GantryCommand(Enum):
     FORCE_ADJUST = "gantry_force_adjust"
     FORCE_SIGN_TOGGLE = "gantry_force_sign_toggle"
 
-    def __str__(self) -> str:
-        """Backward compatibility with string-based system"""
-        return self.value
-
 
 @dataclass
 class GantryCommandData:
     """Command with optional parameters"""
 
     command: GantryCommand
-    parameters: dict[str, Any] | None = None
-
-    def __post_init__(self) -> None:
-        if self.parameters is None:
-            self.parameters = {}
+    parameters: dict[str, Any] = field(default_factory=dict)
 
 
 class VirtualGantry:
@@ -63,7 +55,6 @@ class VirtualGantry:
         body_link_id: int,
         enable: bool = True,
         cfg: VirtualGantryCfg | None = None,
-        point: npt.NDArray[np.float64] | None = None,
     ) -> None:
         """Initialize the virtual gantry system.
 
@@ -77,8 +68,6 @@ class VirtualGantry:
             Whether the gantry should be initially enabled.
         cfg : VirtualGantryCfg | None, default=None
             Configuration parameters. If None, uses default configuration.
-        point : npt.NDArray[np.float64] | None, default=None
-            Override for gantry anchor point position. Takes precedence over cfg.point.
 
         Raises
         ------
@@ -94,11 +83,8 @@ class VirtualGantry:
         self.damping = cfg.damping
         self.height = cfg.height
 
-        # Point parameter takes precedence over config
-        if point is not None:
-            self.point = point  # Already numpy array from direct parameter
-        elif cfg.point is not None:
-            self.point = np.array(cfg.point)  # Convert list[float] to numpy array
+        if cfg.point is not None:
+            self.point = np.array(cfg.point)
         else:
             self.point = np.array([0.0, 0.0, self.height])
 
@@ -144,9 +130,7 @@ class VirtualGantry:
         """
         self._enabled = enable if enable is not None else not self._enabled
 
-        # lazy check when toggled on...
         if self.enabled and self.sim.num_envs != 1:
-            # ...supporting only the sim2sim use case for now
             raise RuntimeError("Virtual gantry supports num_envs=1 only")
 
         # No explicit clearing on disable: apply_external_force auto-zeroes each step, so the
@@ -182,13 +166,11 @@ class VirtualGantry:
         bool
             True if command was handled, False otherwise
         """
-        # Handle enum-only case
         if isinstance(command_data, GantryCommand):
             command_data = GantryCommandData(command_data)
 
         command = command_data.command
         params = command_data.parameters
-        assert params is not None
 
         if command == GantryCommand.LENGTH_ADJUST:
             amount = params.get("amount", 0.1)
@@ -230,10 +212,8 @@ class VirtualGantry:
         if not self.enabled:
             return
 
-        # Get robot root position and velocity
         robot_state = self.sim.robot_root_states[0].detach().cpu().numpy()
 
-        # Calculate new force from robot state (world frame)
         gantry_force = self._advance(robot_state[:3], robot_state[7:10])
 
         # Re-applied every PRE_STEP (this method) since the accumulator auto-zeros each substep.
@@ -256,23 +236,19 @@ class VirtualGantry:
         Only draws when gantry is enabled. Requires the simulator to support
         the draw utilities from holosoma.utils.draw.
         """
-        assert self.sim
-
         if not self.enabled:
             return
 
         from holosoma.utils.draw import draw_line, draw_sphere
 
-        # Red sphere at gantry anchor point
-        anchor_pos = torch.from_numpy(self.point).float().to(self.sim.device)
+        anchor_pos = torch.from_numpy(self.point).float()
         red_color = (1.0, 0.0, 0.0)
-        draw_sphere(self.sim, anchor_pos.cpu(), 0.1, color=red_color, env_id=0)
+        draw_sphere(self.sim, anchor_pos, 0.1, color=red_color, env_id=0)
 
-        # Draw a line from the anchor point to the robot position
         env_id = 0
         robot_pos = self.sim.robot_root_states[env_id, :3].to(self.sim.device)
         blue_color = (0.0, 0.0, 1.0)
-        draw_line(self.sim, anchor_pos.cpu(), robot_pos, color=blue_color, env_id=0)
+        draw_line(self.sim, anchor_pos, robot_pos, color=blue_color, env_id=0)
 
     def _advance(self, x: npt.NDArray[np.float64], vx: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
         """Calculate elastic band force based on current position and velocity.
@@ -307,7 +283,6 @@ def create_virtual_gantry(
     enable: bool = False,
     attachment_body_names: list[str] | None = None,
     cfg: VirtualGantryCfg | None = None,
-    **kwargs: Any,
 ) -> VirtualGantry:
     """Create a virtual gantry attached through an exact body name or semantic tag.
 
@@ -325,9 +300,6 @@ def create_virtual_gantry(
         If None, uses ``cfg.attachment_body_names`` (``["#base"]`` by default).
     cfg : VirtualGantryCfg | None, default=None
         Configuration parameters for the gantry. If None, uses default configuration.
-    **kwargs : Any
-        Additional parameters passed to VirtualGantry constructor.
-        These take precedence over cfg parameters.
 
     Returns
     -------
@@ -358,27 +330,20 @@ def create_virtual_gantry(
     if cfg is None:
         cfg = VirtualGantryCfg()
 
-    # A disabled gantry applies no force and reads no body, so it should not require a humanoid
-    # attachment body to exist; otherwise a non-humanoid robot (e.g. a single-link test body) cannot
-    # boot with the gantry off. Return a disabled instance attached to body 0, a valid index that is
-    # never read while disabled. Only the enabled path needs a real attachment body.
+    # A disabled gantry reads no body, so it attaches to body 0 without requiring an attachment body.
     if enable and sim.robot_config.asset.fix_base_link:
         logger.info("Virtual gantry disabled: the robot base is fixed (asset.fix_base_link=True).")
         enable = False
     if not enable:
         logger.info("Virtual gantry disabled; skipping attachment-body resolution.")
-        return VirtualGantry(sim=sim, enable=False, body_link_id=0, cfg=cfg, **kwargs)
+        return VirtualGantry(sim=sim, enable=False, body_link_id=0, cfg=cfg)
 
     if attachment_body_names is None:
         attachment_body_names = list(cfg.attachment_body_names)
 
     logger.info("=== Setting up virtual gantry system ===")
 
-    # Resolve the first candidate name that exists on the robot. The except covers only the
-    # body-lookup miss (find_rigid_body_indice raises RuntimeError/ValueError when a name is absent)
-    # so the next candidate can be tried. It does not wrap VirtualGantry construction, whose own
-    # errors (e.g. the num_envs=1 guard) would otherwise be swallowed and mis-reported below as a
-    # "could not find attachment body".
+    # Only the body lookup is guarded, so VirtualGantry construction errors are not reported as a missing body.
     body_id = None
     body_name = ""
     for body_spec in attachment_body_names:
@@ -395,13 +360,12 @@ def create_virtual_gantry(
         if body_id >= 0:
             break
     else:
-        available_bodies = getattr(sim, "body_names", "unknown")
         raise RuntimeError(
             f"Could not resolve a gantry attachment body from {attachment_body_names}. "
-            f"Available bodies: {available_bodies}"
+            f"Available bodies: {sim.body_names}"
         )
 
     logger.info(f"Virtual gantry attached through {body_spec!r} to body {body_name!r} (ID: {body_id})")
-    gantry = VirtualGantry(sim=sim, enable=enable, body_link_id=body_id, cfg=cfg, **kwargs)
+    gantry = VirtualGantry(sim=sim, enable=enable, body_link_id=body_id, cfg=cfg)
     logger.info("=== Virtual gantry system setup completed ===")
     return gantry

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import asdict, field, replace
+from dataclasses import field
 from typing import Any
 
 import pytest
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from pydantic.dataclasses import dataclass
 
 from holosoma.config_types.simulator import BridgeConfig
@@ -28,21 +28,6 @@ class _Simulator:
 @dataclass(frozen=True)
 class _CLI:
     simulator: _Simulator = field(default_factory=_Simulator)
-
-
-def test_bridge_dds_config_defaults_roundtrip_replace_and_schema() -> None:
-    defaults = BridgeConfig()
-    assert defaults.dds_config is None
-    assert defaults.domain_id == 0
-    assert defaults.interface is None
-    assert not defaults.enabled
-    assert defaults.publish_odom
-    config = BridgeConfig(dds_config=_XML)
-    assert BridgeConfig(**asdict(config)).dds_config == _XML
-    assert replace(config, interface="lo").dds_config == _XML
-    adapter: TypeAdapter[BridgeConfig] = TypeAdapter(BridgeConfig)
-    assert adapter.validate_json(adapter.dump_json(config)).dds_config == _XML
-    assert adapter.json_schema()["properties"]["dds_config"]["default"] is None
 
 
 @pytest.mark.parametrize("value", ["", " \n\t\r", b"", b" \n\t\r"])

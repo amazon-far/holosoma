@@ -1,10 +1,6 @@
 from __future__ import annotations
 
 import logging
-import os
-import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
 from types import FrameType
 
 from loguru import logger
@@ -33,28 +29,3 @@ class LoguruLoggingBridge(logging.Handler):
             depth += 1
 
         logger.opt(depth=depth, exception=record.exc_info).log(level, record.getMessage())
-
-
-class LoguruStream:
-    def write(self, message: str) -> None:
-        if message.strip():  # Only log non-empty messages
-            logger.info(message.strip())  # Changed to debug level
-
-    def flush(self) -> None:
-        pass
-
-
-@contextmanager
-def capture_stdout_to_loguru() -> Iterator[None]:
-    logger.remove()
-    logger.add(sys.stdout, level="INFO")
-    loguru_stream = LoguruStream()
-    old_stdout = sys.stdout
-    sys.stdout = loguru_stream
-    try:
-        yield
-    finally:
-        sys.stdout = old_stdout
-        logger.remove()
-        console_log_level = os.environ.get("LOGURU_LEVEL", "INFO").upper()
-        logger.add(sys.stdout, level=console_log_level, colorize=True)

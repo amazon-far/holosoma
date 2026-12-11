@@ -8,44 +8,15 @@
 #
 # This file contains utilities adapted from Isaac Lab's spawner code.
 
-"""Custom USD file spawners with source prim path support.
+"""USD file spawner adapted from IsaacLab's ``spawn_from_usd``.
 
-This module provides custom USD file spawning functionality that supports loading
-specific prims from USD files.
+It differs from IsaacLab's in two ways:
 
-Key Differences from IsaacLab's Built-in from_files.py:
+1. ``source_path`` references one prim of the USD file instead of its defaultPrim.
+2. Rigid-body, collision and mass props apply their USD API first (``ensure_api_and_modify``) when the
+   asset lacks it; the other props use IsaacLab's ``schemas.modify_*``, which no-op if the API is missing.
 
-1. **Source Path Support**: Added 'source_path' parameter to load specific prims from USD files
-   instead of loading the entire file. This enables selective loading from complex USD scenes.
-
-2. **Enhanced Schema Handling**: Implements USD schema (API) handling for properties that
-   may not exist in source USD files. Uses ensure_api_and_modify() utility to automatically
-   apply required APIs before setting properties.
-
-3. **Schema "Ensure" Implementation Status**:
-   - **rigid_props**: Uses ensure_api_and_modify() with UsdPhysics.RigidBodyAPI
-   - **collision_props**: Uses ensure_api_and_modify() with UsdPhysics.CollisionAPI
-   - **mass_props**: Uses ensure_api_and_modify() with UsdPhysics.MassAPI
-   - **articulation_props**: Uses standard schemas.modify_* (may fail if API missing)
-   - **fixed_tendons_props**: Uses standard schemas.modify_* (may fail if API missing)
-   - **joint_drive_props**: Uses standard schemas.modify_* (may fail if API missing)
-   - **deformable_props**: Uses standard schemas.modify_* (may fail if API missing)
-
-4. **Optional Instanceable Handling**: By default, disables instanceable flag before applying
-   physics properties to avoid USD instancing conflicts. Can be disabled by setting
-   `disable_instanceable=False` in the configuration.
-
-Background:
-IsaacLab's original from_files.py uses schemas.modify_*() functions which assume the required
-USD APIs already exist in the source files. This fails for prims that only have collision APIs
-but no rigid body APIs. Our enhanced version ensures the required APIs exist before modification.
-
-The "ensure" functionality is currently implemented for the most commonly used properties
-(rigid body, collision, mass). Other properties still use the original IsaacLab approach
-and may fail silently if the required APIs don't exist in the source USD files.
-
-NOTE: This is copied and adapted from IsaacLab with patches for 'source_path' and enhanced
-schema handling. This is a temporary work-around until IsaacLab has these capabilities.
+``disable_instanceable`` (default False) clears instanceable on the subtree before physics props apply.
 """
 
 from __future__ import annotations
@@ -62,7 +33,7 @@ from pxr import Gf, PhysxSchema, Usd, UsdGeom, UsdPhysics, UsdShade
 
 from holosoma.simulator.isaacsim.spawners import from_files_cfg
 from holosoma.simulator.isaacsim.spawners.schema_utils import ensure_api_and_modify
-from holosoma.simulator.isaacsim.prim_utils import set_instanceable
+from holosoma.simulator.isaacsim.prim_utils import authored_kinematic_enabled, set_instanceable
 
 import carb
 
@@ -196,11 +167,7 @@ def _collapse_to_single_rigid_body(stage: "Usd.Stage", prim_path: str) -> None:
         )
 
     # Kinematic state must be unanimous across the bodies being merged into one.
-    def _is_kinematic(prim: "Usd.Prim") -> bool:
-        attr = UsdPhysics.RigidBodyAPI(prim).GetKinematicEnabledAttr()
-        return bool(attr.Get()) if attr and attr.HasAuthoredValue() else False
-
-    kinematic_flags = {_is_kinematic(p) for p in body_prims}
+    kinematic_flags = {bool(authored_kinematic_enabled(p)) for p in body_prims}
     if len(kinematic_flags) > 1:
         raise ValueError(
             f"Asset at '{prim_path}' has {len(body_prims)} rigid bodies with mixed "
@@ -297,31 +264,20 @@ def spawn_from_usd(
 ) -> Usd.Prim:
     """Spawn an asset from a USD file and override settings with the given config.
 
-    In the case of a USD file, the asset is spawned at the default prim specified in the USD file.
-    If a default prim is not specified, then the asset is spawned at the root prim.
-
-    In case a prim already exists at the given prim path, then the function does not create a new prim
-    or throw an error that the prim already exists. Instead, it just takes the existing prim and overrides
-    the settings with the given config.
-
-    .. note::
-        This function is decorated with :func:`clone` that resolves prim path into list of paths
-        if the input prim path is a regex pattern. This is done to support spawning multiple assets
-        from a single and cloning the USD prim at the given path expression.
+    The asset is referenced at ``cfg.source_path``, or at the file's defaultPrim when that is None. An
+    existing prim at ``prim_path`` is reused and only has the config applied. :func:`clone` resolves a
+    regex ``prim_path`` to every matching path.
 
     Parameters
     ----------
     prim_path : str
-        The prim path or pattern to spawn the asset at. If the prim path is a regex pattern,
-        then the asset is spawned at all the matching prim paths.
+        The prim path or pattern to spawn the asset at.
     cfg : from_files_cfg.CustomUsdFileCfg
         The configuration instance.
     translation : tuple[float, float, float], optional
-        The translation to apply to the prim w.r.t. its parent prim. Defaults to None, in which
-        case the translation specified in the USD file is used.
+        Translation w.r.t. the parent prim. Defaults to None (the USD file's value).
     orientation : tuple[float, float, float, float], optional
-        The orientation in (w, x, y, z) to apply to the prim w.r.t. its parent prim. Defaults to None,
-        in which case the orientation specified in the USD file is used.
+        Orientation (w, x, y, z) w.r.t. the parent prim. Defaults to None (the USD file's value).
 
     Returns
     -------
@@ -333,51 +289,8 @@ def spawn_from_usd(
     FileNotFoundError
         If the USD file does not exist at the given path.
     """
-    return _spawn_from_usd_file(prim_path, cfg.usd_path, cfg, cfg.source_path, translation, orientation)
-
-
-def _spawn_from_usd_file(
-    prim_path: str,
-    usd_path: str,
-    cfg: from_files_cfg.CustomUsdFileCfg,
-    source_path: str | None = None,
-    translation: tuple[float, float, float] | None = None,
-    orientation: tuple[float, float, float, float] | None = None,
-) -> Usd.Prim:
-    """Spawn an asset from a USD file and override settings with the given config.
-
-    In case a prim already exists at the given prim path, then the function does not create a new prim
-    or throw an error that the prim already exists. Instead, it just takes the existing prim and overrides
-    the settings with the given config.
-
-    Parameters
-    ----------
-    prim_path : str
-        The prim path or pattern to spawn the asset at. If the prim path is a regex pattern,
-        then the asset is spawned at all the matching prim paths.
-    usd_path : str
-        The path to the USD file to spawn the asset from.
-    cfg : from_files_cfg.CustomUsdFileCfg
-        The configuration instance.
-    source_path : str, optional
-        The prim path within the USD file to load. Defaults to "/" (root).
-    translation : tuple[float, float, float], optional
-        The translation to apply to the prim w.r.t. its parent prim. Defaults to None, in which
-        case the translation specified in the generated USD file is used.
-    orientation : tuple[float, float, float, float], optional
-        The orientation in (w, x, y, z) to apply to the prim w.r.t. its parent prim. Defaults to None,
-        in which case the orientation specified in the generated USD file is used.
-
-    Returns
-    -------
-    Usd.Prim
-        The prim of the spawned asset.
-
-    Raises
-    ------
-    FileNotFoundError
-        If the USD file does not exist at the given path.
-    """
+    usd_path = cfg.usd_path
+    source_path = cfg.source_path
     # check file path exists
     stage: Usd.Stage = stage_utils.get_current_stage()
     if not stage.ResolveIdentifierToEditTarget(usd_path):
@@ -385,7 +298,7 @@ def _spawn_from_usd_file(
     # spawn asset if it doesn't exist.
     if not prim_utils.is_prim_path_valid(prim_path):
         # add prim as reference to stage, replaces built-in create_prim to support source_path
-        prim = create_prim(
+        create_prim(
             prim_path,
             usd_path=usd_path,
             source_path=source_path,
@@ -395,10 +308,9 @@ def _spawn_from_usd_file(
         )
     else:
         omni.log.warn(f"A prim already exists at prim path: '{prim_path}'.")
-        prim = prim_utils.get_prim_at_path(prim_path)
 
     # modify variants
-    if hasattr(cfg, "variants") and cfg.variants is not None:
+    if cfg.variants is not None:
         select_usd_variants(prim_path, cfg.variants)
 
     # Optionally disable instanceable before modifying physics properties to avoid instancing issues

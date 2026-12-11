@@ -23,99 +23,6 @@ if TYPE_CHECKING:
     from holosoma.config_types.robot import RobotConfig
     from holosoma.config_types.simulator import JointDriveCfg
 
-ARTICULATION_CFG = ArticulationCfg(
-    spawn=sim_utils.UsdFileCfg(
-        # usd_path=f"{ISAACLAB_NUCLEUS_DIR}/Robots/Unitree/H1/h1.usd",
-        usd_path="holosoma/data/robots/h1/h1.usd",
-        activate_contact_sensors=True,
-        rigid_props=sim_utils.RigidBodyPropertiesCfg(
-            disable_gravity=False,
-            retain_accelerations=False,
-            linear_damping=0.0,
-            angular_damping=0.0,
-            max_linear_velocity=1000.0,
-            max_angular_velocity=1000.0,
-            max_depenetration_velocity=1.0,
-        ),
-        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
-            enabled_self_collisions=False, solver_position_iteration_count=4, solver_velocity_iteration_count=4
-        ),
-    ),
-    init_state=ArticulationCfg.InitialStateCfg(
-        pos=(0.0, 0.0, 1.05),
-        joint_pos={
-            ".*_hip_yaw_joint": 0.0,
-            ".*_hip_roll_joint": 0.0,
-            ".*_hip_pitch_joint": -0.28,  # -16 degrees
-            ".*_knee_joint": 0.79,  # 45 degrees
-            ".*_ankle_joint": -0.52,  # -30 degrees
-            "torso_joint": 0.0,
-            ".*_shoulder_pitch_joint": 0.28,
-            ".*_shoulder_roll_joint": 0.0,
-            ".*_shoulder_yaw_joint": 0.0,
-            ".*_elbow_joint": 0.52,
-        },
-        joint_vel={".*": 0.0},
-    ),
-    soft_joint_pos_limit_factor=0.9,
-    actuators={
-        "legs": ImplicitActuatorCfg(
-            joint_names_expr=[
-                ".*_hip_yaw_joint",
-                ".*_hip_roll_joint",
-                ".*_hip_pitch_joint",
-                ".*_knee_joint",
-                "torso_joint",
-            ],
-            effort_limit=300,
-            velocity_limit=100.0,
-            stiffness={
-                ".*_hip_yaw_joint": 150.0,
-                ".*_hip_roll_joint": 150.0,
-                ".*_hip_pitch_joint": 200.0,
-                ".*_knee_joint": 200.0,
-                "torso_joint": 200.0,
-            },
-            damping={
-                ".*_hip_yaw_joint": 5.0,
-                ".*_hip_roll_joint": 5.0,
-                ".*_hip_pitch_joint": 5.0,
-                ".*_knee_joint": 5.0,
-                "torso_joint": 5.0,
-            },
-        ),
-        "feet": ImplicitActuatorCfg(
-            joint_names_expr=[".*_ankle_joint"],
-            effort_limit=100,
-            velocity_limit=100.0,
-            stiffness={".*_ankle_joint": 20.0},
-            damping={".*_ankle_joint": 4.0},
-        ),
-        "arms": ImplicitActuatorCfg(
-            joint_names_expr=[
-                ".*_shoulder_pitch_joint",
-                ".*_shoulder_roll_joint",
-                ".*_shoulder_yaw_joint",
-                ".*_elbow_joint",
-            ],
-            effort_limit=300,
-            velocity_limit=100.0,
-            stiffness={
-                ".*_shoulder_pitch_joint": 40.0,
-                ".*_shoulder_roll_joint": 40.0,
-                ".*_shoulder_yaw_joint": 40.0,
-                ".*_elbow_joint": 40.0,
-            },
-            damping={
-                ".*_shoulder_pitch_joint": 10.0,
-                ".*_shoulder_roll_joint": 10.0,
-                ".*_shoulder_yaw_joint": 10.0,
-                ".*_elbow_joint": 10.0,
-            },
-        ),
-    },
-)
-
 
 def build_actuator_cfgs(
     robot_config: RobotConfig, joint_drive: JointDriveCfg | None = None
@@ -170,8 +77,8 @@ def build_robot_articulation_cfg(
 
     Resolves the asset root, maps the shared ``link_physics`` onto IsaacLab rigid/collision/mass
     props (via the same converters scene objects use), builds the URDF-convert or USD spawn cfg,
-    the initial-state cfg, and actuator groups with consistent property coverage, then overrides the template
-    :data:`ARTICULATION_CFG`. Pure config -> cfg: the caller instantiates the ``Articulation``.
+    the initial-state cfg, and actuator groups with consistent property coverage. Pure config -> cfg: the
+    caller instantiates the ``Articulation``.
 
     Without ``joint_drive`` the actuators are ``IdealPDActuatorCfg`` with zero gains (the action term computes the PD
     torque). ``joint_drive`` (the gains of the native PD drive, ``FullSimConfig.joint_drive``) builds
@@ -179,37 +86,24 @@ def build_robot_articulation_cfg(
     """
     robot_asset_cfg = robot_config.asset
 
-    # PhysX solver knobs (damping, velocity caps) come from the shared link_physics.physx via the
-    # converter objects use (physics_to_rigid_body_props), so a robot link and a scene object map
-    # the physx sub-config identically. fixed=False (the robot is a free-base articulation, never
-    # a kinematic body); None link_physics gives the converter's PhysXPhysicsConfig defaults.
-    # @apply_nested on the articulation, so it reaches every link (body_names='.*' semantics).
+    # Robot links map link_physics through the same converters as scene objects; each props cfg is
+    # @apply_nested, so it reaches every link.
     robot_link_physics = robot_asset_cfg.link_physics
     robot_rigid_props = physics_to_rigid_body_props(robot_link_physics, fixed=False)
 
-    # Collision offsets (contact/rest offset, torsional patch) from link_physics.isaacsim, if set,
-    # via the converter objects use. @apply_nested over every link collider. Gated on the isaacsim
-    # sub-config being present (not just link_physics): physics_to_collision_props always returns a
-    # non-None cfg, and passing it would run modify_collision_properties (stamping an empty
-    # PhysxCollisionAPI on every robot collider) even when no offset is configured. Gating keeps it
-    # None, and thus byte-for-byte the prior spawn, unless an offset is set.
+    # Gated on link_physics.isaacsim: a non-None cfg stamps PhysxCollisionAPI on every collider.
     robot_collision_props = (
         physics_to_collision_props(robot_link_physics)
         if robot_link_physics is not None and robot_link_physics.isaacsim is not None
         else None
     )
 
-    # density (a shared core field) reaches the robot links the way it reaches objects:
-    # physics_to_mass_props gives a MassPropertiesCfg, @apply_nested over every link.
-    # link_physics.mass is validator-rejected (_validate_link_physics), so only density flows,
-    # matching how MuJoCo (geom.density) honors it on a robot
-    # link. physics_to_mass_props returns None when neither mass nor density is set, so this is
-    # byte-for-byte the prior spawn for a robot with no link_physics density (e.g. g1).
+    # Density only: link_physics.mass is rejected by _validate_link_physics.
     robot_mass_props = physics_to_mass_props(robot_link_physics)
 
     articulation_kwargs: dict[str, Any] = {
         "enabled_self_collisions": robot_asset_cfg.enable_self_collisions,
-        # NOTE: (4, 0) -> (8, 4) necessary for reproducing FAR-tracking-implementation
+        # Solver iteration counts match the reference motion-tracking setup's values.
         "solver_position_iteration_count": 8,
         "solver_velocity_iteration_count": 4,
     }
@@ -271,8 +165,12 @@ def build_robot_articulation_cfg(
 
     actuators = build_actuator_cfgs(robot_config, joint_drive)
 
-    return ARTICULATION_CFG.replace(
-        prim_path="/World/envs/env_.*/Robot", spawn=spawn, init_state=init_state, actuators=actuators
+    return ArticulationCfg(
+        prim_path="/World/envs/env_.*/Robot",
+        spawn=spawn,
+        init_state=init_state,
+        actuators=actuators,
+        soft_joint_pos_limit_factor=0.9,
     )
 
 

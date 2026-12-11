@@ -1,8 +1,7 @@
-"""Cross-backend camera projection-model assertions.
+"""IsaacSim camera projection-model assertions.
 
 Two co-located cameras view the same red panel. Isaac Sim must author the requested f-theta
-calibration and produce a visibly wider fisheye image. Both MuJoCo backends must
-ignore the Isaac-Sim-only channel and preserve the shared 60-degree pinhole fallback.
+calibration and produce a visibly wider fisheye image.
 """
 
 from __future__ import annotations
@@ -18,12 +17,12 @@ if sys.path and sys.path[0].endswith("simulators"):
 
 from tests.simulators._sim_harness import (
     build_run_sim_config,
+    finish_build,
     launch_simulator,
     run_and_hard_exit,
     step,
     steps_for_seconds,
 )
-from tests.simulators.camera_assert import _check_contract
 from tests.simulators.camera_geometry_assert import _check_geometry, _measure, _red_mask
 
 if TYPE_CHECKING:
@@ -45,6 +44,22 @@ _USD_FISHEYE_ATTRS = {
     "fthetaPolyE": "polynomial_e",
     "fthetaPolyF": "polynomial_f",
 }
+
+
+def _check_contract(img, num_envs: int, width: int, height: int, label: str) -> list[str]:
+    """Shape/dtype/range assertions on a get_camera_data tensor. Returns failure messages."""
+    import torch
+
+    fails = []
+    if not isinstance(img, torch.Tensor):
+        return [f"{label}: get_camera_data did not return a torch.Tensor (got {type(img)})"]
+    if tuple(img.shape) != (num_envs, height, width, 3):
+        fails.append(f"{label}: shape {tuple(img.shape)} != expected ({num_envs},{height},{width},3)")
+    if img.dtype != torch.uint8:
+        fails.append(f"{label}: dtype {img.dtype} != torch.uint8")
+    if img.numel() and (int(img.min()) < 0 or int(img.max()) > 255):
+        fails.append(f"{label}: values out of [0,255] (min={int(img.min())}, max={int(img.max())})")
+    return fails
 
 
 def _check_isaacsim_authored_calibration(sim, config: IsaacSimCameraConfig) -> list[str]:
@@ -101,31 +116,9 @@ def _check_fisheye_geometry(pinhole_img, fisheye_img, label: str) -> list[str]:
     return fails
 
 
-def _check_pinhole_fallback(pinhole_img, configured_img, label: str) -> list[str]:
-    """Require the backend-specific channel to leave a near-identical pinhole render."""
-    import torch
-
-    pin_mask = _red_mask(pinhole_img)
-    configured_mask = _red_mask(configured_img)
-    mask_disagreement = float((pin_mask != configured_mask).float().mean())
-    mean_abs_difference = float((pinhole_img.to(torch.float32) - configured_img.to(torch.float32)).abs().mean())
-    fails = []
-    if mask_disagreement > 0.01:
-        fails.append(
-            f"{label}: fallback red silhouettes disagree on {mask_disagreement:.3%} of pixels "
-            "(expected the same pinhole projection)"
-        )
-    if mean_abs_difference > 1.0:
-        fails.append(
-            f"{label}: fallback images differ by mean {mean_abs_difference:.2f} intensity levels "
-            "(expected the Isaac Sim channel to be ignored)"
-        )
-    return fails
-
-
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument("--simulator", required=True, choices=["isaacsim"])
     parser.add_argument("--robot", default="g1-29dof")
     parser.add_argument("--terrain", default="terrain_locomotion_plane")
     parser.add_argument("--num-envs", type=int, default=1)
@@ -136,19 +129,15 @@ def main() -> int:
     from holosoma.utils.simulator_config import SimulatorType
     from tests.simulators import _camera_presets
 
-    sim_arg = "mujoco" if args.simulator == "mjwarp" else args.simulator
-    simulator_type = SimulatorType(sim_arg)
+    simulator_type = SimulatorType(args.simulator)
     config = build_run_sim_config(
-        sim_arg,
+        args.simulator,
         "panel-target",
         args.robot,
         args.terrain,
         sensors=_camera_presets.projection_pair,
     )
-    if args.simulator == "mjwarp":
-        config = _camera_presets.as_mjwarp(config)
-
-    device = "cuda:0" if args.simulator != "mujoco" else "cpu"
+    device = "cuda:0"
     config = dataclasses.replace(
         config,
         device=device,
@@ -156,10 +145,6 @@ def main() -> int:
     )
 
     sim, device, _app = launch_simulator(config, device=device)
-    sim.set_headless(args.headless == "true")
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
 
     import torch
 
@@ -171,8 +156,7 @@ def main() -> int:
         device=device,
         dtype=torch.float32,
     )
-    sim.create_envs(n, env_origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, n, env_origins, base_init, headless=args.headless == "true")
 
     names = set(sim.sensor_manager.camera_names)
     fails: list[str] = []
@@ -219,29 +203,13 @@ def main() -> int:
             _camera_presets._PANEL_HALF_SIZE,
             f"{args.simulator}/pinhole/env{env_id}",
         )
-        if args.simulator == "isaacsim":
-            fails += _check_fisheye_geometry(
-                pinhole_img,
-                fisheye_img,
-                f"{args.simulator}/fisheye/env{env_id}",
-            )
-        else:
-            fails += _check_geometry(
-                fisheye_img,
-                fisheye_config,
-                simulator_type,
-                cam_to_panel,
-                _camera_presets._PANEL_HALF_SIZE,
-                f"{args.simulator}/fallback/env{env_id}",
-            )
-            fails += _check_pinhole_fallback(
-                pinhole_img,
-                fisheye_img,
-                f"{args.simulator}/fallback/env{env_id}",
-            )
+        fails += _check_fisheye_geometry(
+            pinhole_img,
+            fisheye_img,
+            f"{args.simulator}/fisheye/env{env_id}",
+        )
 
-    if args.simulator == "isaacsim":
-        fails += _check_isaacsim_authored_calibration(sim, fisheye_config.isaacsim)
+    fails += _check_isaacsim_authored_calibration(sim, fisheye_config.isaacsim)
 
     if args.result_file:
         with open(args.result_file, "w") as fh:

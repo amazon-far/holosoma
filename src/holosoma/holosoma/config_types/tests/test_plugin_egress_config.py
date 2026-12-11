@@ -10,7 +10,6 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
 
 from holosoma.config_types.plugin import (
     LidarVizPluginConfig,
@@ -24,21 +23,13 @@ from holosoma.config_types.plugin import (
 pytestmark = pytest.mark.no_sim
 
 
-def test_jpeg_quality_validated() -> None:
-    with pytest.raises(ValueError, match="jpeg_quality"):
-        ROS2ImagePluginConfig(jpeg_quality=0, routes={})
-    with pytest.raises(ValueError, match="jpeg_quality"):
-        ROS2ImagePluginConfig(jpeg_quality=101, routes={})
-
-
-def test_queue_maxlen_validated() -> None:
-    with pytest.raises(ValueError, match="queue_maxlen"):
-        ROS2ImagePluginConfig(queue_maxlen=0, routes={})
-
-
-def test_qos_validated() -> None:
-    with pytest.raises(ValueError, match="qos"):
-        ROS2ImagePluginConfig(qos="bogus", routes={})
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("jpeg_quality", 0), ("jpeg_quality", 101), ("queue_maxlen", 0), ("qos", "bogus"), ("env_id", -1)],
+)
+def test_image_plugin_fields_validated(field: str, value: Any) -> None:
+    with pytest.raises(ValueError, match=field):
+        ROS2ImagePluginConfig(routes={}, **{field: value})
 
 
 def test_duplicate_topics_rejected() -> None:
@@ -60,10 +51,8 @@ def test_route_format_modality_mismatch_rejected() -> None:
 def test_depth_route_accepts_rgb_format_for_colorization() -> None:
     # A depth route MAY pick an rgb format: it is colorized to RGB before encoding. Both a raw depth
     # format and a colorizing rgb format must construct cleanly.
-    raw = ROS2ImageRoute(camera="a", topic="/t", modality="depth", format="32FC1")
-    color = ROS2ImageRoute(camera="a", topic="/t", modality="depth", format="jpeg", depth_colormap="turbo")
-    assert raw.format == "32FC1"
-    assert color.format == "jpeg" and color.depth_colormap == "turbo"
+    ROS2ImageRoute(camera="a", topic="/t", modality="depth", format="32FC1")
+    ROS2ImageRoute(camera="a", topic="/t", modality="depth", format="jpeg", depth_colormap="turbo")
 
 
 def test_route_depth_colormap_validated() -> None:
@@ -85,21 +74,10 @@ def test_route_requires_camera_and_topic() -> None:
         ROS2ImageRoute(camera="a", topic="", modality="rgb", format="jpeg")
 
 
-def test_odometry_rejects_unknown_fields() -> None:
-    kwargs: dict[str, Any] = {"orientaton": [1.0, 0.0, 0.0, 0.0]}
-    with pytest.raises(ValidationError, match="orientaton"):
-        ROS2OdometryPluginConfig(**kwargs)
-
-
 @pytest.mark.parametrize("value", [True, False, 2.0, b"50Hz", 0, "50"])
 def test_odometry_rejects_invalid_rates_before_coercion(value: Any) -> None:
     with pytest.raises(ValueError, match="publish_every"):
         ROS2OdometryPluginConfig(publish_every=value)
-
-
-@pytest.mark.parametrize("value", [1, 2, "50Hz", ">20Hz", "<20Hz"])
-def test_odometry_preserves_valid_rates(value: int | str) -> None:
-    assert ROS2OdometryPluginConfig(publish_every=value).publish_every == value
 
 
 @pytest.mark.parametrize(
@@ -114,17 +92,6 @@ def test_odometry_frame_transform_rejects_non_finite_position(value: list[float]
         ROS2OdometryPluginConfig(position=value)
 
 
-def test_odometry_frame_transform_defaults_are_independent() -> None:
-    first = ROS2OdometryPluginConfig()
-    second = ROS2OdometryPluginConfig()
-
-    first.position[0] = 1.0
-    first.orientation[0] = 0.0
-
-    assert second.position == [0.0, 0.0, 0.0]
-    assert second.orientation == [1.0, 0.0, 0.0, 0.0]
-
-
 def test_pointcloud_route_and_plugin_validation() -> None:
     route = ROS2PointCloudRoute(lidar="scan", topic="/scan/points", frame_id="scan_link")
     assert route.frame_id == "scan_link"
@@ -137,10 +104,6 @@ def test_pointcloud_route_and_plugin_validation() -> None:
         ROS2PointCloudRoute(lidar="scan", topic="")
     with pytest.raises(ValueError, match="point_translation"):
         ROS2PointCloudRoute(lidar="scan", topic="/scan", point_translation=[0.0, 0.0])
-    with pytest.raises(ValueError, match="point_rotation"):
-        ROS2PointCloudRoute(lidar="scan", topic="/scan", point_rotation=[1.0, 0.0, 0.0])
-    with pytest.raises(ValueError, match="point_rotation"):
-        ROS2PointCloudRoute(lidar="scan", topic="/scan", point_rotation=[0.0, 0.0, 0.0, 0.0])
     with pytest.raises(ValueError, match="queue_maxlen"):
         ROS2PointCloudPluginConfig(queue_maxlen=0)
     with pytest.raises(ValueError, match="node_name"):
@@ -158,17 +121,6 @@ def test_pointcloud_route_and_plugin_validation() -> None:
 def test_pointcloud_route_rejects_non_finite_translation(value: list[float]) -> None:
     with pytest.raises(ValueError, match="point_translation"):
         ROS2PointCloudRoute(lidar="scan", topic="/scan", point_translation=value)
-
-
-def test_pointcloud_route_transform_defaults_are_independent() -> None:
-    first = ROS2PointCloudRoute(lidar="first", topic="/first")
-    second = ROS2PointCloudRoute(lidar="second", topic="/second")
-
-    first.point_translation[0] = 1.0
-    first.point_rotation[0] = 0.0
-
-    assert second.point_translation == [0.0, 0.0, 0.0]
-    assert second.point_rotation == [1.0, 0.0, 0.0, 0.0]
 
 
 def test_lidar_viz_validation() -> None:

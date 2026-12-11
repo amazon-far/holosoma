@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import importlib
 from typing import TYPE_CHECKING, Any
 
 from omegaconf import DictConfig, OmegaConf
 
 from holosoma.config_types.command import CommandManagerCfg, CommandTermCfg
+from holosoma.managers.utils import resolve_callable
 
 from .base import CommandTermBase
 
@@ -38,8 +38,7 @@ class CommandManager:
     The command manager evaluates the configured command terms during the
     environment lifecycle. Terms can be simple functions or subclasses of
     :class:`CommandTermBase` that expose ``setup``/``reset``/``step`` hooks.
-    This keeps command sampling and gait state management centralized and
-    ensures environments do not own redundant buffers.
+    This keeps command sampling and gait state management centralized.
 
     Parameters
     ----------
@@ -55,7 +54,6 @@ class CommandManager:
         self.cfg = cfg
         self.env = env
         self.device = device
-        self.logger = getattr(env, "logger", None)
         self.command_cfg = _resolve_command_cfg(getattr(self.cfg, "params", None))
 
         # Storage for resolved stateless functions
@@ -82,7 +80,7 @@ class CommandManager:
     def _initialize_terms(self) -> None:
         """Resolve command term implementations and register their lifecycle hooks."""
         for term_name, term_cfg in self.cfg.setup_terms.items():
-            resolved = self._resolve_function(term_cfg.func)
+            resolved = resolve_callable(term_cfg.func, context="command function")
             if isinstance(resolved, type):
                 if not issubclass(resolved, CommandTermBase):
                     raise TypeError(f"Class-based command term '{term_name}' must inherit from CommandTermBase.")
@@ -93,7 +91,7 @@ class CommandManager:
             self._setup_cfgs.append(term_cfg)
 
         for term_name, term_cfg in self.cfg.reset_terms.items():
-            resolved = self._resolve_function(term_cfg.func)
+            resolved = resolve_callable(term_cfg.func, context="command function")
             if isinstance(resolved, type):
                 if not issubclass(resolved, CommandTermBase):
                     raise TypeError(f"Class-based command term '{term_name}' must inherit from CommandTermBase.")
@@ -104,7 +102,7 @@ class CommandManager:
             self._reset_cfgs.append(term_cfg)
 
         for term_name, term_cfg in self.cfg.step_terms.items():
-            resolved = self._resolve_function(term_cfg.func)
+            resolved = resolve_callable(term_cfg.func, context="command function")
             if isinstance(resolved, type):
                 if not issubclass(resolved, CommandTermBase):
                     raise TypeError(f"Class-based command term '{term_name}' must inherit from CommandTermBase.")
@@ -113,35 +111,6 @@ class CommandManager:
                 self._step_funcs[term_name] = resolved
             self._step_names.append(term_name)
             self._step_cfgs.append(term_cfg)
-
-    def _resolve_function(self, func: Any | str) -> Any:
-        """Resolve a callable or class from a string specification.
-
-        Parameters
-        ----------
-        func : Any or str
-            Function reference or string path like ``"module:function"``.
-
-        Returns
-        -------
-        Any
-            Resolved callable or class.
-
-        Raises
-        ------
-        ValueError
-            If the string path is malformed or the target cannot be imported.
-        """
-        if isinstance(func, str):
-            if ":" not in func:
-                raise ValueError(f"Function string must be in format 'module:function', got: {func}")
-            module_path, func_name = func.split(":", 1)
-            try:
-                module = importlib.import_module(module_path)
-                return getattr(module, func_name)
-            except (ImportError, AttributeError) as exc:
-                raise ValueError(f"Failed to import command function '{func}': {exc}") from exc
-        return func
 
     def setup(self) -> None:
         for entry in self._class_entries:

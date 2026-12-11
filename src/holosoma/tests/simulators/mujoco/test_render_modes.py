@@ -1,9 +1,8 @@
 """MuJoCo render-mode contract: the run loop must step + render in BOTH modes.
 
 The real run_sim loop calls sim.render() every step regardless of headless, so the
-scene_spawn_assert.py harness does too. This is the path the spawn-matrix tests never
-touched (they step but never render), and where a headless render that dereferences a
-None viewer would crash. One scenario, two modes, both MuJoCo backends:
+scene_spawn_assert.py harness does too. This checks that a headless render with no viewer
+does not crash and that a headful render draws. One scenario, two modes, both MuJoCo backends:
 
   - mujoco  (ClassicBackend, CPU)  — always runs
   - mjwarp  (WarpBackend, GPU)     — CUDA-gated

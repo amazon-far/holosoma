@@ -5,9 +5,6 @@ e.g. ``sensor.my_head:g1-head sensor.lidar:g1-pelvis-lidar``; the key becomes th
 ``get_camera_data``, ``get_lidar_data``, or ``get_contact_data``. Fields can be overridden per key, e.g.
 ``--sensor.my_head.width 224``.
 
-Combination presets (a head + two wrists, stereo + wrists, ...) are intentionally gone: the dynamic
-dict composes them from these building blocks at the CLI.
-
 Extensions add sensors through ``SENSOR_REGISTRY`` (e.g. via a ``holosoma.config.sensor`` entry
 point). ``CAMERA_REGISTRY`` remains as a compatibility alias.
 """
@@ -39,13 +36,8 @@ SENSOR_REGISTRY = ConfigRegistry(
 # Compatibility alias for extensions written before the registry became heterogeneous.
 CAMERA_REGISTRY = SENSOR_REGISTRY
 
-# Free-floating overview camera: fixed at an elevated corner of each env, looking down at the scene
-# center in an angled ISOMETRIC view. The ``world`` mount anchors to the env frame (not any body),
-# so it never moves with the robot — useful for logging/overview. Placed at (2.5, -2.5, 2.5) m
-# (front-right, up); the orientation is the look-at quaternion aiming the optical axis (-Z) at the
-# origin with +Y up, giving a ~35.26deg downward elevation (the true isometric angle). Verified: the
-# camera's -Z maps to the normalized eye->origin direction and +Y stays up. Robot/scene-agnostic,
-# 640x480.
+# Free-floating isometric overview camera, anchored to the env frame at (2.5, -2.5, 2.5) m so it never moves
+# with the robot. The quaternion aims the optical axis (-Z) at the env origin with +Y up.
 _ISO_LOOK_AT_ORIGIN_WXYZ = [0.820473, 0.424708, 0.17592, 0.339851]
 overview_camera = CameraSensorConfig(
     mount=SensorMountConfig(target_kind="world", position=[2.5, -2.5, 2.5], orientation=_ISO_LOOK_AT_ORIGIN_WXYZ),

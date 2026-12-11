@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from glob import has_magic
 from typing import Any
 
@@ -11,6 +10,7 @@ from loguru import logger
 from holosoma.config_types.command import MotionConfig, NoiseToInitialPoseConfig
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.managers.command.base import CommandTermBase
+from holosoma.managers.utils import ensure_env_ids_tensor
 from holosoma.simulator.shared.dof_limits import soft_limits
 from holosoma.simulator.shared.object_registry import ObjectType
 from holosoma.utils.file_cache import cached_open
@@ -26,13 +26,100 @@ from holosoma.utils.rotations import (
     slerp,
     yaw_quat,
 )
-from holosoma.utils.simulator_config import SimulatorType
 
 
 #########################################################################################################
 ## MotionLoader and AdaptiveTimestepsSampler
 #########################################################################################################
-class MotionLoader:
+class _MotionData:
+    """Motion tensors and clip boundaries shared by :class:`MotionLoader` and :class:`MultiMotionLoader`."""
+
+    _joint_pos: torch.Tensor
+    _joint_vel: torch.Tensor
+    _body_pos_w: torch.Tensor
+    _body_quat_w: torch.Tensor
+    _body_lin_vel_w: torch.Tensor
+    _body_ang_vel_w: torch.Tensor
+    _object_pos_w: torch.Tensor
+    _object_quat_w: torch.Tensor
+    _object_lin_vel_w: torch.Tensor
+    _joint_indexes: torch.Tensor
+    _body_indexes: torch.Tensor
+    _motion_start_idx: torch.Tensor
+    _motion_end_idx: torch.Tensor
+    has_object: bool
+
+    @property
+    def joint_pos(self) -> torch.Tensor:
+        return self._joint_pos[:, self._joint_indexes]
+
+    @property
+    def joint_vel(self) -> torch.Tensor:
+        return self._joint_vel[:, self._joint_indexes]
+
+    @property
+    def body_pos_w(self) -> torch.Tensor:
+        return self._body_pos_w[:, self._body_indexes]
+
+    @property
+    def body_quat_w(self) -> torch.Tensor:
+        return self._body_quat_w[:, self._body_indexes]
+
+    @property
+    def body_lin_vel_w(self) -> torch.Tensor:
+        return self._body_lin_vel_w[:, self._body_indexes]
+
+    @property
+    def body_ang_vel_w(self) -> torch.Tensor:
+        return self._body_ang_vel_w[:, self._body_indexes]
+
+    @property
+    def object_pos_w(self) -> torch.Tensor:
+        return self._object_pos_w[:]
+
+    @property
+    def object_quat_w(self) -> torch.Tensor:
+        return self._object_quat_w[:]
+
+    @property
+    def object_lin_vel_w(self) -> torch.Tensor:
+        return self._object_lin_vel_w[:]
+
+    @property
+    def motion_start_idx(self) -> torch.Tensor:
+        return self._motion_start_idx
+
+    @property
+    def motion_end_idx(self) -> torch.Tensor:
+        return self._motion_end_idx
+
+    def _concat_segments(self, segments: dict[str, torch.Tensor], prepend: bool) -> int:
+        """Concatenate interpolated ``segments`` onto the motion tensors; returns the number of frames added."""
+        concat_targets = [
+            ("joint_pos", "_joint_pos"),
+            ("joint_vel", "_joint_vel"),
+            ("body_pos", "_body_pos_w"),
+            ("body_quat", "_body_quat_w"),
+            ("body_lin_vel", "_body_lin_vel_w"),
+            ("body_ang_vel", "_body_ang_vel_w"),
+        ]
+        if self.has_object:
+            concat_targets.extend(
+                [
+                    ("object_pos", "_object_pos_w"),
+                    ("object_quat", "_object_quat_w"),
+                    ("object_lin_vel", "_object_lin_vel_w"),
+                ]
+            )
+
+        for seg_key, attr_name in concat_targets:
+            existing = getattr(self, attr_name)
+            tensors = (segments[seg_key], existing) if prepend else (existing, segments[seg_key])
+            setattr(self, attr_name, torch.cat(tensors, dim=0))
+        return int(segments["joint_pos"].shape[0])
+
+
+class MotionLoader(_MotionData):
     def __init__(
         self,
         motion_file: str,
@@ -83,15 +170,8 @@ class MotionLoader:
 
     def _load_data_from_motion_npz(self, motion_file: str, device: str) -> tuple[list[str], list[str]]:
         with cached_open(motion_file, "rb") as f, np.load(f) as data:
-            # Sanity check: warn if not in expected holosoma format
-            keys = set(data.files)
-            missing = self._REQUIRED_KEYS - keys
+            missing = self._REQUIRED_KEYS - set(data.files)
             if missing:
-                logger.warning(
-                    f"Motion NPZ '{motion_file}' is missing expected holosoma keys: {missing}. "
-                    f"All motion data should be in holosoma format (with body_names, joint_names, "
-                    f"and root DOFs in joint_pos). Convert from TML/BeyondMimic first."
-                )
                 raise ValueError(
                     f"Unsupported motion format in '{motion_file}': missing keys {missing}. "
                     f"Please convert to holosoma format."
@@ -111,24 +191,11 @@ class MotionLoader:
 
             # Holosoma format: joint_pos includes root DOFs [xyz, wxyz] as first 7 values
             # joint_vel includes root velocity [vel_xyz, vel_wxyz] as first 6 values
-            num_joint_cols = joint_pos_raw.shape[1]
             num_vel_cols = joint_vel_raw.shape[1]
-            num_bodies = body_pos_w_raw.shape[1]
-
-            if num_joint_cols != len(joint_names) + 7:
-                logger.warning(
-                    f"Unexpected joint_pos columns: got {num_joint_cols}, expected {len(joint_names) + 7} "
-                    f"(= {len(joint_names)} joints + 7 root DOFs). File: {motion_file}"
-                )
             if num_vel_cols != len(joint_names) + 6:
                 logger.warning(
                     f"Unexpected joint_vel columns: got {num_vel_cols}, expected {len(joint_names) + 6} "
                     f"(= {len(joint_names)} joints + 6 root DOFs). File: {motion_file}"
-                )
-            if num_bodies != len(body_names):
-                logger.warning(
-                    f"Body count mismatch: body_pos_w has {num_bodies} bodies but body_names has "
-                    f"{len(body_names)}. File: {motion_file}"
                 )
 
             # Strip root DOFs
@@ -136,7 +203,8 @@ class MotionLoader:
             self._joint_vel = torch.tensor(joint_vel_raw[:, 6:], dtype=torch.float32, device=device)
 
             assert len(joint_names) == self._joint_pos.shape[1], (
-                f"Joint names ({len(joint_names)}) != joint_pos columns ({self._joint_pos.shape[1]}) in {motion_file}"
+                f"Joint names ({len(joint_names)}) != joint_pos columns ({self._joint_pos.shape[1]}) after the 7 "
+                f"root DOFs in {motion_file}"
             )
             assert len(body_names) == body_pos_w_raw.shape[1], (
                 f"Body names ({len(body_names)}) != body_pos_w bodies ({body_pos_w_raw.shape[1]}) in {motion_file}"
@@ -144,8 +212,7 @@ class MotionLoader:
 
             self._body_pos_w = torch.tensor(body_pos_w_raw, dtype=torch.float32, device=device)
 
-            # NOTE: wxyz after loading from npz
-            body_quat_w_wxyz = torch.tensor(body_quat_w_raw, dtype=torch.float32, device=device)  # This is wxyz
+            body_quat_w_wxyz = torch.tensor(body_quat_w_raw, dtype=torch.float32, device=device)
             self._body_quat_w = body_quat_w_wxyz[:, :, [1, 2, 3, 0]]  # Change to xyzw
 
             self._body_lin_vel_w = torch.tensor(body_lin_vel_w_raw, dtype=torch.float32, device=device)
@@ -166,82 +233,17 @@ class MotionLoader:
         return body_names, joint_names
 
     @property
-    def joint_pos(self) -> torch.Tensor:
-        return self._joint_pos[:, self._joint_indexes]
-
-    @property
-    def joint_vel(self) -> torch.Tensor:
-        return self._joint_vel[:, self._joint_indexes]
-
-    @property
-    def body_pos_w(self) -> torch.Tensor:
-        return self._body_pos_w[:, self._body_indexes]
-
-    @property
-    def body_quat_w(self) -> torch.Tensor:
-        return self._body_quat_w[:, self._body_indexes]
-
-    @property
-    def body_lin_vel_w(self) -> torch.Tensor:
-        return self._body_lin_vel_w[:, self._body_indexes]
-
-    @property
-    def body_ang_vel_w(self) -> torch.Tensor:
-        return self._body_ang_vel_w[:, self._body_indexes]
-
-    @property
-    def object_pos_w(self) -> torch.Tensor:
-        return self._object_pos_w[:]
-
-    @property
-    def object_quat_w(self) -> torch.Tensor:
-        return self._object_quat_w[:]
-
-    @property
-    def object_lin_vel_w(self) -> torch.Tensor:
-        return self._object_lin_vel_w[:]
-
-    @property
     def num_motions(self) -> int:
         return 1
 
-    @property
-    def motion_start_idx(self) -> torch.Tensor:
-        return self._motion_start_idx
-
-    @property
-    def motion_end_idx(self) -> torch.Tensor:
-        return self._motion_end_idx
-
     def extend_with_segments(self, segments: dict[str, torch.Tensor], prepend: bool) -> MotionLoader:
         """Merge interpolated segments with motion data, mutating this MotionLoader."""
-        concat_targets = [
-            ("joint_pos", "_joint_pos"),
-            ("joint_vel", "_joint_vel"),
-            ("body_pos", "_body_pos_w"),
-            ("body_quat", "_body_quat_w"),
-            ("body_lin_vel", "_body_lin_vel_w"),
-            ("body_ang_vel", "_body_ang_vel_w"),
-        ]
-        if self.has_object:
-            concat_targets.extend(
-                [
-                    ("object_pos", "_object_pos_w"),
-                    ("object_quat", "_object_quat_w"),
-                    ("object_lin_vel", "_object_lin_vel_w"),
-                ]
-            )
-
-        for seg_key, attr_name in concat_targets:
-            existing = getattr(self, attr_name)
-            tensors = (segments[seg_key], existing) if prepend else (existing, segments[seg_key])
-            setattr(self, attr_name, torch.cat(tensors, dim=0))
-
+        self._concat_segments(segments, prepend)
         self._set_time_step_total(self._joint_pos.shape[0])
         return self
 
 
-class MultiMotionLoader:
+class MultiMotionLoader(_MotionData):
     """Loads multiple NPZ motion files from a directory and concatenates them at runtime.
 
     Tracks per-motion boundaries so environments can sample within individual clips.
@@ -329,76 +331,9 @@ class MultiMotionLoader:
     def num_motions(self) -> int:
         return self._num_motions
 
-    @property
-    def motion_start_idx(self) -> torch.Tensor:
-        return self._motion_start_idx
-
-    @property
-    def motion_end_idx(self) -> torch.Tensor:
-        return self._motion_end_idx
-
-    @property
-    def joint_pos(self) -> torch.Tensor:
-        return self._joint_pos[:, self._joint_indexes]
-
-    @property
-    def joint_vel(self) -> torch.Tensor:
-        return self._joint_vel[:, self._joint_indexes]
-
-    @property
-    def body_pos_w(self) -> torch.Tensor:
-        return self._body_pos_w[:, self._body_indexes]
-
-    @property
-    def body_quat_w(self) -> torch.Tensor:
-        return self._body_quat_w[:, self._body_indexes]
-
-    @property
-    def body_lin_vel_w(self) -> torch.Tensor:
-        return self._body_lin_vel_w[:, self._body_indexes]
-
-    @property
-    def body_ang_vel_w(self) -> torch.Tensor:
-        return self._body_ang_vel_w[:, self._body_indexes]
-
-    @property
-    def object_pos_w(self) -> torch.Tensor:
-        return self._object_pos_w[:]
-
-    @property
-    def object_quat_w(self) -> torch.Tensor:
-        return self._object_quat_w[:]
-
-    @property
-    def object_lin_vel_w(self) -> torch.Tensor:
-        return self._object_lin_vel_w[:]
-
     def extend_with_segments(self, segments: dict[str, torch.Tensor], prepend: bool) -> MultiMotionLoader:
         """Merge interpolated segments with motion data, mutating this MultiMotionLoader."""
-        concat_targets = [
-            ("joint_pos", "_joint_pos"),
-            ("joint_vel", "_joint_vel"),
-            ("body_pos", "_body_pos_w"),
-            ("body_quat", "_body_quat_w"),
-            ("body_lin_vel", "_body_lin_vel_w"),
-            ("body_ang_vel", "_body_ang_vel_w"),
-        ]
-        if self.has_object:
-            concat_targets.extend(
-                [
-                    ("object_pos", "_object_pos_w"),
-                    ("object_quat", "_object_quat_w"),
-                    ("object_lin_vel", "_object_lin_vel_w"),
-                ]
-            )
-
-        added_frames = 0
-        for seg_key, attr_name in concat_targets:
-            existing = getattr(self, attr_name)
-            tensors = (segments[seg_key], existing) if prepend else (existing, segments[seg_key])
-            setattr(self, attr_name, torch.cat(tensors, dim=0))
-            if added_frames == 0:
-                added_frames = segments[seg_key].shape[0]
+        added_frames = self._concat_segments(segments, prepend)
 
         # Update boundaries — shift all motion boundaries if prepending
         if prepend:
@@ -477,10 +412,8 @@ class AdaptiveTimestepsSampler:
             self.num_bins - 1,
         ).long()
         assert failed_bin.min() >= 0 and failed_bin.max() < self.num_bins, "Failed bin is out of range"
-        # Accumulate (not overwrite): reset() may be called more than once per env
-        # step — once for termination-driven resets and again for clip-ended resets
-        # in MotionCommand.step() — before update_bin_failed_count() folds + zeroes
-        # this buffer. Overwriting clobbered the earlier wave's failures.
+        # Accumulate: reset() may run twice per step (termination resets, then clip-ended resets in
+        # MotionCommand.step()) before update_bin_failed_count() folds and zeroes this buffer.
         self.current_bin_failed_count += torch.bincount(failed_bin, minlength=self.num_bins).float()
 
     def update_bin_failed_count(self) -> None:
@@ -509,11 +442,8 @@ class AdaptiveTimestepsSampler:
     def sample_global_time_steps(self, num_samples: int) -> torch.Tensor:
         """Sample absolute (global) frame indices in [0, motion_time_step_total).
 
-        The bins live in the GLOBAL concatenated-motion frame space, so a sampled
-        phase must be mapped back to a global frame index — NOT reinterpreted as a
-        per-motion fraction of an unrelated clip. The caller derives the motion id
-        from which clip's [start, end) interval the returned index falls into, so
-        the failure-prioritized location stays attached to the motion it came from.
+        The bins span the concatenated motions, so this is a global frame index, not a per-motion fraction;
+        the caller derives the motion id from the clip whose [start, end) contains it.
         """
         phase = self.sample(num_samples)
         global_idx = (phase * self.motion_time_step_total).long()
@@ -542,18 +472,13 @@ FAKE_BODY_NAME_ALIASES: dict[str, str] = {
 }
 
 
-def get_filtered_body_names(body_list: list[str], pattern: str) -> list[str]:
-    return [body_name for body_name in body_list if re.match(pattern, body_name)]
-
-
 class MotionCommand(CommandTermBase):
     def __init__(self, cfg: Any, env: PolicyTask):
         super().__init__(cfg, env)
 
         self._env = env
         self._stepping = False
-        # self.motion_cfg: MotionConfig = cfg.params["motion_config"]
-        # TODO(jchen):temporary fix for motion_config being a dict after tyro.cli
+        # params may hold a dict after config loading.
         if isinstance(cfg.params["motion_config"], MotionConfig):
             self.motion_cfg = cfg.params["motion_config"]
         else:
@@ -660,10 +585,6 @@ class MotionCommand(CommandTermBase):
 
         self.init_buffers()
 
-        # 6. visualization markers for isaacsim
-        if self._env.viewer and self._env.simulator.get_simulator_type() == SimulatorType.ISAACSIM:
-            self._setup_visualization_markers_for_isaacsim()
-
     def reset(self, env_ids: torch.Tensor | None) -> None:
         """called per reset_idx, reset timesteps and robot/object poses."""
         env_ids = self._ensure_index_tensor(env_ids)
@@ -676,20 +597,12 @@ class MotionCommand(CommandTermBase):
         # 0. Sample the time steps (and, for the adaptive sampler, the motion id).
         adaptive_global_idx = None
         if self.motion_cfg.use_adaptive_timesteps_sampler:
-            # Match BeyondMimic behavior: update failed bins from environments
-            # that terminated before this reset, then sample new phases.
-            # Gate the failure-stat update on training mode so evaluation episodes
-            # don't contaminate the training sampler's failure distribution
-            # (the is_evaluating phase-zeroing below only affects sampling, not stats).
+            # Fold in failures from envs that terminated before this reset (training only), then sample.
             if not self._env.is_evaluating:
                 episode_failed = self._env.termination_manager.terminated[env_ids]
                 if torch.any(episode_failed):
                     failed_at_time_step = self.time_steps[env_ids][episode_failed]
                     self.adaptive_timesteps_sampler.update_current_bin_failed_count(failed_at_time_step)
-            # The sampler bins failures over the GLOBAL concatenated-motion frame
-            # axis, so it must return a global frame index here. The motion id is
-            # then derived from that index (NOT chosen independently), keeping the
-            # failure-prioritized phase attached to the motion it was recorded on.
             adaptive_global_idx = self.adaptive_timesteps_sampler.sample_global_time_steps(n)
             phase = None
         else:
@@ -746,49 +659,29 @@ class MotionCommand(CommandTermBase):
         dof_pos = self.motion._joint_pos[time_steps[:, None], self._joint_indexes_in_motion]
         dof_vel = self.motion._joint_vel[time_steps[:, None], self._joint_indexes_in_motion]
 
-        # 2. Adding noise
-        # 2.1 prepare the noise scale
-        dof_pos_noise = self.init_pose_cfg.dof_pos * self.init_pose_cfg.overall_noise_scale  # float
-        root_pos_noise = self._root_pos_noise  # (3,)
-        root_rot_noise_rpy = self._root_rot_noise_rpy  # (3,)
-        root_vel_noise = self._root_vel_noise  # (3,)
-        root_ang_vel_noise_rpy = self._root_ang_vel_noise_rpy  # (3,)
-
-        # 2.2 Adding noise to dof_pos, root_pos, root_vel, root_ang_vel, root_rot
-        # 1.2.1 dof_pos
-        target_dof_pos = (
-            dof_pos + (torch.rand(dof_pos.shape, device=self.device) - 0.5) * 2 * dof_pos_noise
-        )  # (num_envs, num_dofs)
+        # 2. Add uniform noise to dof_pos and the root pose and velocities
+        dof_pos_noise = self.init_pose_cfg.dof_pos * self.init_pose_cfg.overall_noise_scale
+        target_dof_pos = dof_pos + self._uniform_noise(dof_pos.shape, dof_pos_noise)  # (num_envs, num_dofs)
         if self._soft_dof_pos_limits is None:
             self._soft_dof_pos_limits = soft_limits(
                 self._env.simulator.get_dof_limits_properties()[0], self.init_pose_cfg.soft_dof_pos_limit
             )  # (num_dofs, 2)
         target_dof_pos = torch.clip(target_dof_pos, self._soft_dof_pos_limits[:, 0], self._soft_dof_pos_limits[:, 1])
 
-        # 1.2.2 dof_vel no noise
         target_dof_vel = dof_vel
 
-        # 1.2.3 root_pos
-        target_root_pos = root_pos + (
-            torch.rand(root_pos.shape, device=self.device) - 0.5
-        ) * 2 * root_pos_noise.unsqueeze(0)  # (num_envs, 3)
+        target_root_pos = root_pos + self._uniform_noise(root_pos.shape, self._root_pos_noise.unsqueeze(0))
 
-        # 1.2.4 root_rot
-        rand_sample_rpy = (torch.rand((len(env_ids), 3), device=self.device) - 0.5) * 2 * root_rot_noise_rpy
+        rand_sample_rpy = self._uniform_noise((len(env_ids), 3), self._root_rot_noise_rpy)
         orientations_delta = quat_from_euler_xyz(
             rand_sample_rpy[:, 0], rand_sample_rpy[:, 1], rand_sample_rpy[:, 2]
         )  # (num_envs, 4), xyzw
         target_root_rot = quat_mul(orientations_delta, root_rot, w_last=True)  # (num_envs, 4), xyzw
 
-        # 1.2.5 root_lin_vel
-        target_root_lin_vel = root_lin_vel + (
-            torch.rand(root_lin_vel.shape, device=self.device) - 0.5
-        ) * 2 * root_vel_noise.unsqueeze(0)  # (num_envs, 3)
-
-        # 1.2.6 root_ang_vel
-        target_root_ang_vel = root_ang_vel + (
-            torch.rand(root_ang_vel.shape, device=self.device) - 0.5
-        ) * 2 * root_ang_vel_noise_rpy.unsqueeze(0)  # (num_envs, 3)
+        target_root_lin_vel = root_lin_vel + self._uniform_noise(root_lin_vel.shape, self._root_vel_noise.unsqueeze(0))
+        target_root_ang_vel = root_ang_vel + self._uniform_noise(
+            root_ang_vel.shape, self._root_ang_vel_noise_rpy.unsqueeze(0)
+        )
 
         # 3. Set the robot states in simulator
         self._env.simulator.dof_pos[env_ids] = target_dof_pos
@@ -805,9 +698,7 @@ class MotionCommand(CommandTermBase):
             obj_ori = self.motion._object_quat_w[time_steps]
             obj_lin_vel = self.motion._object_lin_vel_w[time_steps]
 
-            # 4.2 add noise to the object states
-            obj_pos_noise = self._obj_pos_noise  # (1, 3)
-            target_obj_pos = obj_pos + (torch.rand(obj_pos.shape, device=self.device) - 0.5) * 2 * obj_pos_noise
+            target_obj_pos = obj_pos + self._uniform_noise(obj_pos.shape, self._obj_pos_noise)
 
             object_states = torch.cat(
                 [target_obj_pos, obj_ori, obj_lin_vel, torch.zeros_like(obj_lin_vel)], dim=-1
@@ -866,6 +757,10 @@ class MotionCommand(CommandTermBase):
         if self.motion_cfg.use_adaptive_timesteps_sampler and not self._env.is_evaluating:
             self.adaptive_timesteps_sampler.update_bin_failed_count()
 
+    def _uniform_noise(self, shape: Any, scale: Any) -> torch.Tensor:
+        """Uniform noise in ``[-scale, scale)`` of ``shape``."""
+        return (torch.rand(shape, device=self.device) - 0.5) * 2 * scale
+
     def update_relative_body_targets(self) -> None:
         """Recompute the tracked bodies' target poses for the current motion frame and robot pose.
 
@@ -878,18 +773,7 @@ class MotionCommand(CommandTermBase):
 
         ## 1.0 get the reference body poses
 
-        # Issue:
-        # ------------------------------------------------------------
-        # Immediately after reset (self._env.episode_length_buf == 0), the root and DOF writes
-        # update robot_root_pos_w and robot_root_quat_w, but on a backend whose body poses lag
-        # until the next forward-kinematics pass, robot_body_pos_w and robot_body_quat_w still
-        # hold the pre-reset poses, so robot_ref_pos_w and robot_ref_quat_w would be stale.
-        # Derived body states can remain stale until the next physics update.
-
-        # Solution:
-        # ------------------------------------------------------------
-        # if episode_length_buf == 0, use robot_root_pos_w and robot_root_quat_w as reference body.
-        # else, use configured reference body as reference body.
+        # On a reset frame, body poses lag the root write until FK, so use the root as the reference body.
         use_root = (self._env.episode_length_buf == 0).unsqueeze(1).float()
 
         ref_pos_w = self.root_pos_w * use_root + self.ref_pos_w * (1 - use_root)
@@ -1026,14 +910,6 @@ class MotionCommand(CommandTermBase):
         return self._env.simulator.robot_root_states[:, 3:7]
 
     @property
-    def robot_root_lin_vel_w(self) -> torch.Tensor:
-        return self._env.simulator.robot_root_states[:, 7:10]
-
-    @property
-    def robot_root_ang_vel_w(self) -> torch.Tensor:
-        return self._env.simulator.robot_root_states[:, 10:13]
-
-    @property
     def robot_ref_pos_w(self) -> torch.Tensor:
         return self._env.simulator.rigid_body_pos_w[:, self.ref_body_index, :]
 
@@ -1054,7 +930,6 @@ class MotionCommand(CommandTermBase):
     #########################################################################################
     @property
     def object_pos_w(self) -> torch.Tensor:
-        # Applies env origins, but ideally we should rely on the simulator
         return self.motion.object_pos_w[self.time_steps] + self._env.simulator.scene.env_origins
 
     @property
@@ -1069,13 +944,7 @@ class MotionCommand(CommandTermBase):
     ## Object from simulator
     #########################################################################################
     def _simulator_object_states(self) -> torch.Tensor:
-        """Current object states [num_envs, 13] via the unified actor API.
-
-        Reads through ``get_actor_states`` rather than indexing ``all_root_states``
-        directly: on MuJoCo ``all_root_states`` is robot-only, so indexing it with an
-        object index would be out of bounds. The unified API resolves the object's own
-        per-env state on every backend.
-        """
+        """Object states [num_envs, 13] via ``get_actor_states`` (``all_root_states`` is robot-only on MuJoCo)."""
         return self._env.simulator.get_actor_states([self.object_name], env_ids=None)
 
     @property
@@ -1103,7 +972,7 @@ class MotionCommand(CommandTermBase):
         self.body_quat_relative_w = torch.zeros(
             self.num_envs, len(self.motion_cfg.body_names_to_track), 4, device=self.device
         )
-        self.body_quat_relative_w[:, :, 0] = 1.0
+        self.body_quat_relative_w[:, :, 3] = 1.0
 
         if self.motion_cfg.use_adaptive_timesteps_sampler:
             self.adaptive_timesteps_sampler.init_buffers()
@@ -1135,15 +1004,10 @@ class MotionCommand(CommandTermBase):
 
         if self.motion_cfg.use_adaptive_timesteps_sampler:
             self.adaptive_timesteps_sampler.get_stats()
-            self.metrics["motion/adaptive_timesteps_sampler_entropy"] = self.adaptive_timesteps_sampler.metrics[
-                "sampling_entropy"
-            ]
-            self.metrics["motion/adaptive_timesteps_sampler_top1_prob"] = self.adaptive_timesteps_sampler.metrics[
-                "sampling_top1_prob"
-            ]
-            self.metrics["motion/adaptive_timesteps_sampler_top1_bin"] = self.adaptive_timesteps_sampler.metrics[
-                "sampling_top1_bin"
-            ]
+            for key in ("entropy", "top1_prob", "top1_bin"):
+                self.metrics[f"motion/adaptive_timesteps_sampler_{key}"] = self.adaptive_timesteps_sampler.metrics[
+                    f"sampling_{key}"
+                ]
 
     #########################################################################################
     ## Internal helpers
@@ -1261,12 +1125,6 @@ class MotionCommand(CommandTermBase):
 
     def _add_transition_to_motion(self, default_state: dict[str, torch.Tensor], num_steps: int, prepend: bool) -> None:
         """Add interpolated frames either before or after the motion data."""
-        assert self._body_indexes_in_motion is not None
-        assert self._joint_indexes_in_motion is not None
-
-        if num_steps <= 0:
-            return
-
         device = self.device
         dtype = self.motion._joint_pos.dtype
 
@@ -1275,24 +1133,17 @@ class MotionCommand(CommandTermBase):
 
         start_state = default_motion_state if prepend else motion_state
         target_state = motion_state if prepend else default_motion_state
-        drop_first, drop_last = (False, True) if prepend else (True, False)
 
-        self._build_and_apply_transition(
-            start_state=start_state,
-            target_state=target_state,
-            num_steps=num_steps,
-            prepend=prepend,
-            drop_first=drop_first,
-            drop_last=drop_last,
-            dtype=dtype,
-            device=device,
+        # The motion's own boundary frame is kept, so drop the interpolation endpoint that duplicates it.
+        alphas = torch.linspace(0.0, 1.0, steps=num_steps + 1, device=device, dtype=dtype)
+        alphas = alphas[:-1] if prepend else alphas[1:]
+        segments = self._build_transition_segments(
+            start_state, target_state, alphas, alphas.view(num_steps, 1), alphas.view(num_steps, 1, 1)
         )
+        self.motion = self.motion.extend_with_segments(segments, prepend=prepend)
 
     def _slerp_quat_sequence(self, start: torch.Tensor, end: torch.Tensor, alphas: torch.Tensor) -> torch.Tensor:
         """Spherically interpolate quaternions across multiple time steps."""
-        if alphas.numel() == 0:
-            return start.new_zeros((0,) + start.shape)
-
         num_steps = alphas.shape[0]
         start_expand = start.unsqueeze(0).expand(num_steps, -1, -1)
         end_expand = end.unsqueeze(0).expand(num_steps, -1, -1)
@@ -1350,20 +1201,14 @@ class MotionCommand(CommandTermBase):
 
     def _map_robot_bodies_to_motion_order(self, robot_tensor: torch.Tensor) -> torch.Tensor:
         """Map robot body tensor to motion data order using body indexes."""
-        assert self._body_indexes_in_motion is not None
         num_motion_bodies = self.motion._body_pos_w.shape[1]
         motion_shape = (num_motion_bodies,) + robot_tensor.shape[1:]
         motion_tensor = torch.zeros(motion_shape, device=robot_tensor.device, dtype=robot_tensor.dtype)
         motion_tensor[self._body_indexes_in_motion] = robot_tensor
         return motion_tensor
 
-    def _map_robot_joints_to_motion_order(
-        self, robot_tensor: torch.Tensor, num_motion_joints: int | None = None
-    ) -> torch.Tensor:
+    def _map_robot_joints_to_motion_order(self, robot_tensor: torch.Tensor, num_motion_joints: int) -> torch.Tensor:
         """Map robot joint tensor to motion data order using joint indexes."""
-        assert self._joint_indexes_in_motion is not None
-        if num_motion_joints is None:
-            num_motion_joints = self.motion._joint_pos.shape[1]
         motion_shape = robot_tensor.shape[:-1] + (num_motion_joints,)
         motion_tensor = torch.zeros(motion_shape, device=robot_tensor.device, dtype=robot_tensor.dtype)
         motion_tensor[..., self._joint_indexes_in_motion] = robot_tensor
@@ -1440,89 +1285,8 @@ class MotionCommand(CommandTermBase):
 
         return segments
 
-    def _apply_transition_segments(self, segments: dict[str, torch.Tensor], prepend: bool) -> None:
-        """Splice interpolated segments into motion data, either prepending or appending."""
-        self.motion = self.motion.extend_with_segments(segments, prepend=prepend)
-
-    def _build_and_apply_transition(
-        self,
-        start_state: dict[str, torch.Tensor],
-        target_state: dict[str, torch.Tensor],
-        num_steps: int,
-        prepend: bool,
-        drop_first: bool,
-        drop_last: bool,
-        dtype: torch.dtype,
-        device: torch.device,
-    ) -> None:
-        """Shared interpolation path for prepend/append transitions."""
-        if num_steps <= 0:
-            return
-
-        alphas = torch.linspace(0.0, 1.0, steps=num_steps + 1, device=device, dtype=dtype)
-        if drop_first:
-            alphas = alphas[1:]
-        if drop_last:
-            alphas = alphas[:-1]
-        if alphas.numel() == 0:
-            return
-
-        alphas_joint = alphas.view(num_steps, 1)
-        alphas_body = alphas.view(num_steps, 1, 1)
-
-        segments = self._build_transition_segments(start_state, target_state, alphas, alphas_joint, alphas_body)
-        self._apply_transition_segments(segments, prepend=prepend)
-
-    def _setup_visualization_markers_for_isaacsim(self) -> None:
-        from isaaclab.markers import VisualizationMarkers
-        from isaaclab.markers.config import FRAME_MARKER_CFG, RAY_CASTER_MARKER_CFG
-
-        visualization_markers_cfg = FRAME_MARKER_CFG.replace(
-            prim_path="/Visuals/Command/real_robot",
-        )
-        visualization_markers_cfg.markers["frame"].scale = (0.2, 0.2, 0.2)
-        real_robot_visualizer = VisualizationMarkers(visualization_markers_cfg)
-
-        visualization_markers_cfg = FRAME_MARKER_CFG.replace(
-            prim_path="/Visuals/Command/motion_robot",
-        )
-        visualization_markers_cfg.markers["frame"].scale = (0.2, 0.2, 0.2)
-        motion_robot_visualizer = VisualizationMarkers(visualization_markers_cfg)
-        self.visualization_markers = {
-            "real_robot": real_robot_visualizer,
-            "motion_robot": motion_robot_visualizer,
-        }
-
-        for body_names in self.motion_cfg.body_names_to_track:
-            visualization_markers_cfg = RAY_CASTER_MARKER_CFG.replace(
-                prim_path=f"/Visuals/Command/motion_robot_body/motion_{body_names}",
-            )
-            visualization_markers_cfg.markers["hit"].radius = 0.03
-            visualization_markers_cfg.markers["hit"].visual_material.diffuse_color = (0.0, 1.0, 0.0)
-            self.visualization_markers[f"motion_{body_names}"] = VisualizationMarkers(visualization_markers_cfg)
-
-        if self.motion.has_object:
-            visualization_markers_cfg = FRAME_MARKER_CFG.replace(
-                prim_path="/Visuals/Command/real_object",
-            )
-            visualization_markers_cfg.markers["frame"].scale = (0.2, 0.2, 0.2)
-            real_object_visualizer = VisualizationMarkers(visualization_markers_cfg)
-
-            visualization_markers_cfg = FRAME_MARKER_CFG.replace(
-                prim_path="/Visuals/Command/motion_object",
-            )
-            visualization_markers_cfg.markers["frame"].scale = (0.2, 0.2, 0.2)
-            motion_object_visualizer = VisualizationMarkers(visualization_markers_cfg)
-
-            self.visualization_markers["real_object"] = real_object_visualizer
-            self.visualization_markers["motion_object"] = motion_object_visualizer
-
     def _ensure_index_tensor(self, env_ids: torch.Tensor | None) -> torch.Tensor:
-        if env_ids is None:
-            return torch.arange(self.num_envs, device=self.device, dtype=torch.long)
-        if isinstance(env_ids, torch.Tensor):
-            return env_ids.to(device=self.device, dtype=torch.long)
-        return torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
+        return ensure_env_ids_tensor(env_ids, self.num_envs, self.device)
 
     def _get_index_of_a_in_b(self, a_names: list[str], b_names: list[str], device: str = "cpu") -> torch.Tensor:
         indexes = []
@@ -1530,3 +1294,11 @@ class MotionCommand(CommandTermBase):
             assert name in b_names, f"The specified name ({name}) doesn't exist: {b_names}"
             indexes.append(b_names.index(name))
         return torch.tensor(indexes, dtype=torch.long, device=device)
+
+
+def get_motion_command(env: PolicyTask) -> MotionCommand:
+    """Return the env's ``motion_command`` term, asserting it is a :class:`MotionCommand`."""
+    motion_command = env.command_manager.get_state("motion_command")
+    assert motion_command is not None, "motion_command not found in command manager"
+    assert isinstance(motion_command, MotionCommand), f"Expected MotionCommand, got {type(motion_command)}"
+    return motion_command

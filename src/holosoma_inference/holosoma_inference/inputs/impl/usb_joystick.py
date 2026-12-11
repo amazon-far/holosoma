@@ -19,9 +19,8 @@ from loguru import logger
 
 from holosoma_inference.inputs.api.base import InputProvider
 from holosoma_inference.inputs.api.commands import StateCommand, VelCmd
-from holosoma_inference.inputs.impl.joystick import JOYSTICK_COMMANDS
+from holosoma_inference.inputs.impl.joystick import JOYSTICK_COMMANDS, STICK_DEADZONE, _sticks_to_velcmd  # noqa: F401
 
-STICK_DEADZONE = 0.1
 TRIGGER_THRESHOLD = 128  # 0-255 typical for analog triggers; >threshold counts as pressed.
 
 # Match interface_wrapper.py's _default_wc_key_map bit layout so policies that
@@ -175,10 +174,7 @@ class UsbJoystickInput(InputProvider):
         if keys != 0:
             return None
 
-        lin_x = ly if abs(ly) > STICK_DEADZONE else 0.0
-        lin_y = -lx if abs(lx) > STICK_DEADZONE else 0.0
-        ang_z = -rx if abs(rx) > STICK_DEADZONE else 0.0
-        return VelCmd((lin_x, lin_y), ang_z)
+        return _sticks_to_velcmd(lx, ly, rx)
 
     def zero(self) -> None:
         pass

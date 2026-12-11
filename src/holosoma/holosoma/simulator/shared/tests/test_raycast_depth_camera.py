@@ -6,7 +6,6 @@ Runs on the CPU Warp device against a fake simulator exposing only the state the
 from __future__ import annotations
 
 import math
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -81,7 +80,7 @@ class _FakeSim:
         return LINKS.index(name)
 
 
-def _camera(tmp_path: Path, **overrides: Any) -> CameraSensorConfig:
+def _camera(**overrides: Any) -> CameraSensorConfig:
     fields: dict[str, Any] = {
         # Identity mount on an identity link: optical -Z looks down world -Z, +Y is world +Y.
         "mount": SensorMountConfig(target_kind="robot_link", target="base"),
@@ -113,22 +112,22 @@ def _render(sim: _FakeSim) -> tuple[torch.Tensor, Any, Any]:
 
 
 @pytest.mark.parametrize(("width", "height"), [(16, 12), (15, 11), (16, 11)])
-def test_ground_plane_parallel_to_the_image_plane_has_constant_depth(tmp_path: Path, width: int, height: int) -> None:
-    depth, _, _ = _render(_FakeSim(_camera(tmp_path, width=width, height=height), base_height=2.0))
+def test_ground_plane_parallel_to_the_image_plane_has_constant_depth(width: int, height: int) -> None:
+    depth, _, _ = _render(_FakeSim(_camera(width=width, height=height), base_height=2.0))
 
     assert depth.shape == (NUM_ENVS, height, width)
     torch.testing.assert_close(depth, torch.full_like(depth, 2.0), atol=1e-4, rtol=0.0)
 
 
 @pytest.mark.parametrize(("behavior", "expected"), [("max", 3.0), ("none", math.inf), ("zero", 0.0)])
-def test_surfaces_beyond_far_are_no_return(tmp_path: Path, behavior: str, expected: float) -> None:
-    depth, _, _ = _render(_FakeSim(_camera(tmp_path, far=3.0, depth_clipping_behavior=behavior), base_height=5.0))
+def test_surfaces_beyond_far_are_no_return(behavior: str, expected: float) -> None:
+    depth, _, _ = _render(_FakeSim(_camera(far=3.0, depth_clipping_behavior=behavior), base_height=5.0))
 
     assert torch.all(depth == expected)
 
 
-def test_geometry_in_front_of_the_near_plane_is_clipped(tmp_path: Path) -> None:
-    sim = _FakeSim(_camera(tmp_path, near=0.5), base_height=2.0)
+def test_geometry_in_front_of_the_near_plane_is_clipped() -> None:
+    sim = _FakeSim(_camera(near=0.5), base_height=2.0)
     sim.rigid_body_pos_w[:, 1] = torch.tensor([0.0, 0.0, 1.8])  # box spans 0 to 0.4 m below the camera
 
     depth, _, _ = _render(sim)
@@ -136,8 +135,8 @@ def test_geometry_in_front_of_the_near_plane_is_clipped(tmp_path: Path) -> None:
     torch.testing.assert_close(depth, torch.full_like(depth, 2.0), atol=1e-4, rtol=0.0)
 
 
-def test_link_mesh_is_cast_at_its_link_pose(tmp_path: Path) -> None:
-    sim = _FakeSim(_camera(tmp_path), base_height=2.0)
+def test_link_mesh_is_cast_at_its_link_pose() -> None:
+    sim = _FakeSim(_camera(), base_height=2.0)
     sim.rigid_body_pos_w[0, 1] = torch.tensor([0.0, 0.0, 1.0])  # box spans z in [0.8, 1.2], centered below
 
     depth, _, _ = _render(sim)
@@ -147,8 +146,8 @@ def test_link_mesh_is_cast_at_its_link_pose(tmp_path: Path) -> None:
     torch.testing.assert_close(depth[1:], torch.full_like(depth[1:], 2.0), atol=1e-4, rtol=0.0)
 
 
-def test_image_rows_run_top_down_along_optical_plus_y_and_columns_along_plus_x(tmp_path: Path) -> None:
-    sim = _FakeSim(_camera(tmp_path), base_height=2.0)
+def test_image_rows_run_top_down_along_optical_plus_y_and_columns_along_plus_x() -> None:
+    sim = _FakeSim(_camera(), base_height=2.0)
     sim.rigid_body_pos_w[0, 1] = torch.tensor([0.0, 0.5, 1.0])  # +Y of the camera
     sim.rigid_body_pos_w[1, 1] = torch.tensor([0.5, 0.0, 1.0])  # +X of the camera
 
@@ -161,7 +160,7 @@ def test_image_rows_run_top_down_along_optical_plus_y_and_columns_along_plus_x(t
     assert cols.numel() > 0 and cols.float().mean() > 8  # right half of the image
 
 
-def test_depth_is_measured_to_the_image_plane_for_a_tilted_camera(tmp_path: Path) -> None:
+def test_depth_is_measured_to_the_image_plane_for_a_tilted_camera() -> None:
     pitch = math.radians(30.0)
     # Tilt the optical axis away from straight down by rotating the mount about +X.
     mount = SensorMountConfig(
@@ -169,14 +168,14 @@ def test_depth_is_measured_to_the_image_plane_for_a_tilted_camera(tmp_path: Path
         target="base",
         orientation=[math.cos(pitch / 2), math.sin(pitch / 2), 0.0, 0.0],
     )
-    depth, _, _ = _render(_FakeSim(_camera(tmp_path, mount=mount, width=15, height=11), base_height=2.0))
+    depth, _, _ = _render(_FakeSim(_camera(mount=mount, width=15, height=11), base_height=2.0))
 
     # Pixel (5, 7) is centred on the principal ray, which hits the ground at 2 / cos(30deg).
     assert depth[0, 5, 7].item() == pytest.approx(2.0 / math.cos(pitch), abs=1e-3)
 
 
-def test_partial_rerender_updates_only_the_requested_envs(tmp_path: Path) -> None:
-    sim = _FakeSim(_camera(tmp_path), base_height=2.0)
+def test_partial_rerender_updates_only_the_requested_envs() -> None:
+    sim = _FakeSim(_camera(), base_height=2.0)
     _, record, camera = _render(sim)
     sim.rigid_body_pos_w[:, 0, 2] = 1.5  # every env moved, but only env 2 is re-rendered
 
@@ -187,8 +186,8 @@ def test_partial_rerender_updates_only_the_requested_envs(tmp_path: Path) -> Non
     torch.testing.assert_close(depth[:2], torch.full_like(depth[:2], 2.0), atol=1e-4, rtol=0.0)
 
 
-def test_a_partial_first_render_still_renders_every_env(tmp_path: Path) -> None:
-    sim = _FakeSim(_camera(tmp_path), base_height=2.0)
+def test_a_partial_first_render_still_renders_every_env() -> None:
+    sim = _FakeSim(_camera(), base_height=2.0)
     camera, record = _camera_and_record(sim)
 
     camera.render(record, torch.tensor([2]))
@@ -198,8 +197,8 @@ def test_a_partial_first_render_still_renders_every_env(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("before_first_render", [True, False])
-def test_runtime_mount_poses_move_and_tilt_the_camera_per_env(tmp_path: Path, before_first_render: bool) -> None:
-    sim = _FakeSim(_camera(tmp_path, width=15, height=11), base_height=2.0)
+def test_runtime_mount_poses_move_and_tilt_the_camera_per_env(before_first_render: bool) -> None:
+    sim = _FakeSim(_camera(width=15, height=11), base_height=2.0)
     camera, record = _camera_and_record(sim)
     tilt = math.radians(20.0) / 2
     poses = torch.tensor(
@@ -221,17 +220,17 @@ def test_runtime_mount_poses_move_and_tilt_the_camera_per_env(tmp_path: Path, be
     assert center[2].item() == pytest.approx(2.0, abs=1e-4)
 
 
-def test_mount_must_be_a_configured_robot_body(tmp_path: Path) -> None:
+def test_mount_must_be_a_configured_robot_body() -> None:
     mount = SensorMountConfig(target_kind="robot_link", target="head_link")
-    sim = _FakeSim(_camera(tmp_path, mount=mount))
+    sim = _FakeSim(_camera(mount=mount))
     camera = RayCastDepthCamera(sim, sim.sensor_config["depth"], sim.scene)  # type: ignore[arg-type]
 
     with pytest.raises(ValueError, match="not in the robot config's body_names"):
         camera.initialize()
 
 
-def test_render_requires_scene_initialization(tmp_path: Path) -> None:
-    sim = _FakeSim(_camera(tmp_path))
+def test_render_requires_scene_initialization() -> None:
+    sim = _FakeSim(_camera())
     config = sim.sensor_config["depth"]
     record = sim.sensor_manager.register_camera("depth", config)
     camera = RayCastDepthCamera(sim, config, sim.scene)  # type: ignore[arg-type]
@@ -239,8 +238,8 @@ def test_render_requires_scene_initialization(tmp_path: Path) -> None:
         camera.render(record)
 
 
-def test_scene_mesh_pose_changes_are_used_without_reloading_geometry(tmp_path: Path) -> None:
-    sim = _FakeSim(_camera(tmp_path))
+def test_scene_mesh_pose_changes_are_used_without_reloading_geometry() -> None:
+    sim = _FakeSim(_camera())
     sim.rigid_body_pos_w[:, 1, 2] = 1.0
     _, record, camera = _render(sim)
     sim.rigid_body_pos_w[1, 1, 2] = 0.5
@@ -250,8 +249,8 @@ def test_scene_mesh_pose_changes_are_used_without_reloading_geometry(tmp_path: P
     assert sim.scene.initializations == 1
 
 
-def test_scene_mesh_ids_can_differ_between_environments(tmp_path: Path) -> None:
-    sim = _FakeSim(_camera(tmp_path))
+def test_scene_mesh_ids_can_differ_between_environments() -> None:
+    sim = _FakeSim(_camera())
     tall = trimesh.creation.box(extents=[0.4, 0.4, 0.8])
     tall_mesh = convert_to_wp_mesh(tall.vertices, tall.faces, "cpu")
     # Keep the mesh alive and replace only env 1's occluder ID.
@@ -268,8 +267,8 @@ def test_scene_mesh_ids_can_differ_between_environments(tmp_path: Path) -> None:
     assert depth[1, 6, 8].item() == pytest.approx(0.6, abs=1e-4)
 
 
-def test_scene_mesh_rotation_is_used_in_its_local_frame(tmp_path: Path) -> None:
-    sim = _FakeSim(_camera(tmp_path, width=15, height=11))
+def test_scene_mesh_rotation_is_used_in_its_local_frame() -> None:
+    sim = _FakeSim(_camera(width=15, height=11))
     box = trimesh.creation.box(extents=[0.8, 0.4, 0.2])
     sim.scene = _FakeScene(sim, [convert_to_wp_mesh(box.vertices, box.faces, "cpu")])
     sim.rigid_body_pos_w[:, 1, 2] = 1.0

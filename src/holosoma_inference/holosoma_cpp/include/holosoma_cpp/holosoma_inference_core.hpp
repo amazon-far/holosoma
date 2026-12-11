@@ -55,12 +55,7 @@ class WbtPolicy {
   bool Initialize(std::shared_ptr<holosoma::OnnxModel> session);
   bool ComputeAction(const RobotObservation &obs, const WbtReferenceSequence &reference, float *action_out);
 
-  // The `time_step` graph input, in MOTION timesteps rather than policy ticks.
-  // Python's TimestepUtil derives it from elapsed wall time over the control
-  // interval (holosoma_inference/policies/wbt_utils.py), so a dropped or slow
-  // tick must not shift the motion phase the policy is told it is at. The
-  // node supplies elapsed seconds since engage; a monotonic tick counter is
-  // only equivalent while every tick lands exactly on time.
+  // Elapsed seconds since engage, from which the `time_step` input is derived (see NextTimeStep).
   void SetElapsedSecondsFn(std::function<double()> fn) { elapsed_seconds_fn_ = std::move(fn); }
   void SetControlInterval(double interval_s);
   float LastTimeStep() const { return last_time_step_; }
@@ -160,7 +155,6 @@ class WbtPolicy {
   void AlignReferenceRoot(const RobotObservation &obs, const WbtReferenceSequence &reference);
 
   bool initialized_ = false;
-  std::string model_path_;
   std::string anchor_body_name_ = "pelvis";
   std::vector<std::string> joint_names_;
   std::unique_ptr<FkBody> fk_body_;

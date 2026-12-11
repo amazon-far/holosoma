@@ -3,9 +3,6 @@
 from holosoma.config_types.curriculum import CurriculumManagerCfg, CurriculumTermCfg
 
 g1_29dof_curriculum = CurriculumManagerCfg(
-    params={
-        "num_compute_average_epl": 1000,
-    },
     setup_terms={
         "average_episode_tracker": CurriculumTermCfg(
             func="holosoma.managers.curriculum.terms.locomotion:AverageEpisodeLengthTracker",
@@ -30,9 +27,6 @@ g1_29dof_curriculum = CurriculumManagerCfg(
 )
 
 g1_29dof_curriculum_fast_sac = CurriculumManagerCfg(
-    params={
-        "num_compute_average_epl": 1000,
-    },
     setup_terms={
         "average_episode_tracker": CurriculumTermCfg(
             func="holosoma.managers.curriculum.terms.locomotion:AverageEpisodeLengthTracker",

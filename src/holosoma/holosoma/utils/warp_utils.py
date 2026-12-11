@@ -103,54 +103,6 @@ def ray_cast(ray_starts_world: torch.Tensor, ray_directions_world: torch.Tensor,
     return ray_hits_world.view(shape)
 
 
-@wp.kernel
-def nearest_point_kernel(
-    mesh: wp.uint64,
-    points: wp.array(dtype=wp.vec3),  # type: ignore[valid-type]
-    mesh_points: wp.array(dtype=wp.vec3),  # type: ignore[valid-type]
-) -> None:
-    tid = wp.tid()
-
-    max_dist = float(1e6)  # max raycast disance
-    query = wp.mesh_query_point(mesh, points[tid], max_dist=max_dist)
-    if not query.result:
-        return
-
-    # Evaluate the position of the nearest location found.
-    mesh_points[tid] = wp.mesh_eval_position(
-        mesh,
-        query.face,
-        query.u,
-        query.v,
-    )
-
-
-def nearest_point(points: torch.Tensor, wp_mesh: wp.Mesh) -> torch.Tensor:
-    """Find the nearest terrain-mesh position for each query point.
-
-    Args:
-        points (Torch.tensor): The query points.
-
-    Returns:
-        [Torch.tensor]: The nearest mesh positions. Returns float('inf') when no point is found.
-    """
-    shape = points.shape
-    points = points.view(-1, 3)
-    num_points = len(points)
-    points_wp = from_torch_vec3(points, wp_mesh.device)
-    mesh_points = torch.full_like(points, float("inf"))
-    # full_like preserves the checked layout and device, so this output only needs wrapping.
-    mesh_points_wp = wp.from_torch(mesh_points, dtype=wp.vec3)
-    wp.launch(
-        kernel=nearest_point_kernel,
-        dim=num_points,
-        inputs=[wp_mesh.id, points_wp, mesh_points_wp],
-        device=wp_mesh.device,
-    )
-    _order_before_torch(wp_mesh.device)
-    return mesh_points.view(shape)
-
-
 def convert_to_wp_mesh(
     vertices: npt.NDArray[np.floating[Any]], triangles: npt.NDArray[np.integer[Any]], device: str
 ) -> wp.Mesh:

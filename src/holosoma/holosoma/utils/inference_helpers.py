@@ -93,54 +93,19 @@ def export_policy_as_onnx(wrapper: torch.nn.Module, onnx_file_path: str, example
     os.makedirs(Path(onnx_file_path).parent, exist_ok=True)
     example_input_list = example_obs_dict["actor_obs"]
 
-    # --- SUPPRESS LOGS START ---
     # Silence onnxscript and onnx_ir debug/info noise
     import logging
 
     for logger_name in ["onnxscript", "onnx_ir", "torch.onnx"]:
         logging.getLogger(logger_name).setLevel(logging.WARNING)
-    # --- SUPPRESS LOGS END ---
 
     torch.onnx.export(
         wrapper,
-        example_input_list,  # Pass x1 and x2 as separate inputs
+        example_input_list,
         onnx_file_path,
         verbose=False,
         input_names=["actor_obs"],  # Specify the input names
         output_names=["action"],  # Name the output
-        opset_version=13,
-        dynamo=False,
-    )
-
-
-def export_multi_agent_decouple_policy_as_onnx(
-    wrapper: torch.nn.Module,
-    path: str,
-    exported_policy_name: str,
-    example_obs_dict: Mapping[str, Any],
-    config: Any,
-) -> None:
-    os.makedirs(path, exist_ok=True)
-    path = os.path.join(path, exported_policy_name)
-    body_keys = config.robot.get("body_keys", ["lower_body", "upper_body"])
-    actor_obs_keys = {}
-    for body_key in body_keys:
-        actor_obs_keys[body_key] = config.algo.config.module_dict[f"actor_{body_key}"].input_dim
-
-    # Prepare example inputs
-    example_input_list = []
-    for body_key in body_keys:
-        actor_obs = torch.cat([example_obs_dict[value] for value in actor_obs_keys[body_key]], dim=-1)
-        example_input_list.append(actor_obs)
-
-    # Export to ONNX
-    torch.onnx.export(
-        wrapper,
-        example_input_list,
-        path,
-        verbose=False,
-        input_names=[f"actor_obs_{body_key}" for body_key in body_keys],
-        output_names=["action"],
         opset_version=13,
         dynamo=False,
     )

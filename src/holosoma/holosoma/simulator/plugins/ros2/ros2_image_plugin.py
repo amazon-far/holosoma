@@ -1,12 +1,8 @@
 """ROS2 image-publishing plugin: publishes rendered sim camera frames as sensor_msgs/Image or
 CompressedImage (+ optional latched CameraInfo), one node fanning out to many camera routes.
 
-This is the only camera-egress module that touches ROS2. It is imported solely via
-``ROS2ImagePluginConfig.get_cls`` (deferred), so the rest of holosoma stays importable without
-``rclpy``. The heavy imports (rclpy, sensor_msgs) are deferred further into ``start()`` so even
-importing this module does not hard-require a ROS environment — only constructing+starting the
-plugin does. All non-ROS logic (encoding, K-matrix, drop-oldest queue) lives in sibling ROS-free
-modules (``encode``/``camera_info``/``worker``) and is unit-tested there.
+rclpy and sensor_msgs are imported in ``start()``, so importing this module needs no ROS environment.
+The ROS-free logic (encoding, K-matrix, drop-oldest queue) lives in ``encode``/``camera_info``/``worker``.
 
 Per route: when ``async_publish`` the sim thread submits the encoded payload to a per-route
 drop-oldest worker (no head-of-line blocking, sim never waits); otherwise it encodes+publishes
@@ -31,23 +27,12 @@ from holosoma.simulator.shared.ros2_lifecycle import (
     get_ros2_runtime,
     spin_executor_until_stopped,
 )
+from holosoma.simulator.shared.ros2_plugins import _sim_time_to_stamp
 
 if TYPE_CHECKING:
     from holosoma.config_types.plugin import ROS2ImagePluginConfig, ROS2ImageRoute
     from holosoma.envs.base_task.base_task import BaseTask
     from holosoma.simulator.plugins.camera_consumer import FramePacket, StreamKey
-
-
-def _sim_time_to_stamp(sim_time: float) -> Any:
-    """Build a builtin_interfaces/Time from sim seconds (deferred import; only after start())."""
-    from builtin_interfaces.msg import Time
-
-    sec = int(sim_time)
-    nanosec = round((sim_time - sec) * 1e9)
-    if nanosec >= 1_000_000_000:  # rounding carry
-        sec += 1
-        nanosec -= 1_000_000_000
-    return Time(sec=sec, nanosec=nanosec)
 
 
 class ROS2ImagePlugin(CameraConsumerPlugin):
@@ -90,7 +75,7 @@ class ROS2ImagePlugin(CameraConsumerPlugin):
 
     def _start(self) -> None:
         from rclpy.node import Node
-        from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+        from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
         from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
         context = self._ros2_runtime.start()
@@ -104,9 +89,7 @@ class ROS2ImagePlugin(CameraConsumerPlugin):
 
         for route in self.config.routes.values():
             msg_type = self._CompressedImage if route.format in ("jpeg", "png") else self._Image
-            # Publish on the route's topic verbatim — no auto-suffixing. A CompressedImage topic
-            # conventionally ends in `/compressed`, but that is the config author's choice to spell
-            # out, so the configured topic is exactly the published topic.
+            # The configured topic is published verbatim (no ``/compressed`` suffix is added).
             self._publishers[route.topic] = self._node.create_publisher(msg_type, route.topic, qos)
             if self.config.async_publish:
                 worker = PublishWorker(
@@ -118,7 +101,7 @@ class ROS2ImagePlugin(CameraConsumerPlugin):
                 worker.start()
 
         if self.config.publish_camera_info:
-            self._start_camera_info(qos_history=HistoryPolicy.KEEP_LAST, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            self._start_camera_info()
 
         # Spin in a daemon thread so subscriptions/QoS handshakes progress without a sim-side spin.
         from rclpy.executors import SingleThreadedExecutor
@@ -136,16 +119,16 @@ class ROS2ImagePlugin(CameraConsumerPlugin):
     def _spin(self) -> None:
         spin_executor_until_stopped(self._executor, self._spin_stop)
 
-    def _start_camera_info(self, *, qos_history: Any, durability: Any) -> None:
-        from rclpy.qos import QoSProfile, ReliabilityPolicy
+    def _start_camera_info(self) -> None:
+        from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 
-        # CameraInfo is STATIC: derived from the camera's configured intrinsics and published ONCE
-        # here on a latched (TRANSIENT_LOCAL) topic, so late subscribers still get it and it never
-        # rides the per-frame path. Topic = the ROS-conventional sibling of the image topic: its last
-        # segment replaced by ``camera_info`` (e.g. ``/cam/head/compressed`` -> ``/cam/head/camera_info``).
-        # Image topics are validated unique within the node, so these are unique too.
+        # Static CameraInfo, published once per camera on a latched topic: the image topic's last
+        # segment replaced by ``camera_info`` (``/cam/head/compressed`` -> ``/cam/head/camera_info``).
         latched = QoSProfile(
-            reliability=ReliabilityPolicy.RELIABLE, history=qos_history, depth=1, durability=durability
+            reliability=ReliabilityPolicy.RELIABLE,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
         seen: set[str] = set()
         for route in self.config.routes.values():
@@ -169,9 +152,7 @@ class ROS2ImagePlugin(CameraConsumerPlugin):
     # ----- per-frame publish -----
 
     def publish(self, frames: dict[StreamKey, FramePacket]) -> None:
-        # One batch per step; each route consumes its (camera, modality, 0) packet if present.
-        # Encode on the calling (sim) thread when inline; when async, hand the packet to the route's
-        # worker and encode there to keep the sim thread's per-frame cost to the snapshot only.
+        # Async routes encode on their worker thread; inline routes encode on the sim thread.
         for route in self.config.routes.values():
             packet = frames.get((route.camera, route.modality, self.config.env_id))
             if packet is None:

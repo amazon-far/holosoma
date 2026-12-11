@@ -5,9 +5,7 @@ Defines :class:`CameraConsumerPlugin`, the base for a plugin that consumes rende
 
 A consumer is a plugin (``cls(cfg, task)``, no base class required). The base registers the
 per-step :meth:`~CameraConsumerPlugin.publish` on ``FRAME_END``, following
-``task.simulator.sensor_render_hook`` so its buffers are fresh. Teardown is the subclass's to register:
-add ``_on_close`` on ``CLOSE`` and declare there what it must run before, such as a transport
-context that has to outlive it. Each consumer declares the
+``task.simulator.sensor_render_hook`` so its buffers are fresh. Each consumer declares the
 streams it needs via :meth:`~CameraConsumerPlugin.wanted_streams`; the base validates them against
 the configured cameras at construction (fail-loud) and, each step, snapshots exactly those to host
 once — sharing the single ``get_camera_data(device="cpu")`` copy across every consumer of the same
@@ -23,10 +21,10 @@ importable without those deps.
 from __future__ import annotations
 
 import math
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import numpy.typing as npt
@@ -97,7 +95,32 @@ class FramePacket:
         return (self.camera, self.modality, self.env_id)
 
 
-class CameraConsumerPlugin:
+def mounted_cameras(simulator: Any) -> dict[str, CameraSensorConfig]:
+    """The simulator's mounted cameras, keyed by sensor name."""
+    return {name: config for name, config in simulator.sensor_config.items() if isinstance(config, CameraSensorConfig)}
+
+
+def select_camera_modalities(
+    cams_by_name: dict[str, CameraSensorConfig],
+    cameras: Sequence[str] | None,
+    modalities: Sequence[str] | None,
+) -> list[tuple[str, str]]:
+    """``(camera, modality)`` pairs for ``cameras`` (default: all), each limited to the modalities it renders.
+
+    ``modalities`` (default: all) filters each camera's ``data_types``, keeping its order.
+    Raises ``ValueError`` if ``cameras`` names a camera not in ``cams_by_name``.
+    """
+    pairs: list[tuple[str, str]] = []
+    for name in cameras if cameras is not None else list(cams_by_name):
+        if name not in cams_by_name:
+            raise ValueError(f"Unknown camera '{name}' (cameras: {sorted(cams_by_name)}).")
+        cam_mods: list[str] = list(cams_by_name[name].data_types)
+        mods = cam_mods if modalities is None else [m for m in modalities if m in cam_mods]
+        pairs.extend((name, m) for m in mods)
+    return pairs
+
+
+class CameraConsumerPlugin(ABC):
     """Base for a plugin that consumes rendered camera frames each control step.
 
     Subclass and, in ``__init__``, set any transport fields then call
@@ -121,8 +144,6 @@ class CameraConsumerPlugin:
         *,
         close_before: HookDependency | Sequence[HookDependency] = (),
     ) -> None:
-        # A plugin is duck-typed (cls(cfg, task) registering on task.hooks); no base to call.
-        # ``config`` is typed per subclass; ``cfg`` mirrors the plugin convention (ClockPublishPlugin etc).
         self.cfg = config
         self.config = config
         self.simulator = task.simulator
@@ -145,11 +166,7 @@ class CameraConsumerPlugin:
     @property
     def sensors_config(self) -> dict[str, CameraSensorConfig]:
         """The active mounted cameras, keyed by sensor name."""
-        return {
-            name: config
-            for name, config in self.simulator.sensor_config.items()
-            if isinstance(config, CameraSensorConfig)
-        }
+        return mounted_cameras(self.simulator)
 
     @property
     def control_hz(self) -> float:

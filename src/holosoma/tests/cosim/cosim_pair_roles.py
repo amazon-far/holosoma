@@ -188,6 +188,27 @@ def run_pair(num_envs: int, *extra: str, renderer: str = "mjwarp") -> tuple[dict
         return torch.load(output / "head.pt"), torch.load(output / "peer.pt")
 
 
+def assert_loopback_pair(sent: dict, rendered: dict, **tolerance: Any) -> None:
+    """Assert the checks every ``--loopback`` pair shares; ``tolerance`` goes to the root/dof ``assert_close``."""
+    import torch
+
+    assert rendered["frames"] > 1 and rendered["linked"]
+    starts = sum(phase == "episode_start" for phase, _ in rendered["episodes"])
+    assert sent["exchanges"] == rendered["frames"] + starts  # each renders or starts episodes
+    assert rendered["exports_in_place"] and sent["imports_in_place"]
+    torch.testing.assert_close(rendered["robot_root_states"], sent["robot_root_states"], **tolerance)
+    torch.testing.assert_close(rendered["dof_pos"], sent["dof_pos"], **tolerance)
+    for output in ("loopback/rgb", "loopback/depth"):
+        assert torch.equal(sent[output], rendered[output])
+    # The mid-run reset re-renders only the reset env's rows, at the moved mount.
+    before, after = sent["reset"]
+    assert torch.equal(after["loopback/rgb"][0], before["loopback/rgb"][0])
+    assert not torch.equal(after["loopback/depth"][1], before["loopback/depth"][1])
+    moved, still = rendered["loopback/depth"], rendered["still/depth"]
+    finite = moved.isfinite() & still.isfinite()
+    assert (moved - still)[finite].abs().mean() > 0.005  # metres; the head moved the mount 0.2 m
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=["head", "peer"])

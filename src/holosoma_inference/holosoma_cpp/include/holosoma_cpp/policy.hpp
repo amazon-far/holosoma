@@ -139,7 +139,6 @@ class BasePolicy {
   double lin_vel_command_[2] = {0.0, 0.0};
   double ang_vel_command_ = 0.0;
   double stand_command_ = 0.0;
-  double base_height_command_ = 0.75;
 
   // Gait phase
   bool use_phase_ = false;

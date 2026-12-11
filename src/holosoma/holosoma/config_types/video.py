@@ -119,21 +119,10 @@ class VideoConfig:
     """Which environment to record (for multi-environment simulations)."""
 
     camera: CameraConfig = field(default_factory=CartesianCameraConfig)
-    """Camera configuration with automatic type discrimination based on 'type' field.
-
-    Note: Camera-specific settings like smoothing and tracking_body_name are now part of the
-    camera config itself (SphericalCameraConfig, CartesianCameraConfig) rather than at the
-    VideoConfig level.
-    """
+    """Camera configuration with automatic type discrimination based on 'type' field."""
 
     use_recording_thread: bool = False
-    """Whether to use background thread for video recording (MuJoCo-only)"""
-
-    recording_thread_fps: float = 30.0
-    """Target FPS for threaded recording."""
-
-    recording_queue_size: int = 100
-    """Maximum size of the recording queue for threaded mode."""
+    """Whether to use background thread for video recording."""
 
     vertical_fov: float = 45.0
     """Camera vertical field of view in degrees. Used for approximate consistency across simulators."""

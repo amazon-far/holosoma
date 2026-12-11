@@ -23,6 +23,7 @@ from holosoma.utils.safe_torch_import import torch
 from tests.simulators._fixed_base_env import LEARNING_ITERATIONS, OBS_DIM, fixed_base_arm_experiment
 from tests.simulators._robot_presets import test_arm_fixed
 from tests.simulators._sim_harness import run_and_hard_exit
+from tests.simulators.fixed_base_robot_assert import _fmt
 
 # Autotools-convention skip exit code; kept in sync with ``_run_harness.SKIP_EXIT_CODE``.
 SKIP_EXIT_CODE = 77
@@ -30,10 +31,6 @@ SKIP_EXIT_CODE = 77
 POSE_ATOL = 1e-5  # robot_root_states vs the expected spawn state
 ZERO_ACTION_STEPS = 50
 DOF_DROOP_MIN = 1e-3  # rad the PD-held joints must have moved from default after the zero-action steps
-
-
-def _fmt(t: torch.Tensor) -> list[float]:
-    return [round(float(v), 4) for v in t.reshape(-1)]
 
 
 def _root(env: Any) -> torch.Tensor:
@@ -115,7 +112,8 @@ def _run_checks(env: Any, config: Any, device: str, log_dir: Path) -> list[str]:
     tip_idx = sim.find_rigid_body_indice("slider")
     tip_before, dof_before = sim.rigid_body_pos_w[:, tip_idx].clone(), sim.dof_pos.clone()
     env_ids = torch.arange(num_envs, device=device)
-    sim.set_actor_root_state_tensor_robots(env_ids, target)
+    sim.robot_root_states[env_ids] = target
+    sim.forward_kinematics()
     env.step({"actions": actions})
     fails += _root_at_spawn(env, target, "TELEPORT")
     if not torch.allclose(

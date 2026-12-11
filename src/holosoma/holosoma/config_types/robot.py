@@ -103,17 +103,13 @@ class RobotAssetConfig:
     asset_root: str
     collapse_fixed_joints: bool
     replace_cylinder_with_capsule: bool
-    flip_visual_attachments: bool
-    thickness: float
     urdf_file: str
     usd_file: str | None
     xml_file: str
     robot_type: str
     enable_self_collisions: bool
-    default_dof_drive_mode: int
     fix_base_link: bool
     """Weld the robot's root to the world, for example for a fixed-base arm, instead of giving it a free joint."""
-    disable_gravity: bool | None = None
 
     link_physics: PhysicsConfig | None = None
     """Shared physics applied to all robot links (``body_names='.*'``) via the same ``PhysicsConfig``
@@ -123,19 +119,11 @@ class RobotAssetConfig:
     (``isaacsim``/``mujoco``). Each backend reads its own sub-config and ignores the rest.
     ``None`` (default) keeps the asset's authored physics.
 
-    ``mass`` is rejected here (see :meth:`_validate_link_physics`): one mass applied to every link is
-    not meaningful for an articulation. Per-link physics (the only place per-link ``mass`` would
-    apply) is not exposed here yet: it cannot be made cross-backend cleanly (a per-link
-    collision-offset/damping override is whole-subtree, not per-link, on IsaacSim), and a one-backend
-    knob would violate the shared-config invariant."""
+    ``mass`` is rejected: one mass applied to every link is not meaningful for an articulation."""
 
     @model_validator(mode="after")
     def _validate_link_physics(self) -> RobotAssetConfig:
-        """``link_physics`` applies to all links (``body_names='.*'``), so it must not carry ``mass``.
-
-        A single ``mass`` applied to every link would set each link to the same mass (and on
-        IsaacSim the apply path writes it to all bodies), which is not what an articulation
-        wants. This is a structural check, not a backend-applicability one."""
+        """Reject ``mass`` on ``link_physics``, which applies to all links."""
         if self.link_physics is not None and self.link_physics.mass is not None:
             raise ValueError(
                 "RobotAssetConfig.link_physics carries mass, but it applies to all links "

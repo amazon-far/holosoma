@@ -2,8 +2,6 @@
 
 Routes the Warp backend through the SAME scene_spawn_assert.py harness the Isaac backends use,
 so the full [x,y,z] cross-backend offset check and the per-env origin-spread check run on mjwarp.
-(The in-process test_actor_state_gpu.py covers per-env state + the multibody offset, but only with
-zero env_origins and on the x-axis.)
 
   - num_envs=4: each free object at its OWN env_origin, 1->N offset in EVERY env.
   - num_envs=1: only the scenes not in the multi-env list. The harness asserts every check in every

@@ -314,21 +314,13 @@ class HookRegistry:
         to the callback's qualname.
 
         ``after`` / ``before`` each take one dependency or a sequence of them, ordering this hook
-        against other hooks *on the same phase*. An entry is
-        either a :class:`HookHandle`, which pins the one hook it came from, or a :class:`HookRef`
-        for a hook another plugin publishes under a key. Ordering is phase-scoped, and a handle or
-        reference for another phase is rejected.
-
-        Targets are required: one that nothing on the phase is registered under fails the run rather
-        than silently ordering nothing, so wrap it in :func:`if_present` when a run without it is
-        valid. On ``CLOSE`` a required :class:`HookRef` must resolve when it is declared, since a run
-        that fails midway through starting still has to tear down. Presence is about registration,
-        not execution — a disabled target satisfies the reference but contributes no edge, so
-        ordering always reflects the hooks that fire and a chain holds only while its links run.
-        Unconstrained hooks keep their order relative to each
-        other, and ``CLOSE`` prefers the latest-registered among them so teardown reverses
-        construction. In every phase, including ``CLOSE``, ``before`` and ``after`` describe the
-        order callbacks actually run in: a node's cleanup declares ``before=[runtime.close_hook]``.
+        against other hooks *on the same phase*. An entry is either a :class:`HookHandle`, which pins
+        the one hook it came from, or a :class:`HookRef` for a hook another plugin publishes under a
+        key; one for another phase is rejected. Targets are required unless wrapped in
+        :func:`if_present`, and on ``CLOSE`` a required :class:`HookRef` must resolve when it is
+        declared, since a run that fails midway through starting still has to tear down. In every
+        phase, ``before`` and ``after`` describe the order callbacks actually run in: a node's cleanup
+        declares ``before=[runtime.close_hook]``. See :meth:`_resolve_order` for tie-breaking.
         """
         self._assert_mutable(phase)
         name = name or self._default_name(callback)
@@ -647,9 +639,7 @@ class HookRegistry:
 
         Ordering only ever reflects hooks that fire: a target that is absent, disabled or removed
         contributes no edge, so in ``a -> b -> c`` disabling ``b`` leaves ``a`` and ``c`` unordered
-        and a hook that needs ``a`` first has to say so. Requiredness is separate and about
-        registration — a target nothing is registered under raises unless it was wrapped in
-        :func:`if_present`, while a registered-but-disabled target satisfies the reference.
+        and a hook that needs ``a`` first has to say so. Requiredness is separate; see :func:`if_present`.
         """
         live = self._live(phase)
         by_record = {record: position for position, record in enumerate(live)}

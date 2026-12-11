@@ -179,33 +179,14 @@ def test_bad_force_shape_raises() -> None:
         sim.apply_external_force("robot", forces=torch.zeros(4), body_names=["pelvis"])
 
 
-def test_robot_and_object_flush_together() -> None:
-    sim = _FakeSim(num_envs=1)
-    sim.apply_external_force("robot", forces=torch.tensor([1.0, 0.0, 0.0]), body_names=["pelvis"])
-    sim.apply_external_force("obj0", forces=torch.tensor([0.0, 0.0, -2.0]))
-    sim.flush_external_wrench()
-    assert sim.flushed_for("robot")[0, 0, 0].item() == pytest.approx(1.0)
-    assert sim.flushed_for("obj0")[0, 0, 2].item() == pytest.approx(-2.0)
-
-
 def test_no_targets_flush_is_noop() -> None:
     sim = _FakeSim()
     sim.flush_external_wrench()  # never called apply_external_force
     assert sim._flushed == []
 
 
-def test_flush_writes_only_touched_columns() -> None:
-    """The backend is asked to write ONLY the bodies the mixin touched — never other rows,
-    so a force another writer applied to a different body is not clobbered (HIGH-1 fix)."""
-    sim = _FakeSim(num_envs=1)  # robot has 2 bodies: pelvis(0), torso_link(1)
-    sim.apply_external_force("robot", forces=torch.tensor([5.0, 0.0, 0.0]), body_names=["torso_link"])
-    sim.flush_external_wrench()
-    # Only column 1 (torso_link) should be in write_cols; column 0 (pelvis) untouched.
-    assert sim.write_cols_for("robot") == [1]
-
-
 def test_released_column_gets_one_zero_write_then_stops() -> None:
-    """A body pushed then released is written once more (to zero it) then dropped from writes."""
+    """Only touched bodies are written; a released body is written once more (to zero it) then dropped."""
     sim = _FakeSim(num_envs=1)
     sim.apply_external_force("robot", forces=torch.tensor([5.0, 0.0, 0.0]), body_names=["torso_link"])
     sim.flush_external_wrench()

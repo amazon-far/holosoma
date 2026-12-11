@@ -30,7 +30,7 @@ def extract_global_positions(bvh_file_path):
     anim = extract.read_bvh(bvh_file_path)
 
     # Compute global positions using Forward Kinematics
-    global_quats, global_positions = utils.quat_fk(anim.quats, anim.pos, anim.parents)
+    _, global_positions = utils.quat_fk(anim.quats, anim.pos, anim.parents)
     return {
         "positions": global_positions / 100,
         "joint_names": anim.bones,
@@ -38,18 +38,6 @@ def extract_global_positions(bvh_file_path):
         "num_frames": global_positions.shape[0],
         "num_joints": global_positions.shape[1],
     }
-
-
-def save_global_positions_to_npy(global_positions, output_path):
-    """
-    Save global positions to a .npy file.
-
-    Args:
-        global_positions (numpy.ndarray): Global positions array
-        output_path (str): Output file path
-    """
-    np.save(output_path, global_positions)
-    print(f"Saved global positions to: {output_path}")
 
 
 @dataclass
@@ -70,7 +58,7 @@ def main(cfg: Config):
     # Check if input directory exists
     if not input_dir.exists():
         print(f"Error: Input directory {cfg.input_dir} not found!")
-        print("Please run the evaluation script first to generate BVH files.")
+        print("Set --input-dir to the folder of LAFAN BVH files.")
         return
 
     # Get list of BVH files
@@ -79,7 +67,7 @@ def main(cfg: Config):
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Process each BVH file
-    for bvh_file in bvh_files:  # Process first 3 files to avoid memory issues
+    for bvh_file in bvh_files:
         print(f"\nProcessing: {bvh_file}")
 
         bvh_path = input_dir / bvh_file

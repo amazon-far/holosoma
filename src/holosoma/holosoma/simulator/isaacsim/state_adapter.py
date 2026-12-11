@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
+from holosoma.simulator.shared.object_registry import ObjectType
 from holosoma.simulator.shared.root_states import root_pose_changed
 
 from .state_utils import fullstate_wxyz_to_xyzw, fullstate_xyzw_to_wxyz
@@ -58,21 +59,6 @@ class IsaacSimStateAdapter:
         self._robot_fixed_base = robot_fixed_base
         self._objects_dirty = False
 
-    def resolve_indices(self, indices: torch.Tensor) -> list[tuple[str, torch.Tensor]]:
-        """Resolve flat indices to (object_name, env_ids) pairs.
-
-        Parameters
-        ----------
-        indices : torch.Tensor
-            Flat tensor indices to resolve
-
-        Returns
-        -------
-        list[tuple[str, torch.Tensor]]
-            List of (object_name, env_ids) pairs
-        """
-        return self._object_registry.resolve_indices(indices)
-
     def get_states_by_index(self, indices: torch.Tensor) -> torch.Tensor:
         """Gather unified [N, 13] xyzw world states for flat actor indices.
 
@@ -84,7 +70,7 @@ class IsaacSimStateAdapter:
             indices = torch.tensor(indices, device=self.device)
         if len(indices) == 0:
             return torch.empty(0, 13, device=self.device, dtype=torch.float32)
-        resolved_objects = self.resolve_indices(indices)
+        resolved_objects = self._object_registry.resolve_indices(indices)
         if not resolved_objects:
             return torch.empty(0, 13, device=self.device, dtype=torch.float32)
         results = [self.get_object_states(obj_name, env_ids) for obj_name, env_ids in resolved_objects]
@@ -102,7 +88,7 @@ class IsaacSimStateAdapter:
             indices = torch.tensor(indices, device=self.device)
         if len(indices) == 0:
             return
-        resolved_objects = self.resolve_indices(indices)
+        resolved_objects = self._object_registry.resolve_indices(indices)
         offset = 0
         for obj_name, env_ids in resolved_objects:
             num_envs_for_obj = len(env_ids)
@@ -131,10 +117,10 @@ class IsaacSimStateAdapter:
         """
         obj_type = self._object_registry.get_object_type(obj_name)
 
-        if obj_type == "robot":
+        if obj_type == ObjectType.ROBOT:
             return self._state.get("robot_root_states")[env_ids]
 
-        elif obj_type in ("individual", "scene") and obj_name in self._scene.rigid_objects:
+        elif obj_type in (ObjectType.INDIVIDUAL, ObjectType.SCENE) and obj_name in self._scene.rigid_objects:
             # A scene rigid object — free (INDIVIDUAL) or kinematic/static (SCENE). Every
             # object, including multi-body scene-file bodies, lives under its own name in
             # scene.rigid_objects; read directly (wxyz->xyzw).
@@ -159,18 +145,15 @@ class IsaacSimStateAdapter:
         """
         obj_type = self._object_registry.get_object_type(obj_name)
 
-        if obj_type == "robot":
+        if obj_type == ObjectType.ROBOT:
             # Robot states are world-frame with env origins included, as robot_root_states serves them.
             self.write_robot_root_states(states, env_ids)
 
-        elif obj_type in ("individual", "scene") and obj_name in self._scene.rigid_objects:
+        elif obj_type in (ObjectType.INDIVIDUAL, ObjectType.SCENE) and obj_name in self._scene.rigid_objects:
             # A scene rigid object — free (INDIVIDUAL) or static (SCENE). Every object,
             # including multi-body scene-file bodies, lives under its own name.
             rigid_object = self._scene.rigid_objects[obj_name]
             converted_states = fullstate_xyzw_to_wxyz(states)
-            # For now, do NOT apply env origins as WBT does this itself. We need to update WBT first
-            # before uncommenting this.
-            # converted_states[:, 0:3] += self._scene.env_origins[env_ids]  # Apply environment origins
             rigid_object.write_root_pose_to_sim(converted_states[:, :7], env_ids)
             rigid_object.write_root_velocity_to_sim(converted_states[:, 7:], env_ids)
 

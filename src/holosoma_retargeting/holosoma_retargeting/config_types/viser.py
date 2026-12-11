@@ -7,11 +7,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class ViserConfig:
-    """Configuration for viser player visualization.
-
-    This follows the pattern from holosoma's config_types.
-    Uses a flat structure with default values.
-    """
+    """Configuration for viser player visualization."""
 
     qpos_npz: str = "rt_results/OMOMO_new/box_parallel/sub8_largebox_051_original.npz"
     """Path to .npz file with qpos data."""
@@ -23,7 +19,7 @@ class ViserConfig:
     """Path to object URDF file (optional)."""
 
     fps: int = 30
-    """Frames per second for playback."""
+    """Frames per second for playback, used when the npz file has no ``fps``."""
 
     assume_object_in_qpos: bool = True
     """Whether object pose is included in qpos array."""

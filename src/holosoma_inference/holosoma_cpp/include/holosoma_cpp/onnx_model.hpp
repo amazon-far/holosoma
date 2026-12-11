@@ -31,8 +31,8 @@ class ModelBackend {
   virtual const char* provider() const = 0;
 };
 
-// Whether this build can execute `backend` at all. A TensorRT build is opt-in at compile time and
-// needs NvInfer, so a config naming it has to fail loudly rather than quietly run on the CPU.
+// Whether this build can execute `backend` at all. TensorRT is opt-in at compile time and needs
+// NvInfer; constructing an OnnxModel for an unavailable backend throws.
 bool backend_available(Backend backend);
 
 class OnnxModel {
@@ -74,6 +74,5 @@ class OnnxModel {
 };
 
 std::string onnx_runtime_version();
-std::vector<std::string> onnx_available_providers();
 
 }  // namespace holosoma

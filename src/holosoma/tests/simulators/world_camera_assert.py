@@ -14,7 +14,6 @@ camera sits at that env's origin). Exits 0 PASS, 1 FAIL, 77 SKIP.
   python world_camera_assert.py --simulator mujoco
   python world_camera_assert.py --simulator mjwarp   --num-envs 3
   python world_camera_assert.py --simulator isaacsim --num-envs 3
-  python world_camera_assert.py --simulator isaacsim --num-envs 3
 """
 
 from __future__ import annotations
@@ -28,35 +27,15 @@ if sys.path and sys.path[0].endswith("simulators"):
 
 from tests.simulators._sim_harness import (
     build_run_sim_config,
+    finish_build,
     launch_simulator,
     run_and_hard_exit,
     step,
     steps_for_seconds,
 )
+from tests.simulators.camera_follow_assert import _panel_median_depth, _quat_mul_yaw, _red_fraction
 
-SKIP_EXIT_CODE = 77
 _CAM = "world_cam"
-
-
-def _red_mask(rgb):
-    return (rgb[..., 0].to(int) > rgb[..., 1].to(int) + 40) & (rgb[..., 0].to(int) > rgb[..., 2].to(int) + 40)
-
-
-def _red_fraction(rgb):
-    """Fraction of red-panel pixels in one [H,W,3] frame."""
-    return float(_red_mask(rgb).float().mean())
-
-
-def _panel_median_depth(rgb, depth):
-    """Median depth (meters) over the red-panel pixels of one env frame, or None if not visible."""
-    import torch
-
-    mask = _red_mask(rgb)
-    if int(mask.sum()) < 0.02 * rgb.shape[0] * rgb.shape[1]:
-        return None
-    panel = depth[..., 0][mask]
-    finite = panel[torch.isfinite(panel)]
-    return float(finite.median()) if finite.numel() else None
 
 
 def main() -> int:
@@ -84,10 +63,6 @@ def main() -> int:
     )
 
     sim, device, _app = launch_simulator(config, device=device)
-    sim.set_headless(headless)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     import math
 
     import torch
@@ -101,8 +76,7 @@ def main() -> int:
     env_origins[:, 1] += args.origin_offset
     init = config.robot.init_state
     base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(n, env_origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, n, env_origins, base_init, headless=headless)
 
     if not sim.sensor_manager.camera_names:
         print(f"[{args.simulator}] FAIL: no sensors created")
@@ -111,19 +85,6 @@ def main() -> int:
     move = 0.3  # meters to advance the robot toward the panel (+X base frame)
     yaw = math.radians(40.0)  # body yaw
     base_rot = list(init.orientation_xyzw)  # [x, y, z, w] actor-state quaternion order
-
-    def _quat_mul_yaw(q_xyzw, yaw_rad):
-        """Compose a world-Z yaw onto the base orientation (xyzw)."""
-        cz, sz = math.cos(yaw_rad / 2), math.sin(yaw_rad / 2)
-        yq = [0.0, 0.0, sz, cz]  # yaw about +Z (x, y, z, w)
-        x1, y1, z1, w1 = yq
-        x2, y2, z2, w2 = q_xyzw
-        return [
-            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
-            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
-            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
-            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
-        ]
 
     # Keep the robot OUT of the world camera's forward sightline. The camera sits on the camera↔panel
     # axis (y=0) looking +X; the robot spawns on that same axis, so advancing it +X toward the panel —

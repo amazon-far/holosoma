@@ -39,15 +39,14 @@ def _bridge_gantry_off(preset):
     )
 
 
-def _finish_build(sim, num_envs, env_origins, base_init):
-    """Run the shared headless ``setup -> ... -> prepare_sim`` tail and return the sim."""
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
-    sim.create_envs(num_envs, env_origins, base_init)
-    sim.prepare_sim()
-    return sim
+def _with_native(sim_cfg, native):
+    """Return ``sim_cfg`` with its native MuJoCo sim config replaced by ``native`` (if given)."""
+    if native is None:
+        return sim_cfg
+    return dataclasses.replace(
+        sim_cfg,
+        config=dataclasses.replace(sim_cfg.config, sim=dataclasses.replace(sim_cfg.config.sim, mujoco=native)),
+    )
 
 
 def _robot_base_init(robot: RobotConfig):
@@ -70,12 +69,7 @@ def classic_run_sim_config(
     config; ``kinematic_playback`` sets the corresponding ``sim`` flag. ``simulator`` can provide a
     saved preset with its backend overridden to classic. ``robot`` defaults to the 29-DoF G1.
     """
-    sim_cfg = _bridge_gantry_off(simulator or run_sim_values.mujoco)
-    if native is not None:
-        sim_cfg = dataclasses.replace(
-            sim_cfg,
-            config=dataclasses.replace(sim_cfg.config, sim=dataclasses.replace(sim_cfg.config.sim, mujoco=native)),
-        )
+    sim_cfg = _with_native(_bridge_gantry_off(simulator or run_sim_values.mujoco), native)
     if kinematic_playback:
         sim_cfg = dataclasses.replace(
             sim_cfg,
@@ -100,11 +94,11 @@ def build_classic_sim(
 
     ``native``, ``simulator`` and ``robot`` are as for :func:`classic_run_sim_config`.
     """
-    from tests.simulators._sim_harness import launch_simulator
+    from tests.simulators._sim_harness import finish_build, launch_simulator
 
     config = classic_run_sim_config(scene, native=native, simulator=simulator, robot=robot)
     sim, device, _ = launch_simulator(config, device="cpu")
-    return _finish_build(sim, 1, torch.zeros(1, 3, device=device), _robot_base_init(config.robot))
+    return finish_build(sim, 1, torch.zeros(1, 3, device=device), _robot_base_init(config.robot))
 
 
 def build_warp_sim(
@@ -126,14 +120,9 @@ def build_warp_sim(
     pytest.importorskip("mujoco_warp")
     if getattr(run_sim_values.mjwarp.config, "mujoco_backend", None) != MujocoBackend.WARP:
         pytest.skip("mjwarp config is not the Warp backend")
-    from tests.simulators._sim_harness import launch_simulator
+    from tests.simulators._sim_harness import finish_build, launch_simulator
 
-    sim_cfg = _bridge_gantry_off(run_sim_values.mjwarp)
-    if native is not None:
-        sim_cfg = dataclasses.replace(
-            sim_cfg,
-            config=dataclasses.replace(sim_cfg.config, sim=dataclasses.replace(sim_cfg.config.sim, mujoco=native)),
-        )
+    sim_cfg = _with_native(_bridge_gantry_off(run_sim_values.mjwarp), native)
     config = dataclasses.replace(
         RunSimConfig(
             simulator=sim_cfg,
@@ -146,7 +135,7 @@ def build_warp_sim(
     sim, device, _ = launch_simulator(config, device="cuda:0")
     if env_origins is None:
         env_origins = torch.zeros(num_envs, 3, device=device)
-    return _finish_build(sim, num_envs, env_origins, {})
+    return finish_build(sim, num_envs, env_origins, {})
 
 
 def env_shell(sim, num_envs, **extra):
@@ -156,6 +145,17 @@ def env_shell(sim, num_envs, **extra):
     for a full task. ``extra`` carries term-specific fields, e.g. ``robot_config=...``.
     """
     return types.SimpleNamespace(simulator=sim, num_envs=num_envs, device=sim.sim_device, **extra)
+
+
+def base_task_shell(sim):
+    """A ``BaseTask`` wired to a live sim, bypassing its heavy ``__init__``."""
+    from holosoma.envs.base_task.base_task import BaseTask
+
+    task = BaseTask.__new__(BaseTask)
+    task.simulator = sim
+    task.device = sim.sim_device
+    task.num_envs = sim.num_envs
+    return task
 
 
 def object_body_id(sim, name):

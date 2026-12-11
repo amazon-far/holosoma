@@ -244,8 +244,6 @@ class UnitreeInterface final : public RobotInterface {
 
 }  // namespace
 
-bool unitree_sdk_available() { return true; }
-
 std::unique_ptr<RobotInterface> make_unitree_interface(const RobotConfig& robot, int domain_id,
                                                        const std::string& network_interface) {
   const std::string nic = network_interface == "auto" ? detect_robot_interface() : network_interface;
@@ -253,8 +251,6 @@ std::unique_ptr<RobotInterface> make_unitree_interface(const RobotConfig& robot,
 }
 
 #else
-
-bool unitree_sdk_available() { return false; }
 
 std::unique_ptr<RobotInterface> make_unitree_interface(const RobotConfig&, int, const std::string&) {
   throw std::runtime_error(

@@ -320,19 +320,13 @@ DATA_FORMAT_CONSTANTS: dict[str, FormatConstants] = {
     },
 }
 
-# Unified registry: Maps format name to demo joints
-# This is the SINGLE PLACE to add new formats - just add an entry here!
-# No need to update any Literal types - DataFormat is now str with runtime validation
+# Unified registry: Maps format name to demo joints. Add new formats here.
 DEMO_JOINTS_REGISTRY: dict[str, list[str]] = {
     "lafan": LAFAN_DEMO_JOINTS,
     "smplh": SMPLH_DEMO_JOINTS,
     "mocap": MOCAP_DEMO_JOINTS,
     "smplx": SMPLX_DEMO_JOINTS,
 }
-
-# Type alias for data formats - use str to allow dynamic data formats via DEMO_JOINTS_REGISTRY
-# No need to update this when adding new formats - just add to DEMO_JOINTS_REGISTRY above
-DataFormat = str
 
 
 def _validate_data_format(data_format: str) -> None:
@@ -348,9 +342,7 @@ def _validate_data_format(data_format: str) -> None:
 
 @dataclass(frozen=True)
 class MotionDataConfig:
-    # Use str instead of Literal to allow dynamic data formats via DEMO_JOINTS_REGISTRY
-    data_format: str = "smplh"
-    # Use str instead of Literal to allow dynamic robot types
+    data_format: str = "smplh"  # any key of DEMO_JOINTS_REGISTRY
     robot_type: str = "g1"
     robot_defaults: dict[str, RobotDefaults] = field(default_factory=_default_robot_defaults)
 
@@ -369,13 +361,6 @@ class MotionDataConfig:
         """Get demo joints - use override if provided, else use data_format default."""
         if self.demo_joints is not None:
             return self.demo_joints
-
-        if self.data_format not in DEMO_JOINTS_REGISTRY:
-            raise ValueError(
-                f"Unknown data_format: {self.data_format}. "
-                f"Available formats: {list(DEMO_JOINTS_REGISTRY.keys())}. "
-                f"Add your format to DEMO_JOINTS_REGISTRY in config_types/data_type.py"
-            )
         return DEMO_JOINTS_REGISTRY[self.data_format]
 
     @property

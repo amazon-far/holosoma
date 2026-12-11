@@ -23,12 +23,7 @@ class UrdfChain {
   // World orientation (w, x, y, z) of the target link.
   math::Quat orientation(const math::Quat& base_quat_wxyz, const std::vector<double>& dof_pos) const;
 
-  // World position of the target link.
-  math::Vec3 position(const math::Vec3& base_pos, const math::Quat& base_quat_wxyz,
-                      const std::vector<double>& dof_pos) const;
-
   const std::string& root_link() const { return root_link_; }
-  size_t chain_length() const { return chain_.size(); }
 
  private:
   enum class JointType { kFixed, kRevolute, kPrismatic };

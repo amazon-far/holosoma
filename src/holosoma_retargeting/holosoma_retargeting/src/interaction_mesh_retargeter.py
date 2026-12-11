@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import sys
-import time
-from pathlib import Path
 from types import ModuleType
 
 import cvxpy as cp  # type: ignore[import-not-found]
@@ -17,16 +14,8 @@ from tqdm import tqdm
 from viser.extras import ViserUrdf  # type: ignore[import-not-found]
 
 from holosoma_retargeting.config_types.retargeter import FootLockConfig, SelfCollisionConfig
-
-# Add src to path for direct execution
-src_path = Path(__file__).parent.parent / "src"
-sys.path.insert(0, str(src_path))
-
-# Import with type ignore for mypy compatibility
-from mujoco_utils import (  # type: ignore[import-not-found,no-redef]  # noqa: E402
-    _world_mesh_from_geom,
-)
-from utils import (  # type: ignore[import-not-found,no-redef]  # noqa: E402
+from holosoma_retargeting.src.mujoco_utils import candidate_geom_pairs, geom_names, is_object_or_ground_pair
+from holosoma_retargeting.src.utils import (
     calculate_laplacian_coordinates,
     calculate_laplacian_matrix,
     create_interaction_mesh,
@@ -34,7 +23,7 @@ from utils import (  # type: ignore[import-not-found,no-redef]  # noqa: E402
     transform_points_local_to_world,
     transform_points_world_to_local,
 )
-from viser_utils import create_motion_control_sliders  # type: ignore[import-not-found,no-redef]  # noqa: E402
+from holosoma_retargeting.src.viser_utils import create_motion_control_sliders
 
 
 class InteractionMeshRetargeter:
@@ -144,7 +133,7 @@ class InteractionMeshRetargeter:
         # Create complete limits with floating base (-inf, inf) and actuated joint limits
         n_floating_base = 7
         joint_names = [self.robot_model.joint(i).name for i in range(self.robot_model.njnt)]
-        actuated_joints = [(i, name) for i, name in enumerate(joint_names) if name]  # Filter out None names
+        actuated_joints = [(i, name) for i, name in enumerate(joint_names) if name]  # Skip unnamed joints
 
         large_number = 1e6
         complete_lower_limits = np.concatenate(
@@ -165,7 +154,7 @@ class InteractionMeshRetargeter:
         )
 
         # Prevent too much waist twist
-        self.Q_diag = np.zeros(self.nq_a) * 1e-3
+        self.Q_diag = np.zeros(self.nq_a)
         self.Q_diag[np.array(list(self.task_constants.MANUAL_COST.keys())).astype(int)] = list(
             self.task_constants.MANUAL_COST.values()
         )
@@ -253,7 +242,6 @@ class InteractionMeshRetargeter:
         """Setup Viser visualization components."""
         self.server = viser.ViserServer()
 
-        # 1) Ensure a world frame exists (absolute path!)
         try:
             self.server.scene.add_frame("/world", show_axes=False)
         except Exception:
@@ -261,8 +249,6 @@ class InteractionMeshRetargeter:
 
         # Create parent frames for robot and object
         self.robot_base = self.server.scene.add_frame("/world/robot", show_axes=False)
-
-        print("robot_model_path: ", self.robot_model_path)
 
         # Load robot URDF
         self.robot_urdf = yourdfpy.URDF.load(
@@ -301,13 +287,7 @@ class InteractionMeshRetargeter:
         else:
             self.viser_object = None
 
-        # Check the number of actuated joints and their names
         robot_joint_limits = self.viser_robot.get_actuated_joint_limits()
-        print("\nRobot joints:")
-        print("Number of actuated joints:", len(robot_joint_limits))
-        print("Joint names:", list(robot_joint_limits.keys()))
-
-        # Initialize robot with this configuration
         robot_initial_config = np.zeros(len(robot_joint_limits))
         self.viser_robot.update_cfg(robot_initial_config)
 
@@ -318,60 +298,6 @@ class InteractionMeshRetargeter:
             height=8,
             position=(0.0, 0.0, 0.0),
         )
-
-    def draw_mesh_from_geom(self, model, data, geom_id, geom_name, name="/mesh", color=(50, 150, 255), opacity=0.5):
-        """
-        Draw a single MuJoCo mesh geom (already baked to world coords) in viser.
-        color is [0, 255] RGB ints; opacity is [0,1].
-        """
-        if not hasattr(self, "server"):
-            return
-        V, F = _world_mesh_from_geom(model, data, geom_id, geom_name)
-        self.server.scene.add_mesh_simple(
-            name,
-            vertices=V.astype(np.float32),
-            faces=F.astype(np.int32),
-            position=(0.0, 0.0, 0.0),  # already world-frame
-            color=tuple(int(c) for c in color),
-            opacity=float(opacity),
-        )
-
-    def draw_mesh_pair_with_contact(
-        self,
-        model,
-        data,
-        geom_id1,
-        geom_id2,
-        geom1_name,
-        geom2_name,
-        fromto=None,
-        group_name="pair",
-        color1=(50, 150, 255),
-        color2=(255, 120, 60),
-        opacity=0.45,
-        show_segment=True,
-    ):
-        """
-        Draw two meshes and (optionally) a contact/query segment.
-        Uses the existing self.draw_keypoints(...) to visualize points.
-        """
-        # Note: sometime geom does not have mesh, mesh_id will be -1
-        if int(model.geom_dataid[geom_id1]) == -1 or int(model.geom_dataid[geom_id2]) == -1:
-            return
-
-        base = f"/{group_name}"
-        # meshes
-        self.draw_mesh_from_geom(model, data, geom_id1, geom1_name, name=f"{base}/mesh1", color=color1, opacity=opacity)
-        self.draw_mesh_from_geom(model, data, geom_id2, geom2_name, name=f"{base}/mesh2", color=color2, opacity=opacity)
-
-        # contact points (q: green, c: red) via your draw_keypoints
-        if fromto is not None:
-            q = np.asarray(fromto[:3], dtype=float)
-            c = np.asarray(fromto[3:], dtype=float)
-
-            # your existing helper (rgba expects floats 0..1)
-            self.draw_keypoints(q, name=f"{group_name}_q", rgba=(0.0, 1.0, 0.0, 1.0))
-            self.draw_keypoints(c, name=f"{group_name}_c", rgba=(1.0, 0.0, 0.0, 1.0))
 
     def retarget_motion(
         self,
@@ -399,7 +325,11 @@ class InteractionMeshRetargeter:
                 Single array for static points, or list of num_frames arrays for per-frame points.
             foot_sticking_sequences (list): List of foot sticking sequences for each frame.
             q_a_init (np.ndarray, optional): Initial robot configuration.
-            q_a_nominal (np.ndarray, optional): Nominal robot configuration.
+            q_nominal_list (np.ndarray, optional): (num_frames, nq) nominal configurations to track. Used as the
+                initial per-frame configuration in place of q_a_init.
+            original (bool): Track the nominal configuration at full weight on every frame. If False, the
+                nominal-tracking weight decays with nominal_tracking_tau.
+            dest_res_path (str): Path of the npz to save the results to.
 
         Returns:
             tuple: (retargeted_motions, obj_pts_demo_list, obj_pts_list, tetrahedra)
@@ -515,21 +445,15 @@ class InteractionMeshRetargeter:
 
         # Remove previous debug visualization
         if self.debug:
-            for handle in human_kpts_handle_list:
-                handle.remove()
-            human_kpts_handle_list.clear()
-
-            for handle in obj_kpts_demo_handle_list:
-                handle.remove()
-            obj_kpts_demo_handle_list.clear()
-
-            for handle in obj_kpts_handle_list:
-                handle.remove()
-            obj_kpts_handle_list.clear()
-
-            for handle in robot_kpts_handle_list:
-                handle.remove()
-            robot_kpts_handle_list.clear()
+            for handles in (
+                human_kpts_handle_list,
+                obj_kpts_demo_handle_list,
+                obj_kpts_handle_list,
+                robot_kpts_handle_list,
+            ):
+                for handle in handles:
+                    handle.remove()
+                handles.clear()
 
         # Save results
         np.savez(
@@ -558,7 +482,6 @@ class InteractionMeshRetargeter:
                 loop=False,
             )
 
-            # 4) optional: visibility toggle
             with self.server.gui.add_folder("Visibility"):
                 show_meshes_cb = self.server.gui.add_checkbox("Show meshes", self.viser_robot.show_visual)
 
@@ -586,7 +509,6 @@ class InteractionMeshRetargeter:
         foot_sticking: tuple[bool, bool],
         w_nominal_tracking: float = 0.0,
         q_a_nominal: np.ndarray | None = None,
-        verbose=False,
         init_t=False,
         frame_idx: int = 0,
     ):
@@ -595,11 +517,12 @@ class InteractionMeshRetargeter:
             q_locked: the locked robot and object configuration.
             q_a_n_last: the last optimized robot configuration at current time step.
             q_t_last: the robot and object configuration at the last time step.
-            foot_sticking: a sequence of booleans indicating whether the foot [left, right] is sticking to the ground.
-            smpl_joints: the (possibly scaled) SMPL joint positions to match for IK.
-            q_ref: the reference robot configuration.
-            smpl_joints_original: the original SMPL joint positions (used for contact matching).
-            obj_original: the original object pose (used for contact matching).
+            target_laplacian: (V, 3) target Laplacian coordinates of the interaction mesh.
+            adj_list: adjacency list of the interaction mesh.
+            obj_pts_local: object points in the object frame.
+            foot_sticking: dict with one left* and one right* key, True where that foot sticks to the ground.
+            w_nominal_tracking: weight of the nominal-tracking cost.
+            q_a_nominal: nominal configuration of the optimized slice to track.
             init_t: the current time step is the first time step.
             frame_idx: frame index used by explicit foot lock window constraints.
         """
@@ -610,7 +533,7 @@ class InteractionMeshRetargeter:
         q[self.q_a_indices] = q_a_n_last
 
         # Compute Laplacian pieces
-        J_OC_dict, p_OC_dict, _ = self._calc_manipulator_jacobians(
+        J_OC_dict, p_OC_dict = self._calc_manipulator_jacobians(
             q, links=self.laplacian_match_links, obj_frame=(self.object_name != "ground")
         )
         robot_link_keys = list(self.laplacian_match_links.keys())
@@ -654,13 +577,11 @@ class InteractionMeshRetargeter:
         apply_foot_sticking = (self.q_a_init_idx < 12) and self.activate_foot_sticking
         apply_foot_lock = (self.q_a_init_idx < 12) and self.foot_lock.enable
         if apply_foot_sticking or apply_foot_lock:
-            J_WF_dict, p_WF_dict, _ = self._calc_manipulator_jacobians(q, links=self.foot_links, obj_frame=False)
+            J_WF_dict, p_WF_dict = self._calc_manipulator_jacobians(q, links=self.foot_links, obj_frame=False)
 
             # Foot sticking: constrain XY to stay near previous frame position
             if apply_foot_sticking:
-                _, p_WF_t_last_dict, _ = self._calc_manipulator_jacobians(
-                    q_t_last, links=self.foot_links, obj_frame=False
-                )
+                _, p_WF_t_last_dict = self._calc_manipulator_jacobians(q_t_last, links=self.foot_links, obj_frame=False)
                 left_key = right_key = None
                 for key in foot_sticking:
                     if key.lower().startswith("l"):
@@ -742,25 +663,16 @@ class InteractionMeshRetargeter:
 
         # Smoothness cost
         dqa_smooth = q_t_last[self.q_a_indices] - q_a_n_last
-        if np.isscalar(self.smooth_weight):
-            obj_terms.append(self.smooth_weight * cp.sum_squares(dqa - dqa_smooth))
-        else:
-            Wsmooth = np.asarray(self.smooth_weight, dtype=float)
-            if Wsmooth.ndim == 1:
-                obj_terms.append(cp.sum_squares(cp.multiply(np.sqrt(Wsmooth), dqa - dqa_smooth)))
-            else:
-                # if a full matrix was supplied, fall back to quad_form
-                obj_terms.append(cp.quad_form(dqa - dqa_smooth, Wsmooth))
+        obj_terms.append(self.smooth_weight * cp.sum_squares(dqa - dqa_smooth))
 
         problem = cp.Problem(cp.Minimize(cp.sum(obj_terms)), constraints)
 
         # -------- Solve with Clarabel --------
-        solver_kwargs = {"verbose": verbose}
-        problem.solve(solver=cp.CLARABEL, **solver_kwargs)
+        problem.solve(solver=cp.CLARABEL, verbose=False)
         if (problem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE)) and init_t:
             constraints = [c for c in constraints if not isinstance(c, cp.constraints.second_order.SOC)]
             problem = cp.Problem(cp.Minimize(cp.sum(obj_terms)), constraints)
-            problem.solve(solver=cp.CLARABEL, **solver_kwargs)
+            problem.solve(solver=cp.CLARABEL, verbose=False)
 
         if problem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE):
             raise RuntimeError(f"CVXPY solve failed: {problem.status}")
@@ -984,75 +896,6 @@ class InteractionMeshRetargeter:
 
         return kpts_handle_list
 
-    def visualize_motion(
-        self,
-        human_joint_motions,
-        obj_pts_demo,
-        obj_pts,
-        retargeted_motions,
-        tetrahedra,
-        dt=1 / 30,
-        visualize_tetrahedra=False,
-    ):
-        for i in range(len(human_joint_motions)):
-            object_pts_demo = obj_pts_demo[i]
-            object_pts = obj_pts[i]
-            self.draw_keypoints(human_joint_motions[i, self.smplh_mapped_joint_indices], name="human")
-            self.draw_keypoints(object_pts_demo, name="object_demo", rgba=(1, 0, 0, 1))
-            self.draw_keypoints(object_pts, name="object", rgba=(0, 1, 0, 1))
-            self.draw_q(retargeted_motions[i])
-            robot_link_positions = self._get_robot_link_positions(
-                retargeted_motions[i], self.laplacian_match_links.values()
-            )
-            self.draw_keypoints(robot_link_positions, name="robot", rgba=(0, 1, 0, 1))
-            input()
-            if visualize_tetrahedra:
-                self.visualize_tetrahedra(
-                    np.vstack(
-                        [
-                            human_joint_motions[i, self.smplh_mapped_joint_indices],
-                            object_pts_demo,
-                        ]
-                    ),
-                    tetrahedra[i],
-                    name="human_tetrahedra",
-                )
-                self.visualize_tetrahedra(
-                    np.vstack([robot_link_positions, object_pts]),
-                    tetrahedra[i],
-                    name="robot_tetrahedra",
-                    rgba=(0, 1, 1, 1),
-                )
-            else:
-                time.sleep(dt)
-
-    def visualize_tetrahedra(self, vertices, tetrahedra, name="tetrahedra", color=(0, 0, 0, 1)):
-        # Convert color to 0-255 range
-        color_255 = np.array(color[:3]) * 255
-
-        # Prepare points and colors for all edges
-        points = []
-        colors = []
-
-        for tet in tetrahedra:
-            for i in range(4):
-                for j in range(i + 1, 4):
-                    u, v = tet[i], tet[j]
-                    points.extend([vertices[u], vertices[v]])
-                    colors.extend([color_255, color_255])
-
-        # Convert to numpy arrays
-        points = np.array(points)
-        colors = np.array(colors)
-
-        # Add line segments for all edges at once
-        self.server.scene.add_line_segments(
-            f"/{name}",
-            points=points,
-            colors=colors,
-            line_width=0.01,
-        )
-
     def _compute_jacobian_for_contact_relative(self, geom1, geom2, geom1_name, geom2_name, fromto, dist):
         # Get closest points from fromto buffer
         pos1 = fromto[:3]  # closest point on geom1
@@ -1081,33 +924,8 @@ class InteractionMeshRetargeter:
         return nhat_BA_W @ Jc
 
     def _prefilter_pairs_with_mj_collision(self, threshold: float):
-        m, d = self.robot_model, self.robot_data
-        ngeom = m.ngeom
-
-        self._geom_names = [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g) or "" for g in range(ngeom)]
-
-        if not hasattr(self, "_saved_margins"):
-            self._saved_margins = np.empty_like(m.geom_margin)
-        self._saved_margins[:] = m.geom_margin
-
-        m.geom_margin[:] = threshold
-
-        # Run collision. This runs broad→narrow and fills d.contact.
-        mujoco.mj_collision(m, d)
-
-        # Collect unique candidate pairs that involve at least one masked geom
-        candidates = set()
-        for k in range(d.ncon):
-            c = d.contact[k]
-            g1, g2 = int(c.geom1), int(c.geom2)
-            if g1 < 0 or g2 < 0:
-                continue
-            candidates.add((min(g1, g2), max(g1, g2)))
-
-        # Restore margins to keep physics untouched
-        m.geom_margin[:] = self._saved_margins
-
-        return candidates
+        self._geom_names = geom_names(self.robot_model)
+        return candidate_geom_pairs(self.robot_model, self.robot_data, threshold)
 
     def _update_jacobians_and_phis_from_q(self, q: np.ndarray):
         self.robot_data.qpos[:] = q
@@ -1124,27 +942,8 @@ class InteractionMeshRetargeter:
         fromto = np.zeros(6, dtype=float)
 
         # 2) Precise distance only on candidates (early-exit at threshold)
-        contype, conaff = m.geom_contype, m.geom_conaffinity
-
-        def masks_ok(g1, g2):
-            if contype[g1] == 0 and conaff[g1] == 0:
-                return False
-            if contype[g2] == 0 and conaff[g2] == 0:
-                return False
-            if self.object_name in self._geom_names[g1] and "ground" in self._geom_names[g2]:
-                return False
-            if "ground" in self._geom_names[g1] and self.object_name in self._geom_names[g2]:
-                return False
-            return (
-                self.object_name in self._geom_names[g1]
-                or self.object_name in self._geom_names[g2]
-                or "ground" in self._geom_names[g1]
-                or "ground" in self._geom_names[g2]
-            )
-
         for g1, g2 in candidates:
-            # Optional: keep your own filters here (e.g., skip object-ground, only keep interaction with object/ground)
-            if not masks_ok(g1, g2):
+            if not is_object_or_ground_pair(m, self._geom_names, self.object_name, g1, g2):
                 continue
 
             fromto[:] = 0.0
@@ -1156,31 +955,14 @@ class InteractionMeshRetargeter:
                 Js[(g1, g2)] = J_rel
                 phis[(g1, g2)] = float(dist)
 
-                # For debug
-                # self.draw_mesh_pair_with_contact(self.robot_model, self.robot_data, g1, g2,   \
-                #     self._geom_names[g1], self._geom_names[g2], fromto=fromto)
-
         return Js, phis
 
-    def _world_to_body_frame(self, p_w: np.ndarray, body_idx: int) -> np.ndarray:
-        """Transform point from world frame to body frame."""
-        p_w = np.asarray(p_w).reshape(3)
-        body_pos = self.robot_data.xpos[body_idx].reshape(3)
-        body_mat = self.robot_data.xmat[body_idx].reshape(3, 3)
-        return body_mat.T @ (p_w - body_pos)
-
-    def _get_geometry_name(self, geom_id: int) -> str:
-        """Get geometry name from ID."""
-        return mujoco.mj_id2name(self.robot_model, mujoco.mjtObj.mjOBJ_GEOM, geom_id)
-
-    def _build_transform_qdot_to_qvel_fast(self, use_world_omega=True):
+    def _build_transform_qdot_to_qvel_fast(self):
         """
         Return T(q) (nv x nq) such that v = T(q) @ qdot.
         - Free root: qpos=[x,y,z, qw,qx,qy,qz], qvel=[vx,vy,vz, ωx,ωy,ωz]
         where ω and v are WORLD-expressed in MuJoCo.
-        - 23 hinge joints: v = qdot.
-
-        If use_world_omega=False, uses BODY-omega mapping (for debugging).
+        - Hinge and slide joints: v = qdot.
         """
         nq, nv = self.robot_model.nq, self.robot_model.nv
         T = np.zeros((nv, nq), dtype=float)
@@ -1196,18 +978,6 @@ class InteractionMeshRetargeter:
             int(mujoco.mjtJoint.mjJNT_SLIDE),
         }
 
-        # ---- root free joint (assumed joint 0) ----
-        j0 = 0
-        assert int(self.robot_model.jnt_type[j0]) == free_joint_type
-        qadr = self.robot_model.jnt_qposadr[j0]  # 0
-        dadr = self.robot_model.jnt_dofadr[j0]  # 0
-
-        # Linear block: v_lin = xyz_dot
-        T[dadr : dadr + 3, qadr : qadr + 3] = np.eye(3)
-
-        # Angular block: ω_* = 2 * E_*(q) * quat_dot
-        w, x, y, z = self.robot_data.qpos[qadr + 3 : qadr + 7]
-
         def get_e_world(qw, qx, qy, qz):
             return np.array(
                 [
@@ -1217,17 +987,6 @@ class InteractionMeshRetargeter:
                 ]
             )
 
-        def get_e_body(qw, qx, qy, qz):
-            return np.array(
-                [
-                    [-qx, qw, -qz, qy],
-                    [-qy, qz, qw, -qx],
-                    [-qz, -qy, qx, qw],
-                ]
-            )
-
-        E_fn = get_e_world if use_world_omega else get_e_body
-
         # ---- FREE joint #1 (human/root): use model addresses, but this should be the first joint ----
         j_free1 = 0
         assert int(self.robot_model.jnt_type[j_free1]) == free_joint_type
@@ -1235,7 +994,7 @@ class InteractionMeshRetargeter:
         dadr1 = int(self.robot_model.jnt_dofadr[j_free1])  # start of its 6 qvel dofs
 
         qw, qx, qy, qz = self.robot_data.qpos[qadr1 + 3 : qadr1 + 7]
-        E1 = 2.0 * E_fn(qw, qx, qy, qz)
+        E1 = 2.0 * get_e_world(qw, qx, qy, qz)
         # linear-first: v_W = rdot, ω_W = 2E(q) * quat_dot
         T[dadr1 + 0 : dadr1 + 3, qadr1 + 0 : qadr1 + 3] = np.eye(3)  # v block
         T[dadr1 + 3 : dadr1 + 6, qadr1 + 3 : qadr1 + 7] = E1  # ω block
@@ -1252,7 +1011,7 @@ class InteractionMeshRetargeter:
             dadr2 = int(self.robot_model.jnt_dofadr[j_free2])  # its 6 qvel dofs (often at nv-6)
 
             qw, qx, qy, qz = self.robot_data.qpos[qadr2 + 3 : qadr2 + 7]
-            E2 = 2.0 * E_fn(qw, qx, qy, qz)
+            E2 = 2.0 * get_e_world(qw, qx, qy, qz)
             T[dadr2 + 0 : dadr2 + 3, qadr2 + 0 : qadr2 + 3] = np.eye(3)  # v block
             T[dadr2 + 3 : dadr2 + 6, qadr2 + 3 : qadr2 + 7] = E2  # ω block
 
@@ -1304,7 +1063,6 @@ class InteractionMeshRetargeter:
         q: np.ndarray,
         links: dict[str, str],
         obj_frame: bool = False,
-        point_offsets: np.ndarray | None = None,
     ):
         """Compute position-based Jacobians using MuJoCo."""
         J_XC_dict = {}
@@ -1329,12 +1087,7 @@ class InteractionMeshRetargeter:
         for name, link_name in links.items():
             body_id = mujoco.mj_name2id(self.robot_model, mujoco.mjtObj.mjOBJ_BODY, link_name)
 
-            if point_offsets is not None:
-                pC_B = point_offsets
-            else:
-                pC_B = np.zeros(3)
-
-            J = self._calc_contact_jacobian_from_point(body_id, pC_B)
+            J = self._calc_contact_jacobian_from_point(body_id, np.zeros(3))
             pos_world = self.robot_data.xpos[body_id]
 
             if obj_frame:
@@ -1345,12 +1098,10 @@ class InteractionMeshRetargeter:
                 J_XC = J
 
             # Store reduced Jacobian and position with hard copies to avoid aliasing
-            J_XC_dict[name] = np.array(J_XC[:, self.q_a_indices], dtype=float, copy=True)  # FIX (copy)
+            J_XC_dict[name] = np.array(J_XC[:, self.q_a_indices], dtype=float, copy=True)
             p_XC_dict[name] = np.array(p_XC, dtype=float, copy=True)
 
-        P_WO = {"position": obj_pos, "rotation": obj_rot} if obj_frame else None
-
-        return J_XC_dict, p_XC_dict, P_WO
+        return J_XC_dict, p_XC_dict
 
     def _get_robot_link_positions(self, q, link_names):
         """Get robot link positions for given configuration using Mujoco."""
@@ -1373,7 +1124,7 @@ class InteractionMeshRetargeter:
                 raise ValueError(f"Body {link_name} not found in Mujoco model")
 
             # Get position in world frame
-            # xpos gives us the position of the body's center of mass in world coordinates
+            # xpos is the body frame origin in world coordinates (xipos is the COM)
             pos = self.robot_data.xpos[body_id].copy()
             robot_link_positions.append(pos)
 

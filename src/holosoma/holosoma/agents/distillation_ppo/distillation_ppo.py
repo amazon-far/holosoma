@@ -1,7 +1,6 @@
 """PPO + DAgger (distillation) combined-loss algorithm.
 
-Holosoma-native port of an internal FAR ``DepthDistillationPPO``, which is in
-turn built on rsl_rl's :class:`Distillation` algorithm
+Built on rsl_rl's :class:`Distillation` algorithm
 (``rsl_rl/algorithms/distillation.py``, BSD-3-Clause; see
 ``THIRD_PARTY_LICENSES``). The lineage is visible in the shared design: behavior
 cloning against the teacher's *actions* rather than against a latent, and the
@@ -33,7 +32,12 @@ from typing_extensions import NotRequired
 
 from holosoma.agents.distillation.base import CRITIC_GROUP, DistillationBase
 from holosoma.agents.distillation_ppo.rollout_storage import RolloutStorageDistillation
-from holosoma.agents.modules.advantages import compute_gae_returns, normalize_advantages
+from holosoma.agents.modules.advantages import (
+    clipped_surrogate_loss,
+    clipped_value_loss,
+    gae_returns_and_advantages,
+    timeout_bootstrap,
+)
 from holosoma.agents.modules.module_utils import setup_student_teacher_module
 from holosoma.agents.modules.student_teacher_modules import StudentTeacherCritic
 from holosoma.config_types.algo import DistillationPPOConfig
@@ -73,13 +77,13 @@ class DistillationPPO(DistillationBase):
     ``evaluate_policy``) so the training entrypoint is agnostic to which
     algorithm is being instantiated.
 
-    Multi-GPU training mirrors holosoma's PPO and the reference
-    DepthDistillationPPO. Under torchrun, each rank runs its own env shard; the
-    optimizer step is kept in sync by (a) broadcasting initial weights from rank
-    0, (b) all-reducing gradients before optimizer.step, (c) all-reducing the KL
-    estimate before the adaptive-LR schedule, (d) broadcasting the LR decision
-    from rank 0 so every rank advances its optimizer in lockstep, and (e)
-    synchronizing curriculum state before every rollout.
+    Multi-GPU training mirrors holosoma's PPO. Under torchrun, each rank runs
+    its own env shard; the optimizer step is kept in sync by (a) broadcasting
+    initial weights from rank 0, (b) all-reducing gradients before
+    optimizer.step, (c) all-reducing the KL estimate before the adaptive-LR
+    schedule, (d) broadcasting the LR decision from rank 0 so every rank
+    advances its optimizer in lockstep, and (e) synchronizing curriculum state
+    before every rollout.
     """
 
     config: DistillationPPOConfig
@@ -114,10 +118,9 @@ class DistillationPPO(DistillationBase):
     def _build_optimizer(self) -> None:
         """Build the student, critic, depth-backbone, and std AdamW groups.
 
-        The depth backbone is isolated so it can use the stronger regularization
-        from the reference distillation recipe without also decaying the
-        student MLP. The ``std`` group remains separate so its learning rate can
-        be toggled while PPO warms up.
+        The depth backbone is isolated so it can use stronger regularization
+        without also decaying the student MLP. The ``std`` group remains
+        separate so its learning rate can be toggled while PPO warms up.
         """
         lr, weight_decay = self.config.learning_rate, self.config.weight_decay
         param_groups: list[dict[str, Any]] = [
@@ -172,10 +175,9 @@ class DistillationPPO(DistillationBase):
         """Zero the std param group's LR while DAgger dominates the loss.
 
         When PPO is active, the std group follows the *current* decayed
-        ``self.learning_rate`` (mirrors the reference implementation).
-        Using ``self.config.learning_rate`` instead would insulate the std
-        parameter from the KL-driven adaptive LR decay and let it drift to
-        a higher steady-state value than the reference's.
+        ``self.learning_rate``. Using ``self.config.learning_rate`` would
+        insulate the std parameter from the KL-driven adaptive LR decay and let
+        it drift to a higher steady-state value.
         """
         std_lr = 0.0 if self.ppo_coef <= self.config.ppo_active_threshold else self.learning_rate
         self.optimizer.param_groups[self._STD_GROUP_IDX]["lr"] = std_lr
@@ -199,10 +201,7 @@ class DistillationPPO(DistillationBase):
                 # Read the gate before ``env.step``: it describes the state the
                 # action was taken in, and stepping advances the motion phase.
                 ppo_gate = self._get_ppo_gate().detach()
-                # Let an application accumulate per-motion-frame statistics while
-                # the frame index is still live. Done here rather than in the
-                # update loop because the rollout storage carries no frame index,
-                # and a one-step lag is irrelevant against the EMA's time constant.
+                # Before ``env.step``, while the env still reports the frame the action was taken in.
                 self._update_ppo_gate_stats(action_mean, teacher_actions, teacher.valid)
 
                 # During warmup the teacher drives the environment. Student
@@ -220,9 +219,7 @@ class DistillationPPO(DistillationBase):
                 if time_outs is not None and final_critic_obs is not None:
                     # Final observations of envs that did not just time out are stale.
                     final_values = self.policy.evaluate({"critic_obs": final_critic_obs}).detach()
-                    final_rewards += torch.where(
-                        time_outs.to(self.device), self.config.gamma * torch.squeeze(final_values, 1), 0.0
-                    )
+                    final_rewards += timeout_bootstrap(time_outs.to(self.device), final_values, self.config.gamma)
 
                 self.storage.add(
                     **obs,
@@ -265,9 +262,15 @@ class DistillationPPO(DistillationBase):
         dones: torch.Tensor,
         rewards: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        returns = compute_gae_returns(last_values, values, dones, rewards, self.config.gamma, self.config.lam)
-        advantages = normalize_advantages(returns - values, self.gpu_world_size if self.is_multi_gpu else None)
-        return returns, advantages
+        return gae_returns_and_advantages(
+            last_values,
+            values,
+            dones,
+            rewards,
+            self.config.gamma,
+            self.config.lam,
+            self.gpu_world_size if self.is_multi_gpu else None,
+        )
 
     # ------------------------------------------------------------ training step
 
@@ -279,11 +282,8 @@ class DistillationPPO(DistillationBase):
         reproduces the scalar behaviour exactly and a gate of 0 makes the
         transition pure DAgger.
 
-        Defaults to all-ones, i.e. inert. Override to concentrate the reward
-        pressure on the part of a clip that needs it — reward and imitation do
-        not cost the same everywhere, so a skill that only imitation can't hold
-        (a climb, say) can keep its PPO term while phases that imitation handles
-        better (flat locomotion) run pure DAgger.
+        Defaults to all-ones, i.e. inert. Read once per rollout step, before
+        ``env.step``, and stored with the transition.
         """
         return torch.ones(self.env.num_envs, 1, device=self.device)
 
@@ -294,9 +294,8 @@ class DistillationPPO(DistillationBase):
 
         ``teacher_valid`` (``[N]`` bool) marks the envs a teacher produced a label for.
 
-        No-op by default. Override alongside :meth:`_get_ppo_gate` to make the
-        gate adapt to where imitation is actually falling short, rather than to a
-        hand-specified window.
+        Called once per rollout step, before ``env.step``. No-op by default;
+        override alongside :meth:`_get_ppo_gate`.
         """
         return
 
@@ -339,8 +338,7 @@ class DistillationPPO(DistillationBase):
             "ppo_coef": float(self.ppo_coef),
             "warmup_active": float(self._warmup_active),
             # Mirror the rsl_rl runner's `Loss/learning_rate` (emitted from
-            # its on_policy_runner) so the wandb schema matches the reference
-            # implementation.
+            # its on_policy_runner) so the wandb schema matches rsl_rl's.
             "learning_rate": float(self.learning_rate),
         }
         if num_updates > 0:
@@ -427,44 +425,16 @@ class DistillationPPO(DistillationBase):
         else:
             kl_mean = torch.tensor(0.0, device=self.device)
 
-        # Surrogate loss.
-        ratio = torch.exp(log_prob - torch.squeeze(old_log_prob))
-        surrogate = -torch.squeeze(advantages) * ratio
-        surrogate_clipped = -torch.squeeze(advantages) * torch.clamp(
-            ratio, 1.0 - self.config.clip_param, 1.0 + self.config.clip_param
-        )
-        surrogate_per_sample = torch.max(surrogate, surrogate_clipped)
+        surrogate_per_sample = clipped_surrogate_loss(log_prob, old_log_prob, advantages, self.config.clip_param)
         surrogate_loss = surrogate_per_sample.mean()
-
-        # Clipped value loss.
-        value_clipped = target_values + (value - target_values).clamp(-self.config.clip_param, self.config.clip_param)
-        value_losses = (value - returns).pow(2)
-        value_losses_clipped = (value_clipped - returns).pow(2)
-        value_loss = torch.max(value_losses, value_losses_clipped).mean()
+        value_loss = clipped_value_loss(value, target_values, returns, self.config.clip_param)
 
         entropy_mean = entropy.mean()
 
         dagger_per_sample = self._dagger_loss_per_sample(student_mean, teacher_actions, teacher_valid)
 
-        # Combined loss. Matches the reference DepthDistillationPPO formula:
-        # value loss is **always active**
-        # (ungated by ppo_coef) so the critic and the shared depth backbone
-        # keep training from iteration 0; only the PPO surrogate + entropy
-        # term is gated by ppo_coef. The DAgger term is independently scaled
-        # by (1 - ppo_coef).
-        #
-        # The split is applied **per sample**: the effective coefficient is
-        # ``gate * ppo_coef``, so a transition with gate 0 is pure DAgger and one
-        # with gate 1 behaves exactly as the scalar formula did. With the default
-        # all-ones gate this reduces to the previous expression identically.
-        #
-        # Deliberately a plain batch mean rather than normalising each term by
-        # its own weight mass. A gated sample then keeps *exactly* the PPO/DAgger
-        # balance it had under the scalar formula, which is what makes a gated run
-        # comparable to an ungated one. The total PPO gradient does shrink with
-        # the gated fraction, but Adam is invariant to a uniform rescaling of the
-        # gradient, so this costs far less than it looks; normalising instead
-        # would silently redefine what ``ppo_coef`` means.
+        # Combined loss: value loss ungated; surrogate+entropy scaled by ``gate * ppo_coef``, DAgger by
+        # ``1 - gate * ppo_coef``. A plain batch mean, so a gated sample keeps the scalar PPO/DAgger balance.
         gate = torch.squeeze(mini_batch["ppo_gate"], -1)
         coef = gate * self.ppo_coef
         ppo_loss = (
@@ -479,14 +449,8 @@ class DistillationPPO(DistillationBase):
             "total_loss": total_loss.detach(),
             "surrogate_loss": surrogate_loss.detach(),
             "value_loss": value_loss.detach(),
-            # Logged as "behavior" to match the reference distillation loss
-            # dict key. The reference bakes (1 - ppo_coef) into the tensor
-            # before .item(); we mirror that here so the plot scales line up
-            # across the two codebases. The actual BC gradient magnitude is
-            # unchanged — the (1 - ppo_coef) factor is already applied to
-            # `total_loss` above. With per-sample gating that weight varies, so
-            # use its batch mean rather than the scalar ``1 - ppo_coef`` (which
-            # would misreport whenever the gate is not all-ones).
+            # Logged as "behavior", rsl_rl Distillation's loss key, with the per-sample DAgger weight
+            # applied for plotting only; ``total_loss`` already carries it.
             "behavior": ((1.0 - coef) * dagger_per_sample).mean().detach(),
             "entropy_mean": entropy_mean.detach(),
             "mean_kl": kl_mean.detach(),
@@ -504,8 +468,7 @@ class DistillationPPO(DistillationBase):
         sigma: torch.Tensor,
         weights: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        # Closed-form KL for diagonal Gaussians; matches the reference
-        # implementation's adaptive-LR formula.
+        # Closed-form KL for diagonal Gaussians, for the adaptive-LR schedule.
         with torch.inference_mode():
             kl = torch.sum(
                 torch.log(sigma / old_sigma + 1.0e-5)
@@ -517,8 +480,7 @@ class DistillationPPO(DistillationBase):
                 kl_mean = torch.mean(kl)
                 # Average the KL estimate across ranks so every rank makes the
                 # same adaptive-LR decision. Ranks hold equal batches, so this is
-                # the global mean. Matches holosoma PPO and the reference
-                # implementation.
+                # the global mean. Matches holosoma PPO.
                 if self.is_multi_gpu:
                     torch.distributed.all_reduce(kl_mean, op=torch.distributed.ReduceOp.SUM)
                     kl_mean /= self.gpu_world_size
@@ -550,8 +512,7 @@ class DistillationPPO(DistillationBase):
             self.learning_rate = lr_tensor.item()
 
         # Push the decayed LR to all groups, including the std group when it
-        # is active (ppo_coef > ppo_active_threshold). Matches the reference
-        # implementation, which updates every param group.
+        # is active (ppo_coef > ppo_active_threshold).
         for idx, group in enumerate(self.optimizer.param_groups):
             if idx == self._STD_GROUP_IDX and self.ppo_coef <= self.config.ppo_active_threshold:
                 # Still gated to 0 while DAgger dominates; don't overwrite.

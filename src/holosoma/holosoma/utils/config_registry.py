@@ -13,13 +13,12 @@ import sys
 import typing
 import warnings
 from collections.abc import Callable
+from importlib.metadata import entry_points
 from types import ModuleType
 from typing import Any, TypeVar, cast
 
 import tyro
 from loguru import logger
-
-from holosoma.utils.pycompat import entry_points
 
 T = TypeVar("T")
 
@@ -30,7 +29,8 @@ def deprecated_defaults_alias(module_name: str, registry: ConfigRegistry) -> Cal
     def __getattr__(name: str) -> Any:  # noqa: N807 - PEP 562 module-level hook
         if name == "DEFAULTS":
             warnings.warn(
-                f"{module_name}.DEFAULTS is deprecated; use the module's *_REGISTRY name instead.",
+                f"{module_name}.DEFAULTS is deprecated; use the module's *_REGISTRY name instead. "
+                "It will be removed after 2027-03-01.",
                 DeprecationWarning,
                 stacklevel=2,
             )
@@ -97,7 +97,7 @@ def _discover_registries() -> None:
 
     for info in pkgutil.iter_modules(config_values.__path__):
         # Leaf modules import any package-specific presets they need.
-        if info.ispkg or info.name == "registry":
+        if info.ispkg:
             continue
         importlib.import_module(f"{config_values.__name__}.{info.name}")
 
@@ -226,7 +226,7 @@ def parse_config(
         The parsed config instance.
     """
     from holosoma.utils.tyro_utils import (
-        TYRO_CONIFG,
+        TYRO_CONFIG,
         dynamic_dict_decl_pattern,
         find_dynamic_dict_fields,
         pop_dynamic_dict_args,
@@ -254,7 +254,7 @@ def parse_config(
         if built:
             dynamic_defaults[field_name] = built
 
-    kwargs: dict[str, Any] = {"config": TYRO_CONIFG, "args": argv, **tyro_kwargs}
+    kwargs: dict[str, Any] = {"config": TYRO_CONFIG, "args": argv, **tyro_kwargs}
     merged_default = _merge_dynamic_default(config_type, default, dynamic_defaults, argv)
     if merged_default is not None:
         kwargs["default"] = merged_default

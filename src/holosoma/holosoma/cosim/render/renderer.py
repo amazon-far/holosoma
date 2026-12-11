@@ -28,7 +28,7 @@ from holosoma.config_types.env import EnvConfig, get_run_sim_env_config
 from holosoma.config_types.run_sim import RunSimConfig
 from holosoma.cosim.base import PeerHandler
 from holosoma.cosim.bridge import PeerBridge, Snapshot
-from holosoma.cosim.cuda import BufferSpec, FieldSpec
+from holosoma.cosim.cuda import BufferSpec, FieldSpec, dtype_name
 from holosoma.cosim.render.plugin import scene_layout
 from holosoma.envs.base_task.base_task import BaseTask
 from holosoma.envs.simulation_task import simulation_env_origins
@@ -139,7 +139,7 @@ class RenderHandler(PeerHandler):
         wanted = {}
         for name in own_state.writable_names():
             own = own_state.get(name)
-            wanted[name] = (tuple(own.shape), str(own.dtype).removeprefix("torch."))
+            wanted[name] = (tuple(own.shape), dtype_name(own.dtype))
         return self.matching_fields(fields, wanted)
 
     def link(self, imports: Mapping[str, torch.Tensor]) -> Mapping[str, torch.Tensor]:
@@ -156,7 +156,7 @@ class RenderHandler(PeerHandler):
         if field.name not in state.names():
             raise ValueError(f"Peer has no output {field.name!r} for the head to read")
         output = state.get(field.name)
-        own = FieldSpec(field.name, tuple(output.shape), str(output.dtype).removeprefix("torch."))
+        own = FieldSpec(field.name, tuple(output.shape), dtype_name(output.dtype))
         if field != own:
             raise ValueError(f"Output {field.name!r} differs between simulators: head {field}, peer {own}")
         return output

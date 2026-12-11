@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""
-Policy Runner Script with Tyro Configuration
-
-This script uses Tyro configuration system to run different policy types.
+"""Run an inference preset on a robot or simulator.
 
 Usage:
     python run_policy.py inference:g1-29dof-loco --task.model-path path/to/model.onnx
@@ -16,8 +13,11 @@ Contextual (depth-conditioned) presets need a depth source:
 
 from __future__ import annotations
 
+import argparse
+import os
 import sys
 import traceback
+from dataclasses import replace
 
 from loguru import logger
 
@@ -30,8 +30,8 @@ from holosoma_inference.utils.misc import restore_terminal_settings
 from holosoma_inference.utils.session_recorder import SessionRecorder
 
 
-def _print_control_guide(policy_class, use_joystick: bool, dual_mode: bool = False):
-    """Print control guide for users."""
+def _print_control_guide(policy_class, use_joystick: bool, dual_mode: bool = False, simulator: bool = False):
+    """Print control guide for users. ``simulator`` adds the MuJoCo window controls."""
     is_wbt = getattr(policy_class, "is_wbt", False) or issubclass(policy_class, WholeBodyTrackingPolicy)
 
     logger.info("=" * 80)
@@ -82,11 +82,12 @@ def _print_control_guide(policy_class, use_joystick: bool, dual_mode: bool = Fal
             logger.info("  q/e        - Increase/decrease angular velocity (turn left/right)")
             logger.info("  z          - Set all velocities to zero")
 
-    logger.info("")
-    logger.info("🎬 MuJoCo Simulator Controls (⚠️  ONLY in MuJoCo window, NOT this terminal!):")
-    logger.info("  7/8        - Decrease/increase elastic band length")
-    logger.info("  9          - Toggle elastic band enable/disable")
-    logger.info("  BACKSPACE  - Reset simulation")
+    if simulator:
+        logger.info("")
+        logger.info("🎬 MuJoCo Simulator Controls (⚠️  ONLY in MuJoCo window, NOT this terminal!):")
+        logger.info("  7/8        - Decrease/increase elastic band length")
+        logger.info("  9          - Toggle elastic band enable/disable")
+        logger.info("  BACKSPACE  - Reset simulation")
 
     if dual_mode:
         logger.info("")
@@ -161,7 +162,6 @@ def run_policy(
 
     depth_source = None
     try:
-        # Determine policy class based on observation type
         policy_class = _select_policy_class(config)
         dual_mode = config.secondary is not None
 
@@ -175,9 +175,8 @@ def run_policy(
         logger.info("✅ Policy initialized successfully!")
         depth_source = _start_depth_source(policy, config, depth_shm, depth_topic, depth_heartbeat)
         use_joystick = bool({"joystick", "interface"} & {config.task.velocity_input, config.task.state_input})
-        _print_control_guide(policy_class, use_joystick, dual_mode=dual_mode)
-        # Optional per-session rosbag: records ros2 bag record --all for this run
-        # only, stopping (and printing the bag path) on Ctrl-C / completion / error.
+        # The "lo" loopback interface is the sim bridge's.
+        _print_control_guide(policy_class, use_joystick, dual_mode=dual_mode, simulator=config.task.interface == "lo")
         with SessionRecorder.from_debug_config(config.task.debug):
             policy.run()
         logger.info("✅ Policy execution completed!")
@@ -219,9 +218,6 @@ def _split_secondary_args(argv: list[str]) -> tuple[list[str], list[str]]:
 
 def main(annotated_config=None):
     """Main entry point. Extensions can pass their own AnnotatedInferenceConfig."""
-    import argparse
-    import os
-
     # Interactive entrypoint: default to DEBUG so per-tick logs (e.g. Motion
     # timestep) are visible. Service mode keeps the loguru default (INFO).
     os.environ.setdefault("LOGURU_LEVEL", "DEBUG")
@@ -269,29 +265,27 @@ def main(annotated_config=None):
         annotated_config = get_annotated_inference_config
     config = parse_config(annotated_config, args=primary_argv)
 
-    from dataclasses import replace as _replace
-
     if disable_secondary:
-        config = _replace(config, secondary=None)
+        config = replace(config, secondary=None)
     elif secondary_preset:
         preset = INFERENCE_REGISTRY.get(secondary_preset)
         if preset is None:
             logger.error(f"Unknown secondary preset: {secondary_preset}")
             logger.info(f"Available presets: {list(INFERENCE_REGISTRY.keys())}")
             sys.exit(1)
-        preset = _replace(preset, secondary=None)
+        preset = replace(preset, secondary=None)
 
         # Parse secondary overrides against the preset defaults
         if secondary_argv:
             secondary = parse_config(InferenceConfig, args=secondary_argv, default=preset)
         else:
             secondary = preset
-        config = _replace(config, secondary=secondary)
+        config = replace(config, secondary=secondary)
     elif secondary_argv:
         # --secondary.* overrides on the config's default secondary
         if config.secondary is not None:
             secondary = parse_config(InferenceConfig, args=secondary_argv, default=config.secondary)
-            config = _replace(config, secondary=secondary)
+            config = replace(config, secondary=secondary)
         else:
             logger.warning("--secondary.* args ignored: no default secondary in this config")
 

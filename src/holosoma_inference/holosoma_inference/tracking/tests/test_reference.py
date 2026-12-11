@@ -6,12 +6,12 @@ import numpy as np
 import pytest
 
 from holosoma_inference.tracking.reference import ReferenceMotion, forward_difference_joint_velocity
-from holosoma_inference.tracking.tests.helpers import ROBOT_DOF_NAMES, make_clip, release_contract
+from holosoma_inference.tracking.tests.helpers import ROBOT_DOF_NAMES, ReleaseContract, make_clip
 
 
 def _load(path, **kwargs):
     options = {
-        "dof_names": release_contract("local").dof_names,
+        "dof_names": ReleaseContract("local").dof_names,
         "anchor_body": "pelvis",
         "joint_velocity": "forward_difference",
         "control_rate_hz": 50.0,
@@ -29,7 +29,7 @@ def test_forward_differences_are_per_segment_and_the_last_frame_repeats_an_earli
 def test_clip_is_read_in_the_requested_joint_order(tmp_path):
     clip = make_clip(12, walking=False)
     np.savez(tmp_path / "clip.npz", **clip)
-    names = release_contract("local").dof_names
+    names = ReleaseContract("local").dof_names
     reference = _load(tmp_path / "clip.npz", dof_names=names)
     order = [ROBOT_DOF_NAMES.index(name) for name in names]
     joints = clip["joint_pos"][:, 7:].astype(np.float32)

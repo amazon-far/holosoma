@@ -1,46 +1,30 @@
 from __future__ import annotations
 
 import builtins
-import copy
-import dataclasses
-import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from typing import Any
-
-import pathlib
-import trimesh
 
 from holosoma.utils.robot_names import configure_robot_names
 from holosoma.config_types.full_sim import FullSimConfig
 import isaaclab.sim as sim_utils
-import isaaclab.terrains as terrain_gen
 import isaacsim.core.utils.stage as stage_utils
-import omni.log
 import torch
 from pxr import Usd
 from isaaclab.assets import Articulation
-from isaaclab.envs import ViewerCfg, mdp
-from isaaclab.managers import EventManager, SceneEntityCfg
-from isaaclab.managers import EventTermCfg as EventTerm
+from isaaclab.envs import ViewerCfg
 from isaaclab.scene import InteractiveScene, InteractiveSceneCfg
 from isaaclab.sensors import ContactSensor, RayCaster, TiledCamera
 from isaaclab.sim import PhysxCfg, SimulationCfg, SimulationContext
 from isaaclab.sim.utils import bind_physics_material
-from isaaclab.terrains import TerrainGeneratorCfg
 from isaaclab.utils.buffers import TimestampedBuffer
 from isaaclab.utils.timer import Timer
 from isaacsim.core.simulation_manager import SimulationManager
 from loguru import logger
-from omegaconf import DictConfig
 
 from holosoma.config_types.scene import SceneConfig
-from holosoma.config_types.simulator import SimulatorInitConfig
 from holosoma.managers.terrain import TerrainManager
-from holosoma.simulator.shared.root_states import robot_rows
 from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
 from holosoma.hooks import HookRegistry, Phase
-from holosoma.simulator.isaacsim.event_cfg import EventCfg
-from holosoma.simulator.isaacsim.events import randomize_body_com, randomize_rigid_body_inertia
 from holosoma.simulator.isaacsim import light_setup, sensor_setup
 from holosoma.simulator.isaacsim.contact_setup import IsaacContactReader
 from holosoma.simulator.isaacsim.viewer_input import ViewerInputController
@@ -64,14 +48,9 @@ from holosoma.simulator.shared.object_registry import ObjectType
 from holosoma.simulator.shared.raycast_depth_camera import RayCastDepthCamera
 from holosoma.simulator.isaacsim.render_capture import RenderCapture
 from holosoma.simulator.isaacsim.state_adapter import IsaacSimStateAdapter
-from holosoma.simulator.isaacsim.prim_utils import log_robot_properties, print_prim_tree
+from holosoma.simulator.isaacsim.prim_utils import log_robot_properties
 from holosoma.simulator.isaacsim.video_recorder import IsaacSimVideoRecorder
-from holosoma.simulator.shared.virtual_gantry import (
-    VirtualGantry,
-    create_virtual_gantry,
-    GantryCommand,
-    GantryCommandData,
-)
+from holosoma.simulator.shared.virtual_gantry import create_virtual_gantry
 
 from holosoma.simulator.types import ActorNames, ActorIndices, EnvIds, ActorStates, ActorPoses
 
@@ -80,11 +59,6 @@ class IsaacSim(BaseSimulator):
     def __init__(self, tyro_config: FullSimConfig, terrain_manager: TerrainManager, device: str, hooks: HookRegistry):
         super().__init__(tyro_config, terrain_manager, device, hooks)
         self._render_capture: RenderCapture | None = None
-
-        # Public interface attribute read across backends (video_recorder, virtual_gantry,
-        # simulator_bridge). For IsaacSim it always equals self.sim_device; internal tensor
-        # allocations below use self.sim_device directly.
-        self.device = device
 
         # Names (prefixed {file}_{body}) of scene-file bodies spawned static (kinematic),
         # populated by _load_scene_files; read in _collect_spawned_actors to classify.
@@ -104,8 +78,6 @@ class IsaacSim(BaseSimulator):
                 gpu_max_rigid_patch_count=10 * 2**15,
             ),
             # Global physics material, can be overridden by the individual articulation
-            # Can be inspected by:
-            # materials = self._robot.root_physx_view.get_material_properties()
             physics_material=sim_utils.RigidBodyMaterialCfg(
                 static_friction=1.0,  # default is 0.5
                 dynamic_friction=1.0,  # default is 0.5
@@ -151,7 +123,7 @@ class IsaacSim(BaseSimulator):
             # sensor_setup.register_cameras, read at render.
             self.raycast_cameras: dict[str, RayCastDepthCamera] = {}
             self._setup_scene()
-        print("[INFO]: Scene manager: ", self.scene)
+        logger.info(f"Scene manager: {self.scene}")
 
         viewer_config: ViewerCfg
         if self.simulator_config.viewer.enable_tracking:
@@ -176,41 +148,9 @@ class IsaacSim(BaseSimulator):
             sensor_setup.sync_camera_fabric_transforms(self)
 
         self.default_coms = self._robot.root_physx_view.get_coms().clone()
-        self.base_com_bias = torch.zeros((self.training_config.num_envs, 3), dtype=torch.float, device="cpu")
-
-        self.events_cfg = EventCfg()
-
-        self.event_manager = EventManager(self.events_cfg, self)
-        print("[INFO] Event Manager: ", self.event_manager)
-
-        if "startup" in self.event_manager.available_modes:
-            self.event_manager.apply(mode="startup")
-
-        # -- event manager used for randomization
-        # if self.cfg.events:
-        #     self.event_manager = EventManager(self.cfg.events, self)
-        #     print("[INFO] Event Manager: ", self.event_manager)
 
         if "cuda" in self.sim_device:
             torch.cuda.set_device(self.sim_device)
-
-        # # extend UI elements
-        # # we need to do this here after all the managers are initialized
-        # # this is because they dictate the sensors and commands right now
-        # if self.sim.has_gui() and self.cfg.ui_window_class_type is not None:
-        #     self._window = self.cfg.ui_window_class_type(self, window_name="IsaacLab")
-        # else:
-        #     # if no window, then we don't need to store the window
-        #     self._window = None
-
-        # perform events at the start of the simulation
-        # if self.cfg.events:
-        #     if "startup" in self.event_manager.available_modes:
-        #         self.event_manager.apply(mode="startup")
-
-        # # -- set the framerate of the gym video recorder wrapper so that the playback speed of
-        # the produced video matches the simulation
-        # self.metadata["render_fps"] = 1. / self.config.sim.fps * self.config.sim.control_decimation
 
         self._sim_step_counter = 0
         self._viewer_render_step: int | None = None
@@ -220,11 +160,6 @@ class IsaacSim(BaseSimulator):
 
         if self.video_config.enabled:
             self.video_recorder = IsaacSimVideoRecorder(self.video_config, self)
-
-        # debug visualization
-        # self.draw = _debug_draw.acquire_debug_draw_interface()
-
-        # print the environment information
 
         logger.info("Completed setting up the environment...")
 
@@ -292,7 +227,6 @@ class IsaacSim(BaseSimulator):
         # (see _bind_robot_link_material). No-op unless link_physics.isaacsim is set.
         self._bind_robot_link_material()
 
-        print_prim_tree("/World/envs/env_0/Robot")
         log_robot_properties("/World/envs/env_0/Robot", "*")
 
         self.scene.articulations["robot"] = self._robot
@@ -392,12 +326,7 @@ class IsaacSim(BaseSimulator):
         """Load scene configuration with proper separation of concerns.
 
         Handles both scene files (collections) and individual rigid objects.
-        Replaces the previous _load_scene_usd method with a more flexible approach
-        that supports multiple scene file formats and individual object loading.
         """
-        if self.scene_config is None:
-            return  # type: ignore[unreachable]
-
         # Load scene files (USD/URDF scene files as collections)
         self._load_scene_files(self.scene_config)
 
@@ -453,13 +382,7 @@ class IsaacSim(BaseSimulator):
     ) -> tuple[InteractiveScene, Articulation]:
         self.num_envs = num_envs
         self._initialize_dof_limit_properties()
-        # IsaacSim does NOT honor the passed env_origins: InteractiveScene clones the envs on its own
-        # env_spacing grid (built in __init__), and every internal placement (robot/object poses,
-        # terrain) uses self.scene.env_origins, not the argument. Storing the passed value here left
-        # self.env_origins disagreeing with where envs actually are (unlike mujoco, where the
-        # passed origins ARE the placement) — so callers reading sim.env_origins (e.g. a multi-env
-        # camera harness pinning a robot relative to its env) landed off from the grid-placed scene.
-        # Reconcile to the real grid so sim.env_origins means the same thing on every backend.
+        # The env_origins argument is ignored: envs sit on InteractiveScene's env_spacing grid.
         self.env_origins = self.scene.env_origins
         self.base_init_state = base_init_state
 
@@ -508,10 +431,6 @@ class IsaacSim(BaseSimulator):
         self.dof_vel_limits = vel_limits[self.dof_ids].to(device=device, dtype=torch.float)
         self.torque_limits = effort_limits[self.dof_ids].to(device=device, dtype=torch.float)
         self._dof_limit_properties = self.dof_pos_limits, self.dof_vel_limits, self.torque_limits
-
-    def find_rigid_body_indice(self, body_name: str) -> int:
-        """Return the canonical body-observation index; raise ``ValueError`` for an unknown name."""
-        return self.body_names.index(body_name)
 
     def _collect_spawned_actors(
         self,
@@ -775,9 +694,7 @@ class IsaacSim(BaseSimulator):
                 # below flushes them into PhysX before sim.step().
                 self.flush_external_wrench()
                 self.scene.write_data_to_sim()
-                # Physics: exactly one step, never through the renderer. sim.step(render=True) falls
-                # through to a bare app.update() in isaacsim.core, which also runs the physics engine
-                # on the app clock — sim time ran ~3x too fast whenever a camera/GUI was active.
+                # Never step through the renderer: render=True runs physics again via app.update().
                 self.sim.step(render=False)
 
             # update buffers at sim
@@ -886,10 +803,6 @@ class IsaacSim(BaseSimulator):
 
         draw_line(self, start_point, end_point, color, env_id)
 
-    def get_actor_indices(self, names: str | ActorNames, env_ids: EnvIds | None = None) -> ActorIndices:
-        """See base class."""
-        return self.object_registry.get_object_indices(names, env_ids)
-
     def get_actor_states_by_index(self, indices: ActorIndices) -> ActorStates:
         """See base class.
 
@@ -969,82 +882,18 @@ class IsaacSim(BaseSimulator):
         poses[:, :3] += env_origins.repeat(len(names), 1)
         return poses
 
-    def get_actor_initial_velocities(self, names: ActorNames, env_ids: EnvIds | None = None) -> torch.Tensor:
-        """Get initial velocities for actors (the sibling of get_actor_initial_poses).
-
-        Returns [len(names) * len(env_ids), 6] world-frame [vx,vy,vz,wx,wy,wz], same row order as
-        get_actor_initial_poses (so the two concatenate into the 13-vector set_actor_states wants).
-        """
-        if not names:
-            return torch.empty(0, 6, device=self.sim_device, dtype=torch.float32)
-
-        if env_ids is None:
-            num_envs = getattr(self, "num_envs", self.scene.num_envs)
-            env_ids = torch.arange(num_envs, device=self.sim_device)
-
-        return self.object_registry.get_initial_velocities_batch(names, env_ids)
-
-    def _get_object_states(self, object_name: str, env_ids: torch.Tensor) -> torch.Tensor:
-        """Get object states for any object type - delegates to state adapter.
-
-        Parameters
-        ----------
-        object_name : str
-            Name of the object to query
-        env_ids : torch.Tensor
-            Environment IDs to query, shape [num_envs], dtype torch.long
-
-        Returns
-        -------
-        torch.Tensor
-            Object states [len(env_ids), 13] containing position, quaternion, and velocities
-            in xyzw format (converted by state adapter)
-        """
-        return self._state_adapter.get_object_states(object_name, env_ids)
-
-    def _write_object_state_unified(self, object_name: str, states: torch.Tensor, env_ids: torch.Tensor) -> None:
-        """Write object states for any object type - delegates to state adapter."""
-        self._state_adapter.write_object_states(object_name, states, env_ids)
-
     def _physics_time(self) -> float:
         """The IsaacSim simulation clock in seconds (used by ``time()`` outside kinematic mode)."""
         return float(self.sim.current_time)
 
     def get_dof_forces(self, env_id: int | None = 0) -> torch.Tensor:
-        """Get DOF forces for a specific environment.
+        """Return the applied joint torques of ``env_id`` (``[num_dof]``), or of every env for ``None``.
 
-        This method provides access to measured joint forces. For IsaacSim,
-        joint forces are computed from applied torques since direct force
-        sensing is not available.
-
-        Args:
-            env_id: Environment index (default: 0); ``None`` for every environment
-
-        Returns:
-            torch.Tensor: Tensor of shape [num_dof] (``[num_envs, num_dof]`` for ``env_id=None``) with computed
-            joint forces
-
-        Note:
-            IsaacSim has no DOF force sensor infrastructure.
-            This implementation returns the applied torques as an approximation.
-            For actual force sensing, consider using contact sensors or force/torque sensors.
+        IsaacSim has no DOF force sensors, so the applied torque stands in for the measured force.
         """
-        # IsaacSim has no direct DOF force sensors
-        # Return the applied torques (which are the commanded forces)
-        # This matches the bridge's usage pattern where forces are used for feedback
-        if not hasattr(self._robot, "data") or not hasattr(self._robot.data, "applied_torque"):
-            logger.warning(
-                "DOF forces not directly available in IsaacSim. "
-                "Returning zeros. For force feedback, the bridge will use commanded torques."
-            )
-            shape = (self.num_dof,) if env_id is not None else (self.num_envs, self.num_dof)
-            return torch.zeros(shape, device=self.sim_device)
-
-        # Get applied torques which represent the forces being applied to joints
         if env_id is None:
             return self._robot.data.applied_torque[:, self.dof_ids]
-        applied_torques = self._robot.data.applied_torque[env_id, self.dof_ids]
-        return applied_torques
+        return self._robot.data.applied_torque[env_id, self.dof_ids]
 
     def write_state_updates(self) -> None:
         """See base class.
@@ -1055,15 +904,6 @@ class IsaacSim(BaseSimulator):
         """
         self.state.flush_writes()
         if not self._state_adapter.is_dirty():
-            logger.debug("No object state changes to sync")
             return
-
-        logger.debug("Syncing object state changes to simulation")
-
-        # Single call to sync all object state changes
         self.scene.write_data_to_sim()
-
-        # Clear dirty flag via state adapter
         self._state_adapter.clear_dirty()
-
-        logger.debug("All object state changes synced to simulation")

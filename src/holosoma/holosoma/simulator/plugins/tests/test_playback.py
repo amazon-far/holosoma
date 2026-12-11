@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -142,31 +142,49 @@ def test_quat_order_xyzw_passthrough(tmp_path: Path) -> None:
     assert clip.root_quat[0].tolist() == pytest.approx([0.5, 0.5, 0.5, 0.5])  # unchanged
 
 
-def test_non_unit_quat_fails_loud(tmp_path: Path) -> None:
+def _non_unit_quat(path: Path) -> str:
     mat = _matrix(frames=2)
     mat[:, 3:7] = [0.1, 0.2, 0.3, 0.4]  # |q| far from 1 -> misaligned columns
-    with pytest.raises(ValueError, match="not unit-norm"):
-        PlaybackClip(_write(tmp_path, "c.npy", mat), NUM_DOF, 0, fps=10.0, quat_order="xyzw", device="cpu")
+    return _write(path, "c.npy", mat)
 
 
-def test_non_finite_values_fail_loud(tmp_path: Path) -> None:
+def _non_finite(path: Path) -> str:
     mat = _matrix(frames=2)
     mat[1, 0] = np.nan
-    with pytest.raises(ValueError, match="non-finite"):
-        PlaybackClip(_write(tmp_path, "c.npy", mat), NUM_DOF, 0, fps=10.0, quat_order="wxyz", device="cpu")
+    return _write(path, "c.npy", mat)
 
 
-def test_wrong_column_count_fails_loud(tmp_path: Path) -> None:
-    bad = np.zeros((4, 5), dtype=np.float32)  # neither 7+2 nor 2 (+object blocks)
-    with pytest.raises(ValueError, match="columns; expected"):
-        PlaybackClip(_write(tmp_path, "c.npy", bad), NUM_DOF, 0, fps=10.0, quat_order="wxyz", device="cpu")
+def _wrong_column_count(path: Path) -> str:
+    return _write(path, "c.npy", np.zeros((4, 5), dtype=np.float32))  # neither 7+2 nor 2 (+object blocks)
 
 
-def test_non_2d_matrix_fails_loud(tmp_path: Path) -> None:
-    f = tmp_path / "c.npy"
+def _non_2d(path: Path) -> str:
+    f = path / "c.npy"
     np.save(f, np.zeros((3, 4, 5), dtype=np.float32))
-    with pytest.raises(ValueError, match="2D matrix"):
-        PlaybackClip(str(f), NUM_DOF, 0, fps=10.0, quat_order="wxyz", device="cpu")
+    return str(f)
+
+
+def _multi_array_npz(path: Path) -> str:
+    f = path / "c.npz"
+    np.savez(f, a=_matrix(), b=_matrix())
+    return str(f)
+
+
+@pytest.mark.parametrize(
+    ("write", "quat_order", "match"),
+    [
+        pytest.param(_non_unit_quat, "xyzw", "not unit-norm", id="non_unit_quat"),
+        pytest.param(_non_finite, "wxyz", "non-finite", id="non_finite"),
+        pytest.param(_wrong_column_count, "wxyz", "columns; expected", id="wrong_column_count"),
+        pytest.param(_non_2d, "wxyz", "2D matrix", id="non_2d"),
+        pytest.param(_multi_array_npz, "wxyz", "exactly one array", id="multi_array_npz"),
+    ],
+)
+def test_malformed_clip_fails_loud(
+    tmp_path: Path, write: Callable[[Path], str], quat_order: Literal["xyzw", "wxyz"], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        PlaybackClip(write(tmp_path), NUM_DOF, 0, fps=10.0, quat_order=quat_order, device="cpu")
 
 
 def test_qpos_npz_layout(tmp_path: Path) -> None:
@@ -229,16 +247,6 @@ def test_holosoma_motion_file_plays_in_dof_order_at_its_own_rate(tmp_path: Path)
 
     assert clip.fps == 30.0
     assert torch.equal(clip.joint_pos, torch.tensor([[1.0, 0.0], [3.0, 2.0], [5.0, 4.0]]))
-
-
-def test_multi_array_npz_fails_loud(tmp_path: Path) -> None:
-    f = tmp_path / "c.npz"
-    np.savez(f, a=_matrix(), b=_matrix())
-    with pytest.raises(ValueError, match="exactly one array"):
-        PlaybackClip(str(f), NUM_DOF, 0, fps=10.0, quat_order="wxyz", device="cpu")
-
-
-# ----- PlaybackClip: sampling -----
 
 
 def test_sample_clamps_beyond_clip_end(tmp_path: Path) -> None:
@@ -338,15 +346,6 @@ def test_plugin_advances_playback_clock_per_frame(tmp_path: Path) -> None:
     assert sim.robot_root_states[0, 0].item() == pytest.approx(0.8)
 
 
-def test_plugin_holds_last_frame_and_requests_shutdown(tmp_path: Path) -> None:
-    sim = _FakeSimulator()
-    _make(_cfg(tmp_path, frames=2), sim)
-    for _ in range(10):
-        _frame(sim)
-    assert sim.robot_root_states[0, 0].item() == pytest.approx(1.0)  # clamped to last frame
-    assert sim.shutdown_requested
-
-
 def test_shutdown_is_requested_from_the_final_frame_not_while_selecting_it(tmp_path: Path) -> None:
     """The run ends only once the last frame has been egressed.
 
@@ -397,13 +396,7 @@ def test_a_playlist_error_waits_until_the_chosen_frame_is_egressed(tmp_path: Pat
 
 
 def test_a_driver_that_never_egresses_still_ends_a_finite_run(tmp_path: Path) -> None:
-    """A driver emitting no FRAME_END ends the run from the next FRAME_BEGIN instead of looping.
-
-    A driver that opens frames without closing them is not a supported lifecycle — the phases are
-    meant to pair. This is the fallback for one anyway: ending a finite run is the plugin's own
-    responsibility, and a mistake in a driver should cost one repeated frame, not hang the process.
-    The supported path, asserted above, ends the run from FRAME_END and publishes each frame once.
-    """
+    """A driver emitting no FRAME_END ends the run from the next FRAME_BEGIN instead of looping."""
     sim = _FakeSimulator()
     _make(_cfg(tmp_path, frames=2), sim)
 
@@ -587,11 +580,15 @@ def test_settle_frames_hold_after_each_boundary(tmp_path: Path) -> None:
 
     settle_sim = _FakeSimulator(num_envs=1)
     _make(_multi_cfg(tmp_path, [0.0, 100.0], settle_frames=3), settle_sim)
+    log = _spy(settle_sim)
     settle_frames, xs = _run_until_shutdown(settle_sim)
 
     assert settle_frames == base_frames + 3
     # During the settle window the clip is held at B's frame 0 (root-x == 100, clock frozen).
     assert xs.count(100.0) >= 3
+    # The held settle frames do not re-emit the boundary.
+    assert log.count(("start", 0)) == 1
+    assert log.count(("end", 0)) == 1
 
 
 def test_single_clip_once_emits_no_boundaries(tmp_path: Path) -> None:
@@ -609,17 +606,6 @@ def test_config_rejects_bad_n_run_and_settle() -> None:
         MotionPlaybackPluginConfig(n_run=-1)
     with pytest.raises(ValueError, match="settle_frames"):
         MotionPlaybackPluginConfig(settle_frames=-1)
-
-
-def test_settle_emits_single_episode_start_per_boundary(tmp_path: Path) -> None:
-    # A boundary emits EPISODE_END/START exactly once even with a multi-frame settle window
-    # (the held settle frames must not re-emit the boundary).
-    sim = _FakeSimulator(num_envs=1)
-    _make(_multi_cfg(tmp_path, [0.0, 100.0], settle_frames=5), sim)  # 2 episodes -> 1 boundary
-    log = _spy(sim)
-    _run_until_shutdown(sim)
-    assert log.count(("start", 0)) == 1
-    assert log.count(("end", 0)) == 1
 
 
 def test_episodic_renders_each_clips_final_frame(tmp_path: Path) -> None:
@@ -831,32 +817,14 @@ def test_remote_pattern_localizes_paths_only_as_consumed(tmp_path: Path, monkeyp
     assert localized == [clip_a, clip_b]
 
 
-@pytest.mark.parametrize(
-    ("name", "is_directory"),
-    [
-        ("README.md", False),
-        ("clip.npy.bak", False),
-        ("bundle.npz", True),
-    ],
-)
-def test_singleton_pattern_still_rejects_non_clip_match(tmp_path: Path, name: str, is_directory: bool) -> None:
-    candidate = tmp_path / name
-    if is_directory:
-        candidate.mkdir()
-    else:
-        candidate.touch()
-    plugin = _make(MotionPlaybackPluginConfig(motion_files=[str(tmp_path / "*")], fps=50.0), _FakeSimulator())
-
-    with pytest.raises(ValueError, match="resolved to no clip files"):
-        _resolve_playlist(plugin)
-
-
 def test_playlist_entry_matching_nothing_fails_when_consumed(tmp_path: Path) -> None:
-    # A typo'd pattern, one over an empty folder, and one that matches only non-clip files must all
-    # fail when playback first consumes the lazy path iterator.
+    # A typo'd pattern, one over an empty folder, and ones that match only non-clip files (including a
+    # directory with a clip suffix) must all fail when playback first consumes the lazy path iterator.
     empty = tmp_path / "empty"
     empty.mkdir()
     (tmp_path / "notes.txt.bak").write_text("junk")
+    (tmp_path / "README.md").touch()
+    (tmp_path / "bundle.npz").mkdir()
     for entry in (str(tmp_path / "*.npz"), str(tmp_path / "missing" / "*.npy"), str(empty / "*"), str(tmp_path / "*")):
         plugin = _make(MotionPlaybackPluginConfig(motion_files=[entry], fps=50.0), _FakeSimulator())
         with pytest.raises(ValueError, match="resolved to no (paths|clip files)"):

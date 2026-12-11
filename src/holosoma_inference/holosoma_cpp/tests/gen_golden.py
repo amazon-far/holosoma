@@ -2,11 +2,12 @@
 """Record Python reference runs for the C++ parity tests.
 
 Each scenario builds a config with the real holosoma_inference CLI parser,
-runs the real policy classes (LocomotionPolicy, WholeBodyTrackingPolicy,
-DualModePolicy) tick by tick against a scripted robot, and records what the
-robot receives: the joint targets and gains of every LowCmd, plus the actor
-observation of every inference. The C++ test replays the same robot states and
-operator inputs through holosoma_run_policy's controller and compares.
+runs the frozen policy copies in ``python_reference/`` (LocomotionPolicy,
+WholeBodyTrackingPolicy) and the real DualModePolicy tick by tick against a
+scripted robot, and records what the robot receives: the joint targets and gains
+of every LowCmd, plus the actor observation of every inference. The C++ test
+replays the same robot states and operator inputs through holosoma_run_policy's
+controller and compares.
 
 The robot side is a fake ``unitree_interface`` binding, so the real
 ``UnitreeInterface`` (joint/motor mapping, kp level, overrides) and the real
@@ -311,11 +312,22 @@ def run_scenario(spec: dict) -> dict:
     from holosoma_inference.policies.dual_mode import DualModePolicy
 
     def _select_policy_class(config):
-        return (
+        cls = (
             WholeBodyTrackingPolicy
             if "motion_command" in config.observation.obs_dict.get("actor_obs", [])
             else LocomotionPolicy
         )
+
+        # The reference policies read shared hardware from an attribute set before __init__.
+        def make(config, shared_hardware=None):
+            policy = object.__new__(cls)
+            if shared_hardware is not None:
+                policy._shared_hardware_source = shared_hardware
+            policy.__init__(config=config)
+            return policy
+
+        make.__name__ = cls.__name__
+        return make
 
     from holosoma_inference.sdk.unitree.unitree_interface import UnitreeInterface
 

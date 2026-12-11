@@ -142,10 +142,7 @@ def _sim() -> SimpleNamespace:
         num_envs=2,
         sim_device="cpu",
         debug_viz_enabled=True,
-        # Canonical outputs omit b and use a different order from the native view.
-        body_names=["a"],
         contact_sensor=robot_sensor,
-        _contact_to_robot_body_ids=torch.tensor([1]),
         sensor_manager=SensorManager("cpu", 50.0, physics_hz=200.0, num_envs=2),
     )
 

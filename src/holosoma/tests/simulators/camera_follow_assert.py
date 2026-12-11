@@ -20,17 +20,13 @@ if sys.path and sys.path[0].endswith("simulators"):
 
 from tests.simulators._sim_harness import (
     build_run_sim_config,
+    finish_build,
     launch_simulator,
     run_and_hard_exit,
     step,
     steps_for_seconds,
 )
-
-SKIP_EXIT_CODE = 77
-
-
-def _red_mask(rgb):
-    return (rgb[..., 0].to(int) > rgb[..., 1].to(int) + 40) & (rgb[..., 0].to(int) > rgb[..., 2].to(int) + 40)
+from tests.simulators.camera_geometry_assert import _make_dof_hold, _red_mask
 
 
 def _panel_median_depth(rgb, depth):
@@ -48,6 +44,21 @@ def _panel_median_depth(rgb, depth):
 def _red_fraction(rgb):
     """Fraction of red-panel pixels in one [H,W,3] frame."""
     return float(_red_mask(rgb).float().mean())
+
+
+def _quat_mul_yaw(q_xyzw, yaw_rad):
+    """Compose a world-Z yaw onto an xyzw orientation."""
+    import math
+
+    cz, sz = math.cos(yaw_rad / 2), math.sin(yaw_rad / 2)
+    x1, y1, z1, w1 = 0.0, 0.0, sz, cz
+    x2, y2, z2, w2 = q_xyzw
+    return [
+        w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+        w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+        w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+    ]
 
 
 def main() -> int:
@@ -76,10 +87,6 @@ def main() -> int:
     )
 
     sim, device, _app = launch_simulator(config, device=device)
-    sim.set_headless(headless)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     import torch
 
     n = args.num_envs
@@ -89,8 +96,7 @@ def main() -> int:
         env_origins[:, 0] = torch.arange(n, device=device, dtype=torch.float32) * 10.0
     init = config.robot.init_state
     base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(n, env_origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, n, env_origins, base_init, headless=headless)
     # Use the origins the simulator ACTUALLY placed the envs at: IsaacSim ignores the requested
     # env_origins and clones onto its own env_spacing grid, so pinning the robot relative to the
     # requested spread would land it away from its (grid-placed) panel. sim.env_origins is reconciled
@@ -105,16 +111,8 @@ def main() -> int:
     # Capture the spawn joint pose so each _place can hold the articulation rigid: the robot is
     # un-actuated, so over the settle steps the joints sag and the pelvis (hence its mounted camera)
     # tilts a few degrees — enough to flake a random env's frame out of tolerance in multi-env. The
-    # test wants the body to move RIGIDLY (root translate/yaw) while the camera follows it, so holding
-    # the joints at spawn is exactly the intended behavior, not a cheat.
-    _spawn_dof_pos = sim.dof_pos.clone()
-
-    def _hold_dof() -> None:
-        # Restore joints to the spawn pose with zero velocity. MuJoCo is unaffected by this flake.
-        if args.simulator == "isaacsim":
-            sim.dof_pos[_all_ids] = _spawn_dof_pos
-            sim.dof_vel[_all_ids] = 0.0
-            sim.forward_kinematics()
+    # test moves the body rigidly (root translate/yaw) while the camera follows it.
+    _hold_dof = _make_dof_hold(sim, args.simulator, _all_ids)
 
     import math
 
@@ -122,19 +120,6 @@ def main() -> int:
     yaw = math.radians(40.0)  # body yaw that swings the forward panel out of frame
 
     base_rot = list(init.orientation_xyzw)  # [x, y, z, w] actor-state quaternion order
-
-    def _quat_mul_yaw(q_xyzw, yaw_rad):
-        """Compose a world-Z yaw onto the base orientation (xyzw) so the robot turns in place."""
-        cz, sz = math.cos(yaw_rad / 2), math.sin(yaw_rad / 2)
-        yq = [0.0, 0.0, sz, cz]  # yaw about +Z (x, y, z, w)
-        x1, y1, z1, w1 = yq
-        x2, y2, z2, w2 = q_xyzw
-        return [
-            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
-            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
-            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
-            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
-        ]
 
     def _set_root(x_offset: float, rot_xyzw) -> None:
         states = sim.get_actor_states(["robot"], _all_ids).clone()
@@ -146,7 +131,7 @@ def main() -> int:
 
     def _place(x_offset: float, rot_xyzw) -> None:
         # Set the root pose + hold joints rigid, settle, then re-assert both right before the render:
-        # holding the DOF pose stops the un-actuated joints from sagging the pelsvis/camera over the
+        # holding the DOF pose stops the un-actuated joints from sagging the pelvis/camera over the
         # settle, and re-setting immediately before render_sensors lands the exact pose in the frame
         # (on IsaacSim a pose write needs a few steps to propagate to the render, which the settle
         # provides). Robust against the multi-env drift flake.

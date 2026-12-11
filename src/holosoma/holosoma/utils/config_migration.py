@@ -1,9 +1,9 @@
-"""Convert pre-PR ``ExperimentConfig`` dictionaries to the current robot schema.
+"""Convert older ``ExperimentConfig`` dictionaries to the current robot schema.
 
 Use ``migrate_legacy_experiment_config`` before constructing a config from checkpoint metadata or
 ``holosoma_config.yaml``. It preserves legacy gain matching, logs conversions and dropped fields, and
 returns a copy. For source presets and overrides, follow ``docs/robotconfig-migration.md``.
-The migration source is the schema on main before the RobotConfig PR.
+The migration source is the schema before the RobotConfig refactor (#236).
 """
 
 from __future__ import annotations

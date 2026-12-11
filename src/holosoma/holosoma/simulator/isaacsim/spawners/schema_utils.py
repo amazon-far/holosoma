@@ -1,47 +1,7 @@
-"""Schema utilities for USD spawners.
+"""Apply a USD physics API before modifying its properties.
 
-This module provides utilities for ensuring USD schemas (APIs) exist before modifying
-their properties, handling cases where USD files don't have pre-existing APIs applied.
-
-Problem Statement:
-IsaacLab's schemas.modify_*() functions assume that the required USD APIs already exist
-in the source files. This works for most IsaacLab assets (like sim_ready assets) but fails
-with certain USD files that only have partial APIs applied.
-
-For example:
-- SM_* office props only have PhysicsCollisionAPI but no RigidBodyAPI
-- Some assets have MeshCollisionAPI but no MassAPI
-- Custom USD files may have inconsistent API coverage
-
-When schemas.modify_rigid_body_properties() is called on such assets, it silently fails
-because there's no RigidBodyAPI to modify, leading to objects without physics properties.
-
-Solution:
-This module provides the ensure_api_and_modify() pattern that:
-1. Checks if the required API exists anywhere in the prim subtree
-2. If not found, applies the API to the root prim first
-3. Then calls the original modify function which now succeeds
-
-This approach preserves IsaacLab's nested API handling while ensuring robustness
-for USD files with missing APIs.
-
-Usage Example:
-```python
-from holosoma.simulator.isaacsim.spawners.schema_utils import ensure_api_and_modify
-from isaaclab.sim import schemas
-from pxr import UsdPhysics
-
-# Instead of:
-# schemas.modify_rigid_body_properties(prim_path, cfg.rigid_props)  # May fail silently
-
-# Use:
-ensure_api_and_modify(
-    prim_path,
-    cfg.rigid_props,
-    UsdPhysics.RigidBodyAPI,
-    schemas.modify_rigid_body_properties
-)  # Always succeeds
-```
+IsaacLab's ``schemas.modify_*_properties`` silently does nothing when the API is absent from the prim
+subtree (e.g. office props that author only ``CollisionAPI``); :func:`ensure_api_and_modify` applies it first.
 """
 
 from __future__ import annotations
@@ -50,52 +10,19 @@ from typing import Any, Callable
 
 import isaacsim.core.utils.stage as stage_utils
 import omni.log
-import omni.usd
 from pxr import Usd
 
 
 def has_api_in_subtree(prim_path: str, api_class: type[Any], stage: Usd.Stage | None = None) -> bool:
-    """Check if a USD API exists anywhere in the subtree of a prim.
+    """Whether ``api_class`` is applied to the prim at ``prim_path`` or any of its descendants.
 
-    Recursively searches through the prim hierarchy starting from the specified
-    prim path to determine if the given API class is applied to any prim in the subtree.
-
-    Parameters
-    ----------
-    prim_path : str
-        Path to the root prim to check.
-    api_class : Type
-        The USD API class to check for (e.g., UsdPhysics.RigidBodyAPI).
-    stage : Usd.Stage, optional
-        USD stage to use. Defaults to current stage if not provided.
-
-    Returns
-    -------
-    bool
-        True if the API is found anywhere in the subtree, False otherwise.
+    ``stage`` defaults to the current stage. An invalid ``prim_path`` returns False.
     """
-    stage = stage or omni.usd.get_context().get_stage()
+    stage = stage or stage_utils.get_current_stage()
     root_prim = stage.GetPrimAtPath(prim_path)
-
     if not root_prim.IsValid():
         return False
-
-    # Check the root prim itself
-    if root_prim.HasAPI(api_class):
-        omni.log.verbose(f"Found {api_class.__name__} on root prim: {prim_path}")
-        return True
-
-    # Recursively check all descendants
-    def _check_descendants(prim: Any) -> bool:
-        for child in prim.GetChildren():
-            if child.HasAPI(api_class):
-                omni.log.verbose(f"Found {api_class.__name__} on descendant prim: {child.GetPath()}")
-                return True
-            if _check_descendants(child):
-                return True
-        return False
-
-    return _check_descendants(root_prim)
+    return any(prim.HasAPI(api_class) for prim in Usd.PrimRange(root_prim))
 
 
 def ensure_api_and_modify(
@@ -131,9 +58,7 @@ def ensure_api_and_modify(
     """
     stage = stage or stage_utils.get_current_stage()
 
-    # Check if API exists anywhere in the subtree
     if not has_api_in_subtree(prim_path, api_class, stage):
-        # Apply API to the root prim first
         prim = stage.GetPrimAtPath(prim_path)
         if prim and prim.IsValid():
             api_class.Apply(prim)
@@ -144,5 +69,4 @@ def ensure_api_and_modify(
     else:
         omni.log.verbose(f"{api_class.__name__} already exists in subtree of {prim_path}")
 
-    # Now call the modify function
     return modify_func(prim_path, cfg, stage)

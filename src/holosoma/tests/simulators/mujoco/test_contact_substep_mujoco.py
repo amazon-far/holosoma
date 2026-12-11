@@ -1,7 +1,7 @@
 """Live MuJoCo ``contact_recorder`` contract via the shared harness.
 
 Routes both MuJoCo backends through the SAME contact_substep_assert.py harness the Isaac backends
-use, so the buffer's contract is proven identically on all four; that harness documents the
+use, so the buffer's contract is proven identically on all three; that harness documents the
 properties it asserts. ClassicBackend runs on CPU — the only backend where this contract is
 checkable without a GPU; the Warp path is CUDA-gated and multi-env.
 """

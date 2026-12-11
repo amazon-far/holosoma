@@ -19,12 +19,6 @@ def main() -> None:
     parser.add_argument("--motor-q", required=True, help="JSON list of motor-ordered joint positions")
     parser.add_argument("--interface", default="lo")
     parser.add_argument("--rate", type=float, default=200.0)
-    parser.add_argument(
-        "--invalid-after",
-        type=float,
-        default=None,
-        help="Seconds after which to publish a zero orientation (a failed-input control)",
-    )
     args = parser.parse_args()
 
     robot = unitree_interface.UnitreeInterface(
@@ -41,8 +35,6 @@ def main() -> None:
     print("low-state publisher running", flush=True)
     while True:
         elapsed = time.monotonic() - start
-        if args.invalid_after is not None and elapsed >= args.invalid_after:
-            state.imu.quat = [0.0, 0.0, 0.0, 0.0]
         state.tick = int(elapsed * 1e3)
         robot.publish_low_state(state)
         time.sleep(period)

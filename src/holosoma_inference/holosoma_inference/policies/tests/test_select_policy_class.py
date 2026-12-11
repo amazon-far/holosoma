@@ -1,12 +1,10 @@
 """Unit tests for ``dual_mode._select_policy_class``.
 
-Covers the resolution order added for the unified service node:
+Covers the resolution order:
 
-1. ``config.task.policy_type`` → ``holosoma.policies.by_type`` entry-point group
-   (the mechanism extension WBT presets use, so the service node resolves them
-   identically to the standalone ``run_policy`` path).
-2. The ``robot_type``-keyed groups + ``motion_command`` observation heuristic
-   (unchanged core behaviour: WBT vs locomotion).
+1. A ``contextual`` section selects the contextual runner.
+2. ``config.task.policy_type`` → ``holosoma.policies.by_type`` entry-point group.
+3. The ``robot_type``-keyed groups + ``motion_command`` observation heuristic (WBT vs locomotion).
 
 All lookups are by string against entry-point groups, so these tests stub the
 ``entry_points`` factory rather than installing any package.
@@ -55,7 +53,7 @@ class _SentinelPolicy:
 def _patch_entry_points(groups):
     """Patch the entry_points factory to return the given {group: [EP, ...]}.
 
-    ``_select_policy_class`` does ``from holosoma_inference.pycompat import entry_points``
+    ``_select_policy_class`` does ``from importlib.metadata import entry_points``
     *inside* the function, so the patch must target the source module, not a name bound
     on ``dual_mode``.
     """
@@ -63,7 +61,7 @@ def _patch_entry_points(groups):
     def _fake(group):
         return groups.get(group, [])
 
-    return mock.patch("holosoma_inference.pycompat.entry_points", _fake)
+    return mock.patch("importlib.metadata.entry_points", _fake)
 
 
 def test_policy_type_resolves_via_by_type():

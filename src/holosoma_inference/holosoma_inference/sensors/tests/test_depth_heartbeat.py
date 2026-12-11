@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import time
-from multiprocessing import shared_memory
 from uuid import uuid4
 
 import numpy as np
@@ -22,6 +21,7 @@ from holosoma_inference.sensors.depth_heartbeat import (
     encode_heartbeat,
 )
 from holosoma_inference.sensors.depth_shm import DepthShmSensor
+from holosoma_inference.sensors.tests.shm_fakes import FakeSharedMemory, fake_shared_memory  # noqa: F401
 
 pytestmark = pytest.mark.no_sim
 
@@ -36,30 +36,6 @@ class _Clock:
         return self.now
 
 
-class _FakeSharedMemory:
-    blocks: dict[str, bytearray] = {}
-
-    def __init__(self, *, name: str, create: bool = False, size: int = 0) -> None:
-        if create:
-            self.blocks[name] = bytearray(size)
-        elif name not in self.blocks:
-            raise FileNotFoundError(name)
-        self.name = name
-        self.buf = self.blocks[name]
-        self.size = len(self.buf)
-
-    def close(self) -> None:
-        pass
-
-
-@pytest.fixture(autouse=True)
-def fake_shared_memory(monkeypatch: pytest.MonkeyPatch):
-    _FakeSharedMemory.blocks.clear()
-    monkeypatch.setattr(shared_memory, "SharedMemory", _FakeSharedMemory)
-    yield
-    _FakeSharedMemory.blocks.clear()
-
-
 @pytest.fixture
 def endpoint() -> str:
     return f"ipc:///tmp/hb-test-{uuid4().hex[:12]}"
@@ -68,7 +44,7 @@ def endpoint() -> str:
 def _write_block(name: str, value: float) -> None:
     """Create (or recreate) a producer's block holding ``value`` everywhere."""
     nbytes = int(np.prod(SHAPE)) * np.dtype(np.float32).itemsize
-    block = _FakeSharedMemory(name=name, create=True, size=nbytes)
+    block = FakeSharedMemory(name=name, create=True, size=nbytes)
     np.ndarray(SHAPE, dtype=np.float32, buffer=block.buf)[:] = value
 
 
@@ -108,7 +84,7 @@ def test_unknown_state_cannot_be_encoded() -> None:
 
 
 def test_monitor_is_unchecked_until_the_first_heartbeat(endpoint: str) -> None:
-    """A producer without a heartbeat keeps today's behavior: nothing is flagged as stale."""
+    """Without a heartbeat from the producer, nothing is flagged as stale."""
     clock = _Clock()
     monitor = DepthHeartbeatMonitor(endpoint, clock=clock)
     try:
@@ -182,7 +158,7 @@ def test_failed_reattach_reports_failed_until_the_block_returns(endpoint: str) -
     sensor.start()
     try:
         _deliver(publisher, sensor.liveness, seq=40)
-        del _FakeSharedMemory.blocks[name]  # restarted producer has not created its block yet
+        del FakeSharedMemory.blocks[name]  # restarted producer has not created its block yet
 
         for _ in range(400):
             publisher.publish(1, STATE_OK)

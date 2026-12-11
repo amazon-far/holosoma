@@ -6,14 +6,11 @@ import torch
 from scipy.spatial.transform import Rotation
 
 from holosoma.utils.rotations import (
-    normalize_angle,
     quat_apply,
     quat_apply_yaw,
-    quat_conjugate,
     quat_from_angle_axis,
     quat_mul,
     quat_rotate,
-    quat_unit,
     yaw_quat,
 )
 
@@ -73,11 +70,6 @@ def test_quat_apply_yaw(test_angles: list[list[float]], test_vecs: list[list[flo
         )
 
 
-# ==============================================================================
-# Additional rotation tests (migrated from test_torch_utils.py)
-# ==============================================================================
-
-
 @pytest.fixture
 def quaternion_data() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     # Create some test quaternions
@@ -119,30 +111,6 @@ def test_quat_apply_vs_rotate(quaternion_data: tuple[torch.Tensor, torch.Tensor,
     assert torch.allclose(torch.norm(rotated, dim=-1), torch.tensor(1.0), atol=1e-6)
 
 
-def test_quat_conjugate_properties(quaternion_data: tuple[torch.Tensor, torch.Tensor, torch.Tensor]) -> None:
-    q, _, _ = quaternion_data
-
-    # Test conjugate properties
-    conj = quat_conjugate(q, w_last=True)
-    assert torch.allclose(conj[:3], -q[:3])  # Vector part should be negated
-    assert torch.allclose(conj[3], q[3])  # Scalar part should be same
-
-    # Test that conjugate of conjugate is original
-    assert torch.allclose(quat_conjugate(conj, w_last=True), q)
-
-
-def test_quat_unit_normalization(quaternion_data: tuple[torch.Tensor, torch.Tensor, torch.Tensor]) -> None:
-    _, q2, _ = quaternion_data
-
-    # Test that output is unit quaternion
-    unit_q = quat_unit(q2)
-    assert torch.allclose(torch.norm(unit_q), torch.tensor(1.0), atol=1e-6)
-
-    # Test that already unit quaternion is unchanged
-    q1, _, _ = quaternion_data
-    assert torch.allclose(quat_unit(q1), q1)
-
-
 def test_quat_from_angle_axis_rotation() -> None:
     # Test rotation around x-axis
     angle = torch.tensor(np.pi / 2, dtype=torch.float32)
@@ -157,19 +125,3 @@ def test_quat_from_angle_axis_rotation() -> None:
     rotated = quat_apply(q, v, w_last=True)
     expected = torch.tensor([0.0, 0.0, 1.0], dtype=torch.float32)
     assert torch.allclose(rotated, expected, atol=1e-6)
-
-
-def test_normalize_angle_range() -> None:
-    # Test normalization to [-pi, pi]
-    angles = torch.tensor([3 * np.pi, -3 * np.pi, np.pi / 2, -np.pi / 2], dtype=torch.float32)
-    normalized = normalize_angle(angles)
-    assert torch.all(normalized >= -np.pi)
-    assert torch.all(normalized <= np.pi)
-
-    # Test that sin and cos are preserved
-    original_sin = torch.sin(angles)
-    original_cos = torch.cos(angles)
-    normalized_sin = torch.sin(normalized)
-    normalized_cos = torch.cos(normalized)
-    assert torch.allclose(original_sin, normalized_sin, atol=1e-6)
-    assert torch.allclose(original_cos, normalized_cos, atol=1e-6)

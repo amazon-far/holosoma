@@ -1,7 +1,28 @@
+r"""Whole-body tracking experiment presets for the G1.
+
+Example 1: Robot only:
+python src/holosoma/holosoma/train_agent.py \
+    exp:g1-29dof-wbt
+
+Example 2: Robot+Object:
+python src/holosoma/holosoma/train_agent.py \
+  exp:g1-29dof-wbt-w-object
+
+Example 3: Robot+Terrain:
+python src/holosoma/holosoma/train_agent.py \
+  exp:g1-29dof-wbt \
+  terrain:terrain-load-obj \
+  --terrain.terrain-term.obj-file-path="holosoma/data/motions/g1_29dof/whole_body_tracking/terrain_slope.obj" \
+  --command.setup_terms.motion_command.params.motion_config.motion_file\
+="holosoma/data/motions/g1_29dof/whole_body_tracking/motion_crawl_slope.npz" \
+  --scene.env_spacing=0.0
+"""
+
 from dataclasses import replace
 
 from holosoma.config_types.action import replace_action_term
 from holosoma.config_types.experiment import ExperimentConfig, NightlyConfig, TrainingConfig
+from holosoma.config_types.robot import RobotConfig
 from holosoma.config_values import (
     action,
     algo,
@@ -28,6 +49,23 @@ g1_wbt_joint_pos = replace_action_term(
     ),
 )
 
+_wbt_simulator = replace(
+    simulator.isaacsim,
+    config=replace(
+        simulator.isaacsim.config,
+        sim=replace(simulator.isaacsim.config.sim, max_episode_length_s=10.0),
+    ),
+)
+
+
+def _wbt_robot(base: RobotConfig) -> RobotConfig:
+    return replace(
+        base,
+        asset=replace(base.asset, enable_self_collisions=True),
+        init_state=replace(base.init_state, position=[0.0, 0.0, 0.76]),
+    )
+
+
 g1_29dof_wbt = ExperimentConfig(
     training=TrainingConfig(
         project="WholeBodyTracking",
@@ -46,28 +84,14 @@ g1_29dof_wbt = ExperimentConfig(
             init_noise_std=1.0,
             actor_learning_rate=1e-3,
             critic_learning_rate=1e-3,
-            init_at_random_ep_len=True,
             empirical_normalization=True,
             use_symmetry=False,
             actor_optimizer=replace(algo.ppo.config.actor_optimizer, weight_decay=0.000),
             critic_optimizer=replace(algo.ppo.config.critic_optimizer, weight_decay=0.000),
         ),
     ),
-    simulator=replace(
-        simulator.isaacsim,
-        config=replace(
-            simulator.isaacsim.config,
-            sim=replace(
-                simulator.isaacsim.config.sim,
-                max_episode_length_s=10.0,
-            ),
-        ),
-    ),
-    robot=replace(
-        robot.g1_29dof,
-        asset=replace(robot.g1_29dof.asset, enable_self_collisions=True),
-        init_state=replace(robot.g1_29dof.init_state, position=[0.0, 0.0, 0.76]),
-    ),
+    simulator=_wbt_simulator,
+    robot=_wbt_robot(robot.g1_29dof),
     terrain=terrain.terrain_locomotion_plane,
     observation=observation.g1_29dof_wbt_observation,
     action=g1_wbt_joint_pos,
@@ -101,10 +125,7 @@ g1_29dof_wbt_fast_sac = ExperimentConfig(
         config=replace(
             algo.fast_sac.config,
             num_learning_iterations=400000,
-            v_max=20.0,
-            v_min=-20.0,
-            gamma=0.99,  # For motion tracking, high gamma + high num_steps is better
-            num_steps=1,
+            gamma=0.99,  # For motion tracking, high gamma is better
             num_updates=4,
             num_atoms=501,
             policy_frequency=2,
@@ -113,21 +134,8 @@ g1_29dof_wbt_fast_sac = ExperimentConfig(
             use_symmetry=False,
         ),
     ),
-    simulator=replace(
-        simulator.isaacsim,
-        config=replace(
-            simulator.isaacsim.config,
-            sim=replace(
-                simulator.isaacsim.config.sim,
-                max_episode_length_s=10.0,
-            ),
-        ),
-    ),
-    robot=replace(
-        robot.g1_29dof,
-        asset=replace(robot.g1_29dof.asset, enable_self_collisions=True),
-        init_state=replace(robot.g1_29dof.init_state, position=[0.0, 0.0, 0.76]),
-    ),
+    simulator=_wbt_simulator,
+    robot=_wbt_robot(robot.g1_29dof),
     terrain=terrain.terrain_locomotion_plane,
     observation=observation.g1_29dof_wbt_observation,
     action=g1_wbt_joint_pos,
@@ -152,14 +160,7 @@ g1_29dof_wbt_fast_sac = ExperimentConfig(
 g1_29dof_wbt_w_object = replace(
     g1_29dof_wbt,
     command=command.g1_29dof_wbt_command_w_object,
-    robot=replace(
-        robot.g1_29dof_w_object,
-        asset=replace(
-            robot.g1_29dof_w_object.asset,
-            enable_self_collisions=True,
-        ),
-        init_state=replace(robot.g1_29dof_w_object.init_state, position=[0.0, 0.0, 0.76]),
-    ),
+    robot=_wbt_robot(robot.g1_29dof_w_object),
     randomization=randomization.g1_29dof_wbt_randomization_w_object,
     observation=observation.g1_29dof_wbt_observation_w_object,
     reward=reward.g1_29dof_wbt_reward_w_object,
@@ -169,14 +170,10 @@ g1_29dof_wbt_w_object = replace(
 g1_29dof_wbt_fast_sac_w_object = replace(
     g1_29dof_wbt_fast_sac,
     command=command.g1_29dof_wbt_command_w_object,
-    robot=replace(
-        robot.g1_29dof_w_object,
-        asset=replace(robot.g1_29dof_w_object.asset, enable_self_collisions=True),
-        init_state=replace(robot.g1_29dof_w_object.init_state, position=[0.0, 0.0, 0.76]),
-    ),
+    robot=_wbt_robot(robot.g1_29dof_w_object),
     randomization=randomization.g1_29dof_wbt_randomization_w_object,
     observation=observation.g1_29dof_wbt_observation_w_object,
-    reward=reward.g1_29dof_wbt_reward_w_object,
+    reward=reward.g1_29dof_wbt_fast_sac_reward_w_object,
     scene=scene.g1_29dof_wbt_object_scene,
 )
 
@@ -186,22 +183,3 @@ __all__ = [
     "g1_29dof_wbt_fast_sac_w_object",
     "g1_29dof_wbt_w_object",
 ]
-
-"""
-Example 1: Robot only:
-python src/holosoma/holosoma/train_agent.py \
-    exp:g1-29dof-wbt
-
-Example 2: Robot+Object:
-python src/holosoma/holosoma/train_agent.py \
-  exp:g1-29dof-wbt-w-object
-
-Example 3: Robot+Terrain:
-python src/holosoma/holosoma/train_agent.py \
-  exp:g1-29dof-wbt \
-  terrain:terrain-load-obj \
-  --terrain.terrain-term.obj-file-path="holosoma/data/motions/g1_29dof/whole_body_tracking/terrain_slope.obj" \
-  --command.setup_terms.motion_command.params.motion_config.motion_file\
-="holosoma/data/motions/g1_29dof/whole_body_tracking/motion_crawl_slope.npz" \
-  --scene.env_spacing=0.0
-"""

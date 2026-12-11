@@ -26,16 +26,9 @@ _OBS_TERMS = {
 }
 OBS_DIM = 3 * len(test_arm_fixed.dof_names)
 
-# --simulator choice -> simulator preset (the CLI subcommand names).
-SIMULATORS = {
-    "mujoco": simulator.mujoco,
-    "mjwarp": simulator.mjwarp,
-    "isaacsim": simulator.isaacsim,
-}
-
 
 def fixed_base_arm_experiment(backend: str, num_envs: int, log_root: Path) -> ExperimentConfig:
-    """The fixed-base arm experiment for ``backend`` (a ``SIMULATORS`` key) with ``num_envs`` envs."""
+    """The fixed-base arm experiment for ``backend`` (a ``SIMULATOR_REGISTRY`` key) with ``num_envs`` envs."""
     return ExperimentConfig(
         env_class="holosoma.envs.policy_task.PolicyTask",
         training=TrainingConfig(num_envs=num_envs, headless=True, seed=0, project="fixed_base_arm", name=backend),
@@ -45,7 +38,7 @@ def fixed_base_arm_experiment(backend: str, num_envs: int, log_root: Path) -> Ex
                 algo.ppo.config, use_symmetry=False, num_learning_iterations=LEARNING_ITERATIONS
             ),
         ),
-        simulator=SIMULATORS[backend],
+        simulator=simulator.SIMULATOR_REGISTRY[backend],
         terrain=terrain.terrain_locomotion_plane,
         robot=test_arm_fixed,
         observation=ObservationManagerCfg(

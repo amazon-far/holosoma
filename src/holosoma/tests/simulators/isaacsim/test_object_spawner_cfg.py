@@ -2,10 +2,10 @@
 
 ``object_spawner`` imports ``isaaclab.sim`` (needs ``carb``, only available once a
 ``SimulationApp`` runs), so this drives the ``object_spawner_cfg_assert.py`` harness in its own
-process — which boots a minimal headless app, then asserts the cfg-layer invariants the spawner
-refactor is responsible for (URDF/USD honor the same PhysicsConfig; the material pre-bake never
-mutates the shared source asset). It does NOT build a full sim, so it's the cheapest IsaacSim
-check in the suite.
+process — which boots a minimal headless app, then asserts the cfg-layer invariants of the spawner
+(URDF and USD honor the same PhysicsConfig, friction reaches both as a physics material, scene-file
+body discovery, robot link physics mapping). It does NOT build a full sim, so it's the cheapest
+IsaacSim check in the suite.
 
 Marked ``isaacsim`` so only the IsaacSim CI job (``-m isaacsim``) collects it;
 ``importorskip("isaaclab")`` makes a stray unfiltered run skip.

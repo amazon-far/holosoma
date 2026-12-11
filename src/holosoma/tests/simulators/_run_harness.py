@@ -143,9 +143,6 @@ def run_harness(
             timeout=timeout,
             check=False,
         )
-    # Runtime skip: the harness signalled (via the autotools-convention exit 77) that this cell is
-    # unsupported in a way only knowable at runtime. Surface it as a real pytest skip with reason,
-    # not a pass. Checked before the success assertions so a skip is never mistaken for a failure.
     if result.returncode == SKIP_EXIT_CODE:
         pytest.skip(_skip_reason(result.stdout, label))
     if result_file is not None:

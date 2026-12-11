@@ -39,21 +39,14 @@ WANDB_PROJECT = "nightly-holosoma-runs"
 # logged in the same wandb.log call, so scan_history can request them together.
 PERF_METRICS = ("Perf/total_fps", "Perf/collection_time", "Perf/learning_time")
 
-# Iteration zero pays for JIT compilation and CUDA graph capture, and is dramatically
-# slower than the rest: one measured run reported 53s of learning time and a fifth of its
-# steady-state fps on that row, then settled from the next one onward. Left in, it becomes
-# the reported fps minimum and timing maximum for the whole run. Only the first row is
-# dropped: trimming further discards the genuine early-training ramp, which is real
-# behaviour worth seeing.
+# Row 0 includes JIT compilation and CUDA graph capture, so it is dropped. Later rows are
+# the real early-training ramp and are kept.
 WARMUP_ROWS = 1
 
-# `history` with a sample cap above a run's length returns every row in one request, in
-# step order, identical to a paged scan -- measured at 0.7s against 18s for the same
-# 10k-row run. The cap is a ceiling rather than a bucket count, so this is exact only
-# while it exceeds the row count: asking for fewer samples than a run has rows silently
-# downsamples and corrupts the extremes (a 100-sample read of one run reported a minimum
-# of 55607 against a true 50651). Any run that reaches the cap is therefore re-read with
-# the paged scan, which never samples.
+# `history` returns every row in one request, in step order, but is exact only while the
+# sample cap exceeds the run's row count; above it, it downsamples and corrupts the
+# extremes. Runs that reach the cap fall back to the paged `scan_history`, which never
+# samples.
 HISTORY_SAMPLE_CAP = 200_000
 HISTORY_PAGE_SIZE = 10_000
 
@@ -111,11 +104,6 @@ def summary_key(metric: str, stat: str) -> str:
     return f"{SUMMARY_PREFIX}{metric.split('/')[-1]}_{stat}"
 
 
-def aggregate_keys() -> list[str]:
-    """The per-metric aggregate keys this script writes when history is available."""
-    return [summary_key(metric, stat) for metric in PERF_METRICS for stat in STATS]
-
-
 def aggregate_history(rows: Iterable[dict[str, Any]]) -> dict[str, Aggregate]:
     """Reduces history rows to per-metric min/mean/max in a single pass.
 
@@ -128,7 +116,7 @@ def aggregate_history(rows: Iterable[dict[str, Any]]) -> dict[str, Aggregate]:
     for row in itertools.islice(rows, WARMUP_ROWS, None):
         for metric in PERF_METRICS:
             value = row.get(metric)
-            if value is None or not isinstance(value, (int, float)) or not math.isfinite(value):
+            if not isinstance(value, (int, float)) or not math.isfinite(value):
                 continue
             acc = totals[metric]
             acc[0] = min(acc[0], float(value))
@@ -381,8 +369,7 @@ def main() -> None:
                 except Exception as e:  # keep going; one bad run shouldn't stop the pass
                     print(f"{run.name}: failed: {e}")
 
-    # Counted separately: a deferred run will be picked up later, whereas a skipped one
-    # is finished with. Reporting them as one number hid which had happened.
+    # A deferred run will be picked up later; a skipped one is finished with.
     print(f"\nUpdated {written} run(s), skipped {skipped} already-current, deferred {deferred} unfinished")
 
 

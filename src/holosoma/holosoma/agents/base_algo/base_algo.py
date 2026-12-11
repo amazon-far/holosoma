@@ -1,12 +1,24 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
+from loguru import logger
+
+from holosoma.agents.modules.logging_utils import LoggingHelper
 from holosoma.config_types.algo import AlgoInitConfig
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.utils.helpers import instantiate
-from holosoma.utils.safe_torch_import import torch
+from holosoma.utils.inference_helpers import (
+    attach_onnx_metadata,
+    export_motion_and_policy_as_onnx,
+    export_policy_as_onnx,
+    get_action_scales_from_env,
+    get_command_ranges_from_env,
+    get_control_gains_from_env,
+    get_urdf_text_from_robot_config,
+)
+from holosoma.utils.safe_torch_import import TensorboardSummaryWriter, nn, torch
 
 if TYPE_CHECKING:
     from holosoma.agents.callbacks.base_callback import RLEvalCallback
@@ -49,22 +61,18 @@ class BaseAlgo:
         self._wandb_run_path: str | None = None
         self.eval_callbacks: list[RLEvalCallback] = []
 
-    def setup(self) -> type[NotImplementedError]:
-        return NotImplementedError
+    def setup(self) -> None:
+        raise NotImplementedError
 
-    def learn(self) -> type[NotImplementedError]:
-        return NotImplementedError
+    def learn(self) -> None:
+        raise NotImplementedError
 
-    def load(self, path: str) -> type[NotImplementedError]:
-        return NotImplementedError
-
-    @property
-    def inference_model(self) -> type[NotImplementedError]:
-        return NotImplementedError
+    def load(self, path: str | None) -> Any:
+        raise NotImplementedError
 
     @property
-    def actor_onnx_wrapper(self) -> type[NotImplementedError]:
-        return NotImplementedError
+    def actor_onnx_wrapper(self) -> Any:
+        raise NotImplementedError
 
     def env_step(self, actor_state: dict[str, Any]) -> dict[str, Any]:
         obs_dict, rewards, dones, extras = self.env.step(actor_state)
@@ -92,38 +100,102 @@ class BaseAlgo:
             metadata["iteration"] = int(iteration)
         return metadata
 
+    def _init_logging(self, log_dir: str, num_steps_per_env: int, num_learning_iterations: int) -> None:
+        """Create the TensorBoard ``writer`` and the ``logging_helper`` for a run that logs to ``log_dir``."""
+        self.log_dir = log_dir
+        self.writer = TensorboardSummaryWriter(log_dir=self.log_dir, flush_secs=10)
+        self.logging_helper = LoggingHelper(
+            self.writer,
+            self.log_dir,
+            device=self.device,
+            num_envs=self.env.num_envs,
+            num_steps_per_env=num_steps_per_env,
+            num_learning_iterations=num_learning_iterations,
+            is_main_process=self.is_main_process,
+            num_gpus=self.gpu_world_size,
+        )
+
+    def _all_reduce_grads(self, parameters: Iterable[nn.Parameter]) -> None:
+        """Average the gradients of ``parameters`` across ranks in one all-reduce, skipping those without one."""
+        with_grad = [parameter for parameter in parameters if parameter.grad is not None]
+        if not with_grad:
+            return
+        flat_grad = torch.cat([parameter.grad.view(-1) for parameter in with_grad])
+        torch.distributed.all_reduce(flat_grad, op=torch.distributed.ReduceOp.SUM)
+        flat_grad /= self.gpu_world_size
+
+        offset = 0
+        for parameter in with_grad:
+            numel = parameter.numel()
+            parameter.grad.copy_(flat_grad[offset : offset + numel].view_as(parameter.grad))
+            offset += numel
+
+    def _broadcast_from_rank_zero(self, parameters: Iterable[torch.Tensor]) -> None:
+        """Overwrite ``parameters`` on every rank with rank zero's values."""
+        for parameter in parameters:
+            torch.distributed.broadcast(parameter.data, src=0)
+        logger.info(f"Synchronized {type(self).__name__} model weights across {self.gpu_world_size} GPUs")
+
+    def _export_policy_onnx(
+        self,
+        onnx_file_path: str,
+        env: PolicyTask,
+        actor_obs_keys: list[str],
+        example_actor_obs: torch.Tensor,
+        iteration: int,
+    ) -> None:
+        """Export ``actor_onnx_wrapper`` to ``onnx_file_path`` with deployment metadata and upload it to the logger.
+
+        ``env`` is the unwrapped task. ``example_actor_obs`` traces the export when the task has no motion command.
+        """
+        motion_command = env.command_manager.get_state("motion_command")
+        if motion_command is not None:
+            export_motion_and_policy_as_onnx(
+                self.actor_onnx_wrapper,
+                motion_command,
+                onnx_file_path,
+                self.device,
+            )
+        else:
+            export_policy_as_onnx(
+                wrapper=self.actor_onnx_wrapper,
+                onnx_file_path=onnx_file_path,
+                example_obs_dict={"actor_obs": example_actor_obs},
+            )
+
+        kp_list, kd_list = get_control_gains_from_env(env)
+        cmd_ranges = get_command_ranges_from_env(env)
+        action_scale_metadata = get_action_scales_from_env(env).detach().cpu().tolist()
+        urdf_file_path, urdf_str = get_urdf_text_from_robot_config(env.robot_config)
+        observation_manager = env.observation_manager
+
+        metadata = {
+            "dof_names": env.robot_config.dof_names,
+            "kp": kp_list,
+            "kd": kd_list,
+            "action_scale": action_scale_metadata,
+            "command_ranges": cmd_ranges,
+            "robot_urdf": urdf_str,
+            "robot_urdf_path": urdf_file_path,
+            "observation_layout": observation_manager.get_observation_layout(actor_obs_keys),
+            "observation_clip": observation_manager.cfg.clip_observations,
+        }
+        metadata.update(self._checkpoint_metadata(iteration=iteration))
+
+        attach_onnx_metadata(
+            onnx_path=onnx_file_path,
+            metadata=metadata,
+        )
+
+        self.logging_helper.save_to_wandb(onnx_file_path)
+
     def _synchronize_curriculum_metrics(self) -> None:
         """Synchronize curriculum-related metrics across all GPUs."""
         env = self._unwrap_env()
         env.synchronize_curriculum_state(device=self.device, world_size=self.gpu_world_size)
 
     def get_inference_policy(self, device: str | None = None) -> Callable[[dict[str, torch.Tensor]], torch.Tensor]:
-        """Get a callable policy function for inference.
-
-        This method returns a function that takes observations as input and returns
-        actions. The policy function is configured to run on the specified device.
-
-        Parameters
-        ----------
-        device : str | None, optional
-            The device to run the policy on (e.g., 'cuda', 'cpu').
-            If None, uses the default device.
-
-        Returns
-        -------
-        Callable[[torch.Tensor], torch.Tensor]
-            A function that takes observations as input and returns actions.
-            The function expects input observations as a torch.Tensor and
-            returns actions as a torch.Tensor. Both input and output tensors
-            should be on the specified device.
-
-        Notes
-        -----
-        This is an abstract method that should be implemented by subclasses.
-        The returned policy function should:
-        - Run the policy network on the specified device
-        - Return actions in the expected format
-        """
+        """Return a function mapping an observation dict to actions, with the policy moved to ``device`` if given."""
         raise NotImplementedError
 
     @torch.no_grad()

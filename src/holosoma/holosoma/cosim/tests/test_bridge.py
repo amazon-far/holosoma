@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -263,6 +264,20 @@ def test_peer_stops_waiting_when_the_head_exits(peer: PeerFixture) -> None:
     with pytest.raises(RuntimeError, match="exited without closing"):
         worker.run()
     assert calls[-3:] == [("unlink", []), "unmap", "close"]
+
+
+def test_the_head_stops_waiting_once_the_peer_exits(tmp_path: Path) -> None:
+    pytest.importorskip("zmq")
+    control = bridge.ControlChannel(
+        endpoint=f"ipc://{tmp_path}/control.sock", timeout_ms=60000, peer_alive=lambda: False
+    )
+    started = time.monotonic()
+    try:
+        with pytest.raises(RuntimeError, match="peer exited"):
+            control.exchange(bridge.MessageType.OPEN_REQUEST)
+    finally:
+        control.close()
+    assert time.monotonic() - started < 10
 
 
 def test_exchange_after_an_interrupted_request_takes_the_right_reply(tmp_path: Path) -> None:

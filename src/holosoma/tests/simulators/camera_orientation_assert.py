@@ -23,25 +23,23 @@ if sys.path and sys.path[0].endswith("simulators"):
 
 from tests.simulators._sim_harness import (
     build_run_sim_config,
+    finish_build,
     launch_simulator,
     run_and_hard_exit,
     step,
     steps_for_seconds,
 )
+from tests.simulators.camera_geometry_assert import _red_mask
 
 if TYPE_CHECKING:
     from holosoma.config_types.sensor import CameraSensorConfig
-
-SKIP_EXIT_CODE = 77
 
 
 def _red_centroid(img):
     """(row, col, count) of the red-panel pixels in one [H,W,3] frame, or (None, None, 0)."""
     import torch
 
-    r, g, b = img[..., 0].to(int), img[..., 1].to(int), img[..., 2].to(int)
-    mask = (r > g + 40) & (r > b + 40)
-    ys, xs = torch.nonzero(mask, as_tuple=True)
+    ys, xs = torch.nonzero(_red_mask(img), as_tuple=True)
     if ys.numel() == 0:
         return None, None, 0
     return float(ys.float().mean()), float(xs.float().mean()), int(ys.numel())
@@ -74,18 +72,13 @@ def main() -> int:
     )
 
     sim, device, _app = launch_simulator(config, device=device)
-    sim.set_headless(headless)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     import torch
 
     n = args.num_envs
     env_origins = torch.zeros(n, 3, device=device)
     init = config.robot.init_state
     base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(n, env_origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, n, env_origins, base_init, headless=headless)
 
     # Pin the robot upright at each origin so the camera aligns with the off-axis panel ahead.
     robot_states = sim.get_actor_states(["robot"], torch.arange(n, device=device)).clone()

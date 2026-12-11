@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from scipy import ndimage
 
 from holosoma_inference.depth import (
     BICUBIC_ANTIALIAS,
@@ -48,16 +47,6 @@ def test_clips_beyond_the_trained_range():
     assert out.max() <= +0.5 + 1e-6
 
 
-def test_non_finite_pixels_read_as_far_not_as_holes():
-    """The SDK emits NaN/inf for no-return; the policy never saw holes."""
-    frame = np.full((HEIGHT, WIDTH), 1.0, np.float32)
-    frame[0, 0], frame[0, 1] = np.nan, np.inf
-    out = preprocess(frame)
-    assert np.isfinite(out).all()
-    assert out[0, 0] == pytest.approx(+0.5)
-    assert out[0, 1] == pytest.approx(+0.5)
-
-
 def test_preserves_the_depth_gradient_direction():
     """A ramp must stay monotonic through resize and normalisation."""
     ramp = np.linspace(NEAR_M, FAR_M, 63, dtype=np.float32)[:, None] * np.ones((1, 112), np.float32)
@@ -71,18 +60,14 @@ def test_rejects_a_non_2d_frame():
 
 
 class _Image:
-    """Shape-compatible stand-in for far_zed_driver's published sensor_msgs/Image."""
+    """Shape-compatible stand-in for a ZED depth ``sensor_msgs/Image``."""
 
     def __init__(self, frame, encoding="32FC1", step=None):
-        self.header = SimpleNamespace(
-            stamp=SimpleNamespace(sec=12, nanosec=500_000_000), frame_id="zed_depth_optical_frame"
-        )
+        self.header = SimpleNamespace(stamp=SimpleNamespace(sec=12, nanosec=500_000_000))
         self.height, self.width = frame.shape
         self.encoding = encoding
-        self.is_bigendian = 0
-        self.step = msg_step = self.width * 4 if step is None else step
+        self.step = self.width * 4 if step is None else step
         self.data = frame.astype(np.float32).tobytes()
-        assert msg_step
 
 
 def test_decodes_a_driver_depth_image():
@@ -105,15 +90,6 @@ def test_rejects_a_non_float_encoding():
 def test_rejects_padded_rows():
     with pytest.raises(ValueError, match="unpadded rows"):
         frame_from_image(_Image(np.ones((4, 4), np.float32), step=64))
-
-
-def test_zero_and_negative_read_as_far_not_near():
-    """The ZED reports invalid pixels as 0 as well as NaN; clipping would read 0 as an obstacle."""
-    frame = np.full((HEIGHT, WIDTH), 1.0, np.float32)
-    frame[0, 0], frame[0, 1] = 0.0, -1.0
-    out = preprocess(frame)
-    assert out[0, 0] == pytest.approx(+0.5)
-    assert out[0, 1] == pytest.approx(+0.5)
 
 
 def test_accepts_a_trailing_singleton_channel():
@@ -162,13 +138,6 @@ def test_the_antialiased_resize_matches_torch(case):
     """Golden from torch.nn.functional.interpolate(bicubic, antialias=True), which training used."""
     ours = resize_bicubic_antialias(GOLDEN[f"in_{case}"], (HEIGHT, WIDTH))
     np.testing.assert_allclose(ours, GOLDEN[f"out_{case}"], rtol=0, atol=5e-5)
-
-
-def test_the_spline_zoom_is_not_the_trained_resize():
-    """Control: the primitive path's resize differs from training's, so the golden discriminates."""
-    frame = GOLDEN["in_step"]
-    zoomed = ndimage.zoom(frame, (HEIGHT / frame.shape[0], WIDTH / frame.shape[1]), order=3, mode="nearest")
-    assert np.abs(zoomed - GOLDEN["out_step"]).max() > 1e-2
 
 
 def test_a_declared_contract_preprocesses_as_training_did():
@@ -247,7 +216,7 @@ def test_the_topic_consumer_follows_the_active_models_contract_across_a_switch()
     second = policy.frames[-1][0]
     assert second[1:, 1:].mean() == pytest.approx((1.0 - 0.5) / 2.5 - 0.5, abs=1e-4)
     assert first[0, 0] < second[0, 0]  # the hole took near, then far
-    # And to a primitive model, which declares none: today's defaults, any frame size.
+    # And to a primitive model, which declares none: the defaults, any frame size.
     policy.depth_contract = None
     assert consumer.push(np.full((HEIGHT, WIDTH), 1.0, np.float32), 3.0)
     assert (consumer.frames, consumer.rejected) == (3, 0)

@@ -17,14 +17,7 @@ Distribution conventions (bounds-first, with optional explicit parameters)
   std)`` only) -> an un-truncated normal. Truncation keeps a physical quantity (mass, damping, CoM
   offset) inside the configured band.
 
-Examples
---------
->>> DistributionSpec.parse([0.5, 1.5])                              # bare pair -> uniform bounds
-DistributionSpec(kind='uniform', low=0.5, high=1.5, mean=None, std=None)
->>> DistributionSpec.parse({"kind": "log_uniform", "low": 0.8, "high": 1.2})  # explicit kind
-DistributionSpec(kind='log_uniform', low=0.8, high=1.2, mean=None, std=None)
->>> DistributionSpec.parse({"kind": "gaussian", "low": -1.0, "high": 1.0})  # truncated normal
-DistributionSpec(kind='gaussian', low=-1.0, high=1.0, mean=None, std=None)
+See :meth:`DistributionSpec.parse` for the accepted config forms.
 """
 
 from __future__ import annotations
@@ -71,11 +64,8 @@ def _is_distribution_like(value: Any) -> bool:
     return isinstance(value, (DistributionSpec, dict)) or (isinstance(value, Sequence) and not isinstance(value, str))
 
 
-# On the CLI a range value is ONE token holding a Python literal (matching holosoma's list
-# convention): a pair `[0.1, 0.6]` or a spec dict `{'kind': 'gaussian', 'low': -1.0, 'high': 1.0}`.
-# Without this, tyro tries to build a parser branch per union member and dies on Dict[str, Any]
-# ("struct-type values requires a default value") — a latent error the parser only raises when a
-# flag under the same subtree forces the branch to be built eagerly.
+# On the CLI a range value is ONE token holding a Python literal: `[0.1, 0.6]` or a spec dict.
+# tyro cannot build a parser for the union's Dict[str, Any] member without this constructor.
 _DISTRIBUTION_CLI_SPEC = tyro.constructors.PrimitiveConstructorSpec(
     nargs=1,
     metavar="[LO,HI]|{SPEC}",
@@ -84,16 +74,8 @@ _DISTRIBUTION_CLI_SPEC = tyro.constructors.PrimitiveConstructorSpec(
     str_from_instance=_distribution_to_cli,
 )
 
-# One randomized scalar's range, as written in a config: anything DistributionSpec.parse accepts.
-# This is the type a term takes from config and forwards to the sampler — three equivalent forms:
-#   - a [lo, hi] pair        -> uniform bounds (the common case)
-#   - a {kind, low, high, mean, std} dict -> a non-uniform distribution (gaussian/log_uniform), or one
-#                               with explicit params; also the form a DistributionSpec round-trips to
-#                               through a JSON config save (so a loaded config arrives as this dict)
-#   - a DistributionSpec     -> already-parsed (programmatic) passthrough
-# All three are accepted (rather than requiring DistributionSpec) because configs are written and
-# serialized as pairs/dicts, and a bare pair is the most common term input.
-# The Annotated CLI spec only affects tyro; pydantic and type checkers ignore it.
+# One randomized scalar's range as written in a config: anything DistributionSpec.parse accepts.
+# A saved DistributionSpec reloads as the dict form. The Annotated CLI spec only affects tyro.
 DistributionLike: TypeAlias = Annotated[
     Union["DistributionSpec", Sequence[float], dict[str, Any]], _DISTRIBUTION_CLI_SPEC
 ]
@@ -119,19 +101,6 @@ class DistributionSpec:
         truncation band (and, absent explicit params, the source of the derived mean/std).
     mean, std : gaussian ONLY, and only when you want to set them explicitly (e.g. a tight std inside a
         wide band). Supply both or neither.
-
-    Examples
-    --------
-    >>> DistributionSpec(low=0.5, high=1.5)                       # uniform is the default kind
-    DistributionSpec(kind='uniform', low=0.5, high=1.5, mean=None, std=None)
-    >>> DistributionSpec(kind="gaussian", low=-1.0, high=1.0)     # truncated normal, mean/std derived
-    DistributionSpec(kind='gaussian', low=-1.0, high=1.0, mean=None, std=None)
-    >>> DistributionSpec(kind="gaussian", mean=2.5, std=0.1)      # explicit params, un-truncated
-    DistributionSpec(kind='gaussian', low=None, high=None, mean=2.5, std=0.1)
-    >>> DistributionSpec(kind="log_uniform", low=-1.0, high=1.0)  # invalid: bounds must be positive
-    Traceback (most recent call last):
-        ...
-    ValueError: log_uniform requires strictly positive bounds, got [-1.0, 1.0].
     """
 
     kind: Distribution = "uniform"

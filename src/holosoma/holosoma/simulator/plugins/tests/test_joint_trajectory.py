@@ -240,16 +240,3 @@ def test_a_simulator_that_rejects_joint_torques_fails_at_install() -> None:
 
     with pytest.raises(ValueError, match="native joint drive"):
         _plugin(sim=sim)
-
-
-def test_documented_yam_demo_command_disables_sdk_bridge() -> None:
-    from holosoma.config_types.run_sim import RunSimConfig
-    from holosoma.utils.config_registry import parse_config
-
-    config = parse_config(
-        RunSimConfig,
-        args=["robot:yam", "plugin.motion:yam-trajectory", "--simulator.config.bridge.enabled=False"],
-    )
-    assert config.robot.asset.robot_type == "yam"
-    assert not config.simulator.config.bridge.enabled
-    assert isinstance(config.plugin["motion"], JointTrajectoryPluginConfig)

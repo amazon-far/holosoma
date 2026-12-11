@@ -8,8 +8,7 @@ from holosoma_inference.config.config_types.robot import RobotConfig
 class BasicStateProcessor(ABC):
     """Abstract base class for state processor implementations."""
 
-    def __init__(self, config: RobotConfig, lcm=None):
-        self.lcm = lcm
+    def __init__(self, config: RobotConfig):
         self.config = config
         self.num_motor = self.config.num_motors
         self.sdk_type = self.config.sdk_type
@@ -18,13 +17,10 @@ class BasicStateProcessor(ABC):
         # Initialize state arrays
         self.num_dof = self.config.num_joints
         # 3 + 4 + num_dof (base_pos + base_quat + joint_pos)
-        self._init_q = np.zeros(3 + 4 + self.num_dof)
-        self.q = self._init_q
+        self.q = np.zeros(3 + 4 + self.num_dof)
         self.dq = np.zeros(3 + 3 + self.num_dof)  # base_lin_vel + base_ang_vel + joint_vel
         self.ddq = np.zeros(3 + 3 + self.num_dof)  # base_lin_acc + base_ang_acc + joint_acc
         self.tau_est = np.zeros(3 + 3 + self.num_dof)  # base_lin_force + base_ang_torque + joint_torque
-        self.temp_first = np.zeros(self.num_dof)
-        self.temp_second = np.zeros(self.num_dof)
         self.robot_state_data = None
 
         # Initialize SDK-specific components

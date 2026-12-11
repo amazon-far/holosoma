@@ -145,22 +145,17 @@ def test_every_int_decimates_emissions() -> None:
     assert len(calls) == 2
 
 
-def test_every_default_fires_every_emission() -> None:
-    calls: list[int] = []
-    hooks = HookRegistry()
-    hooks.add(Phase.POST_STEP, lambda: calls.append(1), name="always")
-
-    for _ in range(5):
-        hooks.emit(Phase.POST_STEP)
-
-    assert len(calls) == 5
-
-
-def test_every_frequency_string_resolves_against_base_rate() -> None:
+@pytest.mark.parametrize("via_set_every", [False, True], ids=["add", "set_every"])
+def test_every_frequency_string_resolves_against_base_rate(via_set_every: bool) -> None:
     calls: list[int] = []
     # base 200Hz physics tick; "50Hz" -> decimation 4.
     hooks = HookRegistry(base_rates={Phase.POST_STEP: 200.0})
-    hooks.add(Phase.POST_STEP, lambda: calls.append(1), name="rate", every="50Hz")
+    if via_set_every:
+        handle = hooks.add(Phase.POST_STEP, lambda: calls.append(1), name="rate")
+        handle.set_every("50Hz")
+    else:
+        handle = hooks.add(Phase.POST_STEP, lambda: calls.append(1), name="rate", every="50Hz")
+    assert handle.every == 4
 
     for _ in range(8):
         hooks.emit(Phase.POST_STEP)
@@ -216,18 +211,6 @@ def test_set_every_live_changes_cadence_and_resets_counter() -> None:
     for _ in range(5):
         hooks.emit(Phase.POST_STEP)
     # counter reset by set_every; fires on the 3rd of the 5 emissions
-    assert len(calls) == 2
-
-
-def test_set_every_accepts_frequency_string() -> None:
-    calls: list[int] = []
-    hooks = HookRegistry(base_rates={Phase.POST_STEP: 100.0})
-    handle = hooks.add(Phase.POST_STEP, lambda: calls.append(1), name="rate")
-
-    handle.set_every("25Hz")  # 100 / 25 -> 4
-    assert handle.every == 4
-    for _ in range(8):
-        hooks.emit(Phase.POST_STEP)
     assert len(calls) == 2
 
 
@@ -321,24 +304,13 @@ def recorder(calls: list[str], name: str) -> Callable[[], None]:
     return lambda: calls.append(name)
 
 
-def test_after_runs_hook_behind_its_dependency() -> None:
+@pytest.mark.parametrize("as_list", [True, False], ids=["list", "single"])
+def test_after_runs_hook_behind_its_dependency(as_list: bool) -> None:
     calls: list[str] = []
     hooks = HookRegistry()
 
     render = hooks.add(Phase.FRAME_END, recorder(calls, "render"), name="x.render")
-    hooks.add(Phase.FRAME_END, recorder(calls, "consumer"), name="x.consumer", after=[render])
-
-    hooks.emit(Phase.FRAME_END)
-
-    assert calls == ["render", "consumer"]
-
-
-def test_a_single_dependency_needs_no_list() -> None:
-    calls: list[str] = []
-    hooks = HookRegistry()
-
-    render = hooks.add(Phase.FRAME_END, recorder(calls, "render"), name="x.render")
-    hooks.add(Phase.FRAME_END, recorder(calls, "consumer"), name="x.consumer", after=render)
+    hooks.add(Phase.FRAME_END, recorder(calls, "consumer"), name="x.consumer", after=[render] if as_list else render)
 
     hooks.emit(Phase.FRAME_END)
 
@@ -517,7 +489,7 @@ def test_handle_to_a_removed_hook_fails_unless_optional() -> None:
     calls: list[str] = []
     hooks = HookRegistry()
     render = hooks.add(Phase.FRAME_END, recorder(calls, "render"), name="render.one")
-    hooks.add(Phase.FRAME_END, recorder(calls, "consumer"), name="consumer.one", after=[render])
+    consumer = hooks.add(Phase.FRAME_END, recorder(calls, "consumer"), name="consumer.one", after=[render])
     optional = hooks.add(Phase.FRAME_END, recorder(calls, "optional"), name="optional.one")
     hooks.add(Phase.FRAME_END, recorder(calls, "lenient"), name="lenient.one", after=[if_present(optional)])
 
@@ -526,6 +498,10 @@ def test_handle_to_a_removed_hook_fails_unless_optional() -> None:
 
     with pytest.raises(HookOrderError, match="requires 'render.one'"):
         hooks.emit(Phase.FRAME_END)
+
+    consumer.remove()
+    hooks.emit(Phase.FRAME_END)
+    assert calls == ["lenient"]
 
 
 def test_names_reports_resolved_order_per_phase() -> None:
@@ -538,20 +514,6 @@ def test_names_reports_resolved_order_per_phase() -> None:
     assert hooks.names(Phase.FRAME_END) == ("x.render", "x.consumer")
     assert hooks.names(Phase.CLOSE) == ("x.node", "x.runtime")
     assert hooks.names(Phase.PRE_STEP) == ()
-
-
-def test_validate_reports_a_bad_graph_before_anything_emits() -> None:
-    hooks = HookRegistry()
-    with hooks.installing("inspect"):
-        hooks.add(
-            Phase.EPISODE_END,
-            lambda _env_ids: None,
-            name="x.late",
-            after=[HookRef("absent", _CameraHook.PUBLISH)],
-        )
-
-    with pytest.raises(HookOrderError, match="published no such hook"):
-        hooks.validate()
 
 
 class _CameraHook(Enum):

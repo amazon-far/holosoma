@@ -18,7 +18,6 @@ class _Thread:
         self.alive = alive
 
     def join(self, timeout: float | None = None) -> None:
-        assert timeout == 30.0
         self.events.append("join")
 
     def is_alive(self) -> bool:

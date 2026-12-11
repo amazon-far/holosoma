@@ -2,9 +2,7 @@
 # viser_player.py
 from __future__ import annotations
 
-import sys
 import time
-from pathlib import Path
 
 import numpy as np
 import tyro
@@ -12,18 +10,15 @@ import viser  # type: ignore[import-not-found]  # pip install viser
 import yourdfpy  # type: ignore[import-untyped]  # pip install yourdfpy
 from viser.extras import ViserUrdf  # type: ignore[import-not-found]
 
-src_root = Path(__file__).resolve().parent.parent
-if str(src_root) not in sys.path:
-    sys.path.insert(0, str(src_root))
-from holosoma_retargeting.config_types.viser import ViserConfig  # noqa: E402
-from holosoma_retargeting.src.viser_utils import create_motion_control_sliders  # noqa: E402
+from holosoma_retargeting.config_types.viser import ViserConfig
+from holosoma_retargeting.src.viser_utils import create_motion_control_sliders
 
 
 def load_npz(npz_path: str):
     data = np.load(npz_path, allow_pickle=True)
     # expected: qpos [T, ?], and optional fps
     qpos = data["qpos"]
-    fps = int(data["fps"]) if "fps" in data else 30
+    fps = int(data["fps"]) if "fps" in data else None
     return qpos, fps
 
 

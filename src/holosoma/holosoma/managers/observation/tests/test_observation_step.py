@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -298,26 +297,11 @@ def test_term_ignoring_env_ids_is_rejected_at_sizing() -> None:
         manager.get_obs_dims()
 
 
-class CallOnlyTerm(ObservationTermBase):
-    """A term written against the old API: defines __call__ but not read."""
-
-    def __call__(self, env: Any, **kwargs: Any) -> torch.Tensor:
-        return torch.zeros(NUM_ENVS, 1)
-
-
 def test_get_obs_dims_does_not_advance_stateful_terms() -> None:
     manager = _manager(_env())
 
     assert manager.get_obs_dims() == {"policy": 1}
     assert _step(manager)[:, 0].tolist() == [1.0, 1.0]
-
-
-def assert_advances_only_env_ids(make_term: Callable[[], ObservationTermBase], env: Any, steps: int = 3) -> None:
-    """Check a stateful term's contract: advancing env 0 leaves env 1 as a fresh instance's."""
-    term, fresh = make_term(), make_term()
-    for _ in range(steps):
-        term.read(env, env_ids=torch.tensor([0]))
-    assert torch.equal(term.read(env)[1], fresh.read(env)[1])
 
 
 @pytest.mark.parametrize("copy", [True, False])

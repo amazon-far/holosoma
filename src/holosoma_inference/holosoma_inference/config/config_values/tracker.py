@@ -22,15 +22,10 @@ holosoma_tracker = ObservationConfig(
 holosoma_local = TrackerTaskConfig(
     model_path="",  # Must be provided by user
     ref_motion_path="",  # Must be provided by user
-    rl_rate=50,
+    rl_rate=50,  # validated to 50.0; the unvalidated default stays an int
     policy_action_scale=1.0,
     use_phase=False,
-    domain_id=0,
     interface="lo",
-    velocity_input="keyboard",
-    state_input="keyboard",
-    joystick_type="xbox",
-    joystick_device=0,
     init_ramp_steps=1000,
     init_ramp_gains="stiff",
 )

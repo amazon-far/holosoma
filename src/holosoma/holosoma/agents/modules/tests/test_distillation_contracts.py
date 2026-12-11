@@ -11,59 +11,18 @@ from typing import Any, cast
 import pytest
 
 from holosoma.agents.distillation.base import DistillationBase
+from holosoma.agents.distillation.checkpoint import infer_num_teachers_from_checkpoint
 from holosoma.agents.distillation.distillation import Distillation
 from holosoma.agents.distillation_ppo.distillation_ppo import DistillationMinibatch, DistillationPPO
 from holosoma.agents.modules.module_utils import setup_depth_student_teacher_module, setup_student_teacher_module
 from holosoma.agents.modules.student_teacher_modules import StudentTeacher
 from holosoma.agents.modules.teacher_policies import MLPTeacher, PPOTeacher
 from holosoma.config_types.algo import DistillationConfig, DistillationPPOConfig, StudentTeacherModuleConfig
-from holosoma.train_agent import infer_num_teachers_from_checkpoint
 from holosoma.utils.safe_torch_import import torch
 
 pytestmark = pytest.mark.no_sim
 
 DEPTH_BACKBONE = "holosoma.agents.modules.depth_backbone.DepthOnlyFCBackbone58x87Small"
-
-
-@pytest.mark.parametrize("algo_cls", [Distillation, DistillationPPO])
-@pytest.mark.parametrize(("start_iteration", "expected"), [(1, True), (5, False)])
-def test_warmup_uses_absolute_iteration(
-    algo_cls: type[Distillation | DistillationPPO],
-    start_iteration: int,
-    expected: bool,
-) -> None:
-    algo = cast("Any", object.__new__(algo_cls))
-    algo.current_learning_iteration = start_iteration
-    algo.config = SimpleNamespace(
-        num_learning_iterations=1,
-        distillation_warmup_steps=3,
-        save_interval=100,
-    )
-    algo._train_mode = lambda: None
-    algo.policy = SimpleNamespace(require_loaded_teachers=lambda: None, check_action_std=lambda: None)
-    algo.env = SimpleNamespace(reset_envs_idx=lambda: None, compute_reset_observations=dict)
-    algo.logging_helper = SimpleNamespace(
-        record_collection_time=nullcontext,
-        record_learn_time=nullcontext,
-    )
-    observed: list[bool] = []
-
-    def record_warmup(obs: dict[str, Any]) -> dict[str, Any]:
-        observed.append(algo._warmup_active)
-        return obs
-
-    algo._rollout_step = record_warmup
-    algo._training_step = dict
-    algo.is_main_process = False
-    algo.is_multi_gpu = False
-    algo.log_dir = None
-    if algo_cls is DistillationPPO:
-        algo.adjust_ppo_dagger_coeff = lambda _iteration: None
-        algo._set_std_lr_from_ppo_coef = lambda: None
-
-    algo_cls.learn(algo, num_learning_iterations=1)
-
-    assert observed == [expected]
 
 
 def _stub_learn_loop(algo_cls: type[Distillation | DistillationPPO], events: list[tuple[Any, ...]]) -> Any:
@@ -88,6 +47,32 @@ def _stub_learn_loop(algo_cls: type[Distillation | DistillationPPO], events: lis
 
 
 @pytest.mark.parametrize("algo_cls", [Distillation, DistillationPPO])
+@pytest.mark.parametrize(("start_iteration", "expected"), [(1, True), (5, False)])
+def test_warmup_uses_absolute_iteration(
+    algo_cls: type[Distillation | DistillationPPO],
+    start_iteration: int,
+    expected: bool,
+) -> None:
+    algo = _stub_learn_loop(algo_cls, [])
+    algo.current_learning_iteration = start_iteration
+    algo.config.distillation_warmup_steps = 3
+    algo.env = SimpleNamespace(reset_envs_idx=lambda: None, compute_reset_observations=dict)
+    algo.is_main_process = False
+    algo.is_multi_gpu = False
+    observed: list[bool] = []
+
+    def record_warmup(obs: dict[str, Any]) -> dict[str, Any]:
+        observed.append(algo._warmup_active)
+        return obs
+
+    algo._rollout_step = record_warmup
+
+    algo_cls.learn(algo, num_learning_iterations=1)
+
+    assert observed == [expected]
+
+
+@pytest.mark.parametrize("algo_cls", [Distillation, DistillationPPO])
 def test_learn_synchronizes_curriculum_every_iteration_on_multi_gpu(
     algo_cls: type[Distillation | DistillationPPO],
 ) -> None:
@@ -101,7 +86,6 @@ def test_learn_synchronizes_curriculum_every_iteration_on_multi_gpu(
     algo.env = SimpleNamespace(
         reset_envs_idx=lambda: None,
         compute_reset_observations=dict,
-        use_reward_penalty_curriculum=True,
         synchronize_curriculum_state=synchronize_curriculum_state,
     )
     algo.device = "cpu"
@@ -114,10 +98,14 @@ def test_learn_synchronizes_curriculum_every_iteration_on_multi_gpu(
     assert events == [("sync", 2), ("rollout",), ("sync", 2), ("rollout",)]
 
 
+@pytest.mark.parametrize("save_interval", [1, 2])
 @pytest.mark.parametrize("algo_cls", [Distillation, DistillationPPO])
-def test_learn_leaves_export_ownership_to_application_save_hook(algo_cls: type[Distillation | DistillationPPO]) -> None:
+def test_learn_leaves_export_ownership_to_application_save_hook(
+    algo_cls: type[Distillation | DistillationPPO], save_interval: int
+) -> None:
     events: list[tuple[Any, ...]] = []
     algo = _stub_learn_loop(algo_cls, events)
+    algo.config.save_interval = save_interval
     algo.env = SimpleNamespace(reset_envs_idx=lambda: None, compute_reset_observations=dict)
     algo.is_multi_gpu = False
     algo.is_main_process = True
@@ -129,7 +117,8 @@ def test_learn_leaves_export_ownership_to_application_save_hook(algo_cls: type[D
 
     saved = [event[1] for event in events if event[0] == "save"]
     exported = [event[1] for event in events if event[0] == "export"]
-    assert saved == ["/tmp/run/model_00000.pt", "/tmp/run/model_00001.pt", "/tmp/run/model_00001.pt"]
+    # Each iteration is saved once, whether the in-loop interval or the final save writes it.
+    assert saved == ["/tmp/run/model_00000.pt", "/tmp/run/model_00001.pt"]
     assert exported == []
 
 
@@ -178,63 +167,35 @@ def test_warmup_update_is_dagger_only() -> None:
     assert losses["surrogate_loss"].item() == 0.0
 
 
-def test_teacher_count_is_inferred_from_legacy_state_dict() -> None:
-    checkpoint = {
-        "model_state_dict": {
-            "teachers.0.0.weight": torch.zeros(1),
-            "teachers.1.0.weight": torch.zeros(1),
-        }
-    }
-
-    assert infer_num_teachers_from_checkpoint(checkpoint) == 2
+def _teacher_keys(*keys: str) -> dict[str, torch.Tensor]:
+    return {key: torch.zeros(1) for key in keys}
 
 
-def test_teacher_count_is_inferred_from_single_teacher_state_dict() -> None:
-    checkpoint = {"model_state_dict": {"teacher.0.weight": torch.zeros(1)}}
-
-    assert infer_num_teachers_from_checkpoint(checkpoint) == 1
-
-
-def test_mixed_teacher_key_formats_are_rejected() -> None:
-    checkpoint = {
-        "model_state_dict": {
-            "teacher.0.weight": torch.zeros(1),
-            "teachers.0.0.weight": torch.zeros(1),
-        }
-    }
-
-    with pytest.raises(ValueError, match="mixes legacy"):
-        infer_num_teachers_from_checkpoint(checkpoint)
+@pytest.mark.parametrize(
+    ("checkpoint", "expected"),
+    [
+        ({"model_state_dict": _teacher_keys("teachers.0.0.weight", "teachers.1.0.weight")}, 2),
+        ({"model_state_dict": _teacher_keys("teacher.0.weight")}, 1),
+    ],
+)
+def test_teacher_count_is_inferred_from_the_state_dict(checkpoint: dict[str, Any], expected: int) -> None:
+    assert infer_num_teachers_from_checkpoint(checkpoint) == expected
 
 
-@pytest.mark.parametrize("value", [True, 0, -1, 1.5, "2"])
-def test_invalid_explicit_teacher_count_is_rejected(value: object) -> None:
-    with pytest.raises(ValueError, match="Invalid num_teachers"):
-        infer_num_teachers_from_checkpoint({"num_teachers": value})
-
-
-def test_teacher_count_metadata_must_match_state_dict() -> None:
-    checkpoint = {
-        "num_teachers": 1,
-        "model_state_dict": {
-            "teachers.0.0.weight": torch.zeros(1),
-            "teachers.1.0.weight": torch.zeros(1),
-        },
-    }
-
-    with pytest.raises(ValueError, match="contains 2 teacher slots"):
-        infer_num_teachers_from_checkpoint(checkpoint)
-
-
-def test_non_contiguous_teacher_slots_are_rejected() -> None:
-    checkpoint = {
-        "model_state_dict": {
-            "teachers.0.0.weight": torch.zeros(1),
-            "teachers.2.0.weight": torch.zeros(1),
-        }
-    }
-
-    with pytest.raises(ValueError, match="non-contiguous"):
+@pytest.mark.parametrize(
+    ("checkpoint", "match"),
+    [
+        ({"model_state_dict": _teacher_keys("teacher.0.weight", "teachers.0.0.weight")}, "mixes legacy"),
+        *(({"num_teachers": value}, "Invalid num_teachers") for value in (True, 0, -1, 1.5, "2")),
+        (
+            {"num_teachers": 1, "model_state_dict": _teacher_keys("teachers.0.0.weight", "teachers.1.0.weight")},
+            "contains 2 teacher slots",
+        ),
+        ({"model_state_dict": _teacher_keys("teachers.0.0.weight", "teachers.2.0.weight")}, "non-contiguous"),
+    ],
+)
+def test_inconsistent_teacher_counts_are_rejected(checkpoint: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
         infer_num_teachers_from_checkpoint(checkpoint)
 
 
@@ -606,7 +567,7 @@ def test_learning_in_chunks_continues_after_the_completed_iteration(
     # The second call runs iteration 1, which is past the one-iteration warmup.
     assert warmup == [True, False]
     assert algo.current_learning_iteration == 2
-    assert saved == [f"/tmp/run/model_0000{i}.pt" for i in (0, 0, 1, 1)]
+    assert saved == ["/tmp/run/model_00000.pt", "/tmp/run/model_00001.pt"]
 
 
 @pytest.mark.parametrize("algo_cls", [Distillation, DistillationPPO])
@@ -657,12 +618,8 @@ def test_gated_kl_is_the_weighted_mean_over_all_ranks(monkeypatch: pytest.Monkey
 # ------------------------------------------------------------ schedule constants
 
 
-def test_schedule_constants_default_to_the_reference_values_and_are_configurable() -> None:
+def test_schedule_constants_are_configurable() -> None:
     module = StudentTeacherModuleConfig(student_hidden_dims=[4], teacher_hidden_dims=[4], depth_backbone=None)
-    defaults = DistillationPPOConfig(module=module)
-    assert (defaults.max_ppo_coef, defaults.ppo_active_threshold) == (0.9, 0.1)
-    assert (defaults.min_learning_rate, defaults.max_learning_rate) == (1e-5, 1e-2)
-
     algo = cast("Any", object.__new__(DistillationPPO))
     algo.config = DistillationPPOConfig(
         module=module, ppo_start_epoch=0, dagger_end_epoch=10, max_ppo_coef=1.0, min_learning_rate=9e-4

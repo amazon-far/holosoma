@@ -19,23 +19,13 @@ from holosoma.agents.fast_sac.fast_sac_utils import (
     save_params,
 )
 from holosoma.agents.modules.augmentation_utils import SymmetryUtils
-from holosoma.agents.modules.logging_utils import LoggingHelper
 from holosoma.config_types.algo import FastSACConfig
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.utils.average_meters import TensorAverageMeterDict
-from holosoma.utils.inference_helpers import (
-    attach_onnx_metadata,
-    export_motion_and_policy_as_onnx,
-    export_policy_as_onnx,
-    get_action_scales_from_env,
-    get_command_ranges_from_env,
-    get_control_gains_from_env,
-    get_urdf_text_from_robot_config,
-)
+from holosoma.utils.inference_helpers import get_action_scales_from_env
 from holosoma.utils.safe_torch_import import (
     F,
     GradScaler,
-    TensorboardSummaryWriter,
     TensorDict,
     autocast,
     nn,
@@ -53,6 +43,17 @@ def _clone_outputs(fn: Callable[..., Any]) -> Callable[..., Any]:
         return torch.utils._pytree.tree_map_only(torch.Tensor, torch.Tensor.clone, fn(*args, **kwargs))
 
     return wrapped
+
+
+def _concat_obs_indices(obs_keys: Sequence[str], obs_dims: dict[str, int]) -> tuple[dict[str, dict[str, int]], int]:
+    """Return each key's ``start``/``end``/``size`` in the concatenation of ``obs_keys``, and the total width."""
+    indices: dict[str, dict[str, int]] = {}
+    total = 0
+    for obs_key in obs_keys:
+        size = obs_dims[obs_key]
+        indices[obs_key] = {"start": total, "end": total + size, "size": size}
+        total += size
+    return indices, total
 
 
 class FastSACEnv:
@@ -74,9 +75,7 @@ class FastSACEnv:
         return getattr(self._env, name)
 
     def reset(self) -> torch.Tensor:
-        self._env.reset_envs_idx()
-        obs_dict = self._env.compute_reset_observations()
-        return torch.cat([obs_dict[k] for k in self._actor_obs_keys], dim=1)
+        return self.reset_with_critic_obs()[0]
 
     def reset_with_critic_obs(self) -> tuple[torch.Tensor, torch.Tensor]:
         self._env.reset_envs_idx()
@@ -86,7 +85,7 @@ class FastSACEnv:
         return actor_obs, critic_obs
 
     def step(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, dict[str, Any]]:
-        # Actions are now already scaled by the actor, so pass them directly to the environment
+        # The actor's outputs are already scaled to the environment's action range.
         obs_dict, rew_buf, reset_buf, info_dict = self._env.step({"actions": actions})
         actor_obs = torch.cat([obs_dict[k] for k in self._actor_obs_keys], dim=1)
         critic_obs = torch.cat([obs_dict[k] for k in self._critic_obs_keys], dim=1)
@@ -173,7 +172,6 @@ class FastSACAgent(BaseAlgo):
     FastSAC is an efficient variant of Soft Actor-Critic (SAC) tuned for
     large-scale training with massively parallel simulation.
     See https://arxiv.org/abs/2505.22642 for more details about FastTD3.
-    Detailed technical report for FastSAC will be available soon.
     """
 
     config: FastSACConfig
@@ -194,74 +192,29 @@ class FastSACAgent(BaseAlgo):
 
         super().__init__(wrapped_env, config, device, multi_gpu_cfg)  # type: ignore[arg-type]
         self.unwrapped_env = env
-        self.log_dir = log_dir
         self.global_step = 0
-        self.writer = TensorboardSummaryWriter(log_dir=self.log_dir, flush_secs=10)
-        self.logging_helper = LoggingHelper(
-            self.writer,
-            self.log_dir,
-            device=self.device,
-            num_envs=self.env.num_envs,
-            num_steps_per_env=config.logging_interval,
-            num_learning_iterations=config.num_learning_iterations,
-            is_main_process=self.is_main_process,
-            num_gpus=self.gpu_world_size,
-        )
+        self._init_logging(log_dir, config.logging_interval, config.num_learning_iterations)
 
         self.training_metrics = TensorAverageMeterDict()
 
-    def setup(self) -> None:  # type: ignore[override]
+    def setup(self) -> None:
         logger.info("Setting up FastSAC")
 
         args = self.config
         device = self.device
         env = self.env
 
+        # Group dims include history.
         algo_obs_dim_dict = self.env.observation_manager.get_obs_dims()
-
-        algo_history_length_dict: dict[str, int] = {}
-
-        for group_cfg in self.env.observation_manager.cfg.groups.values():
-            history_len = getattr(group_cfg, "history_length", 1)
-            for term_name in group_cfg.terms:
-                algo_history_length_dict[term_name] = history_len
 
         actor_obs_keys = self.config.actor_obs_keys
         critic_obs_keys = self.config.critic_obs_keys
 
         n_act = self.env.dim_actions
 
-        # Compute actor observation dimensions and store indices
-        actor_obs_dim = 0
-        self.actor_obs_indices = {}
-        for obs_key in actor_obs_keys:
-            history_len = algo_history_length_dict.get(obs_key, 1)
-            obs_size = algo_obs_dim_dict[obs_key] * history_len
-
-            # Store start and end indices for this observation key
-            self.actor_obs_indices[obs_key] = {
-                "start": actor_obs_dim,
-                "end": actor_obs_dim + obs_size,
-                "size": obs_size,
-            }
-            actor_obs_dim += obs_size
-
+        self.actor_obs_indices, actor_obs_dim = _concat_obs_indices(actor_obs_keys, algo_obs_dim_dict)
         self.actor_obs_dim = actor_obs_dim
-
-        # Compute critic observation dimensions and store indices
-        critic_obs_dim = 0
-        self.critic_obs_indices = {}
-        for obs_key in critic_obs_keys:
-            history_len = algo_history_length_dict.get(obs_key, 1)
-            obs_size = algo_obs_dim_dict[obs_key] * history_len
-
-            # Store start and end indices for this observation key
-            self.critic_obs_indices[obs_key] = {
-                "start": critic_obs_dim,
-                "end": critic_obs_dim + obs_size,
-                "size": obs_size,
-            }
-            critic_obs_dim += obs_size
+        self.critic_obs_indices, critic_obs_dim = _concat_obs_indices(critic_obs_keys, algo_obs_dim_dict)
 
         self.scaler = GradScaler(enabled=args.amp)
 
@@ -275,7 +228,7 @@ class FastSACAgent(BaseAlgo):
 
         # Get action scaling parameters from the environment
         action_scale = env._action_boundaries if args.use_tanh else torch.ones(n_act, device=device)
-        action_bias = torch.zeros(n_act, device=device)  # Assuming zero bias for now
+        action_bias = torch.zeros(n_act, device=device)
 
         # Handle CNN actor/critic
         if args.use_cnn_encoder:
@@ -303,41 +256,29 @@ class FastSACAgent(BaseAlgo):
             encoder_obs_key=args.encoder_obs_key,
             encoder_obs_shape=args.encoder_obs_shape,
         )
-        self.qnet = critic_cls(
-            obs_indices=self.critic_obs_indices,
-            obs_keys=critic_mlp_obs_keys,
-            n_act=n_act,
-            num_atoms=args.num_atoms,
-            v_min=args.v_min,
-            v_max=args.v_max,
-            hidden_dim=args.critic_hidden_dim,
-            device=device,
-            use_layer_norm=args.use_layer_norm,
-            num_q_networks=args.num_q_networks,
-            encoder_obs_key=args.encoder_obs_key,
-            encoder_obs_shape=args.encoder_obs_shape,
-        )
+        critic_kwargs: dict[str, Any] = {
+            "obs_indices": self.critic_obs_indices,
+            "obs_keys": critic_mlp_obs_keys,
+            "n_act": n_act,
+            "num_atoms": args.num_atoms,
+            "v_min": args.v_min,
+            "v_max": args.v_max,
+            "hidden_dim": args.critic_hidden_dim,
+            "device": device,
+            "use_layer_norm": args.use_layer_norm,
+            "num_q_networks": args.num_q_networks,
+            "encoder_obs_key": args.encoder_obs_key,
+            "encoder_obs_shape": args.encoder_obs_shape,
+        }
+        self.qnet = critic_cls(**critic_kwargs)
 
-        print(self.actor)
-        print(self.qnet)
+        logger.info(self.actor)
+        logger.info(self.qnet)
 
         self.log_alpha = torch.tensor([math.log(args.alpha_init)], requires_grad=True, device=device)
         self.policy = self.actor.explore
 
-        self.qnet_target = critic_cls(
-            obs_indices=self.critic_obs_indices,
-            obs_keys=critic_mlp_obs_keys,
-            n_act=n_act,
-            num_atoms=args.num_atoms,
-            v_min=args.v_min,
-            v_max=args.v_max,
-            hidden_dim=args.critic_hidden_dim,
-            device=device,
-            use_layer_norm=args.use_layer_norm,
-            num_q_networks=args.num_q_networks,
-            encoder_obs_key=args.encoder_obs_key,
-            encoder_obs_shape=args.encoder_obs_shape,
-        )
+        self.qnet_target = critic_cls(**critic_kwargs)
         self.qnet_target.load_state_dict(self.qnet.state_dict())
 
         self.q_optimizer = optim.AdamW(
@@ -372,7 +313,6 @@ class FastSACAgent(BaseAlgo):
         )
 
         if args.use_symmetry:
-            # using env._env is not really ideal..
             self.symmetry_utils = SymmetryUtils(env._env, args.symmetry)
 
         # Synchronize model parameters across GPUs for consistent initialization
@@ -386,44 +326,17 @@ class FastSACAgent(BaseAlgo):
             yield
 
     def _synchronize_model_parameters(self) -> None:
-        """Synchronize actor, qnet, and log_alpha parameters across all GPUs."""
-        # Broadcast actor weights from rank 0 to all other ranks
-        for param in self.actor.parameters():
-            torch.distributed.broadcast(param.data, src=0)
-
-        # Broadcast qnet weights from rank 0 to all other ranks
-        for param in self.qnet.parameters():
-            torch.distributed.broadcast(param.data, src=0)
-
-        # Broadcast log_alpha parameter from rank 0 to all other ranks
-        torch.distributed.broadcast(self.log_alpha.data, src=0)
-
-        # Load qnet_target weights from synced qnet
+        """Start every rank from rank zero's actor, qnet and log_alpha, and copy the qnet into its target."""
+        self._broadcast_from_rank_zero(
+            itertools.chain(self.actor.parameters(), self.qnet.parameters(), [self.log_alpha])
+        )
         self.qnet_target.load_state_dict(self.qnet.state_dict())
 
-        logger.info(f"Synchronized model parameters across {self.gpu_world_size} GPUs")
-
     def _all_reduce_model_grads(self, model: nn.Module) -> None:
-        """Batches and all-reduces gradients across GPUs to reduce NCCL call count.
-
-        This flattens all existing parameter gradients into a single contiguous
-        tensor, performs one all_reduce, averages by world size, and then
-        scatters the reduced values back into the original gradient tensors.
-        """
+        """Average ``model``'s gradients across ranks."""
         if not self.is_multi_gpu:
             return
-        grads = [p.grad.view(-1) for p in model.parameters() if p.grad is not None]
-        if not grads:
-            return
-        flat = torch.cat(grads)
-        torch.distributed.all_reduce(flat, op=torch.distributed.ReduceOp.SUM)
-        flat /= self.gpu_world_size
-        offset = 0
-        for p in model.parameters():
-            if p.grad is not None:
-                n = p.numel()
-                p.grad.copy_(flat[offset : offset + n].view_as(p.grad))
-                offset += n
+        self._all_reduce_grads(model.parameters())
 
     def _update_main(
         self, data: TensorDict
@@ -477,7 +390,7 @@ class FastSACAgent(BaseAlgo):
         if args.max_grad_norm > 0:
             critic_grad_norm = torch.nn.utils.clip_grad_norm_(
                 qnet.parameters(),
-                max_norm=args.max_grad_norm if args.max_grad_norm > 0 else float("inf"),
+                max_norm=args.max_grad_norm,
             )
         else:
             critic_grad_norm = torch.tensor(0.0, device=self.device)
@@ -545,7 +458,7 @@ class FastSACAgent(BaseAlgo):
         if args.max_grad_norm > 0:
             actor_grad_norm = torch.nn.utils.clip_grad_norm_(
                 actor.parameters(),
-                max_norm=args.max_grad_norm if args.max_grad_norm > 0 else float("inf"),
+                max_norm=args.max_grad_norm,
             )
         else:
             actor_grad_norm = torch.tensor(0.0, device=self.device)
@@ -651,13 +564,11 @@ class FastSACAgent(BaseAlgo):
 
         return prepared_batches
 
-    def load(self, ckpt_path: str | None) -> None:  # type: ignore[override]
+    def load(self, ckpt_path: str | None) -> None:
         if not ckpt_path:
             return
-        # Load checkpoint if specified
         torch_checkpoint = torch.load(ckpt_path, map_location=self.device, weights_only=False)
 
-        # Handle DDP-wrapped models
         actor_state_dict = torch_checkpoint["actor_state_dict"]
         qnet_state_dict = torch_checkpoint["qnet_state_dict"]
 
@@ -675,7 +586,7 @@ class FastSACAgent(BaseAlgo):
         self.global_step = torch_checkpoint["global_step"]
         self._restore_env_state(torch_checkpoint.get("env_state"))
 
-    def learn(self) -> None:  # type: ignore[override]
+    def learn(self) -> None:
         args = self.config
         device = self.device
         uses_cudagraphs = False
@@ -726,6 +637,7 @@ class FastSACAgent(BaseAlgo):
         actor_loss = torch.tensor(0.0, device=device)
         actor_grad_norm = torch.tensor(0.0, device=device)
         pbar = tqdm.tqdm(total=args.num_learning_iterations, initial=self.global_step)
+        last_saved_step: int | None = None
 
         while self.global_step <= args.num_learning_iterations:
             if uses_cudagraphs:
@@ -847,6 +759,7 @@ class FastSACAgent(BaseAlgo):
                         logger.info(f"Saving model at global step {self.global_step}")
                         self.save(os.path.join(self.log_dir, f"model_{self.global_step:07d}.pt"))
                         self.export(onnx_file_path=os.path.join(self.log_dir, f"model_{self.global_step:07d}.onnx"))
+                        last_saved_step = self.global_step
 
             # Avoid global_step being incremented beyond args.num_learning_iterations, so that the final checkpoint is
             # saved at exactly args.num_learning_iterations. In the `while` condition, we check for self.global_step <=
@@ -857,7 +770,7 @@ class FastSACAgent(BaseAlgo):
             self.global_step += 1
             pbar.update(1)
 
-        if self.is_main_process:
+        if self.is_main_process and last_saved_step != self.global_step:
             self.save(os.path.join(self.log_dir, f"model_{self.global_step:07d}.pt"))
             self.export(onnx_file_path=os.path.join(self.log_dir, f"model_{self.global_step:07d}.onnx"))
 
@@ -890,18 +803,6 @@ class FastSACAgent(BaseAlgo):
             env_state=env_state or None,
             metadata=self._checkpoint_metadata(iteration=self.global_step),
         )
-
-    @torch.no_grad()
-    def get_example_obs(self) -> dict[str, torch.Tensor]:
-        """Used for exporting policy as onnx."""
-        self.unwrapped_env.reset_envs_idx()
-        obs_dict = self.unwrapped_env.compute_reset_observations()
-        for k in obs_dict:
-            obs_dict[k] = obs_dict[k].cpu()
-        return {
-            "actor_obs": torch.cat([obs_dict[k] for k in self.config.actor_obs_keys], dim=1),
-            "critic_obs": torch.cat([obs_dict[k] for k in self.config.critic_obs_keys], dim=1),
-        }
 
     def get_inference_policy(self, device: str | None = None) -> Callable[[dict[str, torch.Tensor]], torch.Tensor]:
         device = device or self.device
@@ -943,64 +844,6 @@ class FastSACAgent(BaseAlgo):
 
         return ActorWrapper(actor, obs_normalizer if self.obs_normalization else None)
 
-    def extract_actor_obs(self, obs: torch.Tensor, obs_key: str) -> torch.Tensor:
-        """
-        Extract a specific observation component from the flattened actor observation tensor.
-
-        Args:
-            obs: Flattened actor observation tensor of shape [batch_size, actor_obs_dim]
-            obs_key: The observation key to extract (e.g., 'perception_obs', 'actor_state_obs')
-
-        Returns:
-            Extracted observation tensor of shape [batch_size, obs_size]
-        """
-        if obs_key not in self.actor_obs_indices:
-            raise ValueError(
-                f"Observation key '{obs_key}' not found in actor observations. "
-                f"Available keys: {list(self.actor_obs_indices.keys())}"
-            )
-
-        indices = self.actor_obs_indices[obs_key]
-        return obs[..., indices["start"] : indices["end"]]
-
-    def extract_critic_obs(self, obs: torch.Tensor, obs_key: str) -> torch.Tensor:
-        """
-        Extract a specific observation component from the flattened critic observation tensor.
-
-        Args:
-            obs: Flattened critic observation tensor of shape [batch_size, critic_obs_dim]
-            obs_key: The observation key to extract (e.g., 'perception_obs', 'critic_state_obs')
-
-        Returns:
-            Extracted observation tensor of shape [batch_size, obs_size]
-        """
-        if obs_key not in self.critic_obs_indices:
-            raise ValueError(
-                f"Observation key '{obs_key}' not found in critic observations. "
-                f"Available keys: {list(self.critic_obs_indices.keys())}"
-            )
-
-        indices = self.critic_obs_indices[obs_key]
-        return obs[..., indices["start"] : indices["end"]]
-
-    def get_actor_obs_info(self) -> dict[str, dict[str, int]]:
-        """
-        Get information about actor observation indices.
-
-        Returns:
-            Dictionary with obs_key -> {'start': int, 'end': int, 'size': int}
-        """
-        return self.actor_obs_indices.copy()
-
-    def get_critic_obs_info(self) -> dict[str, dict[str, int]]:
-        """
-        Get information about critic observation indices.
-
-        Returns:
-            Dictionary with obs_key -> {'start': int, 'end': int, 'size': int}
-        """
-        return self.critic_obs_indices.copy()
-
     def export(self, onnx_file_path: str) -> None:
         """Export the `.onnx` of the policy to & save it to `path`.
 
@@ -1018,48 +861,13 @@ class FastSACAgent(BaseAlgo):
         # Create dummy all-zero input for ONNX tracing.
         example_input_list = torch.zeros(1, self.actor_obs_dim, device="cpu")
 
-        motion_command = self.unwrapped_env.command_manager.get_state("motion_command")
-        if motion_command is not None:
-            export_motion_and_policy_as_onnx(
-                self.actor_onnx_wrapper,
-                motion_command,
-                onnx_file_path,
-                self.device,
-            )
-        else:
-            export_policy_as_onnx(
-                wrapper=self.actor_onnx_wrapper,
-                onnx_file_path=onnx_file_path,
-                example_obs_dict={"actor_obs": example_input_list},
-            )
-
-        # Extract control gains and velocity limits & attach to onnx as metadata
-        kp_list, kd_list = get_control_gains_from_env(self.unwrapped_env)
-        cmd_ranges = get_command_ranges_from_env(self.unwrapped_env)
-        action_scale_metadata = get_action_scales_from_env(self.unwrapped_env).detach().cpu().tolist()
-        # Extract URDF text from the robot config
-        urdf_file_path, urdf_str = get_urdf_text_from_robot_config(self.env.robot_config)
-        observation_manager = self.unwrapped_env.observation_manager
-
-        metadata = {
-            "dof_names": self.env.robot_config.dof_names,
-            "kp": kp_list,
-            "kd": kd_list,
-            "action_scale": action_scale_metadata,
-            "command_ranges": cmd_ranges,
-            "robot_urdf": urdf_str,
-            "robot_urdf_path": urdf_file_path,
-            "observation_layout": observation_manager.get_observation_layout(self.config.actor_obs_keys),
-            "observation_clip": observation_manager.cfg.clip_observations,
-        }
-        metadata.update(self._checkpoint_metadata(iteration=self.global_step))
-
-        attach_onnx_metadata(
-            onnx_path=onnx_file_path,
-            metadata=metadata,
+        self._export_policy_onnx(
+            onnx_file_path,
+            self.unwrapped_env,
+            self.config.actor_obs_keys,
+            example_input_list,
+            self.global_step,
         )
-
-        self.logging_helper.save_to_wandb(onnx_file_path)
 
         # Restore original training state
         if was_training:

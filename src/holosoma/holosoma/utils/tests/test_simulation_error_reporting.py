@@ -22,14 +22,7 @@ from holosoma.utils.tests._simulation_error_child import run_task_session
 pytestmark = pytest.mark.no_sim
 
 
-def _child_command(
-    entrypoint: str,
-    error: str,
-    *,
-    sink_kind: str = "direct",
-    quit_kind: str = "normal",
-    diagnostic: str = "normal",
-) -> list[str]:
+def _child_command(entrypoint: str, error: str, *, sink_kind: str = "direct") -> list[str]:
     return [
         sys.executable,
         str(Path(__file__).with_name("_simulation_error_child.py")),
@@ -37,10 +30,6 @@ def _child_command(
         error,
         "--sink",
         sink_kind,
-        "--quit",
-        quit_kind,
-        "--diagnostic",
-        diagnostic,
     ]
 
 
@@ -49,10 +38,10 @@ def _plain_text(text: str) -> str:
     return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
 
-def _run_child(entrypoint: str, error: str, *, color: str = "NO", **options: str) -> subprocess.CompletedProcess[str]:
+def _run_child(entrypoint: str, error: str) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(
-        _child_command(entrypoint, error, **options),
-        env={**os.environ, "LOGURU_COLORIZE": color},
+        _child_command(entrypoint, error),
+        env={**os.environ, "LOGURU_COLORIZE": "NO"},
         capture_output=True,
         text=True,
         timeout=30,

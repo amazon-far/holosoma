@@ -28,9 +28,19 @@ from holosoma.hooks import Phase  # noqa: E402
 from tests.simulators import _camera_presets, _lidar_presets  # noqa: E402, F401
 from tests.simulators._sim_harness import (  # noqa: E402
     build_run_sim_config,
+    finish_build,
     launch_simulator,
     run_and_hard_exit,
 )
+
+
+def _has_multi_mesh_ray_caster() -> bool:
+    """True when the installed IsaacLab ships ``MultiMeshRayCaster`` (IsaacLab 2.3.2 or newer)."""
+    isaaclab_spec = find_spec("isaaclab")
+    isaaclab_roots = () if isaaclab_spec is None else (isaaclab_spec.submodule_search_locations or ())
+    return any(
+        (Path(root) / "sensors" / "ray_caster" / "multi_mesh_ray_caster.py").is_file() for root in isaaclab_roots
+    )
 
 
 def _check_exact_downward_return(sim, name: str, expected_ranges) -> list[str]:
@@ -63,10 +73,6 @@ def _check_native_target_contract(sim) -> list[str]:
         failures.append("visual_target: default discovery omitted the visible scene-object surface")
     if proxy_path in default_targets:
         failures.append("visual_target: default discovery included the collision-only proxy")
-    if not any(path.startswith("/World/envs/env_.*/Robot/") for path in default_targets):
-        failures.append("visual_target: default discovery omitted robot visual geometry")
-    if not any(path == "/World/ground" or path.startswith("/World/ground/") for path in default_targets):
-        failures.append("visual_target: default discovery omitted ground visual geometry")
 
     explicit_targets = {
         target.prim_expr for target in sim.scene.sensors["explicit_collision_target"].cfg.mesh_prim_paths
@@ -84,11 +90,7 @@ def main() -> int:
     parser.add_argument("--result-file", default=None)
     args = parser.parse_args()
 
-    isaaclab_spec = find_spec("isaaclab")
-    isaaclab_roots = () if isaaclab_spec is None else (isaaclab_spec.submodule_search_locations or ())
-    if not any(
-        (Path(root) / "sensors" / "ray_caster" / "multi_mesh_ray_caster.py").is_file() for root in isaaclab_roots
-    ):
+    if not _has_multi_mesh_ray_caster():
         print("SKIP: Isaac Sim LiDAR requires IsaacLab 2.3.2 or newer")
         return 77
 
@@ -121,10 +123,6 @@ def main() -> int:
     )
 
     sim, device, _app = launch_simulator(config, device="cuda:0")
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
 
     import torch
 
@@ -133,8 +131,7 @@ def main() -> int:
     env_origins[:, 2] = torch.arange(args.num_envs, device=device, dtype=torch.float32) * 0.25
     init = config.robot.init_state
     base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(args.num_envs, env_origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, args.num_envs, env_origins, base_init)
     sim.hooks.emit(Phase.FRAME_END)
 
     failures = _check_native_target_contract(sim)

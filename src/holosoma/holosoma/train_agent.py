@@ -68,7 +68,6 @@ def configure_multi_gpu() -> MultGPUConfig | None:
 
 
 def configure_logging(distributed_conf: MultGPUConfig | None = None, log_dir: Path | None = None) -> None:
-    # Configure logging.
     from holosoma.utils.logging import LoguruLoggingBridge
 
     logger.remove()
@@ -174,7 +173,7 @@ def train_on_task(tyro_config: ExperimentConfig, env: PolicyTask, setup: Trainin
 
         assert isinstance(logger_cfg, WandbLoggerConfig), "Logger config must be WandbLoggerConfig when type is wandb"
         wandb_cfg = logger_cfg
-        # Use training config for project/name, fallback to logger config, then defaults
+        # --logger.project wins, then training.project, then "default_project"; the run name follows the same rule.
         default_project = tyro_config.training.project or wandb_cfg.project or "default_project"
         default_run_name = (
             f"{timestamp}_{tyro_config.training.name or 'run'}_"
@@ -287,7 +286,6 @@ def train_on_task(tyro_config: ExperimentConfig, env: PolicyTask, setup: Trainin
         teacher_ckpt_paths = [str(load_checkpoint(tc, str(experiment_save_dir))) for tc in teacher_checkpoints]
         algo.load_teacher(teacher_ckpt_paths)
 
-    # handle saving config
     algo.learn()
 
     # teardown wandb before SimApp closes ungracefully (IsaacLab)

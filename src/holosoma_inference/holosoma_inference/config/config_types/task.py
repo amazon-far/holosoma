@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
+import warnings
 from typing import Literal
 
 from pydantic.dataclasses import dataclass
+
+_DEPRECATED_FIELDS_REMOVAL_DATE = "2027-03-01"
+_DEPRECATED_FIELDS = ("depth", "joystick_type", "residual_upper_body_action")
 
 InputSource = Literal["keyboard", "interface", "joystick", "ros2", "injected"]
 
@@ -30,8 +35,7 @@ class DebugConfig:
     """Record a per-session rosbag for the lifetime of this run_policy process.
     Spawns ``ros2 bag record --all`` in the background when the policy starts and
     stops it on exit (Ctrl-C, normal completion, or error), then prints the bag's
-    absolute path. Each run gets its own short, self-contained bag — no hunting
-    for a timestamp inside a long fleet-telemetry recording."""
+    absolute path."""
 
     rosbag_dir: str = "~/run_policy_sessions"
     """Directory for per-session rosbags recorded via ``record_rosbag``."""
@@ -44,18 +48,15 @@ class DebugConfig:
 
 @dataclass(frozen=True)
 class Ros2DepthConsumerConfig:
-    """Config for the ROS2 depth-image consumer (``Ros2DepthConsumer``).
+    """Deprecated: settings for a ROS2 depth-image consumer that no longer exists.
 
-    Defaults match the on-robot image_server preprocessing the policy was
-    trained against. Leave ``topics`` empty to disable the depth sensor.
+    Nothing reads these values, and the C++ runtime rejects non-empty ``topics``.
+    A contextual policy takes depth from ``run_policy --depth-shm`` or ``--depth-topic``.
     """
 
     topics: tuple[str, ...] = ()
     """Raw depth topic(s) (``sensor_msgs/Image``, encoding ``32FC1``, metric
-    meters). Empty disables the sensor. One per camera, in stack order (front
-    first, back second). Multi-camera frames are time-synchronized; the policy
-    reads a preprocessed ``(N, 1, resized_height, resized_width)`` stack via
-    ``self._injected_sensors["depth"].get_latest()``."""
+    meters), one per camera."""
 
     resized_height: int = 27
     """Target height (bicubic resize) before clip+normalize."""
@@ -115,7 +116,7 @@ class TaskConfig:
     """Network interface name. Use ``"auto"`` to auto-detect, or specify explicitly (e.g. ``"eth0"``)."""
 
     depth: Ros2DepthConsumerConfig = Ros2DepthConsumerConfig()
-    """Depth-image consumer config (empty ``topics`` disables it)."""
+    """Deprecated and unread. ROS2 depth-image consumer settings."""
 
     velocity_input: InputSource = DEFAULT_VELOCITY_INPUT
     """Source for velocity commands."""
@@ -147,7 +148,7 @@ class TaskConfig:
     """
 
     joystick_type: str = "xbox"
-    """Joystick type."""
+    """Deprecated and unread. Joystick type."""
 
     joystick_device: int = 0
     """Joystick device index."""
@@ -187,7 +188,7 @@ class TaskConfig:
     """Target base height in meters."""
 
     residual_upper_body_action: bool = False
-    """Whether to use residual control for upper body."""
+    """Deprecated and unread. Whether to use residual control for upper body."""
 
     print_observations: bool = False
     """Print observation vectors for debugging."""
@@ -203,6 +204,14 @@ class TaskConfig:
 
     def __post_init__(self):
         """Resolve use_keyboard/use_joystick/use_usb_joystick shortcuts into velocity_input/state_input."""
+        for field in dataclasses.fields(self):
+            if field.name in _DEPRECATED_FIELDS and getattr(self, field.name) != field.default:
+                warnings.warn(
+                    f"TaskConfig.{field.name} is deprecated and unused. It will be removed after "
+                    f"{_DEPRECATED_FIELDS_REMOVAL_DATE}.",
+                    FutureWarning,
+                    stacklevel=3,
+                )
         if not math.isfinite(self.startup_state_timeout) or self.startup_state_timeout <= 0:
             raise ValueError("--task.startup-state-timeout must be a finite number of seconds greater than 0")
         active_shortcuts = [

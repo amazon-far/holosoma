@@ -74,40 +74,36 @@ g1_29dof_wbt_fast_sac_reward = RewardManagerCfg(
             params={"sigma": 0.3},
             weight=1.0,
         ),
-        "motion_global_ref_orientation_error_exp": RewardTermCfg(
-            func="holosoma.managers.reward.terms.wbt:motion_global_ref_orientation_error_exp",
-            params={"sigma": 0.4},
-            weight=0.5,
-        ),
-        # Motion tracking rewards - relative body frame
         "motion_relative_body_position_error_exp": RewardTermCfg(
             func="holosoma.managers.reward.terms.wbt:motion_relative_body_position_error_exp",
             params={"sigma": 0.3},
             weight=2.0,
         ),
-        "motion_relative_body_orientation_error_exp": RewardTermCfg(
-            func="holosoma.managers.reward.terms.wbt:motion_relative_body_orientation_error_exp",
-            params={"sigma": 0.4},
-            weight=1.0,
-        ),
     }
 )
 
-g1_29dof_wbt_reward_w_object = RewardManagerCfg(
-    terms={
-        **g1_29dof_wbt_reward.terms,
-        # Motion tracking rewards - global reference frame
-        "object_global_ref_position_error_exp": RewardTermCfg(
-            func="holosoma.managers.reward.terms.wbt:object_global_ref_position_error_exp",
-            params={"sigma": 0.3},
-            weight=1.0,
-        ),
-        "object_global_ref_orientation_error_exp": RewardTermCfg(
-            func="holosoma.managers.reward.terms.wbt:object_global_ref_orientation_error_exp",
-            params={"sigma": 0.4},
-            weight=1.0,
-        ),
-    }
+_object_reward_terms = {
+    "object_global_ref_position_error_exp": RewardTermCfg(
+        func="holosoma.managers.reward.terms.wbt:object_global_ref_position_error_exp",
+        params={"sigma": 0.3},
+        weight=1.0,
+    ),
+    "object_global_ref_orientation_error_exp": RewardTermCfg(
+        func="holosoma.managers.reward.terms.wbt:object_global_ref_orientation_error_exp",
+        params={"sigma": 0.4},
+        weight=1.0,
+    ),
+}
+
+g1_29dof_wbt_reward_w_object = RewardManagerCfg(terms={**g1_29dof_wbt_reward.terms, **_object_reward_terms})
+
+g1_29dof_wbt_fast_sac_reward_w_object = RewardManagerCfg(
+    terms={**g1_29dof_wbt_fast_sac_reward.terms, **_object_reward_terms}
 )
 
-__all__ = ["g1_29dof_wbt_fast_sac_reward", "g1_29dof_wbt_reward", "g1_29dof_wbt_reward_w_object"]
+__all__ = [
+    "g1_29dof_wbt_fast_sac_reward",
+    "g1_29dof_wbt_fast_sac_reward_w_object",
+    "g1_29dof_wbt_reward",
+    "g1_29dof_wbt_reward_w_object",
+]

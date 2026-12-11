@@ -130,3 +130,58 @@ def test_policy_synonyms_do_not_resolve_to_asset_links(prim_utils: ModuleType) -
     ):
         with pytest.raises(ValueError, match="found 0"):
             lookup("policy_tool", stage)
+
+
+def test_disabled_body_resolves_to_its_enabled_owner(prim_utils: ModuleType) -> None:
+    stage = _stage()
+    _body(stage, f"{ROBOT}/owner")
+    fixed_link = UsdGeom.Xform.Define(stage, f"{ROBOT}/owner/fixed_link").GetPrim()
+    UsdPhysics.RigidBodyAPI.Apply(fixed_link).CreateRigidBodyEnabledAttr(False)
+    assert prim_utils.resolve_robot_link_rigid_body_prim_expression("fixed_link", stage) == f"{EXPRESSION}/owner"
+
+
+def test_rigid_body_authored_on_geometry_is_a_link(prim_utils: ModuleType) -> None:
+    stage = _stage()
+    link = UsdGeom.Cube.Define(stage, f"{ROBOT}/geometry_link").GetPrim()
+    UsdPhysics.RigidBodyAPI.Apply(link).CreateRigidBodyEnabledAttr(True)
+    assert prim_utils.resolve_robot_link_prim_expression("geometry_link", stage) == f"{EXPRESSION}/geometry_link"
+
+
+def test_fixed_joint_child_with_geometry_remains_a_candidate(prim_utils: ModuleType) -> None:
+    stage = _stage()
+    wrist_path = f"{ROBOT}/wrist"
+    _body(stage, wrist_path)
+    UsdGeom.Mesh.Define(stage, f"{wrist_path}/visuals/wrist/mesh")
+    child_path = f"{wrist_path}/child/wrist"
+    UsdGeom.Xform.Define(stage, child_path)
+    UsdGeom.Mesh.Define(stage, f"{child_path}/mesh")
+    joint = UsdPhysics.FixedJoint.Define(stage, f"{ROBOT}/mount_joint")
+    joint.CreateBody0Rel().SetTargets([wrist_path])
+    joint.CreateBody1Rel().SetTargets([child_path])
+    with pytest.raises(ValueError, match="expected one matching prim"):
+        prim_utils.resolve_robot_link_prim_expression("wrist", stage)
+
+
+def test_scope_is_not_a_link(prim_utils: ModuleType) -> None:
+    stage = _stage()
+    UsdGeom.Scope.Define(stage, f"{ROBOT}/scope_only")
+    with pytest.raises(ValueError):
+        prim_utils.resolve_robot_link_prim_expression("scope_only", stage)
+
+
+def test_instance_proxy_link_resolves_before_and_after_deinstancing(prim_utils: ModuleType) -> None:
+    stage = _stage()
+    template = UsdGeom.Xform.Define(stage, "/Template").GetPrim()
+    UsdGeom.Xform.Define(stage, "/Template/proxy_link")
+    UsdGeom.Mesh.Define(stage, "/Template/proxy_link/visuals/proxy_link/mesh")
+    instance = UsdGeom.Xform.Define(stage, f"{ROBOT}/instance").GetPrim()
+    instance.GetReferences().AddInternalReference(template.GetPath())
+    instance.SetInstanceable(True)
+    proxy_path = f"{ROBOT}/instance/proxy_link"
+    expected = f"{EXPRESSION}/instance/proxy_link"
+    assert stage.GetPrimAtPath(proxy_path).IsInstanceProxy()
+    assert prim_utils.resolve_robot_link_prim_expression("proxy_link", stage) == expected
+
+    assert prim_utils.set_instanceable(stage, ROBOT, False)
+    assert not stage.GetPrimAtPath(proxy_path).IsInstanceProxy()
+    assert prim_utils.resolve_robot_link_prim_expression("proxy_link", stage) == expected

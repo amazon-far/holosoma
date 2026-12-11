@@ -51,7 +51,7 @@ def test_classic_feedback_and_limits_distinguish_selected_motor_from_combined_ef
         body_names=["base", "link"],
         init_state=RobotInitState(position=[0.0, 0.0, 2.0], default_joint_positions={"hinge": 0.5}),
         asset=replace(arm_preset.asset, xml_file=str(asset)),
-        dof_effort_limits=None if effort_limit is None else dict(zip(["hinge"], [effort_limit], strict=False)),
+        dof_effort_limits=None if effort_limit is None else {"hinge": effort_limit},
     )
     sim = build_classic_sim(robot=robot)
     try:

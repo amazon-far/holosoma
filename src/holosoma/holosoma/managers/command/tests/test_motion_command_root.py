@@ -133,12 +133,6 @@ class _Simulator:
         unused = torch.zeros(len(self.dof_names))
         return self.dof_pos_limits, unused, unused
 
-    def set_actor_root_state_tensor_robots(self) -> None:
-        self.root_writes.append(self.robot_root_states.clone())
-
-    def set_dof_state_tensor_robots(self) -> None:
-        self.dof_writes += 1
-
     def write_state_updates(self) -> None:
         roots = self.robot_root_states
         count = len(self._body_list)
@@ -151,9 +145,6 @@ class _Simulator:
         self.root_writes.append(self.robot_root_states.clone())
         self.dof_writes += 1
         self.write_state_updates()
-
-    def refresh_sim_tensors(self) -> None:
-        pass
 
 
 def _environment(robot: RobotConfig, simulator: _Simulator) -> Any:

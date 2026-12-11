@@ -49,7 +49,7 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 
 # --- Holosoma runtime deps (compatible with Python 3.12) ---
 pip install astor easydict ipdb joblib loguru lxml matplotlib meshcat omegaconf \
-    opencv-python plotly pygame pynput rich scipy tensorboard tensordict \
+    opencv-python plotly pygame rich scipy tensorboard tensordict \
     termcolor tqdm trimesh "yourdfpy>=0.0.58" zmq shapely click \
     "mujoco-warp[cuda]==${MUJOCO_WARP_VERSION}" \
     "mujoco==${MUJOCO_VERSION}" "warp-lang==${WARP_LANG_VERSION}" pydantic "tyro>=1.0.0" "numpy<2"

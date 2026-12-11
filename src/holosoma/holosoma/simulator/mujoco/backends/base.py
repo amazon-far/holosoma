@@ -181,22 +181,6 @@ class IMujocoBackend(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def set_root_state(self, env_ids: torch.Tensor, root_states: torch.Tensor, root_addrs: dict[str, Any]) -> None:
-        """Set robot root states for specified environments.
-
-        Parameters
-        ----------
-        env_ids : torch.Tensor
-            Environment IDs to update
-        root_states : torch.Tensor
-            Root states [num_selected_envs, 13] in holosoma format:
-            [x, y, z, qx, qy, qz, qw, vx, vy, vz, wx, wy, wz]
-        root_addrs : dict
-            Address dictionary with 'robot_qpos_addr' and 'robot_qvel_addr'
-        """
-        ...
-
-    @abc.abstractmethod
     def get_actor_state(self, env_ids: torch.Tensor, qpos_addr: int, qvel_addr: int) -> torch.Tensor:
         """Read an actor's per-environment freejoint state from live backend storage.
 

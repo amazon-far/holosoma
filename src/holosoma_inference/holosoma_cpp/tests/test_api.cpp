@@ -239,18 +239,5 @@ TEST(PolicyApi, NewClipRequiresResetToMatchItsFreshHeadingAnchor) {
   expect_rotation(rotation(streaming), b);
 }
 
-TEST(PolicyApi, OfflineInterfaceNeverPublishesAndHoldsOnlySuppliedState) {
-  OfflineInterface robot;
-  RobotState state;
-  EXPECT_FALSE(robot.read_state(state));
-  robot.set_state(robot_state());
-  EXPECT_TRUE(robot.read_state(state));
-  EXPECT_EQ(state.dof_pos.size(), 29u);
-  EXPECT_FALSE(robot.read_wireless_controller());
-  JointCommand command;
-  command.q = {1, 2};
-  robot.send_command(command);
-  EXPECT_EQ(robot.command().q, command.q);
-}
 }  // namespace
 }  // namespace holosoma

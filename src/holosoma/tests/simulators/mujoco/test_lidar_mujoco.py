@@ -1,8 +1,6 @@
 """Live MuJoCo LiDAR tests for classic and Warp backends."""
 
 import json
-import os
-import shutil
 from pathlib import Path
 
 import matplotlib.image as mpimg
@@ -35,15 +33,12 @@ def test_lidar_classic(tmp_path):
 
 @pytest.mark.mujoco_warp
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="MuJoCo-Warp requires a CUDA device")
-def test_lidar_warp(tmp_path, monkeypatch):
+def test_lidar_warp(tmp_path):
     result_file = tmp_path / "lidar_mjwarp.txt"
     figure_dir = tmp_path / "pointcloud-figures"
     expected_figures = [figure_dir / f"mjwarp_lidar_step_{step:03d}.png" for step in range(2)]
     expected_topdown_figures = [figure_dir / f"mjwarp_lidar_topdown_x_neg_z_step_{step:03d}.png" for step in range(2)]
     expected_manifest = figure_dir / "mjwarp_lidar_figures.json"
-    if "HOLOSOMA_LIDAR_FIGURE_DIR" not in os.environ:
-        monkeypatch.setenv("HOLOSOMA_LIDAR_FIGURE_DIR", str(tmp_path / "requested-pointcloud-figures"))
-    output_dir = Path(os.environ["HOLOSOMA_LIDAR_FIGURE_DIR"])
     run_harness(
         _HARNESS,
         "--simulator",
@@ -77,9 +72,3 @@ def test_lidar_warp(tmp_path, monkeypatch):
         assert snapshot["xyz_sha256"] == environment_summaries[0]["xyz_sha256"]
         assert snapshot["topdown_x_neg_z_xyz_sha256"] == environment_summaries[0]["xyz_sha256"]
         assert len({summary["xyz_sha256"] for summary in environment_summaries}) == 3
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-    for path in [*expected_figures, *expected_topdown_figures, expected_manifest]:
-        destination = output_dir / path.name
-        shutil.copy2(path, destination)
-        assert destination.is_file() and destination.stat().st_size == path.stat().st_size

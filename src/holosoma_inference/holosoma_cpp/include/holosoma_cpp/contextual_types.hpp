@@ -33,21 +33,11 @@ struct ContextualConfig {
   double forward_distance_scale = 0.5;
   double yaw_distance_scale = 1.2;
   std::optional<double> in_place_yaw_threshold;
-  // The joint chain that carries the IMU frame to the observation frame, the
-  // body frame the model was trained to read projected gravity in. Entries are
-  // (joint name, rotation axis "x"/"y"/"z"), in kinematic order starting at the
-  // IMU's link. Each tick the IMU-frame gravity is rotated through each joint's
-  // current angle in turn. This is a chain rather than a fixed transform
-  // because the rotation depends on those joint angles. Each joint is treated as
-  // a pure rotation about its axis, with no fixed offset rotation between links
-  // (true of the G1 waist joints, whose URDF origins all have rpy = 0).
-  // Empty means the observation frame is the IMU frame. Every listed joint must
-  // be a runtime joint.
-  //
-  // Unset uses the command interface's own frame: the G1 waist (pelvis IMU to
-  // torso-frame gravity) for primitive commands, and the IMU frame for a
-  // continuous velocity command, which is the frame its deployment contract
-  // reads projected gravity in. Set it explicitly to override either.
+  // (runtime joint name, axis "x"/"y"/"z") pairs, in order from the IMU's link, that rotate
+  // IMU-frame gravity into the observation frame by each joint's current angle. Joints are pure
+  // rotations with no fixed offset between links (true of the G1 waist). Empty means the IMU frame.
+  // Unset uses the command interface's default: the G1 waist for primitive commands, the IMU frame
+  // for a continuous velocity command.
   std::optional<std::vector<std::pair<std::string, std::string>>> imu_to_obs_joint_chain;
   // Transport-owned (the Python runner enforces it); carried for config parity.
   double max_depth_age_s = 0.25;

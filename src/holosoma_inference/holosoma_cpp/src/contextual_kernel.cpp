@@ -311,25 +311,12 @@ PrimitiveFamily::PrimitiveFamily(std::shared_ptr<OnnxModel> model, Spec spec, Op
   if (climb_output_ && model_->find_output("climb_pred")->element_count() != 1)
     throw std::runtime_error("climb_pred must contain one float");
   std::vector<std::string> names = spec_.joints;
-  if (metadata.contains("joint_names") && !metadata["joint_names"].is_null()) {
-    auto value = metadata["joint_names"];
-    if (value.is_string()) {
-      names.clear();
-      std::stringstream stream(value.get<std::string>());
-      std::string item;
-      while (std::getline(stream, item, ','))
-        if (!item.empty()) names.push_back(item);
-    } else
-      names = value.get<std::vector<std::string>>();
-  }
-  if (names.size() != n || std::set<std::string>(names.begin(), names.end()) !=
-                               std::set<std::string>(spec_.joints.begin(), spec_.joints.end()))
-    throw std::runtime_error("model joint_names must contain runtime joints exactly");
-  model_to_real_.resize(n);
-  for (size_t i = 0; i < n; ++i) {
-    int real = std::find(spec_.joints.begin(), spec_.joints.end(), names[i]) - spec_.joints.begin();
-    real_to_model_.push_back(real);
-    model_to_real_[real] = i;
+  if (metadata.contains("joint_names") && !metadata["joint_names"].is_null())
+    names = detail::JointNames(metadata["joint_names"]);
+  try {
+    detail::JointPermutation(names, spec_.joints, real_to_model_, model_to_real_);
+  } catch (const std::runtime_error &e) {
+    throw std::runtime_error("model joint_names " + std::string(e.what()));
   }
   auto gains = [&](const char *name, const std::optional<std::vector<double>> &configured) {
     if (!configured && (!metadata.contains(name) || metadata[name].is_null()))
@@ -514,10 +501,8 @@ void PrimitiveFamily::RequestKey(const std::string &key, double now) {
   const std::map<std::string, std::string> names{{"w", "forward"},  {"s", "back"},    {"a", "left_45"},
                                                  {"d", "right_45"}, {"q", "left_90"}, {"e", "right_90"},
                                                  {"z", "stand"}};
-  // Validate before any lookup so a stray keypress is refused like every other
-  // setter (std::invalid_argument) instead of escaping as std::out_of_range:
-  // an unknown key, or a key whose primitive the current speed table does not
-  // carry (left_90/right_90 exist only at speeds 1 and 2).
+  // Unknown keys, and keys whose primitive the current speed table lacks (left_90/right_90 exist
+  // only at speeds 1 and 2), throw std::invalid_argument.
   int index;
   if (key == "j" || key == "l") {
     index = key == "j" ? 12 : 13;
@@ -585,9 +570,7 @@ std::vector<double> PrimitiveFamily::Target(const State &state, const std::optio
                                             double now) {
   UpdateTransition(now);
   obs_ = Observation(state);
-  // Branch rather than value_or: value_or evaluates its argument every call,
-  // which zero-fills a height*width frame on the control loop even when a
-  // depth frame is present.
+  // Build the zero frame only when no depth is supplied: it is height*width floats per tick.
   const auto frame_size = spec_.depth_frame_size();
   std::vector<float> frame = depth ? *depth : std::vector<float>(frame_size, 0);
   if (frame.size() != frame_size) throw std::invalid_argument("depth frame size mismatch");

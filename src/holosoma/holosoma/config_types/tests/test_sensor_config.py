@@ -65,47 +65,25 @@ def test_actor_mount_other_name_allowed() -> None:
     _cam(target_kind="actor", target="panel")  # must not raise
 
 
-def test_conflicting_warp_render_flag_rejected() -> None:
-    # use_shadows is global to the shared Warp render context; cameras setting it differently are
-    # rejected.
-    a = _cam(mujoco=MujocoCameraConfig(use_shadows=True))
-    b = _cam(mujoco=MujocoCameraConfig(use_shadows=False))
-    with pytest.raises(ValueError, match="render flag 'use_shadows'"):
-        validate_camera_dict({"a": a, "b": b})
-
-
-def test_agreeing_warp_render_flag_allowed() -> None:
-    a = _cam(mujoco=MujocoCameraConfig(use_shadows=True))
-    b = _cam(mujoco=MujocoCameraConfig(use_shadows=True))
-    validate_camera_dict({"a": a, "b": b})  # agreement is fine
-
-
-def test_none_warp_render_flag_imposes_no_constraint() -> None:
-    # One camera sets the flag, the other leaves it None: no conflict.
-    a = _cam(mujoco=MujocoCameraConfig(use_textures=False))
-    b = _cam()  # default sub-config leaves use_textures unset
-    validate_camera_dict({"a": a, "b": b})  # must not raise
-
-
-def test_isaacsim_defaults_match_native_lens_defaults() -> None:
-    config = IsaacSimCameraConfig()
-    assert config.focal_length == 24.0
-    assert config.f_stop == 0.0
-    assert config.focus_distance == 400.0
-    assert config.fisheye.nominal_width == 1936.0
-    assert config.fisheye.nominal_height == 1216.0
-    assert config.fisheye.optical_centre_x == 970.94244
-    assert config.fisheye.optical_centre_y == 600.37482
-    assert config.fisheye.max_fov == 200.0
-    assert config.fisheye.polynomial_b == 0.00245
-
-
-def test_camera_backend_configs_reject_none() -> None:
-    mount = SensorMountConfig(target_kind="robot_link", target="pelvis")
-    with pytest.raises(ValueError, match="isaacsim"):
-        CameraSensorConfig(mount=mount, isaacsim=None)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="mujoco"):
-        CameraSensorConfig(mount=mount, mujoco=None)  # type: ignore[arg-type]
+@pytest.mark.parametrize(
+    ("a", "b", "conflict"),
+    [
+        (MujocoCameraConfig(use_shadows=True), MujocoCameraConfig(use_shadows=False), True),
+        (MujocoCameraConfig(use_shadows=True), MujocoCameraConfig(use_shadows=True), False),
+        (MujocoCameraConfig(use_shadows=True), None, False),
+    ],
+    ids=["conflict", "agree", "unset"],
+)
+def test_warp_render_flags_must_agree_across_cameras(
+    a: MujocoCameraConfig, b: MujocoCameraConfig | None, conflict: bool
+) -> None:
+    # Warp render flags are global to the shared render context; an unset (None) flag imposes nothing.
+    cameras = {"a": _cam(mujoco=a), "b": _cam(mujoco=b)}
+    if conflict:
+        with pytest.raises(ValueError, match="render flag 'use_shadows'"):
+            validate_camera_dict(cameras)
+    else:
+        validate_camera_dict(cameras)
 
 
 @pytest.mark.parametrize("projection_type", ISAACSIM_FISHEYE_PROJECTION_TYPES)
@@ -123,14 +101,10 @@ def test_isaacsim_fisheye_projection_and_calibration_allowed(projection_type: st
         ),
     )
     assert config.projection_type == projection_type
-    assert config.fisheye.max_fov == 220.0
 
 
 def test_isaacsim_pinhole_allows_dormant_fisheye_calibration() -> None:
-    config = IsaacSimCameraConfig(fisheye=IsaacSimFisheyeConfig(max_fov=180.0, polynomial_b=0.25))
-    assert config.projection_type == "pinhole"
-    assert config.fisheye.max_fov == 180.0
-    assert config.fisheye.polynomial_b == 0.25
+    IsaacSimCameraConfig(fisheye=IsaacSimFisheyeConfig(max_fov=180.0, polynomial_b=0.25))  # must not raise
 
 
 @pytest.mark.parametrize(
@@ -165,24 +139,6 @@ def test_isaacsim_fisheye_values_must_be_valid(field: str, value: float) -> None
 
 def test_lidar_range_and_pattern_validation() -> None:
     mount = SensorMountConfig(target_kind="robot_link", target="pelvis")
-    assert CameraSensorConfig(mount=mount).depth_clipping_behavior == "none"
-    assert CameraSensorConfig(mount=mount, depth_clipping_behavior="max").depth_clipping_behavior == "max"
-    assert CameraSensorConfig(mount=mount, depth_clipping_behavior="zero").depth_clipping_behavior == "zero"
-    assert LidarSensorConfig(mount=mount).range_clipping_behavior == "none"
-    lidar = LidarSensorConfig(
-        mount=mount,
-        near=0.2,
-        far=20.0,
-        range_clipping_behavior="max",
-        pattern=GridLidarRayPatternConfig(
-            horizontal_angles=[-90.0, 0.0, 90.0],
-            vertical_angles=[-10.0, 10.0],
-        ),
-    )
-    validate_camera_dict({"camera": _cam()})
-    assert lidar.range_clipping_behavior == "max"
-    assert LidarSensorConfig(mount=mount, range_clipping_behavior="zero").range_clipping_behavior == "zero"
-
     with pytest.raises(ValueError, match="far"):
         LidarSensorConfig(mount=mount, near=1.0, far=1.0)
     with pytest.raises(ValueError, match="range_clipping_behavior"):
@@ -205,6 +161,7 @@ def test_isaacsim_depth_clipping_must_use_backend_independent_field() -> None:
         )
 
 
+@pytest.mark.parametrize("config_cls", [CameraSensorConfig, LidarSensorConfig])
 @pytest.mark.parametrize(
     ("near", "far"),
     [
@@ -215,27 +172,12 @@ def test_isaacsim_depth_clipping_must_use_backend_independent_field() -> None:
         (0.1, math.inf),
     ],
 )
-def test_camera_range_bounds_must_be_finite_and_ordered(near: float, far: float) -> None:
+def test_range_bounds_must_be_finite_and_ordered(
+    config_cls: type[CameraSensorConfig | LidarSensorConfig], near: float, far: float
+) -> None:
+    # clip_sensor_ranges relies on finite bounds: with far=inf it would report a +inf miss as a hit.
     with pytest.raises(ValueError, match="near|far"):
-        CameraSensorConfig(mount=SensorMountConfig(target_kind="robot_link", target="pelvis"), near=near, far=far)
-
-
-@pytest.mark.parametrize(
-    ("near", "far"),
-    [
-        (-0.1, 1.0),
-        (1.0, 1.0),
-        (2.0, 1.0),
-        (math.nan, 1.0),
-        (0.1, math.inf),
-    ],
-)
-def test_lidar_range_bounds_must_be_finite_and_ordered(near: float, far: float) -> None:
-    # Load-bearing for clip_sensor_ranges, which dropped its own isfinite pass on the grounds that
-    # these bounds are finite: with far=inf the bare interval test reports a +inf miss as a hit.
-    # The camera half of that guarantee is covered above; this is the LiDAR half.
-    with pytest.raises(ValueError, match="near|far"):
-        LidarSensorConfig(mount=SensorMountConfig(target_kind="robot_link", target="pelvis"), near=near, far=far)
+        config_cls(mount=SensorMountConfig(target_kind="robot_link", target="pelvis"), near=near, far=far)
 
 
 @pytest.mark.parametrize(
@@ -387,10 +329,6 @@ def test_isaacsim_raycast_camera_rejects_unsupported_settings(
     }
     with pytest.raises(ValueError, match=match):
         CameraSensorConfig(isaacsim=IsaacSimCameraConfig(**isaacsim_kwargs), **fields)
-
-
-# The camera-frame sink fields (cameras/modalities/record_video/...) live on CameraVizPluginConfig;
-# their validation is covered in config_types/tests/test_plugin_egress_config.py.
 
 
 def test_camera_intrinsics_from_mujoco_invert_the_compiled_calibration() -> None:

@@ -27,7 +27,7 @@ from holosoma.config_types.plugin import FrameWriterPluginConfig
 from holosoma.config_types.sensor import CameraDataType, CameraSensorConfig, SensorMountConfig
 from holosoma.hooks import HookRegistry, Phase
 from holosoma.simulator.plugins.frame_writer import FrameWriterPlugin
-from holosoma.simulator.plugins.tests._task import plugin_task
+from holosoma.simulator.plugins.tests._task import FakeSimulatorConfig, plugin_task
 from holosoma.utils.simulator_config import SimulatorType
 
 
@@ -59,20 +59,6 @@ class _FakeSensorManager:
         return _FakeCameraRecord(resolve_decimation(cfg.update_decimation, self._control_hz, field=name))
 
 
-class _FakeSimEngineCfg:
-    fps = 200.0
-    control_decimation_steps = 4
-
-
-class _FakeSimulatorConfig:
-    sim = _FakeSimEngineCfg()
-
-
-class _FakeTrainingConfig:
-    def __init__(self, num_envs: int) -> None:
-        self.num_envs = num_envs
-
-
 class _FakeSimulator:
     def __init__(
         self,
@@ -83,11 +69,10 @@ class _FakeSimulator:
         self.hooks = HookRegistry()
         self.sensor_render_hook = self.hooks.add(Phase.FRAME_END, lambda: None, name="sensors.render")
         self.sensor_config = sensors_config
-        sim = _FakeSimEngineCfg
+        self.simulator_config = FakeSimulatorConfig()
+        sim = self.simulator_config.sim
         self.sensor_manager = _FakeSensorManager(sensors_config, sim.fps / sim.control_decimation_steps)
-        self.training_config = _FakeTrainingConfig(num_envs)
-        self.headless = True
-        self.simulator_config = _FakeSimulatorConfig()
+        self.num_envs = num_envs
         self._frames = frames
         self._t = 0.0
 
@@ -419,21 +404,16 @@ def test_camera_and_modality_subsetting(tmp_path: Path) -> None:
     assert not (tmp_path / "wrist_rgb_env0").exists()
 
 
-def test_multi_env_streams(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("env_ids", "written"),
+    [pytest.param([0, 2], {0, 2}, id="subset"), pytest.param(None, {0, 1, 2}, id="default_all")],
+)
+def test_env_id_selection(tmp_path: Path, env_ids: list[int] | None, written: set[int]) -> None:
     sim = _FakeSimulator({"head": _cam()}, {("head", "rgb"): _rgb(n=3)}, num_envs=3)
-    _make(FrameWriterPluginConfig(output_dir=str(tmp_path), env_ids=[0, 2]), sim)
-    _step(sim, {"head"})
-    assert (tmp_path / "head_rgb_env0" / "000000.png").exists()
-    assert (tmp_path / "head_rgb_env2" / "000000.png").exists()
-    assert not (tmp_path / "head_rgb_env1").exists()
-
-
-def test_default_env_ids_captures_all_envs(tmp_path: Path) -> None:
-    sim = _FakeSimulator({"head": _cam()}, {("head", "rgb"): _rgb(n=3)}, num_envs=3)
-    _make(FrameWriterPluginConfig(output_dir=str(tmp_path)), sim)  # env_ids=None -> all envs
+    _make(FrameWriterPluginConfig(output_dir=str(tmp_path), env_ids=env_ids), sim)
     _step(sim, {"head"})
     for env in range(3):
-        assert (tmp_path / f"head_rgb_env{env}" / "000000.png").exists()
+        assert (tmp_path / f"head_rgb_env{env}" / "000000.png").exists() == (env in written)
 
 
 def test_empty_stream_selection_fails_loud(tmp_path: Path) -> None:

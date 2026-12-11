@@ -12,10 +12,6 @@ sidecar logic. In mp4 mode a ``videos.json`` written at stop maps each rgb strea
 ``{"status", "path", "frames"}``: how its video ended (``complete``, ``partial``, ``failed``, or
 ``empty``) and which file it left. A run without one never reached teardown.
 
-Scope: a simple cross-backend writer. For synthetic-data generation at scale, backend-native
-writers (IsaacSim's Replicator handles modalities and async IO natively) would outperform this;
-that would be a separate backend-specific plugin, not an extension of this one.
-
 cv2 is imported at module top — this module is reached only via ``FrameWriterPluginConfig.get_cls``,
 so the config layer stays cv2-free.
 """
@@ -33,8 +29,7 @@ import numpy as np
 import numpy.typing as npt
 from loguru import logger
 
-from holosoma.config_types.sensor import CameraSensorConfig
-from holosoma.simulator.plugins.camera_consumer import CameraConsumerPlugin
+from holosoma.simulator.plugins.camera_consumer import CameraConsumerPlugin, mounted_cameras, select_camera_modalities
 from holosoma.utils.sim_utils import _simulation_exit_code
 from holosoma.utils.video_utils import H264StreamEncoder
 
@@ -53,20 +48,14 @@ class FrameWriterPlugin(CameraConsumerPlugin):
     config: FrameWriterPluginConfig
 
     def __init__(self, config: FrameWriterPluginConfig, task: BaseTask) -> None:
-        # Streams to watch: configured cameras/modalities intersected with what the sim renders,
-        # mirroring CameraVizPlugin. Must be set before super().__init__ (it calls wanted_streams).
-        cams_by_name = {
-            name: sensor
-            for name, sensor in task.simulator.sensor_config.items()
-            if isinstance(sensor, CameraSensorConfig)
-        }
-        cam_names = config.cameras if config.cameras is not None else list(cams_by_name)
+        # Built before super().__init__, which calls wanted_streams.
+        cams_by_name = mounted_cameras(task.simulator)
         env_ids = config.env_ids if config.env_ids is not None else list(range(task.num_envs))
-        self._streams: set[StreamKey] = set()
-        for name in cam_names:
-            cam_mods = list(cams_by_name[name].data_types)
-            mods = cam_mods if config.modalities is None else [m for m in config.modalities if m in cam_mods]
-            self._streams.update((name, m, env) for m in mods for env in env_ids)
+        self._streams: set[StreamKey] = {
+            (name, m, env)
+            for name, m in select_camera_modalities(cams_by_name, config.cameras, config.modalities)
+            for env in env_ids
+        }
         if not self._streams:
             raise ValueError(
                 f"FrameWriterPlugin: no streams to write (cameras={config.cameras}, "
@@ -139,16 +128,8 @@ class FrameWriterPlugin(CameraConsumerPlugin):
     def stop(self) -> None:
         """Finalize every open mp4, record how each video ended in ``videos.json``, and close the index.
 
-        Called during exception teardown (an interrupt, a crash, SIGTERM's ``SystemExit``), each mp4
-        keeps its ``.partial`` name, so a truncated episode is never mistaken for a complete one. A
-        ``SystemExit`` with a success status (code ``0`` or ``None``) is a clean exit and publishes;
-        the run's exit status decides, by the same rule ``run_sim`` exits with. Only an exception still
-        being handled is seen: a caller that catches a failure and closes the simulator afterwards
-        publishes the truncated videos as complete.
-
-        A stream whose encode failed does not make this raise: teardown still finishes, the failure is
-        logged at error level, and ``videos.json`` marks the stream ``failed``. Raising here would stop
-        the CLOSE chain and leave the simulator open, which is meant for a teardown that itself failed.
+        During exception teardown (by ``run_sim``'s exit-status rule) each mp4 keeps its ``.partial`` name.
+        A failed stream encode is logged and marked ``failed`` in ``videos.json`` but does not raise.
         """
         interrupted = _simulation_exit_code(sys.exc_info()[1]) != 0
         # Every wanted video stream gets an entry, so one that never produced a frame reads as empty.

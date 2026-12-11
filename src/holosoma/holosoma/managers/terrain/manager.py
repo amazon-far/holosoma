@@ -27,7 +27,6 @@ class TerrainManager:
         self.cfg = cfg
         self.env = env
         self.device = device
-        self.logger = getattr(env, "logger", None)
 
         self.terrain_term: TerrainTermBase = resolve_callable(self.cfg.terrain_term.func, context="terrain term")(
             self.cfg.terrain_term, self.env
@@ -50,8 +49,8 @@ class TerrainManager:
 
         Returns
         -------
-        TerrainTermBase or None
-            Stateful terrain term instance if it exists, otherwise ``None``.
+        TerrainTermBase
+            The manager's single terrain term, whatever ``term_name`` is.
         """
         del term_name
         return self.terrain_term

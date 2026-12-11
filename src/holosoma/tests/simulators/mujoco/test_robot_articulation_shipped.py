@@ -1,6 +1,6 @@
 """Live CPU (ClassicBackend) check that the shipped robots satisfy the MuJoCo articulation contract.
 
-Builds the real single-env sim for g1_29dof and t1_29dof_waist_wrist through ``load_assets`` (scene
+Builds the real single-env sim for each shipped robot through ``load_assets`` (scene
 manager -> compile -> ``_set_robot_properties`` -> ``_set_robot_joint_addressing``), so every
 ``robot_addressing.validate_*`` check runs against the shipped MJCF + ``RobotConfig`` pair, and asserts
 the config armature/friction lists landed on the compiled model.
@@ -41,27 +41,18 @@ def test_shipped_robot_builds_and_matches_config(robot: RobotConfig) -> None:
     # The config's per-DOF lists override the MJCF values on the compiled model (g1 authors
     # frictionloss=0.1, t1 armature=0.01 in the MJCF; the config lists win on every backend), and the
     # limit tensors read back from the model equal the config.
+    props = resolve_dof_properties(robot)
     np.testing.assert_allclose(
-        sim.root_model.dof_armature[sim.dof_qvel_addrs],
-        [resolve_dof_properties(robot).armature[n] for n in robot.dof_names],
+        sim.root_model.dof_armature[sim.dof_qvel_addrs], [props.armature[n] for n in robot.dof_names]
     )
     np.testing.assert_allclose(
-        sim.root_model.dof_frictionloss[sim.dof_qvel_addrs],
-        [resolve_dof_properties(robot).friction[n] for n in robot.dof_names],
+        sim.root_model.dof_frictionloss[sim.dof_qvel_addrs], [props.friction[n] for n in robot.dof_names]
     )
     pos_limits, vel_limits, torque_limits = sim.get_dof_limits_properties()
-    np.testing.assert_allclose(
-        pos_limits[:, 0].cpu(), [resolve_dof_properties(robot).position[n][0] for n in robot.dof_names] or []
-    )
-    np.testing.assert_allclose(
-        pos_limits[:, 1].cpu(), [resolve_dof_properties(robot).position[n][1] for n in robot.dof_names] or []
-    )
-    np.testing.assert_allclose(
-        vel_limits.cpu(), [resolve_dof_properties(robot).velocity[n] for n in robot.dof_names] or []
-    )
-    np.testing.assert_allclose(
-        torque_limits.cpu(), [resolve_dof_properties(robot).effort[n] for n in robot.dof_names] or []
-    )
+    np.testing.assert_allclose(pos_limits[:, 0].cpu(), [props.position[n][0] for n in robot.dof_names])
+    np.testing.assert_allclose(pos_limits[:, 1].cpu(), [props.position[n][1] for n in robot.dof_names])
+    np.testing.assert_allclose(vel_limits.cpu(), [props.velocity[n] for n in robot.dof_names])
+    np.testing.assert_allclose(torque_limits.cpu(), [props.effort[n] for n in robot.dof_names])
 
 
 @pytest.mark.parametrize("zero_dof", [False, True])

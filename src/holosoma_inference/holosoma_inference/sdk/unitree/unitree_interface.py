@@ -117,14 +117,6 @@ class UnitreeInterface(BaseInterface):
         """Get wireless controller message."""
         return self.unitree_interface.read_wireless_controller()
 
-    def get_joystick_key(self, wc_msg=None):
-        """Get current key from joystick message."""
-        if wc_msg is None:
-            wc_msg = self.get_joystick_msg()
-        if wc_msg is None:
-            return None
-        return self._wc_key_map.get(getattr(wc_msg, "keys", 0), None)
-
     @property
     def kp_level(self):
         """Get proportional gain level."""

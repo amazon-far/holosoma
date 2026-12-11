@@ -18,8 +18,7 @@ class CurriculumManager:
 
     Curriculum terms adjust difficulty or scaling factors as training
     progresses. The manager resolves the configured terms, instantiates
-    stateful ones, and triggers their lifecycle hooks automatically so that
-    environments remain free of ad-hoc curriculum state.
+    stateful ones, and triggers their lifecycle hooks automatically.
 
     Parameters
     ----------
@@ -35,7 +34,6 @@ class CurriculumManager:
         self.cfg = cfg
         self.env = env
         self.device = device
-        self.logger = getattr(env, "logger", None)
 
         # Storage for resolved functions (stateless)
         self._setup_funcs: dict[str, Any] = {}
@@ -63,7 +61,7 @@ class CurriculumManager:
 
         Notes
         -----
-        Similar to IsaacLab, class-based terms are instantiated once and tracked
+        Class-based terms are instantiated once and tracked
         separately so their lifecycle methods (``setup``/``reset``/``step``) can
         be called automatically.
         """
@@ -122,7 +120,7 @@ class CurriculumManager:
         """
         self.env._manager_curriculum_cfg = self.cfg
 
-        # First, call setup() on all class-based terms (IsaacLab pattern)
+        # First, call setup() on all class-based terms
         for instance in self._class_instances:
             instance.setup()
 
@@ -142,7 +140,7 @@ class CurriculumManager:
         env_ids : Any
             Environment identifiers selected for reset (matches environment API expectations).
         """
-        # Automatically call reset() on all class-based terms (IsaacLab pattern)
+        # Automatically call reset() on all class-based terms
         for instance in self._class_instances:
             instance.reset(env_ids)
 
@@ -157,7 +155,7 @@ class CurriculumManager:
 
         Automatically calls ``step()`` on all class-based curriculum terms, then executes step functions.
         """
-        # Automatically call step() on all class-based terms (IsaacLab pattern)
+        # Automatically call step() on all class-based terms
         for instance in self._class_instances:
             instance.step()
 

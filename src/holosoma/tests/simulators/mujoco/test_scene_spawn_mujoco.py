@@ -27,6 +27,7 @@ from holosoma.config_types.scene import (  # noqa: E402
     SceneConfig,
     SceneFileConfig,
 )
+from holosoma.managers.randomization.terms import objects as O  # noqa: E402
 from holosoma.simulator.shared.object_registry import ObjectType  # noqa: E402
 from tests.simulators.mujoco._build import build_classic_sim, classic_run_sim_config  # noqa: E402
 
@@ -45,9 +46,23 @@ def _z(sim, name):
     return float(sim.get_actor_states([name], torch.arange(sim.num_envs, device=sim.sim_device))[0, 2])
 
 
-@pytest.mark.parametrize("n_free", [1, 3, 5])
-def test_arbitrary_free_bodies_spawn_and_fall(n_free):
-    objs = {f"free{i}": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.1 * i, 0.6]) for i in range(n_free)}
+_URDF = ("urdf_file", SMALL_BOX)
+_XML = ("xml_file", SMALL_BOX_XML)
+
+
+@pytest.mark.parametrize(
+    ("asset", "n_free"),
+    [
+        pytest.param(_URDF, 1, id="urdf-1"),
+        pytest.param(_URDF, 3, id="urdf-3"),
+        pytest.param(_URDF, 5, id="urdf-5"),
+        pytest.param(_XML, 1, id="xml-1"),
+    ],
+)
+def test_arbitrary_free_bodies_spawn_and_fall(asset, n_free):
+    """Free bodies from urdf_file or MJCF xml_file spawn, are addressable, and fall."""
+    field, path = asset
+    objs = {f"free{i}": RigidObjectConfig(**{field: path}, position=[0.4, 0.1 * i, 0.6]) for i in range(n_free)}
     sim = _build(objs)
 
     names = sim.object_registry.get_names_by_type(ObjectType.INDIVIDUAL)
@@ -60,8 +75,10 @@ def test_arbitrary_free_bodies_spawn_and_fall(n_free):
         assert _z(sim, n) < z0[n] - 1e-3, f"{n} did not fall"
 
 
-def test_static_body_holds_pose():
-    sim = _build({"pillar": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.6, 0.0, 0.3], fixed=True)})
+@pytest.mark.parametrize("asset", [_URDF, _XML], ids=["urdf", "xml"])
+def test_static_body_holds_pose(asset):
+    field, path = asset
+    sim = _build({"pillar": RigidObjectConfig(**{field: path}, position=[0.6, 0.0, 0.3], fixed=True)})
 
     assert sim.object_registry.get_names_by_type(ObjectType.SCENE) == ["pillar"]
     assert sim.object_registry.get_names_by_type(ObjectType.INDIVIDUAL) == []
@@ -72,17 +89,6 @@ def test_static_body_holds_pose():
     for _ in range(STEPS):
         sim.simulate_at_each_physics_step()
     assert abs(_z(sim, "pillar") - z0) < 1e-3  # stayed put
-
-
-def test_xml_format_object_spawns_and_falls():
-    """MuJoCo loads MJCF (xml_file) for rigid objects, not just urdf_file."""
-    sim = _build({"xbox": RigidObjectConfig(xml_file=SMALL_BOX_XML, position=[0.4, 0.0, 0.6])})
-
-    assert sim.object_registry.get_names_by_type(ObjectType.INDIVIDUAL) == ["xbox"]
-    z0 = _z(sim, "xbox")
-    for _ in range(STEPS):
-        sim.simulate_at_each_physics_step()
-    assert _z(sim, "xbox") < z0 - 1e-3, "xml-format object did not fall"
 
 
 def test_configured_poses_precede_first_forward(monkeypatch):
@@ -104,18 +110,6 @@ def test_configured_poses_precede_first_forward(monkeypatch):
         ):
             addr = task.simulator.object_addrs[name]["qpos_addr"]
             assert first_qpos[0][addr : addr + 7] == pytest.approx(expected)
-
-
-def test_xml_static_body_holds_pose():
-    """A static (fixed=True) object loaded from MJCF (xml_file) holds its pose."""
-    sim = _build({"xpillar": RigidObjectConfig(xml_file=SMALL_BOX_XML, position=[0.6, 0.0, 0.3], fixed=True)})
-
-    assert sim.object_registry.get_names_by_type(ObjectType.SCENE) == ["xpillar"]
-    assert "xpillar" not in sim.object_addrs  # static: no freejoint qpos slice
-    z0 = _z(sim, "xpillar")
-    for _ in range(STEPS):
-        sim.simulate_at_each_physics_step()
-    assert abs(_z(sim, "xpillar") - z0) < 1e-3  # stayed put
 
 
 def test_usd_only_object_errors_clearly():
@@ -157,9 +151,7 @@ def test_initial_velocity_takes_effect():
     """A free object configured with non-zero lin_vel + ang_vel reads its velocity back
     immediately AND integrates it: it translates along the gravity-free x/y axes with the
     right sign and its orientation actually changes (the spin is applied). A pure read-back
-    could pass even if the sim ignored the value, so the post-step motion check is included.
-    Identity initial orientation => world frame == body frame, so the config velocity matches
-    MuJoCo's body-local qvel read-back directly."""
+    could pass even if the sim ignored the value, so the post-step motion check is included."""
     lin, ang = [1.0, 0.5, 0.0], [0.0, 0.0, 3.0]
     sim = _build(
         {
@@ -189,31 +181,13 @@ def test_initial_velocity_takes_effect():
 
 
 def _object_total_mass(sim, name):
-    """Sum of the root body and its descendant subtree mass, from the live MuJoCo model."""
-    import mujoco
-
-    model = sim.backend.model
-    root_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, sim.scene_manager.rigid_object_root_bodies[name])
-    total = 0.0
-    for bid in range(model.nbody):
-        anc = bid
-        while anc not in (0, root_id):
-            anc = int(model.body_parentid[anc])
-        if anc == root_id:
-            total += float(model.body_mass[bid])
-    return total
+    """Total mass of the object's body subtree, from the live MuJoCo model."""
+    return sum(float(sim.backend.model.body_mass[bid]) for bid, _ in O._mujoco_object_bodies(sim, name))
 
 
 def _object_sliding_friction(sim, name):
     """Sliding friction (geom_friction axis 0) of the object's first geom, from the live model."""
-    import mujoco
-
-    model = sim.backend.model
-    root_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, sim.scene_manager.rigid_object_root_bodies[name])
-    for g in range(model.ngeom):
-        if int(model.geom_bodyid[g]) == root_id:
-            return float(model.geom_friction[g][0])
-    return None
+    return float(sim.backend.model.geom_friction[O._mujoco_object_geom_ids(sim, name)[0]][0])
 
 
 def test_physics_override_reaches_spawned_body():

@@ -64,7 +64,7 @@ def format_simulation_performance(
 
 
 def setup_simulator_imports(config: EnvConfig) -> None:
-    """Setup simulator-specific imports without side effects.
+    """Set the global simulator type from ``config`` and import that simulator's modules.
 
     Parameters
     ----------
@@ -172,66 +172,6 @@ def setup_isaaclab_launcher(config: EnvConfig, device: str) -> Any | None:
             except Exception:
                 logger.exception("Simulation app cleanup failed after launcher setup error")
         raise
-
-
-def setup_keyboard_listener(env: Any) -> threading.Thread:
-    """Setup keyboard listener thread for simulation control.
-
-    Parameters
-    ----------
-    env
-        Environment instance to control.
-
-    Returns
-    -------
-    threading.Thread
-        Keyboard listener thread (already started).
-    """
-
-    def on_press(key: Any, env: Any) -> None:
-        """Handle keyboard input for simulation control."""
-        try:
-            if hasattr(key, "char") and key.char:
-                if key.char == "n":
-                    if hasattr(env, "next_task"):
-                        env.next_task()
-                        logger.info("Moved to the next task.")
-                # Force Control
-                elif key.char == "1":
-                    if hasattr(env, "apply_force_scale"):
-                        env.apply_force_scale /= 2.0
-                        logger.info(f"apply_force_scale: {env.apply_force_scale}")
-                elif key.char == "2":
-                    if hasattr(env, "apply_force_scale"):
-                        env.apply_force_scale *= 2.0
-                        logger.info(f"apply_force_scale: {env.apply_force_scale}")
-        except AttributeError:
-            pass
-
-    def listen_for_keypress(env: Any) -> None:
-        """Listen for keyboard input in a separate thread."""
-        try:
-            # Delay import so that one can run the rest of this script in headless mode.
-            # Trying to import pynput in headless mode gives the following error:
-            # ImportError: this platform is not supported:
-            # ('failed to acquire X connection: Bad display name ""', DisplayNameError(''))
-            from pynput import keyboard as pynput_keyboard
-
-            logger.info("Keyboard controls:")
-            logger.info("  n - Next task (if supported)")
-            logger.info("  1/2 - Decrease/Increase force scale (if supported)")
-
-            with pynput_keyboard.Listener(on_press=lambda key: on_press(key, env)) as listener:
-                listener.join()
-        except ImportError:
-            logger.warning("pynput not available - keyboard controls disabled")
-        except Exception as e:
-            logger.warning(f"Keyboard listener failed: {e}")
-
-    key_listener_thread = threading.Thread(target=listen_for_keypress, args=(env,))
-    key_listener_thread.daemon = True
-    key_listener_thread.start()
-    return key_listener_thread
 
 
 def _simulation_exit_code(failure: BaseException | None) -> int:

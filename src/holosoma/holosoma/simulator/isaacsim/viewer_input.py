@@ -21,6 +21,28 @@ if TYPE_CHECKING:
     from holosoma.simulator.isaacsim.isaacsim import IsaacSim
 
 
+# Key -> (command column, delta).
+_COMMAND_DELTAS = {
+    "W": (0, 0.1),  # forward
+    "S": (0, -0.1),  # backward
+    "A": (1, -0.1),  # left
+    "D": (1, 0.1),  # right
+    "Q": (3, -0.1),  # heading left
+    "E": (3, 0.1),  # heading right
+    "U": (8, 0.1),  # height up
+    "L": (8, -0.1),  # height down
+    "I": (5, 0.1),  # waist yaw up
+    "K": (5, -0.1),  # waist yaw down
+}
+_GANTRY_COMMANDS = {
+    "KEY_7": GantryCommandData(GantryCommand.LENGTH_ADJUST, {"amount": -0.1}),
+    "KEY_8": GantryCommandData(GantryCommand.LENGTH_ADJUST, {"amount": 0.1}),
+    "KEY_9": GantryCommandData(GantryCommand.TOGGLE),
+    "KEY_0": GantryCommandData(GantryCommand.FORCE_ADJUST),
+    "MINUS": GantryCommandData(GantryCommand.FORCE_SIGN_TOGGLE),
+}
+
+
 class ViewerInputController:
     """Keyboard-driven teleop + gantry controls for the IsaacSim viewport."""
 
@@ -43,30 +65,6 @@ class ViewerInputController:
             self.appwindow = omni.appwindow.get_default_app_window()
             self.keyboard = self.appwindow.get_keyboard()
 
-            # Define key mappings
-            self.key_commands = {
-                "W": "forward_command",
-                "S": "backward_command",
-                "A": "left_command",
-                "D": "right_command",
-                "Q": "heading_left_command",
-                "E": "heading_right_command",
-                "Z": "zero_command",
-                "X": "walk_stand_toggle",
-                "U": "height_up",
-                "L": "height_down",
-                "I": "waist_yaw_up",
-                "K": "waist_yaw_down",
-                "P": "push_robots",
-                "Y": "toggle_camera_tracking",
-                # Virtual gantry controls (using enum)
-                "KEY_7": GantryCommand.LENGTH_ADJUST,  # decrease
-                "KEY_8": GantryCommand.LENGTH_ADJUST,  # increase
-                "KEY_9": GantryCommand.TOGGLE,
-                "KEY_0": GantryCommand.FORCE_ADJUST,
-                "MINUS": GantryCommand.FORCE_SIGN_TOGGLE,
-            }
-
             self._carb_input = carb.input
             self.keyboard_sub = self.input_interface.subscribe_to_keyboard_events(
                 self.keyboard,
@@ -83,66 +81,28 @@ class ViewerInputController:
         # Only process key press events
         if event.type != self._carb_input.KeyboardEventType.KEY_PRESS:
             return False
-        if event.input.name not in self.key_commands:
-            return False
-
-        command = self.key_commands[event.input.name]
-        if command == "forward_command":
-            sim.commands[:, 0] += 0.1
-            logger.info(f"Current Command: {sim.commands[:,]}")
-        elif command == "backward_command":
-            sim.commands[:, 0] -= 0.1
-            logger.info(f"Current Command: {sim.commands[:,]}")
-        elif command == "left_command":
-            sim.commands[:, 1] -= 0.1
-            logger.info(f"Current Command: {sim.commands[:,]}")
-        elif command == "right_command":
-            sim.commands[:, 1] += 0.1
-            logger.info(f"Current Command: {sim.commands[:,]}")
-        elif command == "heading_left_command":
-            sim.commands[:, 3] -= 0.1
-            logger.info(f"Current Command: {sim.commands[:,]}")
-        elif command == "heading_right_command":
-            sim.commands[:, 3] += 0.1
-            logger.info(f"Current Command: {sim.commands[:,]}")
-        elif command == "zero_command":
+        key = event.input.name
+        if key in _COMMAND_DELTAS:
+            column, delta = _COMMAND_DELTAS[key]
+            sim.commands[:, column] += delta
+        elif key == "Z":  # zero the velocity commands
             sim.commands[:, :4] = 0
-            logger.info(f"Current Command: {sim.commands[:,]}")
-        elif command == "walk_stand_toggle":
+        elif key == "X":  # walk/stand toggle
             sim.commands[:, 4] = 1 - sim.commands[:, 4]
-            logger.info(f"Current Command: {sim.commands[:,]}")
-        elif command == "height_up":
-            sim.commands[:, 8] += 0.1
-            logger.info(f"Current Command: {sim.commands[:,]}")
-        elif command == "height_down":
-            sim.commands[:, 8] -= 0.1
-            logger.info(f"Current Command: {sim.commands[:,]}")
-        elif command == "waist_yaw_up":
-            sim.commands[:, 5] += 0.1
-            logger.info(f"Current Command: {sim.commands[:,]}")
-        elif command == "waist_yaw_down":
-            sim.commands[:, 5] -= 0.1
-            logger.info(f"Current Command: {sim.commands[:,]}")
-        elif command == "push_robots":
+        elif key == "P":
             logger.info("Push Robots Requested")
             sim.push_requested = True
-        elif command == "toggle_camera_tracking":
+            return True
+        elif key == "Y":
             self._toggle_camera_tracking()
-        # Virtual gantry commands (using enum)
-        elif command == GantryCommand.LENGTH_ADJUST:
+            return True
+        elif key in _GANTRY_COMMANDS:
             if sim.virtual_gantry:
-                # Differentiate between KEY_7 (decrease) and KEY_8 (increase)
-                amount = -0.1 if event.input.name == "KEY_7" else 0.1
-                sim.virtual_gantry.handle_command(GantryCommandData(GantryCommand.LENGTH_ADJUST, {"amount": amount}))
-        elif command == GantryCommand.TOGGLE:
-            if sim.virtual_gantry:
-                sim.virtual_gantry.handle_command(GantryCommandData(GantryCommand.TOGGLE))
-        elif command == GantryCommand.FORCE_ADJUST:
-            if sim.virtual_gantry:
-                sim.virtual_gantry.handle_command(GantryCommandData(GantryCommand.FORCE_ADJUST))
-        elif command == GantryCommand.FORCE_SIGN_TOGGLE:
-            if sim.virtual_gantry:
-                sim.virtual_gantry.handle_command(GantryCommandData(GantryCommand.FORCE_SIGN_TOGGLE))
+                sim.virtual_gantry.handle_command(_GANTRY_COMMANDS[key])
+            return True
+        else:
+            return False
+        logger.info(f"Current Command: {sim.commands[:,]}")
         return True
 
     def _toggle_camera_tracking(self) -> None:

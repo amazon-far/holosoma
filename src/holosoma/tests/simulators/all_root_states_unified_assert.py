@@ -21,8 +21,8 @@ including BOTH ``"robot"`` and the free object, in EVERY env:
   6. UNIFIED set_actor_states — set_actor_states(["robot", "freebox"], ...) (the method, not the
      proxy) writes robot AND object uniformly in WORLD frame; both move, no origin double-count.
   7. WORLD-FRAME VELOCITY ROUND-TRIP — a known world-frame LINEAR and ANGULAR velocity written via
-     set_actor_states reads back (after a few free-flight cache-refresh steps; x/y conserved, z by
-     gravity) through get_actor_states for robot AND object. Guards the freejoint
+     set_actor_states reads back exactly, with no step, through get_actor_states for robot AND
+     object. Guards the freejoint
      body-local<->world angular conversion for the robot (not just objects) AND that linear
      velocity round-trips in world frame for both — linear is asserted, not dropped.
 
@@ -31,7 +31,6 @@ Exits 0 on success, non-zero with a message on failure. Run under each backend's
 Usage:
   python all_root_states_unified_assert.py --simulator mujoco                 # ClassicBackend, 1 env, cpu
   python all_root_states_unified_assert.py --simulator mjwarp   --num-envs 4  # WarpBackend, cuda
-  python all_root_states_unified_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
   python all_root_states_unified_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
 """
 
@@ -45,24 +44,17 @@ import sys
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
-# Reuse static_move_assert's scene/build/step helpers so the scene (robot + freebox + pillar) is
-# identical to the passing static-move test.
+# Reuse static_move_assert's freebox-on-pillar scene (robot + freebox + pillar).
 from holosoma.simulator.shared.object_registry import ObjectType
-from tests.simulators._sim_harness import run_and_hard_exit
+from tests.simulators._sim_harness import run_and_hard_exit, step, steps_for_seconds
 from tests.simulators.static_move_assert import (
     SETTLE_SECONDS,
     _build,
-    _step,
-    steps_for_seconds,
 )
 
 POS_ATOL = 2e-2  # world-position tolerance (m)
 QUAT_ATOL = 2e-2  # quaternion-component tolerance
-# Steps to advance after a write before reading back. MuJoCo (mj_forward in write_state_updates)
-# (the read tensor is the live buffer) reflect writes immediately; IsaacSim refreshes
-# its read cache (.data.root_state_w) from PhysX on a sim step. A zero-velocity body drifts
-# ~5e-4 m over 2 steps, well within POS_ATOL.
-STEPS_AFTER_WRITE = 2
+VEL_ATOL = 1e-3  # velocity-component tolerance
 
 
 def main() -> int:
@@ -84,7 +76,7 @@ def main() -> int:
 
     env_ids = torch.arange(num_envs, device=sim.sim_device)
     # Settle so the box is at rest (a deterministic live state to read back).
-    _step(sim, steps_for_seconds(sim, SETTLE_SECONDS))
+    step(sim, steps_for_seconds(sim, SETTLE_SECONDS))
 
     names = ["robot", "freebox"]
     n_actors = len(names) * num_envs
@@ -138,7 +130,6 @@ def main() -> int:
     perturbed[:, 7:] = 0.0  # zero velocities for a clean static read-back
     sim.all_root_states[idx] = perturbed
     sim.write_state_updates()
-    _step(sim, STEPS_AFTER_WRITE)  # refresh the read cache (see STEPS_AFTER_WRITE)
     after = sim.get_actor_states(names, env_ids)
     write_ok = torch.allclose(after[:, :3], perturbed[:, :3], atol=POS_ATOL)
     # Specifically confirm the ROBOT row moved (name-major first block).
@@ -156,7 +147,6 @@ def main() -> int:
     new_xyz[:, 0] += 0.10  # shift x only
     sim.all_root_states[idx, 0:3] = new_xyz
     sim.write_state_updates()
-    _step(sim, STEPS_AFTER_WRITE)  # refresh the read cache (see STEPS_AFTER_WRITE)
     post = sim.get_actor_states(names, env_ids)
     x_ok = torch.allclose(post[:, 0], new_xyz[:, 0], atol=POS_ATOL)
     quat_ok = torch.allclose(post[:, 3:7], pre[:, 3:7], atol=QUAT_ATOL)
@@ -181,17 +171,14 @@ def main() -> int:
 
     # ---- 6. UNIFIED set_actor_states(robot + object) ---------------------------------------
     # The unified set_actor_states method (NOT the proxy) must accept the ROBOT alongside an
-    # object in one name-major call and write both straight through in WORLD frame. This is the
-    # the robot is just another actor here; it writes the robot's
-    # world state straight to the world-frame buffer (no env_origins re-add), exactly like an
-    # object. Pose round-trip catches an origin double-count / robot-vs-object asymmetry.
+    # object in one name-major call and write both straight through in WORLD frame, with no
+    # env_origins re-add. Pose round-trip catches an origin double-count / robot-vs-object asymmetry.
     base = sim.get_actor_states(names, env_ids).clone()  # name-major: [robot envs..., freebox envs...]
     target = base.clone()
     target[:, 2] += 0.06  # raise z for every actor (robot AND object)
     target[:, 7:] = 0.0  # zero velocity for a clean static read-back
-    sim.set_actor_states(names, env_ids, target)  # <-- the method whose guard we removed
+    sim.set_actor_states(names, env_ids, target)
     sim.write_state_updates()
-    _step(sim, STEPS_AFTER_WRITE)
     got = sim.get_actor_states(names, env_ids)
     set_pos_ok = torch.allclose(got[:, :3], target[:, :3], atol=POS_ATOL)
     robot_block, obj_block = got[:num_envs], got[num_envs:]
@@ -212,62 +199,29 @@ def main() -> int:
     # the headline, but linear must round-trip too — do NOT silently drop it). MuJoCo stores
     # freejoint angular velocity body-local, so the angular check specifically guards that
     # conversion FOR THE ROBOT, not just objects.
-    #
-    # Read-back timing (verified on-cluster, all 4 backends):
-    #   - MuJoCo (classic + warp) reflects a set_actor_states velocity write IMMEDIATELY
-    #     (pre-step) for BOTH robot and object — so we read back with no step and compare EXACTLY,
-    #     no dynamics/gravity drift to mask a frame bug. (Note: some backends have a one-step read
-    #     latency where a free object's velocity transiently reads 0 at exactly step 1 then recovers
-    #     from step 2 — irrelevant here since we read pre-step, but it's why we do NOT step on the
-    #     immediate path.)
-    #   - IsaacSim refreshes its read cache (.data.root_state_w) from PhysX only on a sim step, so a
-    #     pre-step read is stale. For IsaacSim only, lift the actors clear of the ground (free
-    #     flight) and step a couple times. After a physics step the velocity is no longer the exact
-    #     written value (dynamics integrate), so for IsaacSim we verify the FRAME rather than an
-    #     exact value: x/y are conserved (a body-local<->world frame bug WOULD corrupt the
-    #     horizontal components, so this still catches a frame error) and z decreases under gravity
-    #     (sign + lower-bounded magnitude), while angular is ~conserved for a torque-free rigid body.
-    is_isaacsim = sim.get_simulator_type().value == "isaacsim"
-    world_lin = torch.tensor([0.5, -0.3, 0.0], device=sim.sim_device)  # z=0 so gravity is the only z term
+    # Read back with no step so no dynamics or gravity drift can mask a frame bug.
+    world_lin = torch.tensor([0.5, -0.3, 0.0], device=sim.sim_device)
     world_ang = torch.tensor([0.4, 0.5, -0.6], device=sim.sim_device)
     vel_state = sim.get_actor_states(names, env_ids).clone()
-    if is_isaacsim:
-        vel_state[:, 2] += 1.5  # lift clear of the ground -> free flight over the refresh steps
     vel_state[:, 7:10] = world_lin
     vel_state[:, 10:13] = world_ang
     sim.set_actor_states(names, env_ids, vel_state)
     sim.write_state_updates()
 
-    if is_isaacsim:
-        REFRESH_STEPS = 2  # clear IsaacSim's PhysX read-cache latency (introduces small dynamics drift)
-        _step(sim, REFRESH_STEPS)
-        LIN_ATOL, ANG_ATOL = 3e-2, 3e-2
-        vel_back = sim.get_actor_states(names, env_ids)
-        # Frame check: x/y conserved; z fell under gravity (bounded by g*dt*steps, sign negative).
-        max_z_drop = 9.81 * float(sim.sim_dt) * REFRESH_STEPS + 2e-2
-        lin_xy_ok = torch.allclose(vel_back[:, 7:9], world_lin[:2].expand(n_actors, 2), atol=LIN_ATOL)
-        lin_z_ok = bool(((vel_back[:, 9] <= 1e-3) & (vel_back[:, 9] >= -max_z_drop)).all())
-        robot_lin_ok = torch.allclose(vel_back[:num_envs, 7:9], world_lin[:2].expand(num_envs, 2), atol=LIN_ATOL)
-    else:
-        # MuJoCo (classic + warp) reflects the velocity write IMMEDIATELY -> read back
-        # with NO step and require the write to round-trip EXACTLY (no dynamics/gravity to mask a bug).
-        LIN_ATOL, ANG_ATOL = 1e-3, 1e-3
-        vel_back = sim.get_actor_states(names, env_ids)
-        lin_xy_ok = torch.allclose(vel_back[:, 7:10], world_lin.expand(n_actors, 3), atol=LIN_ATOL)
-        lin_z_ok = bool(lin_xy_ok)  # z is part of the exact 3-vector compare above
-        robot_lin_ok = torch.allclose(vel_back[:num_envs, 7:10], world_lin.expand(num_envs, 3), atol=LIN_ATOL)
-
-    ang_rt_ok = torch.allclose(vel_back[:, 10:13], world_ang.expand(n_actors, 3), atol=ANG_ATOL)
+    vel_back = sim.get_actor_states(names, env_ids)
+    lin_ok = torch.allclose(vel_back[:, 7:10], world_lin.expand(n_actors, 3), atol=VEL_ATOL)
+    robot_lin_ok = torch.allclose(vel_back[:num_envs, 7:10], world_lin.expand(num_envs, 3), atol=VEL_ATOL)
+    ang_rt_ok = torch.allclose(vel_back[:, 10:13], world_ang.expand(n_actors, 3), atol=VEL_ATOL)
     # Explicitly include the robot rows (name-major first block) so a robot-only frame bug is caught.
-    robot_ang_ok = torch.allclose(vel_back[:num_envs, 10:13], world_ang.expand(num_envs, 3), atol=ANG_ATOL)
-    lin_max_xy_err = (vel_back[:, 7:9] - world_lin[:2]).abs().max().item()
+    robot_ang_ok = torch.allclose(vel_back[:num_envs, 10:13], world_ang.expand(num_envs, 3), atol=VEL_ATOL)
+    lin_max_err = (vel_back[:, 7:10] - world_lin).abs().max().item()
     ang_max_err = (vel_back[:, 10:13] - world_ang).abs().max().item()
     print(
-        f"  WORLD-VEL-ROUNDTRIP lin_xy_ok={bool(lin_xy_ok)} lin_z_ok={bool(lin_z_ok)} "
+        f"  WORLD-VEL-ROUNDTRIP lin_ok={bool(lin_ok)} "
         f"ang_ok={bool(ang_rt_ok)} robot_lin_ok={bool(robot_lin_ok)} robot_ang_ok={bool(robot_ang_ok)} "
-        f"(lin_xy_err={lin_max_xy_err:.4f} ang_err={ang_max_err:.4f})"
+        f"(lin_err={lin_max_err:.4f} ang_err={ang_max_err:.4f})"
     )
-    if not (lin_xy_ok and lin_z_ok and ang_rt_ok and robot_lin_ok and robot_ang_ok):
+    if not (lin_ok and ang_rt_ok and robot_lin_ok and robot_ang_ok):
         print(
             "FAIL: world-frame velocity (linear and/or angular) did not round-trip through "
             "set/get_actor_states for robot+object"

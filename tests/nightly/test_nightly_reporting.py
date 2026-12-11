@@ -123,9 +123,6 @@ def test_every_tracked_cell_names_a_known_simulator(rs: Any) -> None:
         assert simulator in rs.KNOWN_SIMULATORS, cell
 
 
-# --- per-cell view links -----------------------------------------------------------
-
-
 # --- trend report ------------------------------------------------------------------
 
 

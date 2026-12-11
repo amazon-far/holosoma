@@ -37,7 +37,7 @@ class TerrainFixtures(NamedTuple):
 
     global_collision_prims: list[str]
     height_scanner_cfg: RayCasterCfg | None
-    terrain: Any  # the trimesh Terrain handle, or None for a plane / fake terrain
+    terrain: Any  # the trimesh Terrain handle, or None for a plane terrain
 
 
 def _hide_prim_subtree(stage: Usd.Stage, prim_path: str) -> None:
@@ -72,8 +72,8 @@ def build_terrain_fixtures(
     Returns
     -------
     TerrainFixtures
-        Collision prim paths to filter against, the height-scanner cfg (``None`` for flat/fake
-        terrain), and the trimesh ``Terrain`` handle (``None`` unless a mesh terrain was created).
+        Collision prim paths to filter against, the height-scanner cfg (``None`` unless
+        ``height_scanner`` is set), and the trimesh ``Terrain`` handle (``None`` unless a mesh terrain was created).
 
     Raises
     ------
@@ -83,9 +83,8 @@ def build_terrain_fixtures(
     terrain_state = terrain_manager.get_state("locomotion_terrain")
 
     height_scanner_cfg: RayCasterCfg | None = None
-    if terrain_manager.cfg.terrain_term.height_scanner and terrain_state.mesh_type not in ["fake", None]:
+    if terrain_manager.cfg.terrain_term.height_scanner:
         # Add a height scanner to the robot articulation root to detect the terrain height.
-        # TODO: Scene USD files need ground mapping
         height_scanner_cfg = RayCasterCfg(
             prim_path=resolve_robot_root_prim_expression(),
             offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 0.0)),
@@ -136,7 +135,6 @@ def build_terrain_fixtures(
             translation=(0.0, 0.0, 0.0),
         )
         global_collision_prims.append(TERRAIN_PRIM_PATH)
-        print("[INFO] Successfully created custom terrain mesh")
     else:
         raise ValueError(f"Unsupported terrain mesh type: {terrain_state.mesh_type}")
 

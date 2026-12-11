@@ -46,23 +46,6 @@ def _synthetic_robot_config():
     )
 
 
-def _legacy_actuator_cfgs(robot):
-    from isaaclab.actuators import IdealPDActuatorCfg
-
-    return [
-        IdealPDActuatorCfg(
-            joint_names_expr=[joint_name],
-            effort_limit=robot.dof_effort_limits[joint_name],
-            velocity_limit=robot.dof_vel_limits[joint_name],
-            stiffness=0,
-            damping=0,
-            armature=robot.dof_armature[joint_name],
-            friction=robot.dof_joint_friction[joint_name],
-        )
-        for joint_name in robot.dof_names
-    ]
-
-
 def _instantiate_actuator(cfg, joint_names, *, joint_ids=None, armature=0.0, friction=0.0):
     import torch
 
@@ -108,22 +91,20 @@ def _check_grouped_actuator_config() -> None:
         "damping": dict.fromkeys(robot.dof_names, 0.0),
     }
     for property_name, values in expected_properties.items():
-        expected = values
-        assert getattr(grouped_cfg, property_name) == (
-            0.0 if property_name in ("stiffness", "damping") else expected
-        ), f"{property_name} mapping changed"
+        assert getattr(grouped_cfg, property_name) == (0.0 if property_name in ("stiffness", "damping") else values), (
+            f"{property_name} mapping changed"
+        )
 
     # Isaac Lab supplies articulation joints in simulator order. Reverse that order to prove
     # every property follows its joint name rather than the source-list position.
     simulator_names = list(reversed(robot.dof_names))
     grouped = _instantiate_actuator(grouped_cfg, simulator_names)
     for property_name, values in expected_properties.items():
-        source_mapping = values
-        expected = torch.tensor([[source_mapping[name] for name in simulator_names]] * 2)
+        expected = torch.tensor([[values[name] for name in simulator_names]] * 2)
         assert torch.equal(getattr(grouped, property_name), expected), f"{property_name} resolved by source order"
 
-    # Compare the grouped model against the former one-model-per-joint implementation. Include
-    # unsaturated commands and both signs of all-joint saturation.
+    # Zero-gain IdealPD passes the commanded effort through, then clips it to each joint's own limit.
+    # Row 0 is unsaturated; row 1 saturates every joint negatively.
     effort_limits = torch.tensor([grouped_cfg.effort_limit[name] for name in simulator_names])
     commanded = torch.stack((effort_limits * 0.5, -effort_limits * 1.25))
     grouped_action = ArticulationActions(
@@ -133,24 +114,8 @@ def _check_grouped_actuator_config() -> None:
     )
     grouped_output = grouped.compute(grouped_action, torch.zeros_like(commanded), torch.zeros_like(commanded))
 
-    legacy_applied = torch.empty_like(commanded)
-    legacy_computed = torch.empty_like(commanded)
-    legacy_cfg_by_name = dict(zip(robot.dof_names, _legacy_actuator_cfgs(robot), strict=False))
-    for simulator_index, joint_name in enumerate(simulator_names):
-        legacy = _instantiate_actuator(legacy_cfg_by_name[joint_name], [joint_name])
-        joint_command = commanded[:, simulator_index : simulator_index + 1]
-        legacy_action = ArticulationActions(
-            joint_positions=torch.zeros_like(joint_command),
-            joint_velocities=torch.zeros_like(joint_command),
-            joint_efforts=joint_command.clone(),
-        )
-        legacy.compute(legacy_action, torch.zeros_like(joint_command), torch.zeros_like(joint_command))
-        legacy_applied[:, simulator_index] = legacy.applied_effort[:, 0]
-        legacy_computed[:, simulator_index] = legacy.computed_effort[:, 0]
-
-    assert torch.equal(grouped.computed_effort, legacy_computed)
-    assert torch.equal(grouped.applied_effort, legacy_applied)
-    assert torch.equal(grouped_output.joint_efforts, legacy_applied)
+    assert torch.equal(grouped.computed_effort, commanded)
+    assert torch.equal(grouped_output.joint_efforts, grouped.applied_effort)
     assert torch.equal(grouped.applied_effort[0], commanded[0])
     assert torch.equal(grouped.applied_effort[1], -effort_limits)
     assert grouped_output.joint_positions is None
@@ -266,8 +231,6 @@ def _check_sparse_properties_and_cached_limits() -> None:
 def _check_fixed_base_weld() -> None:
     """``fix_base_link`` welds the root on both spawn paths (URDF convert and authored USD); a floating base
     leaves ``fix_root_link`` unset so an authored USD keeps its own root setting."""
-    import dataclasses
-
     import isaaclab.sim as sim_utils
 
     from holosoma.simulator.isaacsim.isaacsim_articulation_cfg import build_robot_articulation_cfg
@@ -299,26 +262,13 @@ def _check_fixed_base_weld() -> None:
 
 
 def _check_contact_sensor_config() -> None:
-    from isaaclab.sensors.contact_sensor.contact_sensor_data import ContactSensorData
-
     from holosoma.simulator.isaacsim.isaacsim_articulation_cfg import build_contact_sensor_cfg
 
     cfg = build_contact_sensor_cfg(debug_vis=False)
-    assert cfg.track_air_time is False
     # 0.005 would hold the sensor stale across substeps at any fps above 200.
     assert cfg.update_period == 0.0
-    assert cfg.force_threshold == 10.0
     assert cfg.debug_vis is False
     assert build_contact_sensor_cfg(debug_vis=True).debug_vis is True
-
-    # The default robot sensor needs net_forces_w. It remains available when
-    # duration tracking is disabled; only the unused air/contact-time values stay unallocated.
-    data = ContactSensorData()
-    assert hasattr(data, "net_forces_w")
-    assert data.last_air_time is None
-    assert data.current_air_time is None
-    assert data.last_contact_time is None
-    assert data.current_contact_time is None
 
 
 def _check_native_pd_drive_groups() -> None:

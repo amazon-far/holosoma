@@ -12,7 +12,6 @@ Exits 0 on success, non-zero with a message on failure. Run under each backend's
 
 Usage:
   python subset_write_assert.py --simulator isaacsim
-  python subset_write_assert.py --simulator isaacsim
   python subset_write_assert.py --simulator mjwarp
 """
 
@@ -24,15 +23,13 @@ import sys
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
-# Reuse static_move_assert's scene/build/step helpers so the scene is identical to the passing test.
+# Reuse static_move_assert's freebox-on-pillar scene.
 from holosoma.simulator.shared.object_registry import ObjectType
-from tests.simulators._sim_harness import run_and_hard_exit
+from tests.simulators._sim_harness import run_and_hard_exit, step, steps_for_seconds
 from tests.simulators.static_move_assert import (
     PILLAR_Z,
     SETTLE_SECONDS,
     _build,
-    _step,
-    steps_for_seconds,
 )
 
 
@@ -58,7 +55,7 @@ def main() -> int:
 
     all_ids = torch.arange(num_envs, device=sim.sim_device)
     settle = steps_for_seconds(sim, SETTLE_SECONDS)
-    _step(sim, settle)
+    step(sim, settle)
 
     # Spawn (world) pillar pose per env: x = origin_x + BOX_X column, z = origin_z + PILLAR_Z.
     spawn = sim.get_actor_states(["pillar"], all_ids)[:, :3].clone()  # [num_envs, 3] WORLD

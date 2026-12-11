@@ -17,10 +17,9 @@ def _export_presets():
     return module
 
 
-@pytest.mark.parametrize("name", ["g1-29dof-loco", "g1-29dof-wbt"])
+@pytest.mark.parametrize("name", _export_presets().EXPORTED_PRESETS)
 def test_cpp_preset_matches_python_registry(name):
     exporter = _export_presets()
-    assert name in exporter.EXPORTED_PRESETS
     path = exporter.PRESET_DIR / f"{name}.yaml"
     assert path.read_text() == exporter.render_preset(name), (
         f"{path} is stale; run python src/holosoma_inference/holosoma_cpp/scripts/export_presets.py"

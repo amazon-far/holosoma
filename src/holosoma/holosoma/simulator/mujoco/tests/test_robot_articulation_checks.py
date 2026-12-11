@@ -231,13 +231,13 @@ def test_actuators_accept_explicitly_disabled_zero_effort_range() -> None:
 # --- validate_dof_addressing ------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("qpos", "qvel"), [([], []), ([7, 8, 9], [6, 7, 8]), ([0], [0])])
-def test_addressing_accepts_empty_and_contiguous(qpos: list[int], qvel: list[int]) -> None:
+@pytest.mark.parametrize(
+    ("qpos", "qvel"),
+    [([], []), ([7, 8, 9], [6, 7, 8]), ([0], [0]), ([7, 8, 10], [8, 7, 6])],
+    ids=["empty", "contiguous", "single", "gaps-and-permutations"],
+)
+def test_addressing_accepts_valid_addresses(qpos: list[int], qvel: list[int]) -> None:
     validate_dof_addressing(qpos, qvel)
-
-
-def test_addressing_accepts_gaps_and_permutations() -> None:
-    validate_dof_addressing([7, 8, 10], [8, 7, 6])
 
 
 @pytest.mark.parametrize(

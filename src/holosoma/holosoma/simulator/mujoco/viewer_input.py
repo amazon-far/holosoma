@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING
 
+import glfw
 from loguru import logger
 
 from holosoma.simulator.mujoco.command_registry import CommandRegistry
@@ -51,18 +52,14 @@ class ViewerInputController:
         if sim.commands is None:
             return
 
-        # Handle text overlay toggle
-        # G key (71): Toggle text overlay visibility
-        if keycode == 71:  # 'G' key
+        if keycode == glfw.KEY_G:
             self.show_text_overlay = not self.show_text_overlay
             status = "ON" if self.show_text_overlay else "OFF"
             logger.info(f"Text overlay: {status}")
-            # Update overlay immediately when toggled
             self.update_text_overlay()
             return
 
-        # Y key (89): Toggle camera tracking
-        if keycode == 89:  # 'Y' key
+        if keycode == glfw.KEY_Y:
             sim.simulator_config = dataclasses.replace(
                 sim.simulator_config,
                 viewer=dataclasses.replace(
@@ -71,24 +68,21 @@ class ViewerInputController:
             )
             status = "ON" if sim.simulator_config.viewer.enable_tracking else "OFF"
             logger.info(f"Camera tracking: {status} (press 'Y' to toggle)")
-            self.update_text_overlay()  # Update UI
+            self.update_text_overlay()
             return
 
-        # Handle world_id toggling for multi-environment visualization (WarpBackend only)
-        # LEFT ARROW (263): Previous environment
-        # RIGHT ARROW (262): Next environment
-        # Numbers 0-9 (48-57): Jump to specific environment
+        # Multi-env world switching: arrows step, number keys jump.
         if sim.num_envs > 1:
-            if keycode == 263:  # LEFT ARROW - Previous environment
+            if keycode == glfw.KEY_LEFT:
                 sim.current_world_id = (sim.current_world_id - 1) % sim.num_envs
                 logger.info(f"Viewing environment: {sim.current_world_id + 1}/{sim.num_envs}")
                 return
-            if keycode == 262:  # RIGHT ARROW - Next environment
+            if keycode == glfw.KEY_RIGHT:
                 sim.current_world_id = (sim.current_world_id + 1) % sim.num_envs
                 logger.info(f"Viewing environment: {sim.current_world_id + 1}/{sim.num_envs}")
                 return
-            if 48 <= keycode <= 57:  # Number keys 0-9
-                requested_id = keycode - 48  # Convert keycode to number (0-9)
+            if glfw.KEY_0 <= keycode <= glfw.KEY_9:
+                requested_id = keycode - glfw.KEY_0
                 if requested_id < sim.num_envs:
                     sim.current_world_id = requested_id
                     logger.info(f"Viewing environment: {sim.current_world_id + 1}/{sim.num_envs}")
@@ -96,17 +90,13 @@ class ViewerInputController:
                     logger.warning(f"Environment {requested_id} does not exist (max: {sim.num_envs - 1})")
                 return
 
-        # Use unified command registry (robot + gantry keys)
         if self._command_registry is None:
             self._command_registry = CommandRegistry(sim)
-            # Register callback for UI updates on command execution
             self._command_registry.on_command_executed = self.update_text_overlay
 
-        # Single call handles both gantry and robot commands
         if self._command_registry.execute_command(keycode):
-            return  # Command handled
+            return
 
-        # Log unhandled keys
         logger.debug(f"Unhandled keycode: {keycode}")
 
     def update_text_overlay(self) -> None:

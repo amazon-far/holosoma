@@ -29,7 +29,7 @@ from holosoma.hooks import Phase
 from holosoma.simulator.shared.ros2_lifecycle import (
     close_ros2_executor,
     get_ros2_runtime,
-    spin_executor_until_stopped,
+    start_private_spin,
 )
 
 if TYPE_CHECKING:
@@ -77,14 +77,12 @@ class ClockPublishPlugin:
     def publish(self) -> None:
         sim_time = float(self.simulator.time())
         msg = self._clock_msg_cls()
-        # rosgraph_msgs/Clock carries a builtin_interfaces/Time (sec + nanosec).
-        msg.clock.sec = int(sim_time)
-        msg.clock.nanosec = int((sim_time - int(sim_time)) * 1e9)
+        msg.clock = _sim_time_to_stamp(sim_time)
         self._pub.publish(msg)
 
     def close(self) -> None:
         """Tear down the ROS2 node (idempotent; safe from Phase.CLOSE)."""
-        node = getattr(self, "_node", None)
+        node = self._node
         self._node = None
         self._pub = None
         if node is not None:
@@ -161,14 +159,9 @@ class GantryControlPlugin:
             if cfg.enabled_readback_topic is not None
             else None
         )
-        # Own a dedicated executor for this node. A bare rclpy.spin_once(node) shares a global
-        # default executor across every ROS2 plugin's spin thread, so with >1 such plugin all but
-        # the first racing thread raise "Executor is already spinning" and die — silently killing
-        # this plugin's subscriptions. A private SingleThreadedExecutor with just this node avoids it.
-        from rclpy.executors import SingleThreadedExecutor
-
-        self._executor = SingleThreadedExecutor(context=context)
-        self._executor.add_node(self._node)
+        self._executor, self._spin_thread = start_private_spin(
+            self._node, context, self._spin_stop, "gantry_control_spin"
+        )
         logger.info(
             f"GantryControlPlugin command topics: {cfg.position_topic}, {cfg.length_topic}, {cfg.enabled_topic}"
         )
@@ -176,9 +169,6 @@ class GantryControlPlugin:
             "GantryControlPlugin readback topics: "
             f"{cfg.position_readback_topic}, {cfg.length_readback_topic}, {cfg.enabled_readback_topic}"
         )
-
-        self._spin_thread = threading.Thread(target=self._spin, name="gantry_control_spin", daemon=True)
-        self._spin_thread.start()
 
         task.hooks.add(Phase.FRAME_BEGIN, self.apply, name="gantry_control.apply")
 
@@ -195,9 +185,6 @@ class GantryControlPlugin:
     def _on_enabled(self, msg: Any) -> None:
         with self._lock:
             self._pending_enabled = bool(msg.data)
-
-    def _spin(self) -> None:
-        spin_executor_until_stopped(self._executor, self._spin_stop)
 
     # ----- Applied on the simulator thread -----
 
@@ -240,11 +227,9 @@ class GantryControlPlugin:
 
     def close(self) -> None:
         """Stop the spin thread and tear down the ROS2 node (idempotent)."""
-        node = getattr(self, "_node", None)
+        node, executor, spin_thread = self._node, self._executor, self._spin_thread
         if node is None:
             return
-        executor = getattr(self, "_executor", None)
-        spin_thread = getattr(self, "_spin_thread", None)
         self._executor = None
         self._spin_thread = None
         self._node = None
@@ -368,17 +353,10 @@ class ROS2OdometryPlugin:
         qos = QoSProfile(reliability=reliability, history=HistoryPolicy.KEEP_LAST, depth=1)
         self._pub = self._node.create_publisher(Odometry, cfg.topic, qos)
 
-        # Private executor (see GantryControlPlugin): bare rclpy.spin_once(node) shares a global
-        # default executor across ROS2 plugin spin threads and races to "Executor is already
-        # spinning". A dedicated SingleThreadedExecutor with just this node avoids it.
-        from rclpy.executors import SingleThreadedExecutor
-
-        self._executor = SingleThreadedExecutor(context=context)
-        self._executor.add_node(self._node)
-
-        # A daemon spin thread so QoS handshakes progress without a sim-side spin (publish-only node).
-        self._spin_thread = threading.Thread(target=self._spin, name=f"odometry_spin:{cfg.node_name}", daemon=True)
-        self._spin_thread.start()
+        # A spin thread so QoS handshakes progress without a sim-side spin (publish-only node).
+        self._executor, self._spin_thread = start_private_spin(
+            self._node, context, self._spin_stop, f"odometry_spin:{cfg.node_name}"
+        )
 
         source = cfg.body_name if cfg.body_name is not None else "robot root"
         logger.info(
@@ -388,9 +366,6 @@ class ROS2OdometryPlugin:
 
         # `every` accepts an int decimation or a frequency string ("50Hz"); the registry decimates natively.
         task.hooks.add(Phase.FRAME_END, self.publish, name="odometry.publish", every=cfg.publish_every)
-
-    def _spin(self) -> None:
-        spin_executor_until_stopped(self._executor, self._spin_stop)
 
     def publish(self) -> None:
         pos, quat_xyzw, lin_vel_frame, ang_vel_frame, sim_time = self._read_frame_state()
@@ -470,11 +445,9 @@ class ROS2OdometryPlugin:
 
     def close(self) -> None:
         """Stop the spin thread and tear down the ROS2 node (idempotent; safe from Phase.CLOSE)."""
-        node = getattr(self, "_node", None)
+        node, executor, spin_thread = self._node, self._executor, self._spin_thread
         if node is None:
             return
-        executor = getattr(self, "_executor", None)
-        spin_thread = getattr(self, "_spin_thread", None)
         self._executor = None
         self._spin_thread = None
         self._node = None

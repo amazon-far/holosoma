@@ -140,27 +140,28 @@ def test_disabled_term_skips_resolution() -> None:
 # --- MuJoCo write path -----------------------------------------------------------------------------
 
 
-def test_default_base_tag_adds_base_mass_only() -> None:
+@pytest.mark.parametrize(
+    ("override", "target", "expected"),
+    [
+        ({}, "base", {"base": 12.0, "link_a": 2.0, "link_b": 3.0}),
+        ({"base_body": "link_b"}, "link_b", {"base": 10.0, "link_a": 2.0, "link_b": 5.0}),
+    ],
+    ids=["default_base_tag", "base_body_param"],
+)
+def test_base_mass_adds_to_its_target_body(override: dict[str, str], target: str, expected: dict[str, float]) -> None:
     env, model = _make()
-    inertia_before = model.body_inertia[_bid(model, "base")].copy()
-    L.randomize_mass_startup(
-        env, sampler=_sampler(), enable_link_mass=False, enable_base_mass=True, added_mass_range=(2.0, 2.0)
-    )
-    assert _masses(model) == pytest.approx({"base": 12.0, "link_a": 2.0, "link_b": 3.0})
-    assert model.body_inertia[_bid(model, "base")] == pytest.approx(inertia_before * 1.2)
-
-
-def test_base_body_param_overrides_default() -> None:
-    env, model = _make()
+    inertia_before = model.body_inertia[_bid(model, target)].copy()
+    m_before = _masses(model)[target]
     L.randomize_mass_startup(
         env,
         sampler=_sampler(),
         enable_link_mass=False,
         enable_base_mass=True,
-        base_body="link_b",
         added_mass_range=(2.0, 2.0),
+        **override,
     )
-    assert _masses(model) == pytest.approx({"base": 10.0, "link_a": 2.0, "link_b": 5.0})
+    assert _masses(model) == pytest.approx(expected)
+    assert model.body_inertia[_bid(model, target)] == pytest.approx(inertia_before * expected[target] / m_before)
 
 
 def test_link_bodies_tag_expands_and_scales() -> None:
@@ -194,25 +195,19 @@ def test_link_bodies_without_inertia_recompute_leaves_inertia() -> None:
     assert model.body_inertia[_bid(model, "link_b")] == pytest.approx(inertia_before)
 
 
-def test_default_base_tag_offsets_base_com() -> None:
+@pytest.mark.parametrize(
+    ("override", "target", "axis"),
+    [({}, "base", 0), ({"body": "link_a"}, "link_a", 2)],
+    ids=["default_base_tag", "body_param"],
+)
+def test_base_com_offsets_its_target_body(override: dict[str, str], target: str, axis: int) -> None:
     env, model = _make()
     ipos_before = model.body_ipos.copy()
-    L.randomize_base_com_startup(
-        env, sampler=_sampler(), base_com_range={"x": [0.1, 0.1], "y": [0.0, 0.0], "z": [0.0, 0.0]}
-    )
+    com_range = {key: [0.0, 0.0] for key in "xyz"}
+    com_range["xyz"[axis]] = [0.1, 0.1]
+    L.randomize_base_com_startup(env, sampler=_sampler(), base_com_range=com_range, **override)
     expected = ipos_before.copy()
-    expected[_bid(model, "base"), 0] += 0.1
-    assert model.body_ipos == pytest.approx(expected)
-
-
-def test_body_param_overrides_default_com_target() -> None:
-    env, model = _make()
-    ipos_before = model.body_ipos.copy()
-    L.randomize_base_com_startup(
-        env, sampler=_sampler(), base_com_range={"x": [0.0, 0.0], "y": [0.0, 0.0], "z": [0.2, 0.2]}, body="link_a"
-    )
-    expected = ipos_before.copy()
-    expected[_bid(model, "link_a"), 2] += 0.2
+    expected[_bid(model, target), axis] += 0.1
     assert model.body_ipos == pytest.approx(expected)
 
 

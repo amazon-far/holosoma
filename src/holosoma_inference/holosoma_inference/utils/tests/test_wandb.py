@@ -65,7 +65,7 @@ def test_load_checkpoint_atomic_download(tmp_path, monkeypatch):
 
 
 def test_load_checkpoint_interrupted_download_leaves_no_cache_entry(tmp_path, monkeypatch):
-    """Regression for JC's concern #1: crash mid-download must not populate the cache key."""
+    """A crash mid-download must not populate the cache key."""
     monkeypatch.setattr(wandb_utils, "_CACHE_DIR", tmp_path)
     final_path = tmp_path / "rid" / "model.onnx"
 

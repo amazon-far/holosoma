@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from itertools import combinations
 
 import mujoco
-import mujoco.viewer
 import numpy as np
 import numpy.typing as npt
 from loguru import logger
@@ -25,6 +24,13 @@ from holosoma.utils.path import resolve_asset_path
 CAMERA_MOUNT_SITE_PREFIX = "holosoma_camera_mount_"
 LIDAR_MOUNT_SITE_PREFIX = "holosoma_lidar_mount_"
 LIDAR_FILTER_SITE_PREFIX = "holosoma_lidar_filter_"
+
+# Terrain contact parameters; friction is [sliding, torsional, rolling].
+_TERRAIN_CONTACT = {
+    "friction": [0.7, 0.005, 0.001],
+    "solimp": [0.99, 0.99, 0.01, 0.5, 2],
+    "solref": [0.001, 1],
+}
 
 
 @dataclass
@@ -75,7 +81,6 @@ class MujocoSceneManager:
         self.world_spec = mujoco.MjSpec()
         self.simulator_config = simulator_config
         self.world_spec.copy_during_attach = True
-        self._setup_world_options(simulator_config)
         # Actor name -> prefixed root-body name, for resolving each actor's freejoint
         # by exact body (avoids prefix-startswith collisions like "a_" vs "a_b_").
         self.robot_root_body: str | None = None  # Set when adding robot
@@ -88,18 +93,6 @@ class MujocoSceneManager:
         # Single source of truth for robot element membership; see ActorSpecMeta.
         self.robot_spec_meta: ActorSpecMeta | None = None  # Set when adding robot
         self.terrain_geom_name: str | None = None
-
-    def _setup_world_options(self, simulator_config: SimulatorInitConfig) -> None:
-        """Configure world specification options from simulator config.
-
-        Parameters
-        ----------
-        simulator_config : SimulatorConfig
-            Simulator configuration containing physics parameters.
-        """
-        # TODO: expose to Mujoco-specific config
-        self.world_spec.option.gravity = [0, 0, -9.81]
-        self.world_spec.option.timestep = 1.0 / simulator_config.sim.fps
 
     def add_materials(self) -> None:
         """Add standard materials and textures to the world specification.
@@ -156,7 +149,7 @@ class MujocoSceneManager:
         self.world_spec.visual.global_.elevation = -20
         self.world_spec.visual.rgba.haze = [0.15, 0.25, 0.35, 1.0]
 
-    def add_terrain(self, terrain_state: TerrainTermBase, num_envs: int) -> None:
+    def add_terrain(self, terrain_state: TerrainTermBase) -> None:
         """Add terrain to the world specification with extensible dispatch.
 
         Creates terrain using the TerrainTermBase class and converts it to the
@@ -165,10 +158,8 @@ class MujocoSceneManager:
 
         Parameters
         ----------
-        cfg : TerrainConfig
-            Terrain configuration specifying mesh type, dimensions, and properties.
-        num_envs : int
-            Number of environments (affects terrain layout planning).
+        terrain_state : TerrainTermBase
+            Terrain term specifying mesh type, dimensions, and properties.
         """
 
         geom: mujoco.MjSpec.Geom | None = None
@@ -182,17 +173,15 @@ class MujocoSceneManager:
         elif terrain_state.mesh_type is None:
             logger.info("Terrain is none")  # type: ignore[unreachable]
         else:
-            raise ValueError("Terrain mesh type not recognised. Allowed types are [None, plane, heightfield, trimesh]")
+            raise ValueError("Terrain mesh type not recognised. Allowed types are [plane, trimesh, load_obj]")
 
         if geom is not None:
             self.terrain_geom_name = geom.name
             # Monkey-patch Mujoco geom into our terrain manager for convenience
             terrain_state.geom = geom  # type: ignore[attr-defined]
 
-            # Set environment collision properties so robot self_collision flag works
-            # Environment collision class
+            # Environment class 2, colliding only with the robot (class 1).
             terrain_state.geom.contype = 2  # type: ignore[attr-defined]
-            # Only collide with robot (class 1)
             terrain_state.geom.conaffinity = 1  # type: ignore[attr-defined]
 
             # Hide the terrain visual while keeping its collider: zero-alpha rgba stops the geom from
@@ -209,24 +198,16 @@ class MujocoSceneManager:
         mujoco.MjSpec.Geom
             Ground plane geometry with configured physics properties.
         """
-        # Create ground plane with hardcoded parameters and physics properties
         return self.world_spec.worldbody.add_geom(
             name=terrain_state.name,
             type=mujoco.mjtGeom.mjGEOM_PLANE,
             # Size=0 is rendered infinitely. Collision plane is always infinite.
-            # Note: size.z is actually the rendered spacing betweeh the grid
+            # Note: size.z is actually the rendered spacing between the grid
             #       subdivisions (to improve lighting, shadows).
             size=[0, 0, 0.05],
             pos=[0, 0, 0],
             material="grid",
-            friction=[
-                # Ignore terrain config until we expose Mujoco-specific parameters
-                0.7,  # reasonable default
-                0.005,  # reasonable default
-                0.001,  # reasonable default
-            ],  # [sliding, torsional, rolling]
-            solimp=[0.99, 0.99, 0.01, 0.5, 2],  # 5 elements: [dmin, dmax, width, midpoint, power]
-            solref=[0.001, 1],  # 2 elements: [timeconst, dampratio]
+            **_TERRAIN_CONTACT,
         )
 
     def _create_trimesh(self, terrain_state: TerrainTermBase) -> mujoco.MjSpec.Geom:
@@ -252,14 +233,7 @@ class MujocoSceneManager:
             meshname=mesh_spec.name,
             pos=[0.0, 0.0, 0.0],
             material="solid_gray",
-            friction=[
-                # Ignore terrain config until we expose Mujoco-specific parameters
-                0.7,  # reasonable default
-                0.005,  # reasonable default
-                0.001,  # reasonable default
-            ],  # [sliding, torsional, rolling]
-            solimp=[0.99, 0.99, 0.01, 0.5, 2],
-            solref=[0.001, 1],
+            **_TERRAIN_CONTACT,
         )
 
     def _create_hfield(self, terrain_state: TerrainTermBase) -> mujoco.MjSpec.Geom:
@@ -327,14 +301,7 @@ class MujocoSceneManager:
                 0.5 * total_width - border_size,
                 z_offset if z_offset < 0 else 0.0,
             ],
-            friction=[
-                # Ignore terrain config until we expose Mujoco-specific parameters
-                0.7,  # reasonable default
-                0.005,  # reasonable default
-                0.001,  # reasonable default
-            ],  # [sliding, torsional, rolling]
-            solimp=[0.99, 0.99, 0.01, 0.5, 2],
-            solref=[0.001, 1],
+            **_TERRAIN_CONTACT,
         )
 
     def add_robot(
@@ -365,7 +332,7 @@ class MujocoSceneManager:
         self.robot_model_path = robot_xml_path
         robot_spec = mujoco.MjSpec.from_file(robot_xml_path)
 
-        if xml_filter and getattr(xml_filter, "enable", False):
+        if xml_filter and xml_filter.enable:
             # Remove worldbody lights and ground|floor|plane geoms because they're added dynamically
             robot_spec = self._filter_worldbody(robot_spec, xml_filter)
 
@@ -373,7 +340,7 @@ class MujocoSceneManager:
             # Apply collision settings based on unified self_collisions flag in config
             # Only modifies collision groups if we have programmatically added terrain, otherwise
             # assumes the robot XML knows what it's doing
-            self._apply_collision_settings(robot_spec, robot_config)
+            self._configure_robot_collisions(robot_spec, robot_config.asset.enable_self_collisions)
 
         # Resolve one physical root with mobility matching the robot configuration.
         fixed = robot_config.asset.fix_base_link
@@ -443,7 +410,7 @@ class MujocoSceneManager:
         logger.info(f"Adding rigid object '{name}' from: {asset_path} with prefix: {prefix}")
         obj_spec = mujoco.MjSpec.from_file(asset_path)
 
-        if xml_filter and getattr(xml_filter, "enable", False):
+        if xml_filter and xml_filter.enable:
             # Asset files may carry their own lights/ground; strip them like the robot.
             obj_spec = self._filter_worldbody(obj_spec, xml_filter)
 
@@ -505,7 +472,7 @@ class MujocoSceneManager:
 
         logger.info(f"Adding scene file '{scene_file_name}' from: {asset_path} ({fmt}) with prefix: {prefix}")
         spec = mujoco.MjSpec.from_file(asset_path)
-        if xml_filter and getattr(xml_filter, "enable", False):
+        if xml_filter and xml_filter.enable:
             spec = self._filter_worldbody(spec, xml_filter)
 
         bodies = list(spec.worldbody.bodies)
@@ -563,11 +530,7 @@ class MujocoSceneManager:
             actor_name = f"{scene_file_name}_{body_name}"
             self.scene_file_bodies[actor_name] = (f"{prefix}{body_name}", is_static)
 
-    def add_cameras(
-        self,
-        cameras: dict[str, CameraSensorConfig],
-        robot_prefix: str | None = None,
-    ) -> None:
+    def add_cameras(self, cameras: dict[str, CameraSensorConfig]) -> None:
         """Add mounted cameras to the world spec as ``<camera>`` children, before compile.
 
         A camera is a child of its mount body, so MuJoCo's kinematics follow that body
@@ -581,9 +544,6 @@ class MujocoSceneManager:
         ----------
         cameras : dict[str, CameraSensorConfig]
             Camera configs to create, keyed by sensor name (the --sensor dict keys).
-        robot_prefix : str | None
-            Deprecated compatibility argument. When set, it must match the robot prefix captured
-            during composition; sensor resolution always uses the captured metadata.
         """
         for cam_name, cam in cameras.items():
             mount = cam.mount
@@ -591,16 +551,6 @@ class MujocoSceneManager:
                 # Free-floating: child of the worldbody, so pos/quat are the pose in the env frame.
                 body = self.world_spec.worldbody
             else:
-                if (
-                    mount.target_kind == "robot_link"
-                    and robot_prefix is not None
-                    and self.robot_spec_meta is not None
-                    and robot_prefix != self.robot_spec_meta.prefix
-                ):
-                    raise ValueError(
-                        f"Camera '{cam_name}' received robot_prefix='{robot_prefix}', but the composed "
-                        f"robot uses '{self.robot_spec_meta.prefix}'."
-                    )
                 body_name = self.resolve_sensor_body_name(mount.target_kind, mount.target)
                 body = self.world_spec.body(body_name)
                 if body is None:
@@ -716,11 +666,7 @@ class MujocoSceneManager:
         recomputing from geom density); ``density`` and contact props apply to every geom.
         Collision-mask overrides skip visual-only geoms. ``None`` keeps authored values.
 
-        ``apply_mass=False`` skips the ``mass`` write. It is passed when applying the whole-robot
-        ``link_physics`` default to every link, where one mass on every link is meaningless (the
-        config validator forbids ``mass`` on that default; this is the matching guard at the apply
-        site). A per-link override that sets ``mass`` is applied with the default ``apply_mass=True``
-        on its single target body.
+        ``apply_mass=False`` skips the ``mass`` write, for defaults applied to every link.
         """
         if physics is None:
             return
@@ -744,13 +690,8 @@ class MujocoSceneManager:
         uses) and routes each through the shared :meth:`_apply_physics_to_body`, giving robot links
         the same MuJoCo geom-material path scene objects get.
 
-        ``link_physics`` is the whole-robot ``body_names='.*'`` default, so it is applied with
-        ``apply_mass=False``: one mass on every link is meaningless (the config validator forbids
-        ``mass`` here; this is the matching guard at the apply site). No-op when ``link_physics`` is
-        unset.
-
-        Runs pre-compile, so this is baked into ``root_model`` before ``WarpBackend.put_model`` and
-        the captured CUDA step graph, avoiding the graph-orphan concern that affects runtime DR.
+        ``link_physics`` is the whole-robot default, so it is applied with ``apply_mass=False``
+        (one mass on every link is meaningless). No-op when ``link_physics`` is unset.
         """
         asset = robot_config.asset
         worldbody_name = robot_spec.worldbody.name
@@ -834,7 +775,8 @@ class MujocoSceneManager:
             for key in list(spec.keys):
                 spec.delete(key)
 
-    def _capture_spec_meta(self, spec: mujoco.MjSpec, prefix: str, root_body: str) -> ActorSpecMeta:
+    @staticmethod
+    def _capture_spec_meta(spec: mujoco.MjSpec, prefix: str, root_body: str) -> ActorSpecMeta:
         """Record an actor's named element inventory from its isolated (pre-attach) spec.
 
         Excludes the implicit worldbody and the root freejoint; see ``ActorSpecMeta``
@@ -852,21 +794,6 @@ class MujocoSceneManager:
             dof_joint_names=dof_joint_names,
             actuator_names=actuator_names,
         )
-
-    def _apply_collision_settings(self, robot_spec: mujoco.MjSpec, robot_config: RobotConfig) -> None:
-        """Apply collision settings based on unified self_collisions configuration.
-
-        This matches IsaacSim behavior programmatically by configuring
-        MuJoCo collision classes based on the robot's self_collisions setting.
-
-        Parameters
-        ----------
-        robot_spec : mujoco.MjSpec
-            Robot specification to modify collision settings for.
-        robot_config : RobotConfig
-            Robot configuration containing self_collisions setting.
-        """
-        self._configure_robot_collisions(robot_spec, robot_config.asset.enable_self_collisions)
 
     def _configure_robot_collisions(self, robot_spec: mujoco.MjSpec, enable_self_collisions: bool) -> None:
         """Configure robot collision behavior using MuJoCo collision classes.
@@ -887,32 +814,26 @@ class MujocoSceneManager:
         - Robot conaffinity: 3 (both) if self_collisions, 2 (env only) if not
         """
         if enable_self_collisions:
-            robot_conaffinity = 3  # Collide with robot (1) + environment (2) = 3
+            robot_conaffinity = 3
             collision_mode = "self + environment"
         else:
-            robot_conaffinity = 2  # Only collide with environment (2)
+            robot_conaffinity = 2
             collision_mode = "environment only"
 
         bodies_processed = 0
         geoms_processed = 0
 
-        # Apply collision settings to all robot bodies
         for body in robot_spec.bodies:
             if not body.name:
-                # Skip unnamed bodies
                 continue
 
             bodies_processed += 1
             for geom in body.geoms:
-                # Skip geoms that have been explicitly configured away from defaults
-                # Visual meshes typically have contype=0, conaffinity=0
+                # Only default-class geoms (contype=1, conaffinity=1); visual/disabled geoms keep theirs.
                 if geom.contype == 0 or geom.conaffinity == 0:
-                    continue  # Skip visual/disabled collision geoms
-
-                # Apply collision settings to geoms using default collision behavior
-                # (contype=1, conaffinity=1 are MuJoCo defaults)
+                    continue
                 if geom.contype == 1 and geom.conaffinity == 1:
-                    geom.conaffinity = robot_conaffinity  # Configurable based on self_collisions
+                    geom.conaffinity = robot_conaffinity
                     geoms_processed += 1
                     logger.debug(f"Set {body.name} geom: contype=1, conaffinity={robot_conaffinity} ({collision_mode})")
 

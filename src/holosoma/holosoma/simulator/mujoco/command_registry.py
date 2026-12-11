@@ -30,24 +30,22 @@ class CommandRegistry:
         self.simulator = simulator
         self.on_command_executed: Callable[[], None] | None = None  # Callback for UI updates
 
-        # Robot commands
-        self.robot_commands: dict[int, tuple[str, Callable[[], None]]] = {
-            glfw.KEY_W: ("forward_command", lambda: self._adjust_command(0, 0.1)),
-            glfw.KEY_S: ("backward_command", lambda: self._adjust_command(0, -0.1)),
-            glfw.KEY_A: ("left_command", lambda: self._adjust_command(1, -0.1)),
-            glfw.KEY_D: ("right_command", lambda: self._adjust_command(1, 0.1)),
-            glfw.KEY_Q: ("heading_left_command", lambda: self._adjust_command(3, -0.1)),
-            glfw.KEY_E: ("heading_right_command", lambda: self._adjust_command(3, 0.1)),
-            glfw.KEY_Z: ("zero_command", lambda: self._zero_commands()),
-            glfw.KEY_X: ("walk_stand_toggle", lambda: self._toggle_command(4)),
-            glfw.KEY_U: ("height_up", lambda: self._adjust_command(8, 0.1)),
-            glfw.KEY_L: ("height_down", lambda: self._adjust_command(8, -0.1)),
-            glfw.KEY_I: ("waist_yaw_up", lambda: self._adjust_command(5, 0.1)),
-            glfw.KEY_K: ("waist_yaw_down", lambda: self._adjust_command(5, -0.1)),
-            glfw.KEY_P: ("push_robots", lambda: logger.warning("Push Robots not implemented, ignoring...")),
+        self.robot_commands: dict[int, Callable[[], None]] = {
+            glfw.KEY_W: lambda: self._adjust_command(0, 0.1),  # forward
+            glfw.KEY_S: lambda: self._adjust_command(0, -0.1),  # backward
+            glfw.KEY_A: lambda: self._adjust_command(1, -0.1),  # left
+            glfw.KEY_D: lambda: self._adjust_command(1, 0.1),  # right
+            glfw.KEY_Q: lambda: self._adjust_command(3, -0.1),  # heading left
+            glfw.KEY_E: lambda: self._adjust_command(3, 0.1),  # heading right
+            glfw.KEY_Z: self._zero_commands,
+            glfw.KEY_X: lambda: self._toggle_command(4),  # walk/stand
+            glfw.KEY_U: lambda: self._adjust_command(8, 0.1),  # height up
+            glfw.KEY_L: lambda: self._adjust_command(8, -0.1),  # height down
+            glfw.KEY_I: lambda: self._adjust_command(5, 0.1),  # waist yaw up
+            glfw.KEY_K: lambda: self._adjust_command(5, -0.1),  # waist yaw down
+            glfw.KEY_P: lambda: logger.warning("Push Robots not implemented, ignoring..."),
         }
 
-        # Gantry commands (using new enum-based system with parameters)
         self.gantry_commands: dict[int, GantryCommandData] = {
             glfw.KEY_7: GantryCommandData(GantryCommand.LENGTH_ADJUST, {"amount": -0.1}),
             glfw.KEY_8: GantryCommandData(GantryCommand.LENGTH_ADJUST, {"amount": 0.1}),
@@ -69,22 +67,16 @@ class CommandRegistry:
         bool
             True if command was handled, False otherwise
         """
-
-        # Try gantry commands first (new enum-based system)
         if keycode in self.gantry_commands and self.simulator.virtual_gantry:
             command_data = self.gantry_commands[keycode]
             if self.simulator.virtual_gantry.handle_command(command_data):
-                # Notify callback after gantry command
                 if self.on_command_executed:
                     self.on_command_executed()
                 return True
 
-        # Try robot commands
         if keycode in self.robot_commands:
-            name, action = self.robot_commands[keycode]
-            action()
+            self.robot_commands[keycode]()
             logger.info(f"Current Command: {cast('torch.Tensor', self.simulator.commands)[0]}")
-            # Notify callback after robot command
             if self.on_command_executed:
                 self.on_command_executed()
             return True

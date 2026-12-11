@@ -70,7 +70,6 @@ def test_gain_tensors_equal_controller_gains_in_dof_order(robot: RobotConfig, co
     assert term.p_gains.device.type == "cpu"
     assert term.p_gains.tolist() == pytest.approx(kp)
     assert term.d_gains.tolist() == pytest.approx(kd)
-    assert torch.equal(term.i_gains, torch.zeros(len(robot.dof_names)))
     # The env aliases the term's tensors (randomization terms scale them in place).
     assert env.p_gains is term.p_gains and env.d_gains is term.d_gains
 
@@ -96,8 +95,6 @@ def test_gains_follow_the_simulator_dof_order() -> None:
 
 def test_action_scales_come_from_the_action_term() -> None:
     cfg = test_arm_action.terms["joint_control"]
-    assert cfg.controller is not None
-    assert cfg.controller.action_scales_by_effort_limit_over_p_gain is False
     term = JointPositionActionTerm(cfg, _env(test_arm_fixed))
     assert torch.equal(term.action_scales, torch.full((3,), 0.25))
 

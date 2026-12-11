@@ -13,8 +13,8 @@ class RewardTermCfg:
     """Configuration for a single reward term."""
 
     func: str
-    """Import path to the reward function or class"""
-    """(e.g. ``holosoma.managers.reward.terms.locomotion:tracking_lin_vel``)."""
+    """Import path to the reward function or class
+    (e.g. ``holosoma.managers.reward.terms.locomotion:tracking_lin_vel``)."""
 
     params: dict[str, Any] = field(default_factory=dict)
     """Additional parameters forwarded to the reward term."""

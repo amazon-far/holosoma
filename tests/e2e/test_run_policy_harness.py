@@ -33,7 +33,7 @@ def launcher(tmp_path, monkeypatch):
         f'pip() {{ command {executable} {shlex.quote(str(install))}; }}\npython() {{ command {executable} "$@"; }}\n'
     )
     monkeypatch.setattr(policy_e2e, "REPO_ROOT", tmp_path)
-    monkeypatch.setattr(policy_e2e, "_STOP_TIMEOUT", 0.2, raising=False)
+    monkeypatch.setattr(policy_e2e, "_STOP_TIMEOUT", 0.2)
     processes = []
     launches = []
     real_popen = subprocess.Popen
@@ -140,7 +140,7 @@ def test_failed_setup_does_not_launch_policy(launcher):
 def test_setup_timeout_is_bounded_and_preserves_diagnostics(launcher, monkeypatch):
     configure, launches, _ = launcher
     configure(install_code="print('setup still running', flush=True)\ntime.sleep(60)\n")
-    monkeypatch.setattr(policy_e2e, "_SETUP_TIMEOUT", 0.1, raising=False)
+    monkeypatch.setattr(policy_e2e, "_SETUP_TIMEOUT", 0.1)
     with pytest.raises(AssertionError, match="(?s)Setup timed out.*setup still running"):
         policy_e2e.assert_run_policy_with_hsinference("synthetic", "model.onnx", timeout=0.1)
     assert len(launches) == 1

@@ -12,10 +12,8 @@ from holosoma.config_types.randomization import BaseComRange
 from holosoma.managers.action.terms.joint_control import JointPositionActionTerm, JointPositionTargetActionTerm
 from holosoma.managers.randomization.base import RandomizationTermBase
 from holosoma.managers.randomization.exceptions import RandomizerNotSupportedError
-from holosoma.managers.randomization.terms._shared import (
-    _MATERIAL_NUM_BUCKETS,
-    _ensure_env_ids_tensor,
-)
+from holosoma.managers.randomization.terms._shared import _MATERIAL_NUM_BUCKETS
+from holosoma.managers.utils import ensure_env_ids_tensor
 from holosoma.simulator import mujoco_required_field
 from holosoma.simulator.shared.field_decorators import MUJOCO_FIELD_ATTR
 from holosoma.utils.sampler import DistributionLike, DistributionSpec, TermSampler
@@ -78,7 +76,6 @@ class PushRandomizerState(RandomizationTermBase):
 
         self.push_interval_s: torch.Tensor | None = None
         self.push_robot_counter: torch.Tensor | None = None
-        self.push_robot_plot_counter: torch.Tensor | None = None
         self.push_count: torch.Tensor | None = None
         """Pushes each env has had this episode; keys each push's draw so pushes within an episode differ."""
 
@@ -89,30 +86,27 @@ class PushRandomizerState(RandomizationTermBase):
 
         self.push_interval_s = torch.zeros(num_envs, dtype=torch.float32, device=device)
         self.push_robot_counter = torch.zeros(num_envs, dtype=torch.int, device=device)
-        self.push_robot_plot_counter = torch.zeros(num_envs, dtype=torch.int, device=device)
         self.push_count = torch.zeros(num_envs, dtype=torch.long, device=device)
 
         all_ids = torch.arange(num_envs, device=device, dtype=torch.long)
         self._resample_intervals(all_ids, sampler)
 
     def reset(self, env_ids: torch.Tensor | None, sampler: TermSampler) -> None:
-        if self.push_robot_counter is None or self.push_robot_plot_counter is None:
+        if self.push_robot_counter is None:
             return
-        idx = _ensure_env_ids_tensor(self.env, env_ids)
+        idx = ensure_env_ids_tensor(env_ids, self.env.num_envs, self.env.device)
         if idx.numel() == 0:
             return
         self.push_robot_counter[idx] = 0
-        self.push_robot_plot_counter[idx] = 0
         if self.push_count is not None:
             self.push_count[idx] = 0
 
     def step(self, sampler: TermSampler) -> None:
         if not self.enabled:
             return
-        if self.push_robot_counter is None or self.push_robot_plot_counter is None:
+        if self.push_robot_counter is None:
             return
         self.push_robot_counter += 1
-        self.push_robot_plot_counter += 1
 
     # ------------------------------------------------------------------ #
     # Public helpers for other randomization hooks
@@ -133,7 +127,7 @@ class PushRandomizerState(RandomizationTermBase):
             self._set_max_push_tensor(max_push_vel)
 
     def resample(self, env_ids: torch.Tensor | None, sampler: TermSampler) -> None:
-        idx = _ensure_env_ids_tensor(self.env, env_ids)
+        idx = ensure_env_ids_tensor(env_ids, self.env.num_envs, self.env.device)
         if idx.numel() == 0:
             return
         self._resample_intervals(idx, sampler)
@@ -147,10 +141,9 @@ class PushRandomizerState(RandomizationTermBase):
         return (self.push_robot_counter == interval_steps).nonzero(as_tuple=False).flatten()
 
     def zero_counters(self, env_ids: torch.Tensor) -> None:
-        if self.push_robot_counter is None or self.push_robot_plot_counter is None:
+        if self.push_robot_counter is None:
             return
         self.push_robot_counter[env_ids] = 0
-        self.push_robot_plot_counter[env_ids] = 0
 
     @property
     def max_push_vel(self) -> torch.Tensor:
@@ -208,8 +201,6 @@ class ActuatorRandomizerState(RandomizationTermBase):
         self.kd_range: DistributionLike = kd_range
         self.rfi_lim_range: DistributionLike = rfi_lim_range
 
-        self.rfi_lim = float(params.get("rfi_lim", 0.1))
-
         self.kp_scale: torch.Tensor | None = None
         self.kd_scale: torch.Tensor | None = None
         self.rfi_lim_scale: torch.Tensor | None = None
@@ -241,7 +232,7 @@ class ActuatorRandomizerState(RandomizationTermBase):
         if self.kp_scale is None or self.kd_scale is None or self.rfi_lim_scale is None:
             raise RuntimeError("ActuatorRandomizerState.setup() must be called before reset().")
 
-        idx = _ensure_env_ids_tensor(self.env, env_ids)
+        idx = ensure_env_ids_tensor(env_ids, self.env.num_envs, self.env.device)
         if idx.numel() == 0:
             return
 
@@ -344,8 +335,6 @@ def setup_dof_pos_bias(
     ``dof_pos_bias_range`` is a config range value — a ``[lo, hi]`` pair (uniform) or a spec dict, drawn via
     the bound sampler. A gaussian bias gives a smoother initial-pose jitter than uniform.
     """
-    env._randomize_dof_pos_bias = bool(enabled)
-    env._dof_pos_bias_range = dof_pos_bias_range
 
     if not enabled:
         return
@@ -374,7 +363,7 @@ def randomize_spawn(
     The offset follows the terrain's ``spawn`` settings (``xy_offset_range``, ``query_terrain_height``). It runs
     after the task's reset writes the robot state, so resets to explicit ``target_states`` are randomized too.
     """
-    idx = _ensure_env_ids_tensor(env, env_ids)
+    idx = ensure_env_ids_tensor(env_ids, env.num_envs, env.device)
     if idx.numel() == 0 or env.robot_config.asset.fix_base_link:
         return
     root_states = env.simulator.robot_root_states
@@ -431,7 +420,7 @@ def randomize_push_schedule(
     if not state.enabled:
         return
 
-    idx = _ensure_env_ids_tensor(env, env_ids)
+    idx = ensure_env_ids_tensor(env_ids, env.num_envs, env.device)
     if idx.numel() == 0:
         return
 
@@ -462,7 +451,7 @@ def randomize_pd_gains(
             logger.warning("JointPositionActionTerm not found; PD gain randomization skipped.")
             return
 
-        idx = _ensure_env_ids_tensor(env, env_ids)
+        idx = ensure_env_ids_tensor(env_ids, env.num_envs, env.device)
         if idx.numel() == 0:
             return
 
@@ -504,7 +493,7 @@ def randomize_rfi_limits(
             logger.warning("JointPositionActionTerm not found; RFI randomization skipped.")
             return
 
-        idx = _ensure_env_ids_tensor(env, env_ids)
+        idx = ensure_env_ids_tensor(env_ids, env.num_envs, env.device)
         if idx.numel() == 0:
             return
 
@@ -550,7 +539,7 @@ def randomize_action_delay(
             "to run before it can infer ctrl_delay_step_range."
         )
 
-    idx = _ensure_env_ids_tensor(env, env_ids)
+    idx = ensure_env_ids_tensor(env_ids, env.num_envs, env.device)
     if idx.numel() == 0:
         return
 
@@ -579,12 +568,7 @@ def randomize_dof_state(
     sampler. The three quantities (pos scale, pos bias, vel) draw on independent axes so they don't
     share a stream.
     """
-    env._joint_pos_scale_range = joint_pos_scale_range
-    env._joint_pos_bias_range = joint_pos_bias_range
-    env._joint_vel_range = joint_vel_range
-    env._randomize_dof_pos_bias = bool(randomize_dof_pos_bias)
-
-    idx = _ensure_env_ids_tensor(env, env_ids)
+    idx = ensure_env_ids_tensor(env_ids, env.num_envs, env.device)
     if idx.numel() == 0:
         return
 
@@ -639,8 +623,6 @@ def randomize_base_com_startup(
     """
     if isinstance(base_com_range, BaseComRange):
         base_com_range = {"x": base_com_range.x, "y": base_com_range.y, "z": base_com_range.z}
-    env._randomize_base_com = bool(enabled)
-    env._base_com_range = base_com_range
     if not enabled:
         return
 
@@ -655,7 +637,7 @@ def randomize_base_com_startup(
     base_name = _resolve_one_body(env, body, what="base CoM DR")
     base_body_id = _robot_body_id_map(simulator)[base_name]
 
-    idx = _ensure_env_ids_tensor(env, env_ids)
+    idx = ensure_env_ids_tensor(env_ids, env.num_envs, env.device)
     if idx.numel() == 0:
         return
 
@@ -755,13 +737,11 @@ def randomize_mass_startup(
     if enable_base_mass:
         added_mass_range = DistributionSpec.parse(added_mass_range)
 
-    idx = _ensure_env_ids_tensor(env, env_ids)
+    idx = ensure_env_ids_tensor(env_ids, env.num_envs, env.device)
     if idx.numel() == 0:
         return
 
     body_id_by_name = _robot_body_id_map(simulator) if link_names or base_name is not None else {}
-    env._randomize_link_mass = bool(enable_link_mass)
-    env._randomize_base_mass = bool(enable_base_mass)
 
     if simulator.get_simulator_type() == SimulatorType.ISAACSIM:
         try:
@@ -858,35 +838,18 @@ def randomize_friction_startup(
     enabled: bool = True,
     **_: Any,
 ) -> None:
-    """Randomize contact friction coefficients for robot rigid shapes.
-
-    Note: Uses ABSOLUTE operation to set friction values (e.g., [0.5, 1.5]).
+    """Set one absolute contact friction per env, shared by all of the robot's shapes.
 
     ``friction_range`` is a config range value — a ``[lo, hi]`` pair (uniform) or a spec dict.
-
-    ``num_buckets`` controls VALUE QUANTIZATION uniformly across all three backends (default 64):
-    friction here draws through the shared keyed sampler, and an int quantizes each draw onto
-    ``num_buckets`` stratified quantile values (an ``n``-atom staircase), while ``None`` draws
-    continuously. Bucketing exists to respect PhysX's per-scene material cap (~64k); the default keeps
-    that guard on the PhysX backend (IsaacSim) and, for cross-backend value consistency,
-    applies the same staircase on MuJoCo (which has no cap and could otherwise be continuous). Set
-    ``None`` for a continuous marginal where the material count is safely under the cap. ``uniform`` is
-    exact when continuous; ``gaussian``/``log_uniform`` match up to the bucket quantization.
-
-    GRANULARITY is unified too: this term draws ONE friction per env (per robot) on every backend —
-    IsaacSim sets it via the material writer's ``per_env=True``, MuJoCo via
-    ``randomize_field``'s ``shared_across_entities=True``. So a single robot contacting the floor has a
-    single contact-friction coefficient (the legged_gym convention), not a different value
-    per link/geom.
+    ``num_buckets`` quantizes each draw onto that many quantile values on every backend (PhysX caps the
+    number of materials per scene); ``None`` draws continuously.
     """
-    env._randomize_friction = bool(enabled)
-    env._friction_range = friction_range
     if not enabled:
         return
 
     logger.info(f"[Randomization] Friction: range={friction_range} (operation=abs, num_buckets={num_buckets})")
 
-    idx = _ensure_env_ids_tensor(env, env_ids)
+    idx = ensure_env_ids_tensor(env_ids, env.num_envs, env.device)
     if idx.numel() == 0:
         return
 
@@ -910,17 +873,13 @@ def randomize_friction_startup(
             asset_cfg,
             static_friction=friction_range,
             dynamic_friction=friction_range,
-            restitution=None,  # leave restitution at each shape's spawned value (friction-only term);
-            # matches the MuJoCo branch, which never touches restitution here.
-            num_buckets=num_buckets,  # quantize the draw like the MuJoCo branch
-            per_env=True,  # one friction per robot (all shapes share), matching MuJoCo
+            restitution=None,  # keep each shape's spawned restitution
+            num_buckets=num_buckets,
+            per_env=True,
             sampler=sampler,
         )
 
     elif simulator.get_simulator_type() == SimulatorType.MUJOCO:
-        # MuJoCo writes geom_friction directly (no material cap). num_buckets matches the PhysX
-        # backends' quantization; shared_across_entities gives the whole robot ONE friction (per-env
-        # granularity) instead of an independent per-geom draw, matching IsaacSim.
         from holosoma.simulator.mujoco.backends.randomization import randomize_field
 
         randomize_field(
@@ -961,7 +920,7 @@ def randomize_robot_rigid_body_material_startup(
     if not enabled:
         return
 
-    idx = _ensure_env_ids_tensor(env, env_ids)
+    idx = ensure_env_ids_tensor(env_ids, env.num_envs, env.device)
     if idx.numel() == 0:
         return
 

@@ -8,9 +8,10 @@ supports — it loads USD and URDF:
   - 1->1 static rigid object, USD          (static-box-usd)
   - 1->1 static rigid object, URDF         (static-box)
   - 1->1 free object w/ initial velocity   (velocity-box)
+  - 1->1 per-object physics override       (physics-box)
   - 1->N scene file, file-default types    (multibody, USD path)
   - 1->N scene file, per-object override   (multibody-override, USD path)
-  - launcher settings + default sun enabled/disabled read-back
+  - launcher settings + default lights read-back
 
 The spawn scenes run in one shared subprocess and Kit app, each on a fresh stage; the launcher
 settings test needs its own launch settings, so it runs in its own process.
@@ -84,9 +85,9 @@ def test_launcher_settings_and_default_sun():
 
 # Multi-env (num_envs=4): the harness spreads each env to a distinct origin and asserts
 # per-env placement — each free object at its OWN env_origin, and the 1->N body-to-body
-# offset in EVERY env. IsaacSim scene objects rely on IsaacLab cloning for per-env spread
-# (the registration path repeats the first-env pose), so this is the only check that the
-# clones actually land at distinct per-env origins rather than stacking at one world point.
+# offset in EVERY env. IsaacSim scene objects rely on IsaacLab cloning for per-env spread, so
+# this is the only check that the clones actually land at distinct per-env origins rather than
+# stacking at one world point.
 @pytest.mark.parametrize("scene", ["usd-box", "velocity-box", "multibody", "multibody-override"])
 def test_scene_spawn_multi_env(scene, request):
     run_batched(request, _cell, label=f"isaacsim/{scene} (num_envs=4)", timeout=_TIMEOUT)

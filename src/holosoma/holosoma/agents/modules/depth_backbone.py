@@ -24,30 +24,6 @@ def _prepare_images(images: torch.Tensor) -> torch.Tensor:
     return images
 
 
-class DepthOnlyFCBackbone58x87(nn.Module):
-    """Conv encoder with a fully connected head sized for exactly 58x87 frames."""
-
-    def __init__(self, scandots_output_dim: int) -> None:
-        super().__init__()
-
-        activation = nn.ELU()
-        self.image_compression = nn.Sequential(
-            nn.Conv2d(in_channels=1, out_channels=32, kernel_size=5),
-            nn.MaxPool2d(kernel_size=2, stride=2),
-            activation,
-            nn.Conv2d(in_channels=32, out_channels=64, kernel_size=3),
-            activation,
-            nn.Flatten(),
-            nn.Linear(64 * 25 * 39, 128),
-            activation,
-            nn.Linear(128, scandots_output_dim),
-        )
-        self.output_activation = activation
-
-    def forward(self, images: torch.Tensor) -> torch.Tensor:
-        return self.output_activation(self.image_compression(_prepare_images(images)))
-
-
 class DepthOnlyFCBackbone58x87Small(nn.Module):
     """Strided conv encoder with global average pooling.
 

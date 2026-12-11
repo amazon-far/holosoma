@@ -1,10 +1,9 @@
 """Observation manager for modular observation computation.
 
 This module provides a manager-based system for computing observations in a modular,
-configurable way while maintaining exact equivalence with the direct observation system.
+configurable way.
 """
 
-# Import from config_types for consistency with tyro migration
 from holosoma.config_types.observation import ObservationManagerCfg, ObsGroupCfg, ObsTermCfg
 
 from .base import ObservationTermBase

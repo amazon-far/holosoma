@@ -1,14 +1,10 @@
 """Depth input for the contextual policy: one path for hardware and simulation.
 
-``far_zed_driver --depth`` publishes a 32FC1 ``sensor_msgs/Image`` in metres on
+A ZED camera driver publishes a 32FC1 ``sensor_msgs/Image`` in metres on
 ``<ns>/depth/depth_registered``, and a simulator publishes the same message on a topic of its
 own, so both reach the policy through :class:`DepthConsumer`. Producers that preprocess frames
 themselves (holosoma's ``DepthShmPlugin``, an on-robot depth server) write them to a shared-memory
 block instead, read by :class:`DepthShmConsumer`.
-
-Nothing here delays depth. A real pipeline is already about as stale as training modelled it, so
-added delay would double the staleness; a simulator's depth is instantaneous, so it emulates that
-latency by delaying what it publishes.
 """
 
 from __future__ import annotations
@@ -19,6 +15,8 @@ from dataclasses import dataclass
 import numpy as np
 from loguru import logger
 from scipy import ndimage
+
+from holosoma_inference.sensors.depth_heartbeat import STATE_FAILED
 
 HEIGHT, WIDTH = 58, 87
 # The range the policy was trained against; outside it the encoder has seen nothing.
@@ -139,12 +137,8 @@ def preprocess(
             f"{raw_shape_hw[0]}x{raw_shape_hw[1]}; publish depth at that resolution"
         )
     frame = frame.astype(np.float32, copy=True)
-    # The ZED reports a pixel with no reading as NaN *and* as zero or negative, and clipping a
-    # zero would read as an obstacle at the near plane whatever the model was trained on, so both
-    # take the fill. For the primitive models that is far: a missed ray was written as 1000 m in
-    # training and clamps to far. A continuous-velocity export declares its fill, and holosoma
-    # applies whatever it declares rather than choosing one: the fill is part of the model's
-    # contract with its depth source, so its export is where to change it.
+    # The ZED reports a pixel with no reading as NaN or as zero or negative; both take the fill,
+    # which comes from the model's contract.
     fill = far_m if invalid_fill == "far" else near_m
     frame[np.isneginf(frame)] = near_m
     frame[np.isposinf(frame)] = far_m
@@ -204,16 +198,16 @@ class DepthConsumer:
         return settings_for(getattr(self._policy, "depth_contract", None), self._default)
 
     def _attach(self, topic: str) -> None:
-        import rclpy
         from rclpy.executors import SingleThreadedExecutor
         from rclpy.node import Node
         from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
         from sensor_msgs.msg import Image
 
-        if not rclpy.ok():
-            rclpy.init()
+        from holosoma_inference.inputs.impl.ros2 import _ensure_ros2_init
+
+        _ensure_ros2_init()
         self._node = Node("contextual_depth_consumer")
-        # Matches far_zed_driver's publisher, so the subscription is compatible as published.
+        # Sensor-data QoS (best effort, volatile, keep-last), compatible with the camera driver's publisher.
         qos = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
             durability=DurabilityPolicy.VOLATILE,
@@ -279,6 +273,9 @@ class DepthShmConsumer:
     An exception on the polling thread stops it; it is logged and re-raised by :meth:`stop`.
     """
 
+    _POLL_PERIOD_S = 1.0 / 200.0
+    _HEARTBEAT_WAIT_WARN_S = 2.0
+
     def __init__(
         self,
         policy,
@@ -286,10 +283,6 @@ class DepthShmConsumer:
         shape: tuple[int, ...],
         name: str = "depth_img_shm",
         heartbeat: bool = True,
-        heartbeat_endpoint: str | None = None,
-        camera: int = 0,
-        poll_hz: float = 200.0,
-        heartbeat_wait_warn_s: float = 2.0,
         clock=time.monotonic,
     ):
         from holosoma_inference.sensors.depth_heartbeat import default_heartbeat_endpoint
@@ -297,17 +290,14 @@ class DepthShmConsumer:
 
         if len(shape) != 4 or shape[1] != 1:
             raise ValueError(f"expected a (num_cameras, 1, height, width) block, got shape {shape}")
-        endpoint = (heartbeat_endpoint or default_heartbeat_endpoint(name)) if heartbeat else None
+        endpoint = default_heartbeat_endpoint(name) if heartbeat else None
         self._sensor = DepthShmSensor(shape, name=name, required=False, heartbeat_endpoint=endpoint)
         self._name = name
         self._clock = clock
-        self._heartbeat_wait_warn_s = heartbeat_wait_warn_s
         self._waiting_since: float | None = None
         self._warned_no_heartbeat = False
         self.error: BaseException | None = None
         self._policy = policy
-        self._camera = camera
-        self._period_s = 1.0 / poll_hz
         self._last_seq: int | None = None
         self.frames = 0
         self.rejected = 0
@@ -320,7 +310,7 @@ class DepthShmConsumer:
             return False
         liveness = self._sensor.liveness()
         if liveness is not None and liveness.checked:
-            if liveness.state == "FAILED":
+            if liveness.state == STATE_FAILED:
                 return False  # the producer gave up; its block no longer receives frames
             if liveness.restarted:
                 self._last_seq = None
@@ -333,7 +323,7 @@ class DepthShmConsumer:
             return False  # heartbeat expected but none received yet
         else:
             stamp = None
-        frame = self._sensor.get_latest()[self._camera, 0]
+        frame = self._sensor.get_latest()[0, 0]
         if self._policy.set_depth(frame, stamp):
             self.frames += 1
             return True
@@ -344,7 +334,7 @@ class DepthShmConsumer:
         now = self._clock()
         if self._waiting_since is None:
             self._waiting_since = now
-        if not self._warned_no_heartbeat and now - self._waiting_since > self._heartbeat_wait_warn_s:
+        if not self._warned_no_heartbeat and now - self._waiting_since > self._HEARTBEAT_WAIT_WARN_S:
             logger.warning(
                 f"[DepthShmConsumer] no heartbeat from the producer of '{self._name}': no depth frames "
                 f"will be delivered until one arrives. If the producer runs without a heartbeat, pass "
@@ -367,7 +357,7 @@ class DepthShmConsumer:
         try:
             while not self._stop.is_set():
                 self.poll_once()
-                self._stop.wait(self._period_s)
+                self._stop.wait(self._POLL_PERIOD_S)
         except Exception as exc:
             # The policy keeps its last frame; nothing is pushed from here on.
             logger.error(f"[DepthShmConsumer] stopped reading '{self._name}': {exc}")

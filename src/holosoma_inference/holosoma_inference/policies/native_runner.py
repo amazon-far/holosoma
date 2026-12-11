@@ -64,7 +64,6 @@ class NativeRunnerPolicy(RunnerTransport):
         self._init_rate_handler()
         self._init_latency_tracking()
         self.use_phase = config.task.use_phase
-        self.use_keyboard = False
         self.use_joystick = bool({"interface", "joystick"} & {config.task.velocity_input, config.task.state_input})
         self.cmd_q = np.zeros(self.num_dofs)
         self._state_ready = False
@@ -84,7 +83,6 @@ class NativeRunnerPolicy(RunnerTransport):
         else:
             self.interface = interface
             self.sdk_type = config.robot.sdk_type
-        self._resolve_control_gains()
         if velocity_input is not None and command_provider is not None:
             self._velocity_input = velocity_input
             self._command_provider = command_provider
@@ -132,12 +130,6 @@ class NativeRunnerPolicy(RunnerTransport):
     def active_model_path(self):
         return self.model_paths[self.active_policy_index]
 
-    def _resolve_control_gains(self):
-        # Both native commands and Python SDK overrides are joint-ordered.
-        # SDK transport owns motor permutation and its operator gain scale.
-        self._kp = np.asarray(self.native._engine.joint_kp)
-        self._kd = np.asarray(self.native._engine.joint_kd)
-
     def _tick_ms(self):
         return self._clock.get_clock() if self._clock is not None else 0
 
@@ -154,22 +146,17 @@ class NativeRunnerPolicy(RunnerTransport):
     def _dispatch_command(self, command):
         if command == StateCommand.KILL:
             raise SystemExit(0)
-        if command in {
-            StateCommand.KP_UP,
-            StateCommand.KP_DOWN,
-            StateCommand.KP_UP_FINE,
-            StateCommand.KP_DOWN_FINE,
-            StateCommand.KP_RESET,
-        }:
-            increments = {
-                StateCommand.KP_UP: 0.1,
-                StateCommand.KP_DOWN: -0.1,
-                StateCommand.KP_UP_FINE: 0.01,
-                StateCommand.KP_DOWN_FINE: -0.01,
-            }
-            self.interface.kp_level = (
-                1.0 if command == StateCommand.KP_RESET else max(0.0, self.interface.kp_level + increments[command])
-            )
+        kp_increments = {
+            StateCommand.KP_UP: 0.1,
+            StateCommand.KP_DOWN: -0.1,
+            StateCommand.KP_UP_FINE: 0.01,
+            StateCommand.KP_DOWN_FINE: -0.01,
+        }
+        if command == StateCommand.KP_RESET:
+            self.interface.kp_level = 1.0
+            return
+        if command in kp_increments:
+            self.interface.kp_level = max(0.0, self.interface.kp_level + kp_increments[command])
             return
         previous_index = self.active_policy_index
         if command == StateCommand.START:
@@ -187,7 +174,6 @@ class NativeRunnerPolicy(RunnerTransport):
             # locomotion engine handles ZERO_VELOCITY, so zero it here for every policy.
             if command == StateCommand.ZERO_VELOCITY or self.native._engine.velocity_zero_requests != zero_requests:
                 self._velocity_input.zero()
-        self._resolve_control_gains()
         if self.active_policy_index != previous_index:
             self._on_policy_switched(self.active_model_path)
 
@@ -237,19 +223,13 @@ class NativeRunnerPolicy(RunnerTransport):
         self._state_ready = True
         self.native.set_state(self.interface.get_low_state(), tick_ms=self._tick_ms())
         self.native.command("START")
-        if hasattr(self.interface, "no_action"):
-            self.interface.no_action = 0
 
     def _handle_stop_policy(self):
         self._start_pending = False
         self.native.command("STOP")
-        if hasattr(self.interface, "no_action"):
-            self.interface.no_action = 0 if self.is_wbt else 1
 
     def _handle_init_state(self):
         self.native.command("INIT")
-        if hasattr(self.interface, "no_action"):
-            self.interface.no_action = 0
 
     def _step_native(self, state):
         """One native step; subclasses whose engine takes extra per-tick input override this."""
@@ -390,11 +370,7 @@ class NativeContextualRunner(NativeRunnerPolicy):
         return self.native.step_contextual(state, inputs, tick_ms=self._tick_ms())
 
     def _handle_start_policy(self):
-        # Deferred, not refused, before the first frame: start arrives before the camera does, so
-        # refusing here would drop the engage with nothing to retry it. A zero frame reads as
-        # ground at the clip midpoint rather than as missing data, which is not something to engage
-        # on. Once frames have arrived, a stale one means the camera has gone, and a deferred start
-        # would engage by itself whenever it came back, so that start is refused instead.
+        # Defer start until the first frame arrives; once frames have arrived, refuse it on a stale one.
         frame, age = self._latest_depth()
         if frame is None:
             self._start_pending = True

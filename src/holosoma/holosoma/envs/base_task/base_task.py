@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import datetime
+import warnings
 from typing import Any
 
 import numpy as np
@@ -15,7 +17,7 @@ from holosoma.managers.randomization import RandomizationManager
 from holosoma.managers.reset_events.manager import ResetEventManager
 from holosoma.managers.termination import TerminationManager
 from holosoma.managers.terrain import TerrainManager
-from holosoma.simulator.base_simulator.base_simulator import BaseSimulator, _warn_deprecated
+from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
 from holosoma.simulator.session import get_local_rank, get_process_seed, resolve_simulation_device
 from holosoma.simulator.shared.object_registry import ObjectType
 from holosoma.utils.common import seeding
@@ -25,6 +27,16 @@ from holosoma.utils.rate import RateLimiter
 from holosoma.utils.robot_name_resolver import RobotNameResolver
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.torch_utils import to_torch
+
+_DEPRECATED_ALIAS_REMOVAL_DATE = datetime.date(2027, 3, 1)
+
+
+def _warn_deprecated(name: str, instead: str) -> None:
+    warnings.warn(
+        f"{name} is deprecated; {instead}. It will be removed after {_DEPRECATED_ALIAS_REMOVAL_DATE}.",
+        FutureWarning,
+        stacklevel=3,
+    )
 
 
 def _dr_base_seed(config: EnvConfig) -> int:
@@ -144,14 +156,12 @@ class BaseTask:
         self.dt = simulator_config.config.sim.control_decimation_steps * self.sim_dt
 
         self.simulator.setup_terrain()
-        # create envs, sim and viewer
         self._load_assets()
 
         self._create_envs()
         self.dof_pos_limits, self.dof_vel_limits, self.torque_limits = self.simulator.get_dof_limits_properties()
         self.simulator.prepare_sim()
 
-        # if running with a viewer, set up keyboard shortcuts and camera
         self.viewer = None
         if not self.headless:
             self.simulator.setup_viewer()
@@ -170,14 +180,10 @@ class BaseTask:
         self._episode_open = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
         self._init_buffers()
 
-        # Prepare fields required by managers (BEFORE setup calls)
-        # This scans decorator metadata and expands model fields for per-environment randomization
+        # Scans decorator metadata and expands model fields for per-environment randomization; must precede setup.
         self._prepare_manager_fields()
-
-        # Call setup for managers that need it
         self._setup_task_managers()
 
-        # Initialize reset manager from simulator config
         self.reset_manager = ResetEventManager(
             self.simulator.simulator_config.reset_manager, self.simulator, self.device
         )
@@ -269,8 +275,6 @@ class BaseTask:
         # keyed by episode == k (independent of when, or alongside whom, it reset).
         self.episode_count[env_ids.to("cpu")] += 1
         self._reset_task_managers(env_ids)
-
-        # Call manager-based reset events
         self.reset_manager.reset_scene(env_ids)
 
         self._refresh_envs_after_reset(env_ids)
@@ -303,10 +307,6 @@ class BaseTask:
         if self.viewer:
             self.simulator.render(sync_frame_time)
 
-    ###########################################################################
-    #### Helper functions
-
-    ###########################################################################
     def _load_assets(self) -> None:
         self.simulator.load_assets()
         self.num_dof, self.num_bodies, self.dof_names, self.body_names = (
@@ -320,9 +320,6 @@ class BaseTask:
             f"Simulator reports {self.num_dof} DOFs but robot_config.dof_names has {len(self.robot_config.dof_names)}"
         )
         self.dim_actions = self.num_dof
-        # other properties
-        self.num_bodies = len(self.body_names)
-        self.num_dofs = len(self.dof_names)
         self.base_init_state = to_torch(
             self.robot_config.init_state.root_state_list(), device=self.device, requires_grad=False
         )
@@ -410,7 +407,7 @@ class BaseTask:
             return
 
         init_poses = self.simulator.get_actor_initial_poses(object_names, env_ids)  # [n*len(env_ids), 7]
-        init_vels = self.simulator.get_actor_initial_velocities(object_names, env_ids)  # type: ignore[attr-defined]  # [n*len(env_ids), 6]
+        init_vels = self.simulator.get_actor_initial_velocities(object_names, env_ids)  # [n*len(env_ids), 6]
         states = torch.zeros(init_poses.shape[0], 13, device=self.device)
         states[:, :7] = init_poses  # pose
         states[:, 7:] = init_vels  # configured initial velocity

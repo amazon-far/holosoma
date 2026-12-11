@@ -28,7 +28,6 @@ import torch
 import torch.nn.functional as F
 from loguru import logger
 from torch import nn
-from torch.utils.tensorboard import SummaryWriter as TensorboardSummaryWriter
 
 from holosoma.agents.base_algo.base_algo import BaseAlgo
 from holosoma.agents.distillation.checkpoint import (
@@ -36,7 +35,6 @@ from holosoma.agents.distillation.checkpoint import (
     infer_num_teachers_from_checkpoint,
     legacy_mlp_teacher_configs,
 )
-from holosoma.agents.modules.logging_utils import LoggingHelper
 from holosoma.agents.modules.student_teacher_modules import StudentTeacher
 from holosoma.config_types.algo import DistillationConfig, DistillationPPOConfig
 from holosoma.envs.policy_task import PolicyTask
@@ -83,18 +81,7 @@ class DistillationBase(BaseAlgo):
             # The observation manager is expected to apply any normalization.
             raise ValueError(f"empirical_normalization is not supported by {type(self).__name__}.")
 
-        self.log_dir = str(log_dir)
-        self.writer = TensorboardSummaryWriter(log_dir=self.log_dir, flush_secs=10)
-        self.logging_helper = LoggingHelper(
-            self.writer,
-            self.log_dir,
-            device=self.device,
-            num_envs=self.env.num_envs,
-            num_steps_per_env=self.config.num_steps_per_env,
-            num_learning_iterations=self.config.num_learning_iterations,
-            is_main_process=self.is_main_process,
-            num_gpus=self.gpu_world_size,
-        )
+        self._init_logging(str(log_dir), self.config.num_steps_per_env, self.config.num_learning_iterations)
 
         # Index of the next training iteration to run; iterations below it are complete.
         self.current_learning_iteration = 0
@@ -129,7 +116,7 @@ class DistillationBase(BaseAlgo):
         """Whether the student consumes a depth image through a backbone."""
         return self.config.module.depth_backbone is not None
 
-    def setup(self) -> None:  # type: ignore[override]
+    def setup(self) -> None:
         logger.info(f"Setting up {type(self).__name__}")
         self._resolve_obs_dims()
         self._build_policy()
@@ -269,7 +256,7 @@ class DistillationBase(BaseAlgo):
 
     # -------------------------------------------------------------------- learn
 
-    def learn(self, num_learning_iterations: int | None = None) -> None:  # type: ignore[override]
+    def learn(self, num_learning_iterations: int | None = None) -> None:
         self._train_mode()
         self.policy.require_loaded_teachers()
 
@@ -281,6 +268,7 @@ class DistillationBase(BaseAlgo):
         )
         start_iter = self.current_learning_iteration
         stop_iter = start_iter + total_iters
+        last_saved_iteration: int | None = None
 
         for it in range(start_iter, stop_iter):
             # Warm-up is an absolute initial-training window. A resumed run must
@@ -306,8 +294,13 @@ class DistillationBase(BaseAlgo):
 
             if it % self.config.save_interval == 0 and self.is_main_process:
                 self.save(os.path.join(self.log_dir, f"model_{it:05d}.pt"))
+                last_saved_iteration = it
 
-        if self.is_main_process and self.current_learning_iteration > start_iter:
+        if (
+            self.is_main_process
+            and self.current_learning_iteration > start_iter
+            and last_saved_iteration != self.last_completed_iteration
+        ):
             self.save(os.path.join(self.log_dir, f"model_{self.last_completed_iteration:05d}.pt"))
 
     def _on_iteration_start(self, iteration: int) -> None:
@@ -329,25 +322,11 @@ class DistillationBase(BaseAlgo):
 
         Frozen teacher parameters have no gradient and are skipped.
         """
-        parameters = [parameter for parameter in self.policy.parameters() if parameter.grad is not None]
-        if not parameters:
-            return
-
-        flat_grad = torch.cat([parameter.grad.view(-1) for parameter in parameters])
-        torch.distributed.all_reduce(flat_grad, op=torch.distributed.ReduceOp.SUM)
-        flat_grad /= self.gpu_world_size
-
-        offset = 0
-        for parameter in parameters:
-            numel = parameter.numel()
-            parameter.grad.copy_(flat_grad[offset : offset + numel].view_as(parameter.grad))
-            offset += numel
+        self._all_reduce_grads(self.policy.parameters())
 
     def _synchronize_model_weights(self) -> None:
         """Start every distributed worker from the rank-zero policy weights."""
-        for parameter in self.policy.parameters():
-            torch.distributed.broadcast(parameter.data, src=0)
-        logger.info(f"Synchronized {type(self).__name__} model weights across {self.gpu_world_size} GPUs")
+        self._broadcast_from_rank_zero(self.policy.parameters())
 
     # ---------------------------------------------------------- save/load/teacher
 
@@ -393,7 +372,7 @@ class DistillationBase(BaseAlgo):
         if teacher_count is not None:
             self.num_teachers = teacher_count
 
-    def load(self, path: str | None) -> dict[str, Any] | None:  # type: ignore[override]
+    def load(self, path: str | None) -> dict[str, Any] | None:
         if path is None:
             return None
         logger.info(f"Loading {type(self).__name__} checkpoint from {path}")
@@ -454,10 +433,6 @@ class DistillationBase(BaseAlgo):
             self.policy.load_teacher_checkpoint(torch.load(path, map_location="cpu"), teacher_index=i)
 
     # --------------------------------------------------------- inference / eval
-
-    @property
-    def inference_model(self) -> StudentTeacher:
-        return self.policy
 
     @property
     def actor_onnx_wrapper(self) -> nn.Module:
@@ -546,8 +521,8 @@ class DistillationBase(BaseAlgo):
             )
             exported_paths = [student_path]
 
-        # Same metadata as PPO.export, plus the joint order under the
-        # ``joint_names`` key the depth policy reads.
+        # PPO.export's metadata without ``observation_layout``/``observation_clip``, plus the
+        # joint order under the ``joint_names`` key the depth policy reads.
         kp_list, kd_list = get_control_gains_from_env(self.env)
         action_scale_metadata = get_action_scales_from_env(self.env).detach().cpu().tolist()
         urdf_file_path, urdf_str = get_urdf_text_from_robot_config(self.env.robot_config)

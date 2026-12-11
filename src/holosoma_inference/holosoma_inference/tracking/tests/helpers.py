@@ -12,8 +12,8 @@ from onnx import TensorProto, helper, numpy_helper
 from holosoma_inference.config.config_values.robot import g1_29dof
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-NUM_DOFS = 29
 ROBOT_DOF_NAMES = tuple(g1_29dof.dof_names)
+NUM_DOFS = len(ROBOT_DOF_NAMES)
 BODY_NAMES = (
     "pelvis", "left_hip_roll_link", "left_knee_link", "left_ankle_roll_link", "right_hip_roll_link",
     "right_knee_link", "right_ankle_roll_link", "torso_link", "left_shoulder_roll_link", "left_elbow_link",
@@ -36,10 +36,6 @@ class ReleaseContract:
 
     def to_metadata(self) -> dict[str, str]:
         return dict(self._metadata)
-
-
-def release_contract(kind: str) -> ReleaseContract:
-    return ReleaseContract(kind)
 
 
 def write_tracker_onnx(path: Path, metadata: dict[str, str], obs_dim: int) -> None:

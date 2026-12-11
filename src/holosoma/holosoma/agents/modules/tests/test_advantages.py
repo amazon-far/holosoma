@@ -32,7 +32,8 @@ def test_single_process_normalization_standardizes() -> None:
 
     normalized = normalize_advantages(advantages)
 
-    torch.testing.assert_close(normalized, (advantages - advantages.mean()) / (advantages.std() + 1e-8))
+    torch.testing.assert_close(normalized.mean(), torch.tensor(0.0))
+    torch.testing.assert_close(normalized.std(), torch.tensor(1.0))
 
 
 def test_multi_gpu_normalization_pools_statistics_across_equal_shards(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -14,24 +14,27 @@ init_pose_config = NoiseToInitialPoseConfig(
     object_pos=[0.05, 0.05, 0.0],
 )
 
+# The motion command and the BadTracking termination must track the same bodies.
+G1_WBT_BODY_NAMES_TO_TRACK = [
+    "pelvis",
+    "left_hip_roll_link",
+    "left_knee_link",
+    "left_ankle_roll_link",
+    "right_hip_roll_link",
+    "right_knee_link",
+    "right_ankle_roll_link",
+    "torso_link",
+    "left_shoulder_roll_link",
+    "left_elbow_link",
+    "left_wrist_yaw_link",
+    "right_shoulder_roll_link",
+    "right_elbow_link",
+    "right_wrist_yaw_link",
+]
+
 motion_config = MotionConfig(
     motion_file="holosoma/data/motions/g1_29dof/whole_body_tracking/sub3_largebox_003_mj.npz",
-    body_names_to_track=[
-        "pelvis",
-        "left_hip_roll_link",
-        "left_knee_link",
-        "left_ankle_roll_link",
-        "right_hip_roll_link",
-        "right_knee_link",
-        "right_ankle_roll_link",
-        "torso_link",
-        "left_shoulder_roll_link",
-        "left_elbow_link",
-        "left_wrist_yaw_link",
-        "right_shoulder_roll_link",
-        "right_elbow_link",
-        "right_wrist_yaw_link",
-    ],
+    body_names_to_track=G1_WBT_BODY_NAMES_TO_TRACK,
     body_name_ref=["torso_link"],
     use_adaptive_timesteps_sampler=True,
     noise_to_initial_pose=init_pose_config,

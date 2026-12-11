@@ -6,18 +6,11 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
-import torch
 
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.utils.inference_helpers import get_action_scales_from_env
 
 pytestmark = pytest.mark.no_sim
-
-
-def test_action_scales_accessor_returns_the_active_term_tensor() -> None:
-    scales = torch.tensor([0.25, 0.5])
-    env = cast("PolicyTask", SimpleNamespace(action_scales=scales))
-    assert get_action_scales_from_env(env) is scales
 
 
 def test_action_scales_accessor_rejects_an_env_without_a_joint_action_term() -> None:

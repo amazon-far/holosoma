@@ -29,13 +29,6 @@ def _clear_entrypoint_loader_cache():
 # ----- core singular loader -----
 
 
-def test_package_path_resolves_under_holosoma():
-    assert (
-        resolve_path("holosoma/data/scene_objects/boxes/small_box.urdf")
-        == f"{PKG}/data/scene_objects/boxes/small_box.urdf"
-    )
-
-
 def test_at_holosoma_alias_resolves_identically():
     plain = resolve_path("holosoma/data/scene_objects/boxes/small_box.urdf")
     alias = resolve_path("@holosoma/data/scene_objects/boxes/small_box.urdf")
@@ -623,13 +616,15 @@ def test_self_locating_paths_ignore_asset_root(asset_file):
     assert resolve_asset_path(asset_file, asset_root="/some/root") == resolve_path(asset_file)
 
 
-def test_relative_path_joined_onto_asset_root():
-    assert resolve_asset_path("box.urdf", asset_root="/some/root") == "/some/root/box.urdf"
-
-
-def test_relative_path_strips_trailing_slash_on_root():
-    assert resolve_asset_path("box.urdf", asset_root="/some/root/") == "/some/root/box.urdf"
-
-
-def test_relative_path_without_root_falls_back_to_cwd():
-    assert resolve_asset_path("box.urdf", asset_root=None) == str(Path.cwd() / "box.urdf")
+@pytest.mark.parametrize(
+    ("asset_root", "expected"),
+    [
+        ("/some/root", "/some/root/box.urdf"),
+        ("/some/root/", "/some/root/box.urdf"),  # trailing slash stripped
+        (None, None),  # falls back to cwd
+    ],
+)
+def test_relative_path_resolves_against_asset_root(asset_root, expected):
+    if expected is None:
+        expected = str(Path.cwd() / "box.urdf")
+    assert resolve_asset_path("box.urdf", asset_root=asset_root) == expected

@@ -27,7 +27,7 @@ from holosoma.config_types.sensor import (
     SensorMountConfig,
 )
 from holosoma.hooks import Phase
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit, step
+from tests.simulators._sim_harness import build_run_sim_config, finish_build, launch_simulator, run_and_hard_exit, step
 
 _RAISE = 0.3
 # Ahead of the feet, so both sensors see open ground below the robot base.
@@ -74,18 +74,13 @@ def main() -> int:
     )
 
     sim, device, _app = launch_simulator(config, device=device)
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     import torch
 
     env_ids = torch.arange(n, device=device)
     env_origins = torch.zeros(n, 3, device=device)
     init = config.robot.init_state
     base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(n, env_origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, n, env_origins, base_init)
     step(sim, 2)
     sim.render_sensors()
 

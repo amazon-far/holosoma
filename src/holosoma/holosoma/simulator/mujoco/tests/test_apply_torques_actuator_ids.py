@@ -6,8 +6,7 @@ drives no DOF, so ``dof_actuator_ids`` (from ``validate_dof_actuators``, the pro
 not ``arange(nu)``. Runs the REAL method bodies against a stub carrying exactly the attributes they read,
 on both backend paths (Classic: a real ``mjData.ctrl``; Warp: a fake zero-copy ``[num_envs, nu]`` ctrl
 tensor), and asserts each torque lands in its DOF's actuator column while the spare column is never
-written, and that the forces read back in ``dof_names`` order. ``test_apply_torques_subset.py`` covers
-the in-order (``arange(nu)``) case.
+written, and that the forces read back in ``dof_names`` order.
 """
 
 from __future__ import annotations
@@ -30,7 +29,6 @@ pytestmark = pytest.mark.no_sim
 
 _DOFS = ["j0", "j1", "j2"]
 # ctrl columns: 0 = spare (drives j0 too, never written by holosoma), 1 = j2, 2 = j0, 3 = j1.
-_EXPECTED_IDS = [2, 3, 1]
 _SPARE = 0
 
 _MJCF = """
@@ -65,8 +63,8 @@ class _Stub:
         self.num_dof = len(_DOFS)
         # Resolve the ids exactly as _set_robot_joint_addressing does (no prefix in this minimal model).
         meta = ActorSpecMeta(prefix="", root_body="b0", dof_joint_names=list(_DOFS))
-        self._dof_actuator_ids = validate_dof_actuators(self.root_model, meta, self.dof_names, {})
-        self._dof_actuator_ids_t = torch.tensor(self._dof_actuator_ids, dtype=torch.long)
+        self.dof_actuator_ids = validate_dof_actuators(self.root_model, meta, self.dof_names, {})
+        self._dof_actuator_ids_t = torch.tensor(self.dof_actuator_ids, dtype=torch.long)
         self._ctrl = ctrl
         self.backend = type("B", (), {"get_ctrl_tensor": staticmethod(lambda: self._ctrl)})()
 
@@ -85,13 +83,6 @@ def _warp(num_envs: int = 2) -> _Stub:
     sim = _Stub(ctrl=torch.full((num_envs, 4), 7.0))
     assert sim._ctrl is not None
     return sim
-
-
-def test_ids_resolved_by_name_not_position() -> None:
-    sim = _classic()
-    assert sim.root_model.nu == 4
-    assert sim._dof_actuator_ids == _EXPECTED_IDS
-    assert sim._dof_actuator_ids_t is not None
 
 
 def test_classic_full_path_writes_dof_columns_and_skips_spare() -> None:
@@ -120,6 +111,12 @@ def test_classic_subset_writes_only_owned_columns() -> None:
     sim = _classic()
     sim.apply_torques_at_dof(torch.tensor([1.5, 3.5]), dof_indices=[0, 2])
     np.testing.assert_allclose(sim.root_data.ctrl, [7.0, 3.5, 1.5, 7.0])
+
+
+def test_classic_subset_count_mismatch_raises() -> None:
+    sim = _classic()
+    with pytest.raises(ValueError, match="Torque count mismatch"):
+        sim.apply_torques_at_dof(torch.tensor([1.0]), dof_indices=[0, 2])
 
 
 def test_warp_full_path_scatters_columns_and_casts_dtype() -> None:

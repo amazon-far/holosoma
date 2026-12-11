@@ -13,7 +13,7 @@ import os
 import re
 from collections import defaultdict
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import cv2
 import numpy as np
@@ -142,12 +142,11 @@ class LidarVizPlugin(LidarConsumerPlugin):
         self._open_windows[key] = window
 
     def _save_frame(self, figure: Any, packet: PointCloudPacket, index: int) -> None:
-        path = self._save_dir() / self._path_component(packet.lidar) / f"env_{packet.env_id:03d}" / f"{index:06d}.png"
+        path = self._stream_dir(packet.lidar, packet.env_id) / f"{index:06d}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
         figure.savefig(path, dpi=160)
 
     def _draw(self, axes: Any, points: npt.NDArray[np.float32], title: str) -> None:
-        axes.clear()
         ranges = np.linalg.norm(points, axis=1)
         axes.scatter(
             points[:, 0],
@@ -218,9 +217,8 @@ class LidarVizPlugin(LidarConsumerPlugin):
         return re.sub(r"[^A-Za-z0-9_.-]+", "_", value)
 
 
-class _RenderedScan:
+class _RenderedScan(NamedTuple):
     """One off-screen Matplotlib render shared by optional PNG and MP4 outputs."""
 
-    def __init__(self, figure: Any, rgb: npt.NDArray[np.uint8]) -> None:
-        self.figure = figure
-        self.rgb = rgb
+    figure: Any
+    rgb: npt.NDArray[np.uint8]

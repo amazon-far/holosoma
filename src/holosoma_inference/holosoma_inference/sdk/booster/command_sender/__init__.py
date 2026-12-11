@@ -3,13 +3,12 @@ from holosoma_inference.config.config_types.robot import RobotConfig
 from .base import BasicCommandSender
 
 
-def create_command_sender(config: RobotConfig, lcm=None):
+def create_command_sender(config: RobotConfig):
     """
     Factory function to create the appropriate command sender based on configuration.
 
     Args:
         config: Robot configuration dictionary
-        lcm: LCM instance (optional, for LCM-based senders)
 
     Returns:
         An instance of the appropriate command sender class
@@ -19,16 +18,12 @@ def create_command_sender(config: RobotConfig, lcm=None):
     if sdk_type == "booster":
         from .booster import BoosterCommandSender
 
-        return BoosterCommandSender(config, lcm)
+        return BoosterCommandSender(config)
     raise ValueError(f"Unsupported SDK type: {sdk_type}. Only 'booster' is supported for command_sender.")
 
-
-# For backward compatibility
-CommandSender = create_command_sender
 
 __all__ = [
     "BasicCommandSender",
     "BoosterCommandSender",
-    "CommandSender",  # Backward compatibility
     "create_command_sender",
 ]

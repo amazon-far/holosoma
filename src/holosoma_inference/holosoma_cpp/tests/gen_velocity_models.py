@@ -2,9 +2,9 @@
 
 Two sets of fixtures:
 
-* The reference traces. `velocity_reference.json` (checked in) was produced by the
-  reviewed native kernel's own golden generator (its independent numpy statement of
-  the deployment contract, seed 20261031). This script rebuilds the two graphs that
+* The reference traces. `velocity_reference.json` (checked in) is frozen: it was
+  produced outside this repository by an independent numpy statement of the
+  deployment contract, seed 20261031. This script rebuilds the two graphs that
   trace describes, from the same seed, so the C++ family is replayed against
   numbers no line of it produced.
 * The export contract. `velocity_export_metadata.json` (checked in) is the
@@ -200,6 +200,11 @@ def with_field(name, value):
 BROKEN = {
     "policy_kind_missing": (
         edit("policy_kind", lambda _: None),
+        "policy_kind is missing, so this is not a continuous velocity export; a model trained on primitive "
+        'commands needs a discretizer (discretizer: "simple")',
+    ),
+    "policy_kind_null": (
+        edit("policy_kind", lambda _: "null"),
         "policy_kind is missing, so this is not a continuous velocity export; a model trained on primitive "
         'commands needs a discretizer (discretizer: "simple")',
     ),

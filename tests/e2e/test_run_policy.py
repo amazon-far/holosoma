@@ -120,9 +120,7 @@ def setup_hsinference() -> None:
     assert setup_code == 0, f"Setup exited with {setup_code}. Output: {setup_output}"
 
 
-def run_policy_with_hsinference(
-    config_name: str, model_path: str, timeout: float = 15, extra_args: tuple[str, ...] = ()
-) -> tuple[int, str, bool]:
+def run_policy_with_hsinference(config_name: str, model_path: str, timeout: float = 15) -> tuple[int, str, bool]:
     """Run run_policy in the hsinference environment; return (exit code, output, timed out)."""
     return _run_inference_command(
         _activate()
@@ -134,7 +132,6 @@ def run_policy_with_hsinference(
                 f"--task.model-path={model_path}",
                 "--secondary",
                 "none",
-                *extra_args,
             ]
         ),
         timeout=timeout,
@@ -173,7 +170,7 @@ def assert_run_policy_with_hsinference(
 
 
 @contextlib.contextmanager
-def low_state_publisher(config_name: str, invalid_after: float | None = None, timeout: float = 60):
+def low_state_publisher(config_name: str, timeout: float = 60):
     """Publish an upright standing low state for the policy, as the simulator bridge would."""
     import holosoma_inference
 
@@ -182,8 +179,6 @@ def low_state_publisher(config_name: str, invalid_after: float | None = None, ti
     for joint, motor in enumerate(robot.joint2motor):
         motor_q[motor] = robot.default_dof_angles[joint]
     args = ["python", str(Path(__file__).with_name("low_state_publisher.py")), "--motor-q", json.dumps(motor_q)]
-    if invalid_after is not None:
-        args += ["--invalid-after", str(invalid_after)]
     with tempfile.TemporaryFile("w+", encoding="utf-8") as log:
         process = subprocess.Popen(
             ["/bin/bash", "-c", _activate() + shlex.join(args)],

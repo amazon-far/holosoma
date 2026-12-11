@@ -35,7 +35,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
-from holosoma.cosim.cuda import BufferSpec, FieldSpec, MappedBuffers, SharedStateAllocator, share
+from holosoma.cosim.cuda import BufferSpec, FieldSpec, MappedBuffers, SharedStateAllocator, dtype_name, share
 
 if TYPE_CHECKING:
     import torch
@@ -198,7 +198,7 @@ class HeadBridge:
         self.exchange_timeout_ms = exchange_timeout_ms
         state = simulator.state
         fields = {
-            name: FieldSpec(name, tuple(value.shape), str(value.dtype).removeprefix("torch."))
+            name: FieldSpec(name, tuple(value.shape), dtype_name(value.dtype))
             for name in state.names()
             if isinstance(value := state.get(name), torch.Tensor)
         }

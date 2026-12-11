@@ -9,21 +9,12 @@ from holosoma.config_types.run_sim import RunSimConfig
 from holosoma.config_types.sensor import (
     CameraSensorConfig,
     ContactSensorConfig,
-    CustomLidarRayPatternConfig,
     GridLidarRayPatternConfig,
     LidarSensorConfig,
 )
-from holosoma.config_values.sensor import SENSOR_REGISTRY
 from holosoma.utils.config_registry import parse_config
 
 pytestmark = pytest.mark.no_sim
-
-
-def test_sensor_registry_contains_camera_and_lidar_presets() -> None:
-    assert isinstance(SENSOR_REGISTRY["g1-head"], CameraSensorConfig)
-    assert isinstance(SENSOR_REGISTRY["g1-pelvis-lidar"], LidarSensorConfig)
-    assert isinstance(SENSOR_REGISTRY["custom-lidar"].pattern, CustomLidarRayPatternConfig)
-    assert isinstance(SENSOR_REGISTRY["robot-contacts"], ContactSensorConfig)
 
 
 def test_cli_composes_camera_lidar_and_pointcloud_route() -> None:

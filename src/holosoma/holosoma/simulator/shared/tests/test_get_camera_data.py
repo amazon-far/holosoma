@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
-from holosoma.simulator.shared.sensor_manager import CameraRecord, SensorManager
+from holosoma.simulator.shared.sensor_manager import CameraRecord
 from holosoma.utils.safe_torch_import import torch
 
 pytestmark = pytest.mark.no_sim
@@ -41,12 +41,6 @@ def _sim(manager: Any) -> BaseSimulator:
     return sim
 
 
-def test_empty_sensor_manager_raises_not_implemented() -> None:
-    sim = _sim(SensorManager("cpu", 50.0, physics_hz=50.0))
-    with pytest.raises(NotImplementedError, match="no camera 'head'"):
-        sim.get_camera_data("head", "rgb")
-
-
 def test_missing_camera_raises_not_implemented() -> None:
     other = CameraRecord(name="wrist", config=None)  # type: ignore[arg-type]
     sim = _sim(_Manager({"wrist": other}))
@@ -69,12 +63,3 @@ def test_returns_full_buffer_and_env_subset() -> None:
     assert torch.equal(sim.get_camera_data("head", "rgb"), buf)  # env_ids=None -> all
     subset = sim.get_camera_data("head", "rgb", env_ids=[0, 2])
     assert torch.equal(subset, buf[[0, 2]])
-
-
-def test_env_subset_slices_the_device_buffer() -> None:
-    buf = torch.arange(3 * 1 * 1 * 3, dtype=torch.uint8).reshape(3, 1, 1, 3)
-    rt = CameraRecord(name="head", config=None, buffers={"rgb": buf}, rendered={"rgb"})  # type: ignore[arg-type]  # test stub: buffer-only record, no real config
-    sim = _sim(_Manager({"head": rt}))
-    # device + env_ids compose: slice the (cached) full buffer for that device.
-    subset = sim.get_camera_data("head", "rgb", env_ids=[1, 2], device="cpu")
-    assert torch.equal(subset, buf[[1, 2]])

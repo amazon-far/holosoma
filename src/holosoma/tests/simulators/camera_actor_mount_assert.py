@@ -18,6 +18,7 @@ if sys.path and sys.path[0].endswith("simulators"):
 
 from tests.simulators._sim_harness import (
     build_run_sim_config,
+    finish_build,
     launch_simulator,
     run_and_hard_exit,
     step,
@@ -26,8 +27,6 @@ from tests.simulators._sim_harness import (
 
 if TYPE_CHECKING:
     from holosoma.config_types.sensor import CameraSensorConfig
-
-SKIP_EXIT_CODE = 77
 
 
 def main() -> int:
@@ -54,18 +53,13 @@ def main() -> int:
     )
 
     sim, device, _app = launch_simulator(config, device=device)
-    sim.set_headless(headless)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     import torch
 
     n = args.num_envs
     env_origins = torch.zeros(n, 3, device=device)
     init = config.robot.init_state
     base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(n, env_origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, n, env_origins, base_init, headless=headless)
 
     names = sim.sensor_manager.camera_names
     if names != ["panel_cam"]:

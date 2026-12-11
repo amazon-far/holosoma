@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,12 +13,10 @@ import torch
 import torch.nn.functional as F
 import tyro
 
-src_root = Path(__file__).resolve().parents[2]
-if str(src_root) not in sys.path:
-    sys.path.insert(0, str(src_root))
-from holosoma_retargeting.config_types.data_conversion import DataConversionConfig  # noqa: E402
-from holosoma_retargeting.config_types.data_type import MotionDataConfig  # noqa: E402
-from holosoma_retargeting.config_types.robot import RobotConfig  # noqa: E402
+from holosoma_retargeting.config_types.data_conversion import DataConversionConfig
+from holosoma_retargeting.config_types.data_type import MotionDataConfig
+from holosoma_retargeting.config_types.robot import RobotConfig
+from holosoma_retargeting.config_types.task import base_task_constants
 
 DynamicState = tuple[
     torch.Tensor,
@@ -36,11 +33,6 @@ DynamicState = tuple[
 ]
 StaticState = tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, bool]
 
-# Parse the arguments using the config structure
-
-
-"""Rest everything follows."""
-
 
 def create_task_constants(
     robot_config: RobotConfig,
@@ -49,14 +41,7 @@ def create_task_constants(
     object_name: str | None = None,
 ) -> SimpleNamespace:
     """Create a mutable namespace with robot and motion data attributes."""
-    namespace = SimpleNamespace()
-
-    for attr in dir(robot_config):
-        if attr.isupper() and not attr.startswith("_"):
-            setattr(namespace, attr, getattr(robot_config, attr))
-
-    for attr, value in motion_data_config.legacy_constants().items():
-        setattr(namespace, attr, value)
+    namespace = base_task_constants(robot_config, motion_data_config)
 
     if object_name is not None:
         namespace.OBJECT_NAME = object_name
@@ -134,7 +119,7 @@ class MotionLoader:
         self._compute_velocities()
 
     def _load_motion(self):
-        """Loads the motion from the csv file."""
+        """Loads the motion from the npz file."""
         if self.motion_file.endswith(".npz"):
             data = np.load(self.motion_file)
             # "fps" holds a frame rate in Hz, matching every other producer/consumer of these
@@ -149,7 +134,7 @@ class MotionLoader:
             self.input_dt = 1.0 / self.input_fps
             motion = torch.from_numpy(data["qpos"]).to(torch.float32)
         else:
-            raise ValueError("Unsupported motion file format. Use .csv or .npz.")
+            raise ValueError("Unsupported motion file format. Use .npz.")
 
         if self.line_range is not None:
             start, end = self.line_range
@@ -171,9 +156,7 @@ class MotionLoader:
             self.motion_base_poss_input = motion[:, :3]
             self.motion_base_rots_input = motion[:, 3:7]
 
-        # DoF width is robot-dependent, not fixed.
-        # Layout: [base(7)] [dof(N)] [object(7) iff has_dynamic_object]. Derive N from
-        # the array width so any-DoF robots convert correctly (was: motion[:, 7:36]).
+        # Layout: [base(7)] [dof(N)] [object(7) iff has_dynamic_object]. N is robot-dependent.
         _dof_end = motion.shape[1] - (7 if self.has_dynamic_object else 0)
         self.motion_dof_poss_input = motion[:, 7:_dof_end]
 
@@ -233,7 +216,7 @@ class MotionLoader:
 
     def _slerp(self, q0: torch.Tensor, q1: torch.Tensor, t: torch.Tensor, eps: float = 1e-8):
         """
-        q0, q1: (..., 4) unit quaternions (wxyz or xyzw—just be consistent between inputs).
+        q0, q1: (..., 4) unit quaternions, wxyz.
         t:      (...)  blend in [0,1] that broadcasts against the leading dims of q0/q1.
         """
         q0 = F.normalize(q0, dim=-1)
@@ -297,21 +280,7 @@ class MotionLoader:
 
     def get_next_state(self) -> DynamicState | StaticState:
         """Gets the next state of the motion."""
-        state: (
-            tuple[
-                torch.Tensor,
-                torch.Tensor,
-                torch.Tensor,
-                torch.Tensor,
-                torch.Tensor,
-                torch.Tensor,
-                torch.Tensor,
-                torch.Tensor,
-                torch.Tensor,
-                torch.Tensor,
-            ]
-            | tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
-        )
+        state: tuple[torch.Tensor, ...]
         if self.has_dynamic_object:
             state = (
                 self.motion_base_poss[self.current_idx : self.current_idx + 1],
@@ -386,7 +355,7 @@ def run_simulator(args_cli: DataConversionConfig):
 
     object_name = args_cli.object_name
     if object_name is None:
-        object_name = "largebox" if has_dynamic_object else None
+        object_name = "largebox" if has_dynamic_object else "ground"
 
     if args_cli.robot_config.robot_type != args_cli.robot:
         robot_config = RobotConfig(robot_type=args_cli.robot)
@@ -411,15 +380,12 @@ def run_simulator(args_cli: DataConversionConfig):
     )
 
     # Load Mujoco model
-    object_name = constants.OBJECT_NAME
     robot_model_path = constants.ROBOT_URDF_FILE
     if object_name == "ground":
         robot_xml_path = robot_model_path.replace(".urdf", ".xml")
     elif object_name == "multi_boxes":
         robot_xml_path = constants.SCENE_XML_FILE
     else:
-        if object_name is None:
-            raise ValueError("object_name cannot be None when it's not 'ground' or 'multi_boxes'")
         robot_xml_path = robot_model_path.replace(".urdf", "_w_" + object_name + ".xml")
 
     robot = mujoco.MjModel.from_xml_path(robot_xml_path)
@@ -428,15 +394,13 @@ def run_simulator(args_cli: DataConversionConfig):
 
     # Prepare dof index for mujoco to correctly assign the values from input data
     dof_name_list = []
-    for i in range(robot.njnt):  # 'nv' is the number of DoFs
+    for i in range(robot.njnt):
         if robot.jnt_type[i] == mujoco.mjtJoint.mjJNT_FREE:
             continue
         dof_name = mujoco.mj_id2name(robot, mujoco.mjtObj.mjOBJ_JOINT, i)
         dof_name_list.append(dof_name)
     print("The number of DoFs in the robot model is: ", len(dof_name_list))
-    print(dof_name_list)
     dof_index_list = [joint_names.index(dof_name) for dof_name in dof_name_list]
-    print(dof_index_list)
 
     # Headless implies once (no viewer means no way to exit the replay loop)
     run_once = args_cli.once or args_cli.headless
@@ -455,39 +419,18 @@ def run_simulator(args_cli: DataConversionConfig):
     else:
         viewer = None
 
-    log: dict[str, Any]
+    stacked_keys = ["joint_pos", "joint_vel", "body_pos_w", "body_quat_w", "body_lin_vel_w", "body_ang_vel_w"]
     if has_dynamic_object:
-        log = {
-            "fps": [args_cli.output_fps],
-            "joint_pos": [],
-            "joint_vel": [],
-            "body_pos_w": [],
-            "body_quat_w": [],
-            "body_lin_vel_w": [],
-            "body_ang_vel_w": [],
-            "object_pos_w": [],
-            "object_quat_w": [],
-            "object_lin_vel_w": [],
-            "object_ang_vel_w": [],
-        }
-    else:
-        log = {
-            "fps": [args_cli.output_fps],
-            "joint_pos": [],
-            "joint_vel": [],
-            "body_pos_w": [],
-            "body_quat_w": [],
-            "body_lin_vel_w": [],
-            "body_ang_vel_w": [],
-        }
+        stacked_keys += ["object_pos_w", "object_quat_w", "object_lin_vel_w", "object_ang_vel_w"]
+    log: dict[str, Any] = {"fps": [args_cli.output_fps], **{k: [] for k in stacked_keys}}
     file_saved = False
     # --------------------------------------------------------------------------
 
     # Simulation loop
     while True:
         start_time = time.perf_counter()
+        result = motion.get_next_state()
         if has_dynamic_object:
-            result = motion.get_next_state()
             (
                 motion_base_pos,
                 motion_base_rot,
@@ -505,7 +448,6 @@ def run_simulator(args_cli: DataConversionConfig):
                 result,
             )
         else:
-            result = motion.get_next_state()
             (
                 motion_base_pos,
                 motion_base_rot,
@@ -577,24 +519,8 @@ def run_simulator(args_cli: DataConversionConfig):
 
         if reset_flag and not file_saved:
             file_saved = True
-            for k in (
-                "joint_pos",
-                "joint_vel",
-                "body_pos_w",
-                "body_quat_w",
-                "body_lin_vel_w",
-                "body_ang_vel_w",
-            ):
-                log[k] = np.stack(log[k], axis=0)[:]
-
-            if has_dynamic_object:
-                for k in (
-                    "object_pos_w",
-                    "object_quat_w",
-                    "object_lin_vel_w",
-                    "object_ang_vel_w",
-                ):
-                    log[k] = np.stack(log[k], axis=0)[:]
+            for k in stacked_keys:
+                log[k] = np.stack(log[k], axis=0)
 
             # Add joint names and body names to the log
             # Names for qpos/qvel follow joint order
@@ -621,13 +547,5 @@ def run_simulator(args_cli: DataConversionConfig):
             break
 
 
-def main(args_cli: DataConversionConfig):
-    """Main function."""
-    # Run the simulator
-    run_simulator(args_cli)
-
-
 if __name__ == "__main__":
-    # run the main function
-    tyro_config = tyro.cli(DataConversionConfig)
-    main(tyro_config)
+    run_simulator(tyro.cli(DataConversionConfig))

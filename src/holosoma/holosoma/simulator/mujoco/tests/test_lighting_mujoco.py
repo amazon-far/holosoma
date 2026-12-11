@@ -1,0 +1,79 @@
+"""MuJoCo lighting: ``light_setup.build_lights`` adds the scene's lights to the world spec.
+
+Builds only the ``MjSpec`` (no sim launch), so it is fast.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+# Collection imports every test module regardless of the -m marker, so guard the mujoco-only imports:
+# in the isaacsim CI jobs (no mujoco installed) this skips the module instead of erroring.
+pytest.importorskip("mujoco")
+
+import mujoco
+
+import holosoma.config_values.run_sim as run_sim_values
+from holosoma.config_types.light import (
+    DEFAULT_LIGHT_KEY,
+    DefaultLightConfig,
+    DistantLightConfig,
+    LightConfig,
+    RectLightConfig,
+    SphereLightConfig,
+)
+from holosoma.simulator.mujoco import light_setup
+from holosoma.simulator.mujoco.scene_manager import MujocoSceneManager
+
+# CPU MjSpec build with the classic-backend config (no Warp runtime) — mark it accordingly, matching
+# the other spec-level mujoco tests. ``mujoco_classic`` implies the ``mujoco`` umbrella (see conftest).
+pytestmark = pytest.mark.mujoco_classic
+
+
+def _manager() -> MujocoSceneManager:
+    return MujocoSceneManager(run_sim_values.mujoco.config)
+
+
+def test_add_lighting_builds_supported_and_skips_unsupported() -> None:
+    mgr = _manager()
+    # Orientation is a 90° rotation about X: straight-down (-Z) becomes +Y, which the assertion checks
+    # independently of the production math.
+    lights = {
+        "sun": DistantLightConfig(color=(0.9, 0.9, 0.8), orientation=(0.70710678, 0.70710678, 0.0, 0.0)),
+        # High intensity, but MuJoCo lights have no scalar-intensity analogue: color alone sets diffuse,
+        # so the diffuse assertion below must stay (1, 1, 1), unscaled by intensity.
+        "lamp": SphereLightConfig(color=(1.0, 1.0, 1.0), intensity=5000.0, position=(1.0, 2.0, 3.0)),
+        "panel": RectLightConfig(width=0.2, height=0.3),  # MuJoCo has no rect light -> skipped
+        "off": SphereLightConfig(enabled=False),  # disabled -> skipped
+    }
+    light_setup.build_lights(mgr.world_spec, lights)
+
+    added = list(mgr.world_spec.worldbody.lights)
+    assert len(added) == 2  # sun (directional) + lamp (point); panel + off skipped
+    directional = next(light for light in added if light.type == mujoco.mjtLightType.mjLIGHT_DIRECTIONAL)
+    point = next(light for light in added if light.type == mujoco.mjtLightType.mjLIGHT_POINT)
+
+    # Sphere -> point light at the configured position; color becomes diffuse (intensity is ignored).
+    assert list(point.pos) == pytest.approx([1.0, 2.0, 3.0])
+    assert list(point.diffuse) == pytest.approx([1.0, 1.0, 1.0])  # not scaled by intensity=5000
+
+    # Distant -> directional light; color becomes diffuse; the orientation rotates -Z to +Y.
+    assert list(directional.diffuse) == pytest.approx([0.9, 0.9, 0.8])
+    assert list(directional.dir) == pytest.approx([0.0, 1.0, 0.0], abs=1e-6)
+
+
+def test_default_light_keeps_headlight_and_authors_nothing() -> None:
+    mgr = _manager()
+    light_setup.build_lights(mgr.world_spec, {DEFAULT_LIGHT_KEY: DefaultLightConfig()})
+    # The default rig keeps MuJoCo's headlight and authors no worldbody light (the default sentinel
+    # maps to the headlight, not a MuJoCo light element).
+    assert list(mgr.world_spec.worldbody.lights) == []
+    assert mgr.world_spec.visual.headlight.active == 1
+
+
+@pytest.mark.parametrize("lights", [{}, {"sun": DistantLightConfig()}], ids=["empty_rig", "populated_rig"])
+def test_non_default_rig_turns_headlight_off(lights: dict[str, LightConfig]) -> None:
+    # Without the default rig the headlight is off: only authored or baked lights remain.
+    mgr = _manager()
+    light_setup.build_lights(mgr.world_spec, lights)
+    assert mgr.world_spec.visual.headlight.active == 0

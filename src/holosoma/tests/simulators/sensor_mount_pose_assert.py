@@ -13,7 +13,7 @@ from pathlib import Path
 if sys.path and sys.path[0].endswith("simulators"):
     sys.path.pop(0)
 
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit, step
+from tests.simulators._sim_harness import build_run_sim_config, finish_build, launch_simulator, run_and_hard_exit, step
 
 
 def _sensors():
@@ -45,6 +45,11 @@ def _rotate(quat, vector):
     xyz = quat[:, :3]
     twice_cross = 2.0 * torch.cross(xyz, vector, dim=-1)
     return vector + quat[:, 3:] * twice_cross + torch.cross(xyz, twice_cross, dim=-1)
+
+
+def _output(sim, name: str):
+    """Camera depth or LiDAR ranges for sensor ``name``."""
+    return sim.get_camera_data(name, "depth") if name.endswith("camera") else sim.get_lidar_data(name, "ranges")
 
 
 def _check(sim, offsets, label: str) -> None:
@@ -117,10 +122,6 @@ def main() -> int:
     )
     sim, device, _app = launch_simulator(config, device=device)
     manager = sim.sensor_manager
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
 
     import torch
 
@@ -131,8 +132,7 @@ def main() -> int:
     origins[:, 2] = 0.25 + ids * 0.25
     init = config.robot.init_state
     base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(args.num_envs, origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, args.num_envs, origins, base_init)
     assert sim.sensor_manager is manager, "native setup replaced the public registry"
     initial = {name: manager.get_mount_pose(name) for name in [*manager.camera_names, *manager.lidar_names]}
     offsets = {name: pose.clone() for name, pose in initial.items()}
@@ -172,36 +172,21 @@ def main() -> int:
 
     try:
         capture("initial")
-        initial_outputs = {
-            name: (
-                sim.get_camera_data(name, "depth") if name.endswith("camera") else sim.get_lidar_data(name, "ranges")
-            ).clone()
-            for name in initial
-        }
+        initial_outputs = {name: _output(sim, name).clone() for name in initial}
         for name, pose in initial.items():
             sim.sensor_manager.set_mount_pose(name, pose)
         capture("unchanged offsets")
         for name, output in initial_outputs.items():
             if name.startswith("world_"):
-                actual = (
-                    sim.get_camera_data(name, "depth")
-                    if name.endswith("camera")
-                    else sim.get_lidar_data(name, "ranges")
-                )
-                torch.testing.assert_close(actual, output)
+                torch.testing.assert_close(_output(sim, name), output)
         for name, pose in offsets.items():
-            old_output = (
-                sim.get_camera_data(name, "depth") if name.endswith("camera") else sim.get_lidar_data(name, "ranges")
-            ).clone()
+            old_output = _output(sim, name).clone()
             selected = ids[:1]
             pose[selected, 2] += 0.4
             clock_before = sim.time()
             sim.sensor_manager.set_mount_pose(name, pose[selected], selected)
             assert sim.time() == clock_before, "mount updates advanced simulation time"
-            cached = (
-                sim.get_camera_data(name, "depth") if name.endswith("camera") else sim.get_lidar_data(name, "ranges")
-            )
-            torch.testing.assert_close(cached, old_output)
+            torch.testing.assert_close(_output(sim, name), old_output)
         capture("translated subset")
         # Orientation updates on a different subset catch quaternion-order and shared-array bugs.
         selected = ids[-1:]

@@ -3,21 +3,16 @@ from __future__ import annotations
 import dataclasses
 import logging
 import os
-import re
 import sys
 import typing
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any
 
 import yaml
 from loguru import logger
-from omegaconf import DictConfig
 from pydantic import TypeAdapter
 from pydantic.dataclasses import dataclass
-from tqdm import tqdm
 
-# CONFIG_NAME is "holosoma_config.yaml" - the primary configuration file for Holosoma
-# This file contains all settings for training and evaluation of models
 from holosoma.config_types.experiment import CONFIG_CLASS_KEY, ExperimentConfig
 from holosoma.utils.config_migration import migrate_legacy_experiment_config
 from holosoma.utils.config_utils import CONFIG_NAME
@@ -165,22 +160,6 @@ def _experiment_config_from_saved(config_data: dict[str, Any]) -> ExperimentConf
             tags = robot.get(field)
             if isinstance(tags, dict):
                 tags.pop("#all", None)
-    simulator = data.get("simulator", {}).get("config", {})
-    if "mujoco_warp" in simulator:
-        native = simulator["sim"].setdefault("mujoco", {})
-        warp = native.setdefault("warp", {})
-        for name, value in simulator.pop("mujoco_warp").items():
-            if name in warp and warp[name] is not None and value is not None and warp[name] != value:
-                raise ValueError(f"Saved config has conflicting mujoco_warp.{name} and sim.mujoco.warp.{name}")
-            if warp.get(name) is None:
-                warp[name] = value
-    native = simulator.get("sim", {}).get("mujoco", {})
-    gravity = native.pop("gravity", None)
-    if gravity is not None:
-        extra = native.setdefault("extra", {})
-        if "gravity" in extra and extra["gravity"] != gravity:
-            raise ValueError("Saved config has conflicting sim.mujoco.gravity and sim.mujoco.extra.gravity")
-        extra["gravity"] = gravity
     return _trainer_algo_config(config_class(**data), data.get("algo", {}).get("config", {}))
 
 
@@ -201,118 +180,6 @@ def _trainer_algo_config(experiment: ExperimentConfig, saved_config: dict[str, A
         )
     algo: Any = experiment.algo
     return dataclasses.replace(experiment, algo=dataclasses.replace(algo, config=config))
-
-
-class CheckpointMetadata(TypedDict):
-    file_name: str
-    """Name of the checkpoint file."""
-
-    global_step: int
-    """Global step of the checkpoint."""
-
-    train_runtime: float | None
-    """Number of seconds that have elapsed since the start of training."""
-
-    num_samples: int | None
-    """Number of training samples that have been collected up to the checkpoint."""
-
-
-def get_all_checkpoint_metadata(override_config: DictConfig) -> list[CheckpointMetadata]:
-    """Get all checkpoint names and their global steps from either W&B run or local directory.
-
-    Parameters
-    ----------
-    override_config : DictConfig
-        Configuration object containing:
-        - wandb_run_path: str | None
-            Path to the W&B run (e.g., 'username/project/run_id'). If None, checkpoint_dir must be provided.
-        - checkpoint_dir: str | None
-            Path to local directory containing checkpoints. If None, wandb_run_path must be provided.
-        - checkpoint_names: list[str] | None
-            List of checkpoint names to evaluate. If None, all checkpoints will be evaluated.
-
-    Returns
-    -------
-    list[CheckpointMetadata]
-        List of checkpoint metadata.
-
-    Raises
-    ------
-    ValueError
-        If neither wandb_run_path nor checkpoint_dir is provided.
-    """
-    import wandb
-
-    def extract_global_step(filename: str) -> int | None:
-        """Extract global step from checkpoint filename."""
-        match = re.match(r"model_(\d+)\.pt", filename)
-        if match:
-            return int(match.group(1))
-        return None
-
-    checkpoint_metadata: list[CheckpointMetadata]
-    if override_config.get("wandb_run_path", None) is not None:
-        api = wandb.Api()
-        run = api.run(override_config.wandb_run_path)
-        # Get all files in the run
-        files = run.files()
-        # Filter for checkpoint files (assuming they end with .pt)
-        checkpoint_names = [f.name for f in files if f.name.endswith(".pt") and extract_global_step(f.name) is not None]
-        runtimes: dict[int, float] = {}
-        num_samples: dict[int, int] = {}
-        logger.info("Scanning W&B history to extract runtime data...")
-        for hist in tqdm(run.scan_history(keys=["_runtime", "global_step", "Train/num_samples"])):
-            hist_global_step = hist["global_step"]
-            hist_runtime = hist["_runtime"]
-            hist_num_samples = hist["Train/num_samples"]
-            if hist_global_step is not None and hist_runtime is not None:
-                runtimes[hist_global_step] = min(runtimes.get(hist_global_step, float("inf")), hist_runtime)
-            if hist_global_step is not None and hist_num_samples is not None:
-                num_samples[hist_global_step] = hist_num_samples
-        checkpoint_metadata = []
-        for checkpoint_name in checkpoint_names:
-            checkpoint_global_step = extract_global_step(checkpoint_name)
-            assert checkpoint_global_step is not None
-            if checkpoint_global_step not in runtimes:
-                logger.warning(
-                    f"Checkpoint {checkpoint_name} and the corresponding global step {checkpoint_global_step} "
-                    "has no _runtime data in W&B. Setting train_runtime to 0."
-                )
-            if checkpoint_global_step not in num_samples:
-                logger.warning(
-                    f"Checkpoint {checkpoint_name} and the corresponding global step {checkpoint_global_step} "
-                    "has no Train/num_samples data in W&B. Setting num_samples to 0."
-                )
-            checkpoint_metadata.append(
-                {
-                    "file_name": checkpoint_name,
-                    "global_step": checkpoint_global_step,
-                    "train_runtime": runtimes.get(checkpoint_global_step, 0.0),
-                    "num_samples": num_samples.get(checkpoint_global_step, 0),
-                }
-            )
-    elif override_config.get("checkpoint_dir", None) is not None:
-        checkpoint_dir = Path(resolve_path(override_config.checkpoint_dir))
-        # Get all checkpoint files in the directory
-        checkpoint_names = [f.name for f in checkpoint_dir.glob("*.pt") if extract_global_step(f.name) is not None]
-        checkpoint_metadata = [
-            {
-                "file_name": checkpoint_name,
-                "global_step": cast("int", extract_global_step(checkpoint_name)),
-                "train_runtime": None,
-                "num_samples": None,
-            }
-            for checkpoint_name in checkpoint_names
-        ]
-    else:
-        raise ValueError("No checkpoint directory or wandb run path provided")
-
-    if override_config.get("checkpoint_names", None) is not None:
-        checkpoint_metadata = [
-            metadata for metadata in checkpoint_metadata if metadata["file_name"] in override_config.checkpoint_names
-        ]
-
-    return sorted(checkpoint_metadata, key=lambda x: x["global_step"])
 
 
 def load_checkpoint(checkpoint: str, log_dir: str) -> Path:

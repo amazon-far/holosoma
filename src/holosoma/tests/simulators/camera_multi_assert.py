@@ -16,20 +16,13 @@ if sys.path and sys.path[0].endswith("simulators"):
 
 from tests.simulators._sim_harness import (
     build_run_sim_config,
+    finish_build,
     launch_simulator,
     run_and_hard_exit,
     step,
     steps_for_seconds,
 )
-
-SKIP_EXIT_CODE = 77
-
-
-def _red_fraction(env_rgb) -> float:
-    """Fraction of red-panel pixels in one env frame."""
-    r, g, b = env_rgb[..., 0].to(int), env_rgb[..., 1].to(int), env_rgb[..., 2].to(int)
-    mask = (r > g + 40) & (r > b + 40)
-    return float(mask.float().mean())
+from tests.simulators.camera_follow_assert import _red_fraction
 
 
 def main() -> int:
@@ -56,18 +49,13 @@ def main() -> int:
     )
 
     sim, device, _app = launch_simulator(config, device=device)
-    sim.set_headless(headless)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     import torch
 
     n = args.num_envs
     env_origins = torch.zeros(n, 3, device=device)
     init = config.robot.init_state
     base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(n, env_origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, n, env_origins, base_init, headless=headless)
 
     names = sim.sensor_manager.camera_names
     if set(names) != {"front_cam", "down_cam"}:

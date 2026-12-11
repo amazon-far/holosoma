@@ -1,6 +1,6 @@
 """Live MuJoCo Warp (GPU) run of the YAM joint-trajectory harness (see yam_trajectory_assert.py).
 
-CUDA-gated; one sim per subprocess. The in-process Classic analogue is test_yam_trajectory_classic.py.
+CUDA-gated; one sim per subprocess. The Classic analogue is test_yam_trajectory_classic.py.
 """
 
 from __future__ import annotations

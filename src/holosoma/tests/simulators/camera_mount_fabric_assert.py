@@ -18,7 +18,7 @@ if sys.path and sys.path[0].endswith("simulators"):
     sys.path.pop(0)
 
 from holosoma.config_types.sensor import CameraSensorConfig, SensorMountConfig
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit, step
+from tests.simulators._sim_harness import build_run_sim_config, finish_build, launch_simulator, run_and_hard_exit, step
 
 _LINKS = ("pelvis", "left_elbow_link", "right_elbow_link", "left_wrist_yaw_link", "right_wrist_yaw_link")
 _MAX_POS_ERR_M = 1e-3
@@ -85,16 +85,11 @@ def main() -> int:
         config, device="cuda:0", training=dataclasses.replace(config.training, num_envs=args.num_envs)
     )
     sim, device, _app = launch_simulator(config, device="cuda:0")
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     import torch
 
     init = config.robot.init_state
     base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(args.num_envs, torch.zeros(args.num_envs, 3, device=device), base_init)
-    sim.prepare_sim()
+    finish_build(sim, args.num_envs, torch.zeros(args.num_envs, 3, device=device), base_init)
 
     fails = []
     for when in ("after startup", "after 20 physics steps"):
@@ -106,8 +101,9 @@ def main() -> int:
                 fails.append(
                     f"{when}: {path} renders {pos_err * 100:.2f} cm / {rot_err:.2f} deg off its authored mount"
                 )
-    if not fails and len(_mount_errors(sim)) != len(_LINKS) * args.num_envs:
-        fails.append(f"expected {len(_LINKS) * args.num_envs} camera prims, found {len(_mount_errors(sim))}")
+    found = len(_mount_errors(sim))
+    if not fails and found != len(_LINKS) * args.num_envs:
+        fails.append(f"expected {len(_LINKS) * args.num_envs} camera prims, found {found}")
 
     if args.result_file:
         with open(args.result_file, "w") as fh:

@@ -29,42 +29,28 @@ def test_bool_rejected() -> None:
         resolve_decimation(True, 200, field="x")
 
 
-def test_frequency_string_exact_divisor() -> None:
-    assert resolve_decimation("50Hz", 200, field="x") == 4
+@pytest.mark.parametrize(
+    ("value", "base_hz", "expected"),
+    [
+        ("50Hz", 200, 4),
+        (">60Hz", 200, 3),  # floor(200/60): achieved 66.7Hz >= target
+        ("<60Hz", 200, 4),  # ceil(200/60): achieved 50Hz <= target
+        ("  > 60 hz ", 200, 3),
+        (" <60Hz ", 200, 4),
+        ("  50 hz ", 200, 4),
+        ("0.5Hz", 1, 2),
+        (">400Hz", 200, 1),  # faster than base clamps to 1
+        ("<400Hz", 200, 1),
+    ],
+)
+def test_frequency_string_resolves(value: str, base_hz: float, expected: int) -> None:
+    assert resolve_decimation(value, base_hz, field="x") == expected
 
 
-def test_bare_frequency_requires_exact_divisor() -> None:
-    # 200/60 = 3.33 is not a whole decimation; a bare frequency must be exactly achievable.
+@pytest.mark.parametrize("value", ["60Hz", "400Hz"])
+def test_bare_frequency_requires_exact_divisor(value: str) -> None:
     with pytest.raises(ValueError, match="not exactly achievable"):
-        resolve_decimation("60Hz", 200, field="x")
-
-
-def test_greater_than_floors_to_faster_rate() -> None:
-    # 200/60 = 3.33 -> floor 3, so the achieved rate (66.7Hz) is >= the 60Hz target.
-    assert resolve_decimation(">60Hz", 200, field="x") == 3
-
-
-def test_less_than_ceils_to_slower_rate() -> None:
-    # 200/60 = 3.33 -> ceil 4, so the achieved rate (50Hz) is <= the 60Hz target.
-    assert resolve_decimation("<60Hz", 200, field="x") == 4
-
-
-def test_comparison_prefix_whitespace() -> None:
-    assert resolve_decimation("  > 60 hz ", 200, field="x") == 3
-    assert resolve_decimation(" <60Hz ", 200, field="x") == 4
-
-
-def test_frequency_string_case_whitespace_and_float() -> None:
-    assert resolve_decimation("  50 hz ", 200, field="x") == 4
-    assert resolve_decimation("0.5Hz", 1, field="x") == 2
-
-
-def test_frequency_faster_than_base_clamps_to_one() -> None:
-    # floor(200/400) = 0 -> clamped to 1. A bare "400Hz" would instead error (not exact).
-    assert resolve_decimation(">400Hz", 200, field="x") == 1
-    assert resolve_decimation("<400Hz", 200, field="x") == 1
-    with pytest.raises(ValueError, match="not exactly achievable"):
-        resolve_decimation("400Hz", 200, field="x")
+        resolve_decimation(value, 200, field="x")
 
 
 def test_malformed_strings_rejected() -> None:
@@ -103,12 +89,7 @@ def test_sim_config_rejects_bad_rate_at_construction() -> None:
         _sim(0)
 
 
-# ----- bridge configs keep the raw value (resolved by the PRE_STEP hook) -----
-
-
-def test_bridge_config_keeps_raw_frequency() -> None:
-    cfg = BridgeConfig(transport_decimation="50Hz")
-    assert cfg.transport_decimation == "50Hz"
+# ----- bridge configs -----
 
 
 def test_bridge_config_rejects_bad_rate_at_construction() -> None:
@@ -118,12 +99,7 @@ def test_bridge_config_rejects_bad_rate_at_construction() -> None:
         BridgeConfig(transport_decimation=0)
 
 
-# ----- sensor configs keep the raw value (resolved later, at the simulator) -----
-
-
-def test_camera_keeps_raw_string() -> None:
-    cam = CameraSensorConfig(mount=_MOUNT, update_decimation="20Hz")
-    assert cam.update_decimation == "20Hz"  # resolved by SensorManager at registration
+# ----- sensor configs -----
 
 
 def test_camera_rejects_malformed_at_construction() -> None:

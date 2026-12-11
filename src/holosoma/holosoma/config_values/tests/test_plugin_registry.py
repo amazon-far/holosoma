@@ -25,16 +25,11 @@ def test_none_preset_resolves_to_noop_config() -> None:
     assert isinstance(cfg.plugin["disabled"], NoOpPluginConfig)
 
 
-def test_frequency_string_rate_parses_and_validates() -> None:
-    # A frequency string is accepted on a rate field and held as-written (resolved to a
-    # decimation at install time against the phase base rate).
+def test_frequency_string_rate_is_validated_at_config_time() -> None:
     cfg = parse_config(
         RunSimConfig,
         args=["simulator:mujoco", "plugin.clk:clock_publish", "--plugin.clk.publish-every=20Hz"],
     )
     assert cfg.plugin["clk"].publish_every == "20Hz"
-
-
-def test_bad_frequency_string_fails_at_config_time() -> None:
     with pytest.raises(ValueError, match="publish_every"):
         ClockPublishPluginConfig(publish_every="not-a-rate")

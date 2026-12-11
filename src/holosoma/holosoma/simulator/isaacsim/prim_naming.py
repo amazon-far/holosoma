@@ -5,17 +5,14 @@ each needs a stable identifier used BOTH as the per-body key for pattern matchin
 (include/exclude, object_configs) AND, namespaced as ``{file}_{id}``, as the
 ObjectRegistry actor name / spawned prim leaf.
 
-The old loader used the prim's bare leaf name, so two bodies that share a leaf under
-different parents (``/world/A/box`` and ``/world/B/box`` -> both ``box``) collided. This
-module instead trims the longest common ANCESTOR shared by every body and keeps the
-distinguishing tail, joined with ``_``:
+The name is the path tail below the longest common ANCESTOR shared by every body, joined with
+``_``, so bodies sharing a leaf under different parents stay distinct:
 
     /world/foo/A/box, /world/foo/B/box  ->  "A_box", "B_box"
 
 For a FLAT file (every body a sibling under one root, e.g. ``/multibody/free_box`` and
 ``/multibody/static_post``) the common ancestor is that single root, so the result is the
-bare leaf (``free_box`` / ``static_post``) — identical to the old behavior, so flat files
-and the existing presets/tests are unaffected.
+bare leaf (``free_box`` / ``static_post``).
 
 Kept pure (string ops only, no ``pxr``) so it imports and unit-tests in the CPU env, where
 ``pxr``/``isaaclab`` are absent.

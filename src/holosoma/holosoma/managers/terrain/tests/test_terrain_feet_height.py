@@ -144,7 +144,6 @@ def test_auto_on_when_robot_declares_feet_height_tag(info_logs: list[str]) -> No
     # Indices in the tag's member order (left, right), taken from the resolver untouched.
     assert term._feet_height_indices.tolist() == [9, 4]
     assert term._feet_height_indices.dtype == torch.long
-    assert term._ray_directions_feet.shape == (NUM_ENVS, 2, 3)
     assert torch.equal(term._ray_directions_feet[..., 2], torch.full((NUM_ENVS, 2), -1.0))
     assert "feet height raycasts on: robot declares the '#feet_height' body tag" in info_logs
 

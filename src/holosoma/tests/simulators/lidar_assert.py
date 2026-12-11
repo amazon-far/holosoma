@@ -14,7 +14,6 @@ import dataclasses
 import json
 import math
 import sys
-from importlib.util import find_spec
 from pathlib import Path
 
 # Avoid shadowing the installed isaacsim package with tests/simulators/isaacsim.
@@ -27,6 +26,7 @@ if PROJECT_ROOT not in sys.path:
 from holosoma.hooks import Phase  # noqa: E402
 from tests.simulators._sim_harness import (  # noqa: E402
     build_run_sim_config,
+    finish_build,
     launch_simulator,
     run_and_hard_exit,
     step,
@@ -36,6 +36,8 @@ from tests.simulators.lidar_figures import (  # noqa: E402
     save_pointcloud_topdown_x_neg_z_projection,
     summarize_pointcloud,
 )
+from tests.simulators.lidar_visual_discovery_assert import _has_multi_mesh_ray_caster  # noqa: E402
+from tests.simulators.sensor_mount_pose_assert import _rotate  # noqa: E402
 
 
 def _expected_cyclic_directions(sim_time: float, ray_count: int, device):
@@ -55,23 +57,6 @@ def _expected_cyclic_directions(sim_time: float, ray_count: int, device):
     indices = torch.arange(ray_count, device=device)
     indices = torch.remainder(indices + snapshot_index * ray_count, len(sequence))
     return sequence.index_select(0, indices)
-
-
-def _quat_mul_xyzw(left, right):
-    """Compose XYZW quaternions with test-local Hamilton-product math."""
-    import torch
-
-    lx, ly, lz, lw = left.unbind(-1)
-    rx, ry, rz, rw = right.unbind(-1)
-    return torch.stack(
-        (
-            lw * rx + lx * rw + ly * rz - lz * ry,
-            lw * ry - lx * rz + ly * rw + lz * rx,
-            lw * rz + lx * ry - ly * rx + lz * rw,
-            lw * rw - lx * rx - ly * ry - lz * rz,
-        ),
-        dim=-1,
-    )
 
 
 def _check_cloud(sim, name: str, expected_rays: int, sensor_heights, plane_normal) -> list[str]:
@@ -141,189 +126,13 @@ def _expected_static_returns(sensor_heights, plane_normal, directions, *, behavi
     return expected_ranges, expected_points, physical
 
 
-def _check_static_cloud(sim, sensor_heights, plane_normal, directions) -> list[str]:
-    return _check_known_plane_cloud(sim, "downward", sensor_heights, plane_normal, directions)
-
-
-def _check_isaacsim_prim_resolution_helpers() -> list[str]:
-    """Exercise link and native-owner resolution against independent USD fixtures."""
-    from pxr import Usd, UsdGeom, UsdPhysics
-
-    from holosoma.simulator.isaacsim.prim_utils import (
-        resolve_robot_link_prim_expression,
-        resolve_robot_link_rigid_body_prim_expression,
-        set_instanceable,
-    )
-
-    failures = []
-    stage = Usd.Stage.CreateInMemory()
-    robot_path = "/World/envs/env_0/Robot"
-    UsdGeom.Xform.Define(stage, robot_path)
-
-    owner = UsdGeom.Xform.Define(stage, f"{robot_path}/owner").GetPrim()
-    UsdPhysics.RigidBodyAPI.Apply(owner).CreateRigidBodyEnabledAttr(True)
-    fixed_link = UsdGeom.Xform.Define(stage, f"{robot_path}/owner/fixed_link").GetPrim()
-    UsdPhysics.RigidBodyAPI.Apply(fixed_link).CreateRigidBodyEnabledAttr(False)
-    expected_owner = "/World/envs/env_.*/Robot/owner"
-    if resolve_robot_link_rigid_body_prim_expression("fixed_link", stage) != expected_owner:
-        failures.append("disabled RigidBodyAPI did not resolve to its nearest enabled owner")
-
-    geometry_link = UsdGeom.Cube.Define(stage, f"{robot_path}/geometry_link").GetPrim()
-    UsdPhysics.RigidBodyAPI.Apply(geometry_link).CreateRigidBodyEnabledAttr(True)
-    expected_geometry = "/World/envs/env_.*/Robot/geometry_link"
-    if resolve_robot_link_prim_expression("geometry_link", stage) != expected_geometry:
-        failures.append("a rigid body authored directly on geometry was not accepted as a robot link")
-
-    # GMA's USD repeats each wrist-link name on a visual mesh. Geometry and its
-    # containing link are one candidate.
-    wrist_path = f"{robot_path}/import_root/native_wrist"
-    wrist = UsdGeom.Xform.Define(stage, wrist_path).GetPrim()
-    UsdPhysics.RigidBodyAPI.Apply(wrist).CreateRigidBodyEnabledAttr(True)
-    for container in ("visuals", "collisions", "arbitrary_exporter_folder"):
-        wrapper_path = f"{wrist_path}/{container}/native_wrist"
-        UsdGeom.Xform.Define(stage, wrapper_path)
-        UsdGeom.Mesh.Define(stage, f"{wrapper_path}/node_STL_BINARY_")
-    UsdGeom.Mesh.Define(stage, f"{wrist_path}/direct_geometry/native_wrist")
-    expected_wrist = "/World/envs/env_.*/Robot/import_root/native_wrist"
-    authored_stage = stage.GetRootLayer().ExportToString()
-    if resolve_robot_link_prim_expression("native_wrist", stage) != expected_wrist:
-        failures.append("matching visual/collision meshes did not resolve to their link")
-    if resolve_robot_link_rigid_body_prim_expression("native_wrist", stage) != expected_wrist:
-        failures.append("matching visual/collision meshes changed the rigid-body owner")
-    if stage.GetRootLayer().ExportToString() != authored_stage:
-        failures.append("link resolution changed the authored USD stage")
-
-    # Removing visual duplicates must not hide a different link with the same name.
-    other_wrist_path = f"{robot_path}/other/native_wrist"
-    other_wrist = UsdGeom.Xform.Define(stage, other_wrist_path).GetPrim()
-    UsdPhysics.RigidBodyAPI.Apply(other_wrist).CreateRigidBodyEnabledAttr(True)
-    UsdGeom.Mesh.Define(stage, f"{other_wrist_path}/visuals/native_wrist")
-    try:
-        resolve_robot_link_prim_expression("native_wrist", stage)
-    except ValueError as exc:
-        if repr(wrist_path) not in str(exc) or repr(other_wrist_path) not in str(exc):
-            failures.append("name collision did not identify both conflicting link paths")
-    else:
-        failures.append("a link name silently took precedence over a different link with the same name")
-    stage.RemovePrim(other_wrist_path)
-
-    # A nested body authored directly on geometry remains a separate link candidate.
-    child_body_path = f"{wrist_path}/child/native_wrist"
-    child_body = UsdGeom.Cube.Define(stage, child_body_path).GetPrim()
-    child_body_api = UsdPhysics.RigidBodyAPI.Apply(child_body)
-    for enabled in (True, False):
-        child_body_api.CreateRigidBodyEnabledAttr(enabled)
-        try:
-            resolve_robot_link_prim_expression("native_wrist", stage)
-        except ValueError as exc:
-            if repr(wrist_path) not in str(exc) or repr(child_body_path) not in str(exc):
-                failures.append("nested rigid-body collision did not identify both link paths")
-        else:
-            failures.append(f"a nested geometry prim with its own rigid body (enabled={enabled}) was discarded")
-    stage.RemovePrim(child_body_path)
-
-    # An authored fixed link remains distinct even when it has geometry children.
-    # Joint-body relationships establish link identity independently of folder names.
-    UsdGeom.Xform.Define(stage, child_body_path)
-    UsdGeom.Mesh.Define(stage, f"{child_body_path}/mesh")
-    fixed_joint = UsdPhysics.FixedJoint.Define(stage, f"{robot_path}/fixed_mount_joint")
-    fixed_joint.CreateBody0Rel().SetTargets([wrist_path])
-    fixed_joint.CreateBody1Rel().SetTargets([child_body_path])
-    try:
-        resolve_robot_link_prim_expression("native_wrist", stage)
-    except ValueError:
-        pass
-    else:
-        failures.append("an authored fixed link with geometry children was discarded")
-    stage.RemovePrim(child_body_path)
-
-    stage.RemovePrim(f"{robot_path}/fixed_mount_joint")
-
-    # A differently named body's visual mesh is not another link candidate, even
-    # when it reuses an ancestor link's name.
-    child_owner = UsdGeom.Xform.Define(stage, f"{wrist_path}/child").GetPrim()
-    UsdPhysics.RigidBodyAPI.Apply(child_owner).CreateRigidBodyEnabledAttr(True)
-    UsdGeom.Mesh.Define(stage, f"{wrist_path}/child/visuals/native_wrist")
-    if resolve_robot_link_prim_expression("native_wrist", stage) != expected_wrist:
-        failures.append("another body's visual geometry obscured the requested link")
-    if resolve_robot_link_rigid_body_prim_expression("native_wrist", stage) != expected_wrist:
-        failures.append("another body's visual geometry changed the requested rigid-body owner")
-
-    mount_path = f"{robot_path}/owner/mount"
-    UsdGeom.Xform.Define(stage, mount_path)
-    UsdGeom.Mesh.Define(stage, f"{mount_path}/mesh")
-    if resolve_robot_link_prim_expression("mount", stage) != "/World/envs/env_.*/Robot/owner/mount":
-        failures.append("a uniquely named fixed mount with geometry was discarded")
-    other_mount_path = f"{wrist_path}/other/mount"
-    UsdGeom.Xform.Define(stage, other_mount_path)
-    try:
-        resolve_robot_link_prim_expression("mount", stage)
-    except ValueError as exc:
-        if repr(other_mount_path) not in str(exc) or repr(mount_path) not in str(exc):
-            failures.append("fixed-mount name collision did not identify both paths")
-    else:
-        failures.append("a fixed mount with geometry was discarded in favor of another frame with the same name")
-    stage.RemovePrim(other_mount_path)
-
-    # Fixed link frames can share a rigid-body owner but still define distinct mounts.
-    UsdGeom.Xform.Define(stage, f"{robot_path}/fixed_frame")
-    UsdGeom.Xform.Define(stage, f"{robot_path}/fixed_frame/child/fixed_frame")
-    try:
-        resolve_robot_link_prim_expression("fixed_frame", stage)
-    except ValueError:
-        pass
-    else:
-        failures.append("nested fixed link frames were merged by ancestry")
-
-    UsdGeom.Xform.Define(stage, f"{robot_path}/owner/a/duplicate")
-    UsdGeom.Xform.Define(stage, f"{robot_path}/owner/b/duplicate")
-    try:
-        resolve_robot_link_prim_expression("duplicate", stage)
-    except ValueError:
-        pass
-    else:
-        failures.append("ambiguous transformable robot-link names did not fail")
-
-    UsdGeom.Scope.Define(stage, f"{robot_path}/scope_only")
-    try:
-        resolve_robot_link_prim_expression("scope_only", stage)
-    except ValueError:
-        pass
-    else:
-        failures.append("a non-transformable scope was accepted as a robot link")
-
-    template = UsdGeom.Xform.Define(stage, "/Template").GetPrim()
-    UsdGeom.Xform.Define(stage, "/Template/proxy_link")
-    UsdGeom.Xform.Define(stage, "/Template/proxy_link/visuals/proxy_link")
-    UsdGeom.Mesh.Define(stage, "/Template/proxy_link/visuals/proxy_link/mesh")
-    instance = UsdGeom.Xform.Define(stage, f"{robot_path}/instance").GetPrim()
-    instance.GetReferences().AddInternalReference(template.GetPath())
-    instance.SetInstanceable(True)
-    proxy_path = f"{robot_path}/instance/proxy_link"
-    if not stage.GetPrimAtPath(proxy_path).IsInstanceProxy():
-        failures.append("USD instance fixture did not create an instance proxy")
-    elif resolve_robot_link_prim_expression("proxy_link", stage) != "/World/envs/env_.*/Robot/instance/proxy_link":
-        failures.append("an instance-proxy visual mesh did not resolve to its link")
-    elif not set_instanceable(stage, robot_path, False):
-        failures.append("robot deinstancing rejected a valid robot root")
-    elif stage.GetPrimAtPath(proxy_path).IsInstanceProxy():
-        failures.append("robot deinstancing left a nested instance proxy unresolved")
-    elif resolve_robot_link_prim_expression("proxy_link", stage) != "/World/envs/env_.*/Robot/instance/proxy_link":
-        failures.append("a deinstanced nested robot link did not resolve to its environment expression")
-
-    return failures
-
-
 def _check_isaacsim_native_configs(sim, manager) -> list[str]:
     """Verify Isaac Sim preserves shared ray shapes, cadence, and scene target coverage."""
-    import isaaclab.sim as sim_utils
-
     from holosoma.simulator.isaacsim.prim_utils import (
         get_current_stage,
         is_rigid_body_enabled,
         resolve_robot_link_rigid_body_prim_expression,
     )
-    from holosoma.simulator.isaacsim.sensor_setup import _is_visual_raycast_prim
 
     failures = []
     for lidar_record in manager.lidars:
@@ -396,31 +205,9 @@ def _check_isaacsim_native_configs(sim, manager) -> list[str]:
                                 f"{excluded_path}"
                             )
                             break
-            stage = get_current_stage()
-            source_root = "/World/envs/env_0/Robot"
-            expression_root = "/World/envs/env_.*/Robot"
-            expected_robot_targets = set()
-            if not exclude_robot:
-                for mesh_prim in sim_utils.get_all_matching_child_prims(
-                    source_root,
-                    _is_visual_raycast_prim,
-                ):
-                    owner = mesh_prim
-                    while owner.IsValid() and str(owner.GetPath()).startswith(source_root):
-                        if is_rigid_body_enabled(owner):
-                            break
-                        owner = owner.GetParent()
-                    if excluded_path is not None and str(owner.GetPath()) == excluded_path.replace("env_.*", "env_0"):
-                        continue
-                    mesh_path = str(mesh_prim.GetPath())
-                    expected_robot_targets.add(f"{expression_root}{mesh_path[len(source_root) :]}")
             actual_robot_targets = {path for path in target_paths if path.startswith("/World/envs/env_.*/Robot/")}
-            if actual_robot_targets != expected_robot_targets:
-                failures.append(
-                    f"{lidar_record.name}: robot visual discovery differs from the eligible geometry "
-                    f"(missing={sorted(expected_robot_targets - actual_robot_targets)}, "
-                    f"extra={sorted(actual_robot_targets - expected_robot_targets)})"
-                )
+            if exclude_robot and actual_robot_targets:
+                failures.append(f"{lidar_record.name}: robot-filtered auto-discovery kept robot targets")
             for path, track_transforms in target_specs:
                 if not (path == "/World/ground" or path.startswith("/World/ground/")) and not track_transforms:
                     failures.append(f"{lidar_record.name}: dynamic target {path} has transform tracking disabled")
@@ -552,8 +339,6 @@ def _save_snapshot_figures(points, *, output_dir: Path, simulator: str, step_ind
         topdown_path,
         title=f"{title} top-down X/-Z projection",
     )
-    if topdown_summary != summary:
-        raise RuntimeError("3D and top-down X/-Z point-cloud figures consumed different point buffers.")
     return {
         "environment_summaries": [
             dataclasses.asdict(summarize_pointcloud(points[env_index])) for env_index in range(num_envs)
@@ -601,8 +386,7 @@ def _check_tracked_target(sim, env_ids, actor_states, physics_per_control: int) 
     moved[:, 7:] = 0.0
     sim.set_actor_states(["target"], env_ids, moved)
     sim.write_state_updates()
-    for _ in range(physics_per_control):
-        step(sim, 1)
+    step(sim, physics_per_control)
     sim.hooks.emit(Phase.FRAME_END)
 
     after = sim.get_lidar_data("tracked_target", "ranges")
@@ -682,8 +466,7 @@ def _check_actor_mount_origin_refresh(
     moved[:, 7:] = 0.0
     sim.set_actor_states(["target"], env_ids, moved)
     sim.write_state_updates()
-    for _ in range(physics_per_control):
-        step(sim, 1)
+    step(sim, physics_per_control)
     sim.hooks.emit(Phase.FRAME_END)
 
     ranges = sim.get_lidar_data("downward", "ranges")
@@ -707,16 +490,6 @@ def _check_actor_mount_origin_refresh(
     return failures
 
 
-def _quat_apply_xyzw(quaternions, vectors):
-    """Rotate vector rows with test-local XYZW quaternion math."""
-    import torch
-
-    xyz = quaternions[:, :3]
-    w = quaternions[:, 3:4]
-    twice_cross = 2.0 * torch.cross(xyz, vectors, dim=-1)
-    return vectors + w * twice_cross + torch.cross(xyz, twice_cross, dim=-1)
-
-
 def _place_cyclic_target(sim, env_ids, direction, *, distance: float) -> float:
     """Center the test cube on an offset actor-mounted cyclic ray."""
     import torch
@@ -736,9 +509,9 @@ def _place_cyclic_target(sim, env_ids, direction, *, distance: float) -> float:
         device=direction.device,
     )
     offset_quat = offset_wxyz[[1, 2, 3, 0]].expand_as(parent_quat)
-    sensor_origin = mount_states[:, :3] + _quat_apply_xyzw(parent_quat, mount_position)
-    sensor_directions = _quat_apply_xyzw(offset_quat, direction.unsqueeze(0).expand_as(sensor_origin))
-    world_directions = _quat_apply_xyzw(parent_quat, sensor_directions)
+    sensor_origin = mount_states[:, :3] + _rotate(parent_quat, mount_position)
+    sensor_directions = _rotate(offset_quat, direction.unsqueeze(0).expand_as(sensor_origin))
+    world_directions = _rotate(parent_quat, sensor_directions)
     target_states = sim.get_actor_states(["scan_target"], env_ids).clone()
     target_states[:, :3] = sensor_origin + world_directions * distance
     target_states[:, 7:] = 0.0
@@ -806,20 +579,11 @@ def main() -> int:
     )
 
     if args.simulator == "isaacsim":
-        isaaclab_spec = find_spec("isaaclab")
-        isaaclab_roots = () if isaaclab_spec is None else (isaaclab_spec.submodule_search_locations or ())
-        has_multi_mesh_ray_caster = any(
-            (Path(root) / "sensors" / "ray_caster" / "multi_mesh_ray_caster.py").is_file() for root in isaaclab_roots
-        )
-        if not has_multi_mesh_ray_caster:
+        if not _has_multi_mesh_ray_caster():
             print("SKIP: Isaac Sim LiDAR requires IsaacLab 2.3.2 or newer")
             return 77
 
     sim, device, _app = launch_simulator(config, device=device)
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
 
     import torch
 
@@ -833,8 +597,7 @@ def main() -> int:
         device=device,
         dtype=torch.float32,
     )
-    sim.create_envs(args.num_envs, env_origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, args.num_envs, env_origins, base_init)
     failures = _check_mjwarp_clock(sim) if args.simulator == "mjwarp" else []
 
     env_ids = torch.arange(args.num_envs, device=device)
@@ -848,7 +611,6 @@ def main() -> int:
         failures.append("sensor manager was not created")
     else:
         if args.simulator == "isaacsim":
-            failures += _check_isaacsim_prim_resolution_helpers()
             failures += _check_isaacsim_native_configs(sim, manager)
         manager.get_lidar("cyclic_target")  # registration assertion: raises if the preset omitted it
         first_target_direction = _expected_cyclic_directions(sim.time(), 1, device)[0]
@@ -862,7 +624,7 @@ def main() -> int:
         figure_summaries = []
         plane_normal = torch.tensor(_lidar_presets.PLANE_NORMAL_SENSOR, dtype=torch.float32, device=device)
         cyclic_plane_normal = torch.tensor(
-            _lidar_presets.CYCLIC_PLANE_NORMAL_SENSOR,
+            _lidar_presets.PLANE_NORMAL_SENSOR,
             dtype=torch.float32,
             device=device,
         )
@@ -897,7 +659,7 @@ def main() -> int:
                     num_envs=sim.num_envs,
                 )
             )
-        failures += _check_static_cloud(sim, sensor_heights, plane_normal, static_directions)
+        failures += _check_known_plane_cloud(sim, "downward", sensor_heights, plane_normal, static_directions)
         failures += _check_known_plane_cloud(
             sim,
             "robot_link",

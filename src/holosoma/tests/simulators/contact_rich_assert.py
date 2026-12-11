@@ -16,7 +16,12 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from holosoma.hooks import Phase  # noqa: E402
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit  # noqa: E402
+from tests.simulators._sim_harness import (  # noqa: E402
+    build_run_sim_config,
+    finish_build,
+    launch_simulator,
+    run_and_hard_exit,
+)
 
 _DATA = Path(__file__).resolve().parent / "data"
 _BALL_RADIUS = 0.08
@@ -132,16 +137,11 @@ def _build(backend: str, num_envs: int, device: str | None) -> Any:
         ),
     )
     sim, device, _ = launch_simulator(config, device=config.device)
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     origins = torch.zeros(num_envs, 3, device=device)
     origins[:, 0] = torch.arange(num_envs, device=device) * 20
     initial = config.robot.init_state
     root = torch.tensor(initial.root_state_list(), device=device)
-    sim.create_envs(num_envs, origins, root)
-    sim.prepare_sim()
+    finish_build(sim, num_envs, origins, root)
     # Place every robot at its own origin before the projectile's first physics step.
     ids = torch.arange(num_envs, device=device)
     robot_states = root.expand(num_envs, -1).clone()
@@ -235,6 +235,15 @@ def _assert_stage(
         if contacts:
             present = samples[:, expected].norm(dim=-1).amax(dim=0)
             assert (present > 1).all(), f"Environment {env}, {stage}, {mode}: missing expected contact."
+
+
+def _stable_window(mask: Any, radius: int = 5) -> Any:
+    """``mask`` [T] narrowed to the samples where it also holds for ``radius`` samples on both sides."""
+    stable = mask.clone()
+    for offset in range(1, radius + 1):
+        stable[offset:] &= mask[:-offset]
+        stable[:-offset] &= mask[offset:]
+    return stable
 
 
 def _assert_trace(trace: dict[str, Any]) -> list[dict[str, float]]:
@@ -333,10 +342,7 @@ def _assert_trace(trace: dict[str, Any]) -> list[dict[str, float]]:
             & (tangential_speed > 0.2)
         )
         # Require a stable geometry window to exclude the apex of a small bounce.
-        on_incline = rolling_geometry.clone()
-        for offset in range(1, 6):
-            on_incline[offset:] &= rolling_geometry[:-offset]
-            on_incline[:-offset] &= rolling_geometry[offset:]
+        on_incline = _stable_window(rolling_geometry)
         assert on_incline.sum() >= 5, f"Environment {env}: the ball did not travel across the incline."
         incline_time = time[on_incline][0].item()
         assert incline_time > hit_time
@@ -361,10 +367,7 @@ def _assert_trace(trace: dict[str, Any]) -> list[dict[str, float]]:
             & ((position[:, 2] - _BALL_RADIUS).abs() < 0.0002)
             & (velocity[:, 2].abs() < 0.02)
         )
-        ground_stable = ground_geometry.clone()
-        for offset in range(1, 6):
-            ground_stable[offset:] &= ground_geometry[:-offset]
-            ground_stable[:-offset] &= ground_geometry[offset:]
+        ground_stable = _stable_window(ground_geometry)
         assert ground_stable.sum() >= 20
         ground_force = normal[ground_stable, env, 2]
         assert ground_force[:, 2].min() > 0

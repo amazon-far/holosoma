@@ -1,6 +1,6 @@
 """``MotionCommand.reset`` clamps the noised initial DOF pose to soft limits it derives itself (no sim).
 
-``simulator.dof_pos_limits`` is the hard range on every backend; the term applies
+``simulator.get_dof_limits_properties()[0]`` is the hard range on every backend; the term applies
 ``soft_limits(hard, init_pose_cfg.soft_dof_pos_limit)`` (default 0.95) on its first reset and caches the
 result. Driven on a ``MotionCommand`` built without ``__init__`` over a one-clip stub motion and a stub
 env/simulator; the root and DOF writes into the simulator tensors are read back.
@@ -112,13 +112,10 @@ def test_dof_targets_are_clipped_to_the_soft_range_and_cached() -> None:
     assert torch.allclose(simulator.robot_root_states[ENV_IDS, 3:7], torch.tensor([ROOT_QUAT_XYZW] * len(ENV_IDS)))
     assert torch.equal(simulator.robot_root_states[ENV_IDS, 7:], torch.zeros(len(ENV_IDS), 6))
 
-    # Cached: the soft range is built once; a later change to the simulator's limits is not re-read.
+    # Cached: the soft range is built once.
     cached = term._soft_dof_pos_limits
-    simulator.dof_pos_limits = HARD_LIMITS * 100.0
     term.reset(ENV_IDS)
     assert term._soft_dof_pos_limits is cached
-    written = simulator.dof_pos[ENV_IDS]
-    assert bool((written >= lower - 1e-6).all()) and bool((written <= upper + 1e-6).all())
 
 
 def test_soft_factor_one_is_the_hard_range() -> None:

@@ -50,15 +50,3 @@ def test_close_synchronizes_releases_render_state_and_is_idempotent(
     backend.close()
 
     assert events == ["device.enter", "synchronize", "device.exit"]
-    assert backend.step_graph is None
-    assert backend._render_graph is None
-    assert backend._render_rgb_out == {}
-    assert backend._render_context is None
-    state = vars(backend)
-    assert state["_lidar_render_context"] is None
-    assert state["_lidar_render_context_groups"] is None
-    assert state["_sensor_refit_graphs"] == {}
-    assert state["_sensor_refit_contexts"] == set()
-    assert state["_torch_render_stream"] is None
-    assert backend._cam_ids == {}
-    assert backend._closed

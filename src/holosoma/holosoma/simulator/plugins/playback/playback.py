@@ -390,7 +390,7 @@ class MotionPlaybackPlugin:
             return
 
         # Settle window: hold the current clip's first frame, do not advance the clock, so the
-        # extension's EPISODE_START changes materialize (and RTX reconverges) before playback.
+        # downstream EPISODE_START handlers' changes materialize (and RTX reconverges) before playback.
         if self._settle_left > 0:
             self._settle_left -= 1
             self._state = self.clip.sample(self.cfg.start_time, self.cfg.interpolate)
@@ -407,13 +407,8 @@ class MotionPlaybackPlugin:
         if not self._final_frame_rendered:
             self._final_frame_rendered = True
             self._state = self.clip.sample(self.clip.duration, self.cfg.interpolate)
-            # Whether an episode follows decides whether :meth:`finish_when_egressed` ends the run
-            # from this frame's FRAME_END, and answering it resolves one playlist entry ahead.
-            #
-            # That resolution can fail (a glob matching nothing, a remote listing error) while this
-            # frame is already chosen, so the failure waits for the next tick and the clip keeps its
-            # last frame. The exception is held rather than re-resolved: a generator that raised is
-            # closed, so a second attempt reports no further entries and would end the run silently.
+            # Resolve one playlist entry ahead so FRAME_END knows whether this is the last frame. A
+            # failure is held for the next tick, not retried: a generator that raised is closed.
             try:
                 self._final_episode = self._playlist_index(self._episode_idx + 1) is None
             except Exception as error:
@@ -421,10 +416,8 @@ class MotionPlaybackPlugin:
                 self._final_episode = False  # do not end the run on a question that went unanswered
             return
 
-        # The final episode ends the run from its FRAME_END, and a loop that honours the shutdown flag
-        # stops at the next frame boundary, so reaching here means another frame was opened after it.
-        # A driver that never emits FRAME_END lands here with the run still unfinished: end it now, so
-        # a finite playlist always terminates even though the frame count is then one too many.
+        # Reached only when the driver opened another frame after the final one (e.g. it emits no
+        # FRAME_END): end the run here so a finite playlist always terminates.
         if self._final_episode:
             self._finish("motion playback finished (driver emitted no FRAME_END)")
             self._state = self.clip.sample(self.clip.duration, self.cfg.interpolate)

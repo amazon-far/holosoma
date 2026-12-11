@@ -46,7 +46,6 @@ class TestDualModeSwitching:
         dual = _make_dual()
         dual.primary._dispatch_command(StateCommand.SWITCH_MODE)
         dual.primary._handle_stop_policy.assert_called_once()
-        dual.secondary._resolve_control_gains.assert_called_once()
         dual.secondary._init_phase_components.assert_called_once()
         dual.secondary._handle_start_policy.assert_called_once()
 

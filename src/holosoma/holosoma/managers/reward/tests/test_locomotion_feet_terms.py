@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -190,18 +190,13 @@ def test_feet_phase_shape_mismatch_names_the_feet_height_tag(feet_shape: tuple[i
 
 
 def test_limits_dof_pos_reads_dof_pos_limits() -> None:
-    # Derive the reward interval from the simulator's hard position limits.
-    env = _env()
-    limits = env.simulator.dof_pos_limits
-    soft = 0.9
-
-    out = limits_dof_pos(env, soft_dof_pos_limit=soft)
-
-    mid = (limits[:, 0] + limits[:, 1]) / 2
-    half = 0.5 * (limits[:, 1] - limits[:, 0]) * soft
-    lower, upper = mid - half, mid + half
-    expected = torch.sum(
-        (lower - env.simulator.dof_pos).clip(min=0.0) + (env.simulator.dof_pos - upper).clip(min=0.0), dim=1
+    # Hard limits [-1, 1] and [0, 2] at soft=0.5 give soft ranges [-0.5, 0.5] and [0.5, 1.5].
+    limits = torch.tensor([[-1.0, 1.0], [0.0, 2.0]])
+    simulator = SimpleNamespace(
+        dof_pos=torch.tensor([[0.75, 0.25], [0.0, 1.0]]),
+        get_dof_limits_properties=lambda: (limits, None, None),
     )
-    assert torch.allclose(out, expected)
-    assert (out > 0).any(), "test data should put some DOFs outside the soft range"
+
+    out = limits_dof_pos(cast("Any", SimpleNamespace(simulator=simulator)), soft_dof_pos_limit=0.5)
+
+    torch.testing.assert_close(out, torch.tensor([0.5, 0.0]))

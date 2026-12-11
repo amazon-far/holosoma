@@ -1,17 +1,14 @@
 """Shared-memory depth sensor.
 
 Attaches to a POSIX shared-memory block published by an external depth server
-(e.g. the MuJoCo image server in the ``holosoma`` sim package, or an on-robot
-camera daemon) and hands the latest frame stack to a policy.
+(e.g. holosoma's ``DepthShmPlugin`` in simulation, or an on-robot camera
+daemon) and hands the latest frame stack to a policy.
 
 The producer owns the block and writes a float32 array of shape
 ``(num_cameras, 1, height, width)`` containing depth that is already resized,
 clipped and normalized — this sensor performs no preprocessing, it only reads.
 Reading is a plain memory copy, so it adds no measurable latency to the control
 loop.
-
-Implements :class:`~holosoma_inference.sensors.base.Sensor`, so a policy polls
-it through the same ``get_latest()`` seam as any other injected sensor.
 
 The block itself cannot say whether the producer is still writing, so the sensor
 can also follow the producer's heartbeat (see
@@ -26,11 +23,10 @@ import math
 import numpy as np
 from loguru import logger
 
-from holosoma_inference.sensors.base import Sensor
 from holosoma_inference.sensors.depth_heartbeat import STATE_FAILED, DepthHeartbeatMonitor, DepthLiveness
 
 
-class DepthShmSensor(Sensor):
+class DepthShmSensor:
     """Read-only view of a depth-image shared-memory block.
 
     Parameters

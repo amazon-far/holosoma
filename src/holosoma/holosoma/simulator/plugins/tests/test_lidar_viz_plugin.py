@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import cv2
 import matplotlib.image as mpimg
@@ -16,24 +15,19 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from holosoma.config_types.plugin import LidarVizPluginConfig
 from holosoma.config_types.sensor import CustomLidarRayPatternConfig, LidarSensorConfig, SensorMountConfig
-from holosoma.hooks import HookRegistry, Phase
-from holosoma.simulator.plugins.tests._task import plugin_task
+from holosoma.hooks import Phase
+from holosoma.simulator.plugins.tests._task import FakeLidarSimulator, plugin_task
 from holosoma.simulator.plugins.viz.lidar_viz_plugin import LidarVizPlugin
-from holosoma.simulator.shared.sensor_manager import SensorManager
 from holosoma.utils.safe_torch_import import torch
 
 pytestmark = pytest.mark.no_sim
-
-
-class _TrainingConfig:
-    num_envs = 1
 
 
 class _VideoConfig:
     save_dir = None
 
 
-class _FakeSimulator:
+class _FakeSimulator(FakeLidarSimulator):
     def __init__(self) -> None:
         lidar = LidarSensorConfig(
             mount=SensorMountConfig(target_kind="robot_link", target="pelvis"),
@@ -46,27 +40,9 @@ class _FakeSimulator:
                 ],
             ),
         )
-        self.hooks = HookRegistry()
-        self.sensor_render_hook = self.hooks.add(Phase.FRAME_END, lambda: None, name="sensors.render")
-        self.sensor_config = {"front/scan": lidar}
-        self.training_config = _TrainingConfig()
+        super().__init__({"front/scan": lidar})
         self.video_config = _VideoConfig()
         self.headless = True
-        self.sensor_manager = SensorManager("cpu", control_hz=50.0, physics_hz=50.0)
-        self.sensor_manager.register_lidar("front/scan", lidar)
-        self._time = 1.25
-
-    def time(self) -> float:
-        return self._time
-
-    def get_lidar_data(
-        self,
-        name: str,
-        data_type: str = "points",
-        env_ids: Any = None,
-        device: Any = None,
-    ) -> torch.Tensor:
-        return self.sensor_manager.get_lidar(name).buffer_on(data_type, device)
 
 
 def _emit_fresh_scan(simulator: _FakeSimulator, points: npt.NDArray[np.float32]) -> None:

@@ -48,7 +48,6 @@ class LatencyTracker:
         """Start a new measurement cycle."""
         current_time = time.perf_counter()
 
-        # Calculate FPS if we have a previous cycle
         if self.last_cycle_start_time is not None:
             cycle_duration = current_time - self.last_cycle_start_time
             fps = 1.0 / cycle_duration if cycle_duration > 0 else 0.0
@@ -94,7 +93,6 @@ class LatencyTracker:
         if not stats:
             return ""
 
-        # Create one-line latency report
         latency_parts = []
         stage_order = ["read_state", "preprocessing", "inference", "postprocessing", "action_pub", "total"]
         for stage in stage_order:
@@ -111,8 +109,3 @@ class LatencyTracker:
         if not self.fps_measurements:
             return 0.0
         return statistics.mean(self.fps_measurements)
-
-    def reset(self):
-        """Reset all measurements."""
-        self.measurements.clear()
-        self.current_cycle.clear()

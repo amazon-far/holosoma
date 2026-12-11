@@ -128,22 +128,15 @@ base_step_terms = {
 }
 
 g1_29dof_wbt_randomization = RandomizationManagerCfg(
-    setup_terms={**base_setup_terms},
-    reset_terms={**base_reset_terms},
-    step_terms={**base_step_terms},
+    setup_terms=base_setup_terms,
+    reset_terms=base_reset_terms,
+    step_terms=base_step_terms,
 )
 
 g1_29dof_wbt_randomization_w_object = RandomizationManagerCfg(
-    setup_terms={
-        **base_setup_terms,
-        **object_state_dr_at_setup,
-    },
-    reset_terms={
-        **base_reset_terms,
-    },
-    step_terms={
-        **base_step_terms,
-    },
+    setup_terms={**base_setup_terms, **object_state_dr_at_setup},
+    reset_terms=base_reset_terms,
+    step_terms=base_step_terms,
 )
 
 # Per-env mount perturbation of the ``g1-head-d435i-raycast-depth`` camera, by up to 2.5 cm and a few

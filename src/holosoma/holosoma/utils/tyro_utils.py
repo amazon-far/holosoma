@@ -10,6 +10,7 @@ import re
 import sys
 import types
 import typing
+import warnings
 from collections.abc import Mapping
 from typing import Any
 
@@ -17,11 +18,22 @@ import typing_extensions
 import tyro
 import tyro.conf
 
-TYRO_CONIFG = (
+TYRO_CONFIG = (
     tyro.conf.CascadeSubcommandArgs,
     tyro.conf.FlagConversionOff,
     tyro.conf.UsePythonSyntaxForLiteralCollections,
 )
+
+
+def __getattr__(name: str) -> Any:
+    if name == "TYRO_CONIFG":
+        warnings.warn(
+            f"{__name__}.TYRO_CONIFG is deprecated; use TYRO_CONFIG. It will be removed after 2027-03-01.",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return TYRO_CONFIG
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def split_import_file_args(argv: list[str]) -> tuple[list[str], list[str]]:
@@ -30,13 +42,6 @@ def split_import_file_args(argv: list[str]) -> tuple[list[str], list[str]]:
     pre.add_argument("--import-file", action="append", default=[], metavar="PATH", dest="import_file")
     known, remaining = pre.parse_known_args(argv)
     return known.import_file, remaining
-
-
-def pop_import_file_args() -> list[str]:
-    """Remove ``--import-file`` options from ``sys.argv`` and return their paths."""
-    paths, remaining = split_import_file_args(sys.argv[1:])
-    sys.argv = [sys.argv[0]] + remaining
-    return paths
 
 
 def dynamic_dict_decl_pattern(field: str) -> re.Pattern[str]:

@@ -20,14 +20,19 @@ from holosoma.hooks import Phase  # noqa: E402
 EPISODE_S = 0.1
 
 
-def test_a_timeout_term_ends_and_restarts_the_episode():
+def _bridge_off() -> RunSimConfig:
+    """The default ``RunSimConfig`` with the SDK bridge disabled."""
     base = RunSimConfig()
-    base = dataclasses.replace(
+    return dataclasses.replace(
         base,
         simulator=dataclasses.replace(
             base.simulator, config=dataclasses.replace(base.simulator.config, bridge=BridgeConfig(enabled=False))
         ),
     )
+
+
+def test_a_timeout_term_ends_and_restarts_the_episode():
+    base = _bridge_off()
     sim_cfg = base.simulator.config
     config = dataclasses.replace(
         base,
@@ -52,13 +57,7 @@ def test_a_timeout_term_ends_and_restarts_the_episode():
 
 
 def test_a_reset_randomization_term_sets_the_joint_state():
-    base = RunSimConfig()
-    base = dataclasses.replace(
-        base,
-        simulator=dataclasses.replace(
-            base.simulator, config=dataclasses.replace(base.simulator.config, bridge=BridgeConfig(enabled=False))
-        ),
-    )
+    base = _bridge_off()
     scale_twice = RandomizationTermCfg(
         func="holosoma.managers.randomization.terms.locomotion:randomize_dof_state",
         params={

@@ -48,6 +48,11 @@ class BufferSpec:
 SHARED_DTYPES = ("float32", "uint8")
 
 
+def dtype_name(dtype: torch.dtype) -> str:
+    """``torch.float32`` -> ``"float32"``: the dtype name used in specs and ``SHARED_DTYPES``."""
+    return str(dtype).removeprefix("torch.")
+
+
 def allocate_shared(shape: tuple[int, ...], dtype: str, device: Any) -> Any:
     """Allocate an exportable Warp array outside Warp's memory pool; retain it while peers map it."""
     import torch
@@ -85,7 +90,7 @@ class SharedStateAllocator:
         import warp as wp
 
         selected = torch.device(device or value.device)
-        shared_dtype = str(dtype).removeprefix("torch.")
+        shared_dtype = dtype_name(dtype)
         if name not in self.fields or not value.numel() or shared_dtype not in SHARED_DTYPES:
             return torch.empty(value.shape, dtype=dtype, device=selected)
         if name in self.allocations:

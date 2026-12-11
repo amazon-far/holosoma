@@ -8,7 +8,6 @@ Evaluates:
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
@@ -22,16 +21,19 @@ import numpy as np
 import trimesh
 import tyro
 
-src_root = Path(__file__).resolve().parents[2]
-if str(src_root) not in sys.path:
-    sys.path.insert(0, str(src_root))
-from holosoma_retargeting.config_types.data_type import (  # noqa: E402
+from holosoma_retargeting.config_types.data_type import (
     SMPLH_DEMO_JOINTS,
     MotionDataConfig,
 )
-from holosoma_retargeting.config_types.robot import RobotConfig  # noqa: E402
-from holosoma_retargeting.src.mujoco_utils import _world_mesh_from_geom  # type: ignore[import-not-found]  # noqa: E402
-from holosoma_retargeting.src.utils import (  # type: ignore[import-not-found]  # noqa: E402
+from holosoma_retargeting.config_types.robot import RobotConfig
+from holosoma_retargeting.config_types.task import base_task_constants
+from holosoma_retargeting.src.mujoco_utils import (
+    _world_mesh_from_geom,
+    candidate_geom_pairs,
+    geom_names,
+    is_object_or_ground_pair,
+)
+from holosoma_retargeting.src.utils import (
     calculate_scale_factor,
     create_new_scene_xml_file,
     create_scaled_multi_boxes_xml,
@@ -48,19 +50,9 @@ def create_task_constants(
     motion_data_config: MotionDataConfig,
     *,
     object_name: str | None = None,
-    object_dir: str | None = None,
 ) -> SimpleNamespace:
-    """Create a mutable namespace that mimics the old constants modules."""
-    namespace = SimpleNamespace()
-
-    # Copy UPPER_CASE attributes from robot config
-    for attr in dir(robot_config):
-        if attr.isupper() and not attr.startswith("_"):
-            setattr(namespace, attr, getattr(robot_config, attr))
-
-    # Copy legacy constants from motion data config
-    for attr, value in motion_data_config.legacy_constants().items():
-        setattr(namespace, attr, value)
+    """Create a mutable namespace of robot, motion data and object constants."""
+    namespace = base_task_constants(robot_config, motion_data_config)
 
     # Override or supplement object information if requested
     if object_name is not None:
@@ -78,11 +70,6 @@ def create_task_constants(
     else:
         namespace.SCENE_XML_FILE = namespace.ROBOT_URDF_FILE.replace(".urdf", ".xml")
 
-    if object_dir is not None:
-        namespace.OBJECT_DIR = object_dir
-        namespace.OBJECT_URDF_FILE = f"{object_dir}/{namespace.OBJECT_NAME}.urdf"
-        namespace.OBJECT_MESH_FILE = f"{object_dir}/{namespace.OBJECT_NAME}.obj"
-
     return namespace
 
 
@@ -92,11 +79,9 @@ class RetargetingEvaluator:
     def __init__(
         self,
         robot_model_path: str,
-        object_model_path: str | None,
         object_name: str,
         demo_joints: list[str],
         joints_mapping: dict[str, str],
-        visualize: bool = True,
         constants: SimpleNamespace | None = None,
     ):
         """Initialize evaluator with robot and object models."""
@@ -107,14 +92,9 @@ class RetargetingEvaluator:
         self.demo_joints = demo_joints
         self.joints_mapping = joints_mapping
 
-        if self.object_name == "multi_boxes":
-            self.collision_detection_threshold = 0.1
-            self.penetration_tolerance = 0.01
-            self.contact_threshold = 0.1
-        else:
-            self.collision_detection_threshold = 0.1
-            self.penetration_tolerance = 0.01
-            self.contact_threshold = 0.02
+        self.collision_detection_threshold = 0.1
+        self.penetration_tolerance = 0.01
+        self.contact_threshold = 0.1 if self.object_name == "multi_boxes" else 0.02
 
         # Foot sliding threshold (velocity in m/s)
         self.sliding_threshold = 0.01
@@ -137,12 +117,12 @@ class RetargetingEvaluator:
         else:
             self.has_dynamic_object = False
 
-        # For climbing task, we need to load the terrain
-        # ===== libigl object mesh in WORLD frame (static) =====
+        # Static terrain (climbing): world-frame object mesh for libigl, baked from the MuJoCo scene.
         self._have_terrain_mesh = False
         self._ground_z = 0.0  # ground z is always 0.0
 
         if hasattr(constants, "OBJECT_MESH_FILE") and constants.OBJECT_MESH_FILE and (not self.has_dynamic_object):
+            # The mesh file must exist and be non-empty; the geometry used is the one baked from the scene.
             mesh = trimesh.load(constants.OBJECT_MESH_FILE, force="mesh")
             if not isinstance(mesh, trimesh.Trimesh):
                 mesh = trimesh.util.concatenate(tuple(g for g in mesh.geometry.values()))  # type: ignore[attr-defined]
@@ -151,13 +131,7 @@ class RetargetingEvaluator:
             if V.size == 0 or F.size == 0:
                 raise ValueError("Empty object mesh")
 
-            self._obj_VW = V  # WORLD-frame vertices
-            self._obj_FW = F
             self._have_terrain_mesh = True
-        else:
-            self._have_terrain_mesh = False
-
-        if self._have_terrain_mesh:
             self._bake_object_mesh_from_xml()
 
         self.constants = constants
@@ -174,7 +148,7 @@ class RetargetingEvaluator:
             name = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, gid) or ""
             if self.object_name not in name:
                 continue
-            Vw, F = _world_mesh_from_geom(m, d, gid, name)  # your helper
+            Vw, F = _world_mesh_from_geom(m, d, gid)
             if Vw is None or F is None or Vw.size == 0 or F.size == 0:
                 continue
             obj_Vs.append(Vw.astype(np.float64))
@@ -206,41 +180,19 @@ class RetargetingEvaluator:
                 raise ValueError(f"Body {link_name} not found in Mujoco model")
 
             # Get position in world frame
-            # xpos gives us the position of the body's center of mass in world coordinates
+            # xpos is the body frame origin in world coordinates (xipos is the COM)
             pos = self.robot_data.xpos[body_id].copy()
             robot_link_positions.append(pos)
 
         return np.array(robot_link_positions)
 
     def _prefilter_pairs_with_mj_collision(self, threshold: float):
-        m, d = self.robot_model, self.robot_data
-        ngeom = m.ngeom
-
-        self._geom_names = [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g) or "" for g in range(ngeom)]
-
-        if not hasattr(self, "_saved_margins"):
-            self._saved_margins = np.empty_like(m.geom_margin)
-        self._saved_margins[:] = m.geom_margin
-
-        m.geom_margin[:] = threshold
-        mujoco.mj_collision(m, d)
-
-        candidates = set()
-        for k in range(d.ncon):
-            c = d.contact[k]
-            g1, g2 = int(c.geom1), int(c.geom2)
-            if g1 < 0 or g2 < 0:
-                continue
-            candidates.add((min(g1, g2), max(g1, g2)))
-
-        # Restore margins to keep physics untouched
-        m.geom_margin[:] = self._saved_margins
-
-        return candidates
+        self._geom_names = geom_names(self.robot_model)
+        return candidate_geom_pairs(self.robot_model, self.robot_data, threshold)
 
     def evaluate_penetration(self, q_retarget: np.ndarray):
         """
-        MuJoCo version of evaluate_penetration_old using your prefilter and distance calls.
+        Measure robot penetration into the object and the ground over a trajectory.
 
         Returns:
             (fraction_with_penetration, penetration_max_depths)
@@ -251,25 +203,6 @@ class RetargetingEvaluator:
 
         penetration_max_depths = []
         penetration_frames = []
-
-        # helper for name checks (populated by _prefilter_pairs_with_mj_collision)
-        def _is_obj(g):
-            return self.object_name in self._geom_names[g]
-
-        def _is_ground(g):
-            return "ground" in self._geom_names[g]
-
-        def masks_ok(g1, g2):
-            # skip geoms with both masks off
-            if m.geom_contype[g1] == 0 and m.geom_conaffinity[g1] == 0:
-                return False
-            if m.geom_contype[g2] == 0 and m.geom_conaffinity[g2] == 0:
-                return False
-            # exclude object-ground specifically (either order)
-            if (_is_obj(g1) and _is_ground(g2)) or (_is_obj(g2) and _is_ground(g1)):
-                return False
-            # keep only pairs that involve ground or object
-            return _is_obj(g1) or _is_obj(g2) or _is_ground(g1) or _is_ground(g2)
 
         fromto = np.zeros(6, dtype=float)
 
@@ -283,7 +216,7 @@ class RetargetingEvaluator:
             # 2) precise distance on candidates; count only strict penetrations
             depths_this_frame = []
             for g1, g2 in candidates:
-                if not masks_ok(g1, g2):
+                if not is_object_or_ground_pair(m, self._geom_names, self.object_name, g1, g2):
                     continue
                 fromto[:] = 0.0
                 dist = mujoco.mj_geomDistance(m, d, g1, g2, self.collision_detection_threshold, fromto)
@@ -336,15 +269,18 @@ class RetargetingEvaluator:
         joint_names: Sequence[str] | None = None,
     ):
         """
-        Evaluate contact precision for keypoints within 2cm of surfaces.
+        Evaluate how often the robot keeps the demo's hand contacts with the object.
+
+        A keypoint is in contact when it is within 0.28 m of the object origin, in the object frame.
 
         Args:
-            q_trajectory: Robot joint configurations (N, DOF)
-            object_poses: Object poses (N, 7)
-            contact_sequences: Contact information per frame
+            human_joints_motion: Demo joint positions (N, J, 3)
+            object_poses: Object poses (N, 7), [qw, qx, qy, qz, x, y, z]
+            q_trajectory: Robot configurations (N, nq)
+            joint_names: Demo joints to check
 
         Returns:
-            dict: Contact precision metrics
+            float: Fraction of frames with no missed contact
         """
         if joint_names is None:
             joint_names = ("L_Wrist", "R_Wrist")
@@ -379,10 +315,10 @@ class RetargetingEvaluator:
 
         Args:
             q_trajectory: Robot joint configurations (N, DOF)
-            contact_sequences: Contact information per frame
+            contact_sequences: Per-frame dicts of {left_toe_name: bool, right_toe_name: bool}, left first
 
         Returns:
-            dict: Foot sliding metrics
+            tuple: (fraction of sticking frames that slide, per-frame max sliding velocity of sliding frames)
         """
 
         left_toe_positions = []
@@ -402,8 +338,9 @@ class RetargetingEvaluator:
         left_toe_xy_velocities = np.concatenate([[0], left_toe_xy_velocities])
         right_toe_xy_velocities = np.concatenate([[0], right_toe_xy_velocities])
 
-        left_foot_sticking_sequence = np.array([contact_sequence["L_Toe"] for contact_sequence in contact_sequences])
-        right_foot_sticking_sequence = np.array([contact_sequence["R_Toe"] for contact_sequence in contact_sequences])
+        sticking = np.array([list(cs.values()) for cs in contact_sequences], dtype=bool).reshape(-1, 2)
+        left_foot_sticking_sequence = sticking[:, 0]
+        right_foot_sticking_sequence = sticking[:, 1]
 
         left_foot_sliding_sequence = left_foot_sticking_sequence & (left_toe_xy_velocities > self.sliding_threshold)
         right_foot_sliding_sequence = right_foot_sticking_sequence & (right_toe_xy_velocities > self.sliding_threshold)
@@ -427,14 +364,15 @@ class RetargetingEvaluator:
 
     def evaluate_trajectory(self, task_name, data_dir, input_data_dir):
         """
-        Evaluate a complete retargeting trajectory.
+        Evaluate a robot-object retargeting trajectory.
 
         Args:
-            data_file: Path to pickle file containing retargeting data
-            dt: Time step duration
+            task_name: Name of the task/sequence
+            data_dir: Path to retargeting result file (.npz)
+            input_data_dir: Path to input data directory
 
         Returns:
-            dict: Complete evaluation results
+            dict | None: Evaluation results, or None if the result file can't be read
         """
         try:
             rt_res_data = np.load(f"{data_dir}", allow_pickle=True)
@@ -493,12 +431,14 @@ class RetargetingEvaluator:
             if self.object_name in (mujoco.mj_id2name(self.robot_model, mujoco.mjtObj.mjOBJ_GEOM, g) or "")
         ]
 
-        for _q, demo_joints in zip(q_trajectory, human_joints_motion, strict=False):
+        for q, demo_joints in zip(q_trajectory, human_joints_motion, strict=False):
             # demo contacts (object only)
             dc = self.detect_demo_contact(demo_joints, joint_names)
             if not dc:
                 continue
 
+            self.robot_data.qpos[:] = q
+            mujoco.mj_forward(self.robot_model, self.robot_data)
             ok = True
             for jn in dc:
                 rb = self.joints_mapping.get(jn, "")
@@ -513,8 +453,9 @@ class RetargetingEvaluator:
                     if self.robot_model.geom_bodyid[g1] != bid:
                         continue
                     for g2 in obj_gids:
+                        # distmax must exceed contact_threshold or no frame can register a miss.
                         dist = mujoco.mj_geomDistance(
-                            self.robot_model, self.robot_data, g1, g2, self.collision_detection_threshold, fromto
+                            self.robot_model, self.robot_data, g1, g2, 2 * self.contact_threshold, fromto
                         )
                         dist_min = min(dist_min, dist)
 
@@ -526,14 +467,15 @@ class RetargetingEvaluator:
 
     def evaluate_robot_terrain_trajectory(self, task_name, data_dir, input_data_dir):
         """
-        Evaluate a complete retargeting trajectory.
+        Evaluate a robot-terrain (climbing) retargeting trajectory.
 
         Args:
-            data_file: Path to pickle file containing retargeting data
-            dt: Time step duration
+            task_name: Name of the task/sequence
+            data_dir: Path to retargeting result file (.npz)
+            input_data_dir: Path to input data directory
 
         Returns:
-            dict: Complete evaluation results
+            dict | None: Evaluation results, or None if the result file can't be read
         """
         try:
             rt_res_data = np.load(f"{data_dir}", allow_pickle=True)
@@ -544,7 +486,7 @@ class RetargetingEvaluator:
 
         input_data_path = f"{input_data_dir}/{task_name}"
         npy_file = next(iter(Path(input_data_path).glob("*.npy")))
-        smpl_scale = self.constants.ROBOT_HEIGHT / 1.78
+        smpl_scale = self.constants.ROBOT_HEIGHT / (self.constants.DEFAULT_HUMAN_HEIGHT or 1.78)
         human_joints = np.load(npy_file)[::4] * smpl_scale
 
         contact_sequences = extract_foot_sticking_sequence_velocity(
@@ -569,7 +511,7 @@ class RetargetingEvaluator:
 
     def evaluate_robot_only_trajectory(self, task_name, data_dir, input_data_dir):
         """
-        Evaluate a complete retargeting trajectory.
+        Evaluate a robot-only retargeting trajectory.
 
         Args:
             task_name: Name of the task/sequence
@@ -577,7 +519,7 @@ class RetargetingEvaluator:
             input_data_dir: Path to input data directory
 
         Returns:
-            dict: Complete evaluation results
+            dict | None: Evaluation results, or None if the result file can't be read
         """
         try:
             rt_res_data = np.load(f"{data_dir}", allow_pickle=True)
@@ -673,7 +615,7 @@ def _evaluate_single_task(
         scene_xml_path = f"{constants.OBJECT_DIR}/{scene_xml_name}"
 
         object_scale = np.array([1, 1, 1])
-        smpl_scale = constants.ROBOT_HEIGHT / 1.78
+        smpl_scale = constants.ROBOT_HEIGHT / (constants.DEFAULT_HUMAN_HEIGHT or 1.78)
 
         # Update object scale in .xml file
         object_asset_xml_path = create_scaled_multi_boxes_xml(
@@ -687,15 +629,11 @@ def _evaluate_single_task(
         )
         constants.SCENE_XML_FILE = new_scene_xml_path
 
-    object_model_path: str | None = getattr(constants, "OBJECT_URDF_FILE", None)
-
     evaluator = RetargetingEvaluator(
         robot_model_path=constants.ROBOT_URDF_FILE,
-        object_model_path=object_model_path,
         object_name=constants.OBJECT_NAME,
         demo_joints=constants.DEMO_JOINTS,
         joints_mapping=constants.JOINTS_MAPPING,
-        visualize=False,
         constants=constants,
     )
     if data_type == "robot_object":
@@ -758,7 +696,7 @@ def main(cfg: Args) -> None:
 
     if cfg.motion_data_config.robot_type != cfg.robot or cfg.motion_data_config.data_format != data_format:
         cfg.motion_data_config = MotionDataConfig(
-            data_format=data_format,  # data_format is now str, no cast needed
+            data_format=data_format,
             robot_type=cfg.robot,
         )
 

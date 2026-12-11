@@ -92,8 +92,7 @@ struct TaskConfig {
   DebugConfig debug;
 };
 
-// Where inference runs. `use_gpu: true` in a config is shorthand for kCuda and is folded into
-// this at parse time, so nothing downstream has two ways to ask the same question.
+// Where inference runs. `use_gpu: true` in a config is shorthand for kCuda, folded in at parse time.
 enum class Backend { kCpu, kCuda, kTensorRt };
 
 const char* backend_name(Backend backend);

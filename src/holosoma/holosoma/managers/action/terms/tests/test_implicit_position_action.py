@@ -9,7 +9,7 @@ from typing import Any, cast
 import pytest
 import torch
 
-from holosoma.config_types.action import ActionManagerCfg, ActionTermCfg, JointControllerCfg
+from holosoma.config_types.action import ActionManagerCfg, JointControllerCfg
 from holosoma.config_values.loco.g1.action import g1_29dof_joint_pos
 from holosoma.config_values.robot import g1_29dof
 from holosoma.managers.action.terms.joint_control import JointPositionTargetActionTerm, native_joint_drive
@@ -134,7 +134,3 @@ def test_the_native_term_rejects_an_actuator_randomizer_that_scales(pd_gain: boo
             term.setup()
     else:
         term.setup()
-
-
-def test_an_action_term_cfg_names_the_native_term_by_class() -> None:
-    assert ActionTermCfg(func=_NATIVE).func.endswith(":JointPositionTargetActionTerm")

@@ -33,9 +33,6 @@ class _Sim:
     def time(self) -> float:
         return self.now
 
-    def refresh_sim_tensors(self) -> None:
-        self.events.append("refresh")
-
     def simulate_at_each_physics_step(self) -> None:
         self.hooks.emit(Phase.PRE_STEP)
         self.events.append("simulate")
@@ -43,7 +40,7 @@ class _Sim:
         self.hooks.emit(Phase.POST_STEP)
 
 
-def test_frame_end_follows_the_last_substep_and_a_refresh() -> None:
+def test_frame_end_follows_the_last_substep() -> None:
     sim = _Sim()
 
     _run_until(sim, 0.6)
@@ -60,6 +57,3 @@ def test_frame_end_follows_the_last_substep_and_a_refresh() -> None:
         Phase.FRAME_END,
     ]
     assert phases == one_frame * 2
-    for index, event in enumerate(sim.events):
-        if event is Phase.FRAME_END:
-            assert sim.events[index - 1] == "refresh"

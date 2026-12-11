@@ -4,10 +4,8 @@
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Iterator
-from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -256,11 +254,9 @@ _LANDMARK_FOCAL = 480 / (2 * math.tan(math.radians(55.0) / 2))
     ids=["vertical_fov", "intrinsics"],
 )
 def test_rgb_mount_translation_and_rotation_match_projected_landmarks(
-    tmp_path: Path, intrinsics: CameraIntrinsicsConfig | None, k: tuple[float, float, float, float], atol: float
+    intrinsics: CameraIntrinsicsConfig | None, k: tuple[float, float, float, float], atol: float
 ) -> None:
-    """Save actual before/after RGB frames and constrain their translation and roll independently."""
-    from PIL import Image
-
+    """Render before/after RGB frames and constrain their translation and roll independently."""
     scene = MujocoSceneManager.__new__(MujocoSceneManager)
     scene.world_spec = mujoco.MjSpec.from_string(
         """
@@ -293,7 +289,6 @@ def test_rgb_mount_translation_and_rotation_match_projected_landmarks(
     )
     scene.add_cameras({"camera": camera})
     instance = _make_sim(scene.world_spec.compile(), {"camera": camera}, torch.zeros(1, 3))
-    observations = []
     try:
         pose = torch.tensor([0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 1.0])
         for label, x, angle_deg in (("before", 0.0, 0.0), ("translated", 0.6, 0.0), ("after", 0.6, 25.0)):
@@ -305,7 +300,6 @@ def test_rgb_mount_translation_and_rotation_match_projected_landmarks(
             assert instance.time() == before_time
             instance.render_sensors()
             rgb = instance.get_camera_data("camera")[0].numpy()
-            Image.fromarray(rgb).save(tmp_path / f"{label}.png")
 
             # The red box's top is at z=0.04. Project its center with an independent pinhole
             # calculation, and measure the long axis from actual red pixels.
@@ -325,17 +319,5 @@ def test_rgb_mount_translation_and_rotation_match_projected_landmarks(
             observed_angle = (math.degrees(math.atan2(axis[1], axis[0])) + 90) % 180 - 90
             expected_angle = math.degrees(math.atan2(fy * s, fx * c))
             assert observed_angle == pytest.approx(expected_angle, abs=1.5)
-            observations.append(
-                {
-                    "frame": f"{label}.png",
-                    "pose_xyzw": pose.tolist(),
-                    "landmark_centroid_px": centroid.tolist(),
-                    "expected_centroid_px": expected.tolist(),
-                    "landmark_angle_deg": observed_angle,
-                    "expected_angle_deg": angle_deg,
-                }
-            )
-            print(f"{label}: pose={pose.tolist()}, centroid={centroid.tolist()}, roll={observed_angle:.2f} deg")
-        (tmp_path / "poses-and-measurements.json").write_text(json.dumps(observations, indent=2) + "\n")
     finally:
         instance.backend.close()

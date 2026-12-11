@@ -29,54 +29,38 @@ def base_forward_vector(env: PolicyTask) -> torch.Tensor:
 
 
 def get_base_lin_vel(env: PolicyTask) -> torch.Tensor:
+    """Base linear velocity in base frame.
+
+    Returns:
+        Tensor of shape [num_envs, 3]
+    """
     root_states = env.simulator.robot_root_states
     lin_vel_world = root_states[:, 7:10]
     return quat_rotate_inverse(env.simulator.base_quat, lin_vel_world, w_last=True)
 
 
 def get_base_ang_vel(env: PolicyTask) -> torch.Tensor:
+    """Base angular velocity in base frame.
+
+    Returns:
+        Tensor of shape [num_envs, 3]
+    """
     ang_vel_world = env.simulator.robot_root_states[:, 10:13]
     return quat_rotate_inverse(env.simulator.base_quat, ang_vel_world, w_last=True)
 
 
 def get_projected_gravity(env: PolicyTask) -> torch.Tensor:
-    return quat_rotate_inverse(env.simulator.base_quat, gravity_vector(env), w_last=True)
-
-
-def base_lin_vel(env: PolicyTask) -> torch.Tensor:
-    """Base linear velocity in base frame.
-
-    Returns:
-        Tensor of shape [num_envs, 3]
-
-    Equivalent to:
-        env._get_obs_base_lin_vel()
-    """
-    return get_base_lin_vel(env)
-
-
-def base_ang_vel(env: PolicyTask) -> torch.Tensor:
-    """Base angular velocity in base frame.
-
-    Returns:
-        Tensor of shape [num_envs, 3]
-
-    Equivalent to:
-        env._get_obs_base_ang_vel()
-    """
-    return get_base_ang_vel(env)
-
-
-def projected_gravity(env: PolicyTask) -> torch.Tensor:
     """Gravity vector projected into base frame.
 
     Returns:
         Tensor of shape [num_envs, 3]
-
-    Equivalent to:
-        env._get_obs_projected_gravity()
     """
-    return get_projected_gravity(env)
+    return quat_rotate_inverse(env.simulator.base_quat, gravity_vector(env), w_last=True)
+
+
+base_lin_vel = get_base_lin_vel
+base_ang_vel = get_base_ang_vel
+projected_gravity = get_projected_gravity
 
 
 def dof_pos(env: PolicyTask) -> torch.Tensor:
@@ -84,9 +68,6 @@ def dof_pos(env: PolicyTask) -> torch.Tensor:
 
     Returns:
         Tensor of shape [num_envs, num_dof]
-
-    Equivalent to:
-        env._get_obs_dof_pos()
     """
     return env.simulator.dof_pos - env.default_dof_pos
 
@@ -96,9 +77,6 @@ def dof_vel(env: PolicyTask) -> torch.Tensor:
 
     Returns:
         Tensor of shape [num_envs, num_dof]
-
-    Equivalent to:
-        env._get_obs_dof_vel()
     """
     return env.simulator.dof_vel
 
@@ -108,8 +86,5 @@ def actions(env: PolicyTask) -> torch.Tensor:
 
     Returns:
         Tensor of shape [num_envs, num_actions]
-
-    Equivalent to:
-        env._get_obs_actions()
     """
     return env.action_manager.action

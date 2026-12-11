@@ -40,7 +40,7 @@ def _native_config(config: InferenceConfig, *, backend="cpu") -> str:
     task["velocity_input"] = task["state_input"] = "keyboard"
     for shortcut in ("use_keyboard", "use_joystick", "use_usb_joystick"):
         task[shortcut] = False
-    task.get("debug", {})["record_rosbag"] = False
+    task["debug"]["record_rosbag"] = False
     document["runtime"] = {"backend": backend}
     return json.dumps(document)
 

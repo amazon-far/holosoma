@@ -7,7 +7,6 @@ and asynchronous recording modes with full feature parity to MuJoCo.
 
 from __future__ import annotations
 
-import threading
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -102,7 +101,6 @@ class IsaacSimVideoRecorder(VideoRecorderInterface):
         self.camera_prim = UsdGeom.Camera.Define(stage, self._camera_prim_path)
 
         # Calculate camera parameters from config vertical FOV
-        # For now, given different camera APIs, this is approximately similar across simulators...
         aspect_ratio = self.config.get_aspect_ratio()
         vertical_aperture = 24.0  # Standard 35mm equivalent
         horizontal_aperture = vertical_aperture * aspect_ratio
@@ -164,16 +162,9 @@ class IsaacSimVideoRecorder(VideoRecorderInterface):
             # Get RGB data from replicator annotator
             rgb_data = self._rgb_annotator.get_data()
 
-            # Convert to numpy array (handle bytes, numpy arrays, and warp arrays)
-            if isinstance(rgb_data, np.ndarray):
-                # Already a numpy array
-                pass  # rgb_data is already in the correct format
-            elif hasattr(rgb_data, "numpy"):
+            if hasattr(rgb_data, "numpy"):
                 # Warp array (when do_array_copy=False) - convert to numpy
                 rgb_data = rgb_data.numpy()
-            else:
-                # Bytes data (default behavior) - convert to array
-                rgb_data = np.frombuffer(rgb_data, dtype=np.uint8).reshape(*rgb_data.shape)
 
             # note: initially the renderer is warming up and returns empty data
             rgb_array: npt.NDArray[np.uint8]
@@ -201,8 +192,6 @@ class IsaacSimVideoRecorder(VideoRecorderInterface):
             return
 
         try:
-            import omni.usd
-
             # Use camera controller via shared helper method
             camera_params = self._get_camera_parameters()
 
@@ -280,26 +269,6 @@ class IsaacSimVideoRecorder(VideoRecorderInterface):
 
         return failures
 
-    def _start_persistent_thread(self) -> None:
-        """Start persistent recording thread for IsaacSim.
-
-        IsaacSim can handle
-        threaded recording similar to MuJoCo.
-        """
-        if self.thread_active:
-            logger.warning("Video recording thread already active")
-            return
-
-        logger.debug("Starting IsaacSim video recording thread")
-
-        self.recording_thread = threading.Thread(
-            target=self._recording_thread_worker, daemon=True, name="IsaacSimVideoRecorder"
-        )
-        self.recording_thread.start()
-        self.thread_active = True
-
-        logger.debug("IsaacSim video recording thread started")
-
     def _calculate_focal_length_from_fov(self, vertical_fov_degrees: float, aperture_mm: float) -> float:
         """Calculate focal length from vertical FOV
 
@@ -308,7 +277,7 @@ class IsaacSimVideoRecorder(VideoRecorderInterface):
         vertical_fov_degrees : float
             Vertical field of view in degrees (matches MuJoCo fovy).
         aperture_mm : float
-            Horizontal aperture in millimeters.
+            Vertical aperture in millimeters.
 
         Returns
         -------

@@ -52,6 +52,8 @@ class WholeBodyTrackingPolicy : public BasePolicy {
   math::Quat ref_body_orientation(const RobotState& state) const;
   void capture_robot_yaw_offset();
   void set_motion_timestep();
+  // Back to the start of the active motion, in stiff hold, with both yaw offsets cleared.
+  void reset_motion_state();
   void handle_start_motion_clip();
   void read_reference_outputs(const OnnxModel& model, std::vector<double>& motion_command,
                               math::Quat& ref_quat_xyzw) const;

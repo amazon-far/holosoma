@@ -36,7 +36,7 @@ def _root_states() -> torch.Tensor:
     return torch.arange(_NUM_ENVS * 13, dtype=torch.float).view(_NUM_ENVS, 13)
 
 
-def _env_stub(*, floating_base: bool, push_dim: int) -> Any:
+def _env_stub(*, floating_base: bool) -> Any:
     """Task buffers consumed by the reset callback and spawn term."""
     stub: Any = object.__new__(PolicyTask)
     stub.robot_config = SimpleNamespace(asset=SimpleNamespace(fix_base_link=not floating_base))
@@ -47,7 +47,6 @@ def _env_stub(*, floating_base: bool, push_dim: int) -> Any:
     stub.simulator.dof_pos = torch.zeros(_NUM_ENVS, 2)
     stub.simulator.dof_vel = torch.ones(_NUM_ENVS, 2)
     stub.default_dof_pos = torch.ones(_NUM_ENVS, 2)
-    stub.need_to_refresh_envs = torch.zeros(_NUM_ENVS, dtype=torch.bool)
     stub.randomization_manager = None
     stub.base_init_state = torch.tensor([0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 1.0] + [0.0] * 6)
     terrain = SimpleNamespace(env_origins=torch.arange(_NUM_ENVS * 3, dtype=torch.float).view(_NUM_ENVS, 3))
@@ -67,7 +66,7 @@ def _env_stub(*, floating_base: bool, push_dim: int) -> Any:
 def test_reset_root_states_writes_spawn_pose(floating_base: bool) -> None:
     """The buffer write is the same for both bases; the simulator decides what a fixed-base flush does."""
     torch.manual_seed(0)
-    env = _env_stub(floating_base=floating_base, push_dim=2)
+    env = _env_stub(floating_base=floating_base)
     before = env.simulator.robot_root_states.clone()
     origins = env.terrain_manager.get_state("locomotion_terrain").env_origins
 
@@ -87,29 +86,27 @@ def test_reset_root_states_writes_spawn_pose(floating_base: bool) -> None:
     assert env.simulator.mock_calls == []  # the flush happens in _refresh_envs_after_reset
 
 
-def test_reset_root_states_spawn_jitter_is_floating_base_only() -> None:
+@pytest.mark.parametrize("floating_base", [True, False], ids=["floating", "fixed"])
+def test_reset_root_states_spawn_jitter_is_floating_base_only(floating_base: bool) -> None:
     """On custom origins the XY spawn offset randomizes a floating base; a welded base keeps its mount pose."""
     torch.manual_seed(0)
-    for floating_base in (True, False):
-        env = _env_stub(floating_base=floating_base, push_dim=2)
-        env.terrain_manager.get_state("locomotion_terrain").custom_origins = True
-        spawn_xy = (env.base_init_state[:3] + env.terrain_manager.get_state("locomotion_terrain").env_origins)[
-            _ENV_IDS, :2
-        ]
+    env = _env_stub(floating_base=floating_base)
+    env.terrain_manager.get_state("locomotion_terrain").custom_origins = True
+    spawn_xy = (env.base_init_state[:3] + env.terrain_manager.get_state("locomotion_terrain").env_origins)[_ENV_IDS, :2]
 
-        env._reset_robot_states_callback(_ENV_IDS)
-        randomize_spawn(env, _ENV_IDS, sampler=_sampler())
+    env._reset_robot_states_callback(_ENV_IDS)
+    randomize_spawn(env, _ENV_IDS, sampler=_sampler())
 
-        offset = env.simulator.robot_root_states[_ENV_IDS, :2] - spawn_xy
-        if floating_base:
-            assert (offset.abs() <= 1.0).all() and offset.abs().sum() > 0
-        else:
-            assert torch.equal(offset, torch.zeros_like(offset))
+    offset = env.simulator.robot_root_states[_ENV_IDS, :2] - spawn_xy
+    if floating_base:
+        assert (offset.abs() <= 1.0).all() and offset.abs().sum() > 0
+    else:
+        assert torch.equal(offset, torch.zeros_like(offset))
 
 
 @pytest.mark.parametrize("floating_base", [True, False], ids=["floating", "fixed"])
 def test_reset_root_states_target_uses_world_coordinates(floating_base: bool) -> None:
-    env = _env_stub(floating_base=floating_base, push_dim=2)
+    env = _env_stub(floating_base=floating_base)
     target = torch.ones(len(_ENV_IDS), 13)
 
     env._reset_robot_states_callback(_ENV_IDS, {"root_states": target, "dof_states": torch.zeros(len(_ENV_IDS), 2, 2)})

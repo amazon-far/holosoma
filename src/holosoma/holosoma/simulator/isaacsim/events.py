@@ -1,24 +1,9 @@
-"""Project-owned IsaacSim physics randomization writers (mass / CoM / inertia / material).
+"""IsaacSim physics randomization writers (mass / CoM / inertia / material).
 
-These deliberately do NOT route through IsaacLab's ``mdp.randomize_rigid_body_*`` events. IsaacLab's
-samplers read a gaussian's two parameters as ``(mean, std)``, which conflicts with the project's
-``[lo, hi]`` BOUNDS convention and silently produces a wrong distribution. By owning the write here
-and sampling through the shared keyed :meth:`holosoma.utils.sampler.TermSampler.draw`, a config means exactly
-the same thing on IsaacSim as on MuJoCo — including gaussian and log_uniform.
-
-The mass/CoM/inertia writers take a list of per-component :class:`DistributionSpec` (validated at the
-term boundary) and write through ``asset.root_physx_view``; CoM/inertia reset to the asset's captured
-defaults (``asset.data.default_*``) before applying, so repeated calls compose from the original.
-
-The MATERIAL writer (:func:`randomize_rigid_body_material`) is different in kind because PhysX caps
-the number of unique physics materials per scene (~64k). It has two orthogonal knobs. ``num_buckets``
-controls VALUE QUANTIZATION: an int fills ``num_buckets`` materials with the distribution's QUANTILE
-values (:func:`~holosoma.utils.sampler.quantiles`) and picks a bucket (matching IsaacLab's mechanism),
-bounding unique materials at ``num_buckets`` — an ``n``-atom staircase matching the continuous
-backends APPROXIMATELY (raise to tighten); ``None`` draws continuously. ``per_env`` controls
-GRANULARITY: ``False`` (default) draws per shape (IsaacLab-native, for object/robot material terms),
-``True`` draws one value per env broadcast across its shapes — the per-env friction
-path and capping unique materials at ~``num_envs`` when continuous.
+These do not route through IsaacLab's ``mdp.randomize_rigid_body_*`` events: IsaacLab reads a gaussian's
+two parameters as ``(mean, std)``, while holosoma configs give ``[lo, hi]`` bounds. Every draw goes through
+the shared keyed :meth:`holosoma.utils.sampler.TermSampler.draw`, so a config means the same thing as on
+MuJoCo and is reproducible per (term, env, episode).
 """
 
 from __future__ import annotations
@@ -41,6 +26,22 @@ def _resolve_body_ids(asset: RigidObject | Articulation, asset_cfg: SceneEntityC
             return torch.tensor(body_ids, dtype=torch.int, device="cpu")
         return torch.arange(asset.num_bodies, dtype=torch.int, device="cpu")
     return torch.tensor(asset_cfg.body_ids, dtype=torch.int, device="cpu")
+
+
+def _cpu_env_ids(env: ManagerBasedEnv, env_ids: torch.Tensor | None) -> torch.Tensor:
+    """``env_ids`` on CPU, or every env when ``None``."""
+    return torch.arange(env.scene.num_envs, device="cpu") if env_ids is None else env_ids.cpu()
+
+
+def _apply_operation(current: torch.Tensor, value: torch.Tensor, operation: str) -> torch.Tensor:
+    """Combine ``current`` with ``value`` by ``operation`` ("add", "scale" or "abs")."""
+    if operation == "add":
+        return current + value
+    if operation == "scale":
+        return current * value
+    if operation == "abs":
+        return value
+    raise ValueError(f"Unknown operation: '{operation}'. Use 'add', 'abs' or 'scale'.")
 
 
 def _sample_columns(
@@ -88,8 +89,7 @@ def randomize_rigid_body_mass(
 
     ``axis`` is the sampler STREAM coord (a plain int) so independent mass draws stay decorrelated — a
     link-mass SCALE and a base-mass ADD must use different stream coords, or a body in both lists (e.g.
-    the torso) would get perfectly-correlated scale and add. (MuJoCo decorrelate these the
-    same way; this matches them.)
+    the torso) would get perfectly-correlated scale and add.
 
     ``recompute_inertia`` uses an explicit MULTIPLICATIVE ratio (not PhysX recompute-from-geometry),
     so it commutes with a separate inertia-shape DR term — order between the two does not matter,
@@ -98,32 +98,18 @@ def randomize_rigid_body_mass(
     spec = DistributionSpec.parse(mass)
     asset: RigidObject | Articulation = env.scene[asset_cfg.name]
 
-    if env_ids is None:
-        env_ids = torch.arange(env.scene.num_envs, device="cpu")
-    else:
-        env_ids = env_ids.cpu()
+    env_ids = _cpu_env_ids(env, env_ids)
 
     body_ids = _resolve_body_ids(asset, asset_cfg)
 
-    # Compose onto the CURRENT live mass (add/scale) (``mass += offset`` /
-    # ``mass *= scale``) and MuJoCo (``current + random`` / ``current * random``). DR mass terms are
-    # setup-stage (run once), so onto-current == onto-default at startup; composing onto current is
-    # what keeps "the same config means the same thing" across backends (a reset-to-default here made
-    # a second call return ``draw - prior_draw`` instead of ``draw`` — a cross-backend divergence).
+    # Compose onto the current live mass, as MuJoCo does (``current + random`` / ``current * random``).
     masses = asset.root_physx_view.get_masses()
     mass_before = masses[env_ids[:, None], body_ids].clone()
 
     # ``axis`` int coord = stream; body_ids as a [1, n_body] coord -> [n_env, n_body] to match the index.
     bias = sampler.draw(spec, env_ids=env_ids, coords=(axis, body_ids[None, :]), device=masses.device)
 
-    if operation == "add":
-        masses[env_ids[:, None], body_ids] += bias
-    elif operation == "scale":
-        masses[env_ids[:, None], body_ids] *= bias
-    elif operation == "abs":
-        masses[env_ids[:, None], body_ids] = bias
-    else:
-        raise ValueError(f"Unknown operation: '{operation}'. Use 'add', 'abs' or 'scale'.")
+    masses[env_ids[:, None], body_ids] = _apply_operation(masses[env_ids[:, None], body_ids], bias, operation)
 
     masses[env_ids[:, None], body_ids] = masses[env_ids[:, None], body_ids].clamp(min=min_mass)
     asset.root_physx_view.set_masses(masses, env_ids)
@@ -157,15 +143,9 @@ def randomize_body_com(
     """
     asset: RigidObject | Articulation = env.scene[asset_cfg.name]
 
-    if env_ids is None:
-        env_ids = torch.arange(env.scene.num_envs, device="cpu")
-    else:
-        env_ids = env_ids.cpu()
+    env_ids = _cpu_env_ids(env, env_ids)
 
     body_ids = _resolve_body_ids(asset, asset_cfg)
-    # One (x,y,z) sample is drawn and applied to every resolved body; CoM DR is meant for a single
-    # body (the torso). Guard so a multi-body asset_cfg fails loudly instead of silently sharing one
-    # draw across bodies.
     assert body_ids.numel() == 1, (
         f"randomize_body_com expects a single body, got {body_ids.numel()} "
         f"(asset_cfg.body_names={asset_cfg.body_names!r}); CoM DR targets one body (the torso)."
@@ -174,18 +154,8 @@ def randomize_body_com(
     coms = asset.root_physx_view.get_coms()
     coms[env_ids[:, None], body_ids] = env.default_coms[env_ids[:, None], body_ids].clone()
 
-    # One (x,y,z) sample per env (first resolved body's row); CoM DR targets the torso, a single body.
-    bias = _sample_columns(sampler, specs, env_ids, body_ids[:1], coms.device)[:, 0, :]
-    env.base_com_bias[env_ids, :] = bias.to(env.base_com_bias.device)
-
-    if operation == "add":
-        coms[env_ids[:, None], body_ids, :3] += env.base_com_bias[env_ids[:, None], :]
-    elif operation == "abs":
-        coms[env_ids[:, None], body_ids, :3] = env.base_com_bias[env_ids[:, None], :]
-    elif operation == "scale":
-        coms[env_ids[:, None], body_ids, :3] *= env.base_com_bias[env_ids[:, None], :]
-    else:
-        raise ValueError(f"Unknown operation: '{operation}'. Use 'add', 'abs' or 'scale'.")
+    bias = _sample_columns(sampler, specs, env_ids, body_ids, coms.device).to(torch.float)  # [n_env, 1, 3]
+    coms[env_ids[:, None], body_ids, :3] = _apply_operation(coms[env_ids[:, None], body_ids, :3], bias, operation)
 
     asset.root_physx_view.set_coms(coms, env_ids)
 
@@ -209,10 +179,7 @@ def randomize_rigid_body_inertia(
     """
     asset: RigidObject | Articulation = env.scene[asset_cfg.name]
 
-    if env_ids is None:
-        env_ids = torch.arange(env.scene.num_envs, device="cpu")
-    else:
-        env_ids = env_ids.cpu()
+    env_ids = _cpu_env_ids(env, env_ids)
 
     body_ids = _resolve_body_ids(asset, asset_cfg)
 
@@ -241,14 +208,9 @@ def randomize_rigid_body_inertia(
         inertias_bias[:, :, primary_idx] = inertia_random[:, :, param_idx]
         inertias_bias[:, :, symmetric_idx] = inertias_bias[:, :, primary_idx]
 
-    if operation == "add":
-        inertias[env_ids[:, None], body_ids] += inertias_bias
-    elif operation == "scale":
-        inertias[env_ids[:, None], body_ids] *= inertias_bias
-    elif operation == "abs":
-        inertias[env_ids[:, None], body_ids] = inertias_bias
-    else:
-        raise ValueError(f"Unknown operation: '{operation}'. Use 'add', 'abs' or 'scale'.")
+    inertias[env_ids[:, None], body_ids] = _apply_operation(
+        inertias[env_ids[:, None], body_ids], inertias_bias, operation
+    )
 
     if inertias_original.ndim == 2:
         inertias = inertias.squeeze(1)
@@ -270,35 +232,17 @@ def randomize_rigid_body_material(
 ) -> None:
     """Randomize friction/restitution, bucketed or continuous, per shape or per env.
 
-    Each channel is a config range value ([lo, hi] / spec dict / DistributionSpec), or ``None`` to leave
-    that channel at its spawned value.
+    Each channel is a config range value ([lo, hi] / spec dict / DistributionSpec), or ``None`` to keep
+    each shape's spawned value; returns early if all three are ``None``.
 
-    ``num_buckets`` controls VALUE QUANTIZATION (how the PhysX per-scene material cap ~64k is respected):
-    - an int (the default path): replicates IsaacLab's mechanism (build ``num_buckets`` materials once,
-      assign a bucket), so total unique materials stay bounded at ``num_buckets`` regardless of
-      env/shape count. The ONE change from IsaacLab: fill each channel with the QUANTILE values of its
-      :class:`DistributionSpec` (via :func:`~holosoma.utils.sampler.quantiles`) instead of
-      ``sample_uniform``, so a gaussian / log_uniform config matches the continuous backends' marginal
-      APPROXIMATELY as an ``n``-atom staircase (raise ``num_buckets`` to tighten it).
-    - ``None``: draw a CONTINUOUS value per channel (a true marginal).
+    PhysX caps unique materials per scene (~64k), hence two knobs:
+    - ``num_buckets``: an int fills that many materials with the spec's quantile values and assigns each
+      shape a bucket (IsaacLab's mechanism, an ``n``-atom approximation of the distribution); ``None``
+      draws continuously.
+    - ``per_env``: ``False`` draws per shape; ``True`` draws one value per env, broadcast over its shapes.
 
-    ``per_env`` controls GRANULARITY (independent of quantization):
-    - ``False`` (default): draw independently PER SHAPE — the IsaacLab-native behavior, kept for the
-      object/robot material terms.
-    - ``True``: draw ONE value per env and broadcast it across that env's shapes, matching the
-      per-env friction path (and MuJoCo's ``shared_across_entities``). The friction term uses this so
-      one robot has a single contact-friction coefficient on every backend. Per-env also caps unique
-      materials at ~``num_envs`` when continuous, keeping it under the PhysX limit.
-
-    A channel spec of ``None`` is NOT randomized — that column keeps each shape's spawned value
-    (so a config can randomize, e.g., friction only and leave restitution as authored). Returns
-    early if all three are ``None``.
-
-    ``make_consistent`` clamps dynamic friction <= static friction (PhysX expects this),
-    matching IsaacLab's optional flag; enabled by default here since friction DR always wants it.
-
-    Reproducibility: every draw (bucket fill shuffle, bucket pick, or continuous value) goes through
-    the keyed ``sampler`` on distinct axes, so a seeded run produces the same realized material.
+    ``make_consistent`` clamps dynamic friction <= static friction, as PhysX expects. Every draw goes
+    through the keyed ``sampler`` on distinct stream coords, so a seeded run is reproducible.
     """
 
     def _spec(leaf: DistributionLike | None) -> DistributionSpec | None:
@@ -313,10 +257,7 @@ def randomize_rigid_body_material(
 
     asset: RigidObject | Articulation = env.scene[asset_cfg.name]
 
-    if env_ids is None:
-        env_ids = torch.arange(env.scene.num_envs, device="cpu")
-    else:
-        env_ids = env_ids.cpu()
+    env_ids = _cpu_env_ids(env, env_ids)
 
     materials = asset.root_physx_view.get_material_properties()
     total_num_shapes = asset.root_physx_view.max_shapes
