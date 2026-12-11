@@ -2,10 +2,24 @@
 
 from __future__ import annotations
 
+import dataclasses
 import typing
+import warnings
 from typing import Any
 
 from pydantic.dataclasses import dataclass
+
+_DEPRECATED_FIELDS_REMOVAL_DATE = "2027-03-01"
+_DEPRECATED_FIELDS = (
+    "dof_names_upper_body",
+    "dof_names_lower_body",
+    "torso_link_name",
+    "left_hand_link_name",
+    "right_hand_link_name",
+    "unitree_legged_const",
+    "use_sensor",
+    "num_upper_body_joints",
+)
 
 
 @dataclass(frozen=True)
@@ -79,20 +93,14 @@ class RobotConfig:
     """
 
     # =========================================================================
-    # Deprecation candidates with no defaults
+    # Deprecated: unread, removed after 2027-03-01
     # =========================================================================
 
-    dof_names_upper_body: tuple[str, ...]
-    """Upper body joint names (length: num_upper_body_joints).
+    dof_names_upper_body: tuple[str, ...] = ()
+    """Deprecated and unread. Upper body joint names."""
 
-    Subset of dof_names containing only upper body joints.
-    """
-
-    dof_names_lower_body: tuple[str, ...]
-    """Lower body joint names (length: num_joints - num_upper_body_joints).
-
-    Subset of dof_names containing only lower body joints (legs + waist).
-    """
+    dof_names_lower_body: tuple[str, ...] = ()
+    """Deprecated and unread. Lower body joint names."""
 
     # =========================================================================
     # Control Gains (OPTIONAL - can be loaded from ONNX metadata)
@@ -187,24 +195,20 @@ class RobotConfig:
     # =========================================================================
 
     torso_link_name: str = "torso_link"
-    """Name of the torso/base link in the robot model."""
+    """Deprecated and unread. Name of the torso/base link in the robot model."""
 
     left_hand_link_name: str | None = None
-    """Name of the left hand/end-effector link (if applicable)."""
+    """Deprecated and unread. Name of the left hand/end-effector link."""
 
     right_hand_link_name: str | None = None
-    """Name of the right hand/end-effector link (if applicable)."""
+    """Deprecated and unread. Name of the right hand/end-effector link."""
 
     # =========================================================================
     # SDK-Specific Configuration (optional)
     # =========================================================================
 
     unitree_legged_const: dict[str, Any] | None = None
-    """Unitree SDK-specific constants.
-
-    Contains protocol-specific values like HIGHLEVEL, LOWLEVEL, etc.
-    Only used when sdk_type='unitree'.
-    """
+    """Deprecated and unread. Unitree SDK protocol constants (HIGHLEVEL, LOWLEVEL, ...)."""
 
     weak_motor_joint_index: dict[str, int] | None = None
     """Mapping of joint names to their weak motor indices.
@@ -227,10 +231,10 @@ class RobotConfig:
     """Parallel mechanism joint names (optional, booster specific)."""
 
     use_sensor: bool = False
-    """Whether to use sensor feedback instead of joint states."""
+    """Deprecated and unread. Whether to use sensor feedback instead of joint states."""
 
     num_upper_body_joints: int = 14
-    """Number of upper body degrees of freedom."""
+    """Deprecated and unread. Number of upper body degrees of freedom."""
 
     # =========================================================================
     # Per-Robot Calibration
@@ -243,3 +247,13 @@ class RobotConfig:
     affecting the observation/state space. Converted to radians at init time.
     Length must equal num_joints when provided.
     """
+
+    def __post_init__(self) -> None:
+        for field in dataclasses.fields(self):
+            if field.name in _DEPRECATED_FIELDS and getattr(self, field.name) != field.default:
+                warnings.warn(
+                    f"RobotConfig.{field.name} is deprecated and unused. It will be removed after "
+                    f"{_DEPRECATED_FIELDS_REMOVAL_DATE}.",
+                    FutureWarning,
+                    stacklevel=3,
+                )

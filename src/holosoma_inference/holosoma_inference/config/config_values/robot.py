@@ -72,12 +72,10 @@ g1_29dof = RobotConfig(
     sdk_type="unitree",
     motor_type="serial",
     message_type="HG",
-    use_sensor=False,
 
     # Dimensions
     num_motors=29,
     num_joints=29,
-    num_upper_body_joints=14,
 
     # Default Positions
     default_dof_angles=_G1_29DOF_DEFAULT_ANGLES,
@@ -97,35 +95,7 @@ g1_29dof = RobotConfig(
         "right_shoulder_pitch_joint", "right_shoulder_roll_joint", "right_shoulder_yaw_joint", "right_elbow_joint",
         "right_wrist_roll_joint", "right_wrist_pitch_joint", "right_wrist_yaw_joint",
     ),
-    dof_names_upper_body=(
-        "left_shoulder_pitch_joint", "left_shoulder_roll_joint", "left_shoulder_yaw_joint", "left_elbow_joint",
-        "left_wrist_roll_joint", "left_wrist_pitch_joint", "left_wrist_yaw_joint",
-        "right_shoulder_pitch_joint", "right_shoulder_roll_joint", "right_shoulder_yaw_joint", "right_elbow_joint",
-        "right_wrist_roll_joint", "right_wrist_pitch_joint", "right_wrist_yaw_joint",
-    ),
-    dof_names_lower_body=(
-        "left_hip_yaw_joint", "left_hip_roll_joint", "left_hip_pitch_joint",
-        "left_knee_joint", "left_ankle_pitch_joint", "left_ankle_roll_joint",
-        "right_hip_yaw_joint", "right_hip_roll_joint", "right_hip_pitch_joint",
-        "right_knee_joint", "right_ankle_pitch_joint", "right_ankle_roll_joint",
-        "waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint",
-    ),
 
-    # Link Names
-    torso_link_name="torso_link",
-    left_hand_link_name="left_rubber_hand",
-    right_hand_link_name="right_rubber_hand",
-
-    # Unitree-Specific Constants
-    unitree_legged_const={
-        "HIGHLEVEL": 238,
-        "LOWLEVEL": 255,
-        "TRIGERLEVEL": 240,
-        "PosStopF": 2146000000.0,
-        "VelStopF": 16000.0,
-        "MODE_MACHINE": 5,
-        "MODE_PR": 0,
-    },
     weak_motor_joint_index={
         "left_hip_yaw_joint": 0, "left_hip_roll_joint": 1, "left_hip_pitch_joint": 2,
         "left_knee_joint": 3, "left_ankle_pitch_joint": 4, "left_ankle_roll_joint": 5,
@@ -166,12 +136,10 @@ t1_29dof = RobotConfig(
     sdk_type="booster",  # T1 uses booster SDK
     motor_type="serial",
     message_type="HG",  # Using default
-    use_sensor=False,
 
     # Dimensions
     num_motors=29,
     num_joints=29,
-    num_upper_body_joints=16,  # T1 has 16 upper body joints (includes head)
 
     # Default Positions
     default_dof_angles=_T1_29DOF_DEFAULT_ANGLES,
@@ -192,28 +160,8 @@ t1_29dof = RobotConfig(
         "Right_Hip_Pitch", "Right_Hip_Roll", "Right_Hip_Yaw",
         "Right_Knee_Pitch", "Right_Ankle_Pitch", "Right_Ankle_Roll",
     ),
-    dof_names_upper_body=(
-        "AAHead_yaw", "Head_pitch",
-        "Left_Shoulder_Pitch", "Left_Shoulder_Roll", "Left_Elbow_Pitch", "Left_Elbow_Yaw",
-        "Left_Wrist_Pitch", "Left_Wrist_Yaw", "Left_Hand_Roll",
-        "Right_Shoulder_Pitch", "Right_Shoulder_Roll", "Right_Elbow_Pitch", "Right_Elbow_Yaw",
-        "Right_Wrist_Pitch", "Right_Wrist_Yaw", "Right_Hand_Roll",
-    ),
-    dof_names_lower_body=(
-        "Waist",
-        "Left_Hip_Pitch", "Left_Hip_Roll", "Left_Hip_Yaw",
-        "Left_Knee_Pitch", "Left_Ankle_Pitch", "Left_Ankle_Roll",
-        "Right_Hip_Pitch", "Right_Hip_Roll", "Right_Hip_Yaw",
-        "Right_Knee_Pitch", "Right_Ankle_Pitch", "Right_Ankle_Roll",
-    ),
-
-    # Link Names
-    torso_link_name="Trunk",
-    left_hand_link_name=None,
-    right_hand_link_name=None,
 
     # Set unitree-specific values to `None`
-    unitree_legged_const=None,
     weak_motor_joint_index=None,
     motion=None,
 )

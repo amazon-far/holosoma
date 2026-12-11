@@ -15,12 +15,8 @@ robot:
     waist_yaw_joint, waist_roll_joint, waist_pitch_joint, left_shoulder_pitch_joint, left_shoulder_roll_joint, left_shoulder_yaw_joint,
     left_elbow_joint, left_wrist_roll_joint, left_wrist_pitch_joint, left_wrist_yaw_joint, right_shoulder_pitch_joint, right_shoulder_roll_joint,
     right_shoulder_yaw_joint, right_elbow_joint, right_wrist_roll_joint, right_wrist_pitch_joint, right_wrist_yaw_joint]
-  dof_names_upper_body: [left_shoulder_pitch_joint, left_shoulder_roll_joint, left_shoulder_yaw_joint, left_elbow_joint, left_wrist_roll_joint,
-    left_wrist_pitch_joint, left_wrist_yaw_joint, right_shoulder_pitch_joint, right_shoulder_roll_joint, right_shoulder_yaw_joint,
-    right_elbow_joint, right_wrist_roll_joint, right_wrist_pitch_joint, right_wrist_yaw_joint]
-  dof_names_lower_body: [left_hip_yaw_joint, left_hip_roll_joint, left_hip_pitch_joint, left_knee_joint, left_ankle_pitch_joint,
-    left_ankle_roll_joint, right_hip_yaw_joint, right_hip_roll_joint, right_hip_pitch_joint, right_knee_joint, right_ankle_pitch_joint,
-    right_ankle_roll_joint, waist_yaw_joint, waist_roll_joint, waist_pitch_joint]
+  dof_names_upper_body: []
+  dof_names_lower_body: []
   motor_kp: null
   motor_kd: null
   default_per_joint_action_scale: [0.547546465219, 0.350661466378, 0.547546465219, 0.350661466378, 0.438577313919, 0.438577313919,
@@ -37,16 +33,9 @@ robot:
   num_motors: 29
   num_joints: 29
   torso_link_name: torso_link
-  left_hand_link_name: left_rubber_hand
-  right_hand_link_name: right_rubber_hand
-  unitree_legged_const:
-    HIGHLEVEL: 238
-    LOWLEVEL: 255
-    TRIGERLEVEL: 240
-    PosStopF: 2146000000.0
-    VelStopF: 16000.0
-    MODE_MACHINE: 5
-    MODE_PR: 0
+  left_hand_link_name: null
+  right_hand_link_name: null
+  unitree_legged_const: null
   weak_motor_joint_index:
     left_hip_yaw_joint: 0
     left_hip_roll_joint: 1
@@ -168,12 +157,8 @@ secondary:
       waist_yaw_joint, waist_roll_joint, waist_pitch_joint, left_shoulder_pitch_joint, left_shoulder_roll_joint, left_shoulder_yaw_joint,
       left_elbow_joint, left_wrist_roll_joint, left_wrist_pitch_joint, left_wrist_yaw_joint, right_shoulder_pitch_joint, right_shoulder_roll_joint,
       right_shoulder_yaw_joint, right_elbow_joint, right_wrist_roll_joint, right_wrist_pitch_joint, right_wrist_yaw_joint]
-    dof_names_upper_body: [left_shoulder_pitch_joint, left_shoulder_roll_joint, left_shoulder_yaw_joint, left_elbow_joint,
-      left_wrist_roll_joint, left_wrist_pitch_joint, left_wrist_yaw_joint, right_shoulder_pitch_joint, right_shoulder_roll_joint,
-      right_shoulder_yaw_joint, right_elbow_joint, right_wrist_roll_joint, right_wrist_pitch_joint, right_wrist_yaw_joint]
-    dof_names_lower_body: [left_hip_yaw_joint, left_hip_roll_joint, left_hip_pitch_joint, left_knee_joint, left_ankle_pitch_joint,
-      left_ankle_roll_joint, right_hip_yaw_joint, right_hip_roll_joint, right_hip_pitch_joint, right_knee_joint, right_ankle_pitch_joint,
-      right_ankle_roll_joint, waist_yaw_joint, waist_roll_joint, waist_pitch_joint]
+    dof_names_upper_body: []
+    dof_names_lower_body: []
     motor_kp: null
     motor_kd: null
     default_per_joint_action_scale: [0.547546465219, 0.350661466378, 0.547546465219, 0.350661466378, 0.438577313919, 0.438577313919,
@@ -190,16 +175,9 @@ secondary:
     num_motors: 29
     num_joints: 29
     torso_link_name: torso_link
-    left_hand_link_name: left_rubber_hand
-    right_hand_link_name: right_rubber_hand
-    unitree_legged_const:
-      HIGHLEVEL: 238
-      LOWLEVEL: 255
-      TRIGERLEVEL: 240
-      PosStopF: 2146000000.0
-      VelStopF: 16000.0
-      MODE_MACHINE: 5
-      MODE_PR: 0
+    left_hand_link_name: null
+    right_hand_link_name: null
+    unitree_legged_const: null
     weak_motor_joint_index:
       left_hip_yaw_joint: 0
       left_hip_roll_joint: 1
