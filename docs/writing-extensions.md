@@ -380,8 +380,6 @@ A custom task can take settings of its own through an `EnvConfig` subclass.
 Subclass `ExperimentConfig` with the same extra fields and point it at the env config:
 
 ```python
-from typing import Any, ClassVar
-
 from pydantic.dataclasses import dataclass
 
 from holosoma.config_types.env import EnvConfig
@@ -396,10 +394,10 @@ class ServedEnvConfig(EnvConfig):
 @dataclass(frozen=True)
 class ServedExperimentConfig(ExperimentConfig):
     env_class: str = "my_extension.task.ServedTask"
-    env_config_class: ClassVar[type[Any] | None] = ServedEnvConfig
+    env_config_class = ServedEnvConfig
     address: str = "127.0.0.1:50051"
 ```
 
 The experiment's extra fields are CLI flags (`--address`), and `get_tyro_env_config()` copies them into the `EnvConfig` subclass, so the task reads `self.config.address`.
-`env_config_class` is annotated `type[Any]` because `holosoma.config_types.env` imports the experiment module.
 Saved configs record the experiment class, so evaluating a checkpoint rebuilds the subclass with its settings.
+This needs the class in an importable module, such as an installed package; a class from an `--import-file` reloads as `ExperimentConfig`.

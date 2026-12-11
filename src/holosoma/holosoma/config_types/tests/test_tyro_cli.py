@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import io
 from contextlib import redirect_stderr, redirect_stdout
-from typing import Any, ClassVar
 
 import pytest
 import tyro
@@ -147,7 +146,7 @@ class _ExtendedEnvConfig(EnvConfig):
 
 @dataclass(frozen=True)
 class _ExtendedExperimentConfig(ExperimentConfig):
-    env_config_class: ClassVar[type[Any] | None] = _ExtendedEnvConfig
+    env_config_class = _ExtendedEnvConfig
     task_setting: int = 0
 
 
@@ -162,7 +161,7 @@ def test_experiment_fields_reach_an_env_config_subclass() -> None:
 def test_env_config_subclass_fields_must_exist_on_the_experiment() -> None:
     @dataclass(frozen=True)
     class Unpaired(ExperimentConfig):
-        env_config_class: ClassVar[type[Any] | None] = _ExtendedEnvConfig
+        env_config_class = _ExtendedEnvConfig
 
     with pytest.raises(ValueError, match=r"\['task_setting'\]"):
         get_tyro_env_config(Unpaired())

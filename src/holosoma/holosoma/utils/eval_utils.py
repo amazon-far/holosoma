@@ -148,7 +148,13 @@ def _terms_named(manager: Any, func_suffix: str) -> list[dict[str, Any]]:
 def _experiment_config_from_saved(config_data: dict[str, Any]) -> ExperimentConfig:
     """Transition historical saved fields; CLI/YAML inputs keep the current schema."""
     config_data = dict(config_data)
-    config_class = get_class(config_data.pop(CONFIG_CLASS_KEY, "holosoma.config_types.experiment.ExperimentConfig"))
+    class_path = config_data.pop(CONFIG_CLASS_KEY, None)
+    config_class: type[ExperimentConfig] = ExperimentConfig
+    if class_path is not None:
+        try:
+            config_class = get_class(class_path)
+        except (ImportError, AttributeError):
+            logger.warning(f"Saved config class {class_path} is not importable; loading it as ExperimentConfig.")
     if not issubclass(config_class, ExperimentConfig):
         raise TypeError(f"Saved config class {config_class.__name__} is not an ExperimentConfig subclass")
     data = _fold_task_subclass(migrate_legacy_experiment_config(config_data))

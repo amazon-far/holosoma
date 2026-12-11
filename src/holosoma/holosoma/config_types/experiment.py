@@ -136,6 +136,7 @@ class ExperimentConfig:
 
     env_class: str = "holosoma.envs.policy_task.PolicyTask"
 
+    # type[Any]: holosoma.config_types.env imports this module, so EnvConfig can't be named here.
     env_config_class: ClassVar[type[Any] | None] = None
     """EnvConfig subclass to build for the task, or None for EnvConfig. Fields it adds are filled from the
     experiment fields of the same name."""
