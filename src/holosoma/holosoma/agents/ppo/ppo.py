@@ -12,13 +12,16 @@ from loguru import logger
 from rich.console import Console
 from torch import nn
 from torch.distributions import Normal, kl_divergence
-from torch.utils.tensorboard import SummaryWriter as TensorboardSummaryWriter
 
 from holosoma.agents.base_algo.base_algo import BaseAlgo
-from holosoma.agents.modules.advantages import compute_gae_returns, normalize_advantages
+from holosoma.agents.modules.advantages import (
+    clipped_surrogate_loss,
+    clipped_value_loss,
+    gae_returns_and_advantages,
+    timeout_bootstrap,
+)
 from holosoma.agents.modules.augmentation_utils import SymmetryUtils
 from holosoma.agents.modules.data_utils import RolloutStorage
-from holosoma.agents.modules.logging_utils import LoggingHelper
 from holosoma.agents.modules.module_utils import (
     setup_ppo_actor_module,
     setup_ppo_critic_module,
@@ -26,15 +29,6 @@ from holosoma.agents.modules.module_utils import (
 from holosoma.config_types.algo import PPOConfig
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.utils.helpers import instantiate
-from holosoma.utils.inference_helpers import (
-    attach_onnx_metadata,
-    export_motion_and_policy_as_onnx,
-    export_policy_as_onnx,
-    get_action_scales_from_env,
-    get_command_ranges_from_env,
-    get_control_gains_from_env,
-    get_urdf_text_from_robot_config,
-)
 
 console = Console()
 
@@ -195,18 +189,7 @@ class PPO(BaseAlgo):
         multi_gpu_cfg: dict[str, int] | None = None,
     ) -> None:
         super().__init__(env, config, device, multi_gpu_cfg)
-        self.log_dir = log_dir
-        self.writer = TensorboardSummaryWriter(log_dir=self.log_dir, flush_secs=10)
-        self.logging_helper = LoggingHelper(
-            self.writer,
-            self.log_dir,
-            device=self.device,
-            num_envs=self.env.num_envs,
-            num_steps_per_env=self.config.num_steps_per_env,
-            num_learning_iterations=self.config.num_learning_iterations,
-            is_main_process=self.is_main_process,
-            num_gpus=self.gpu_world_size,
-        )
+        self._init_logging(log_dir, self.config.num_steps_per_env, self.config.num_learning_iterations)
 
         self._init_config()
 
@@ -418,8 +401,8 @@ class PPO(BaseAlgo):
                     final_critic_obs = torch.cat([infos["final_observations"][k] for k in self.critic_obs_keys], dim=1)
                     final_critic_obs = self._normalize_critic_obs(final_critic_obs, update=False)
                     final_values = self.critic.evaluate({"critic_obs": final_critic_obs}).detach()
-                    final_rewards += torch.where(
-                        infos["time_outs"].to(self.device), self.config.gamma * torch.squeeze(final_values, 1), 0.0
+                    final_rewards += timeout_bootstrap(
+                        infos["time_outs"].to(self.device), final_values, self.config.gamma
                     )
 
                 # Add transition to storage
@@ -466,9 +449,15 @@ class PPO(BaseAlgo):
         dones: torch.Tensor,
         rewards: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        returns = compute_gae_returns(last_values, values, dones, rewards, self.config.gamma, self.config.lam)
-        advantages = normalize_advantages(returns - values, self.gpu_world_size if self.is_multi_gpu else None)
-        return returns, advantages
+        return gae_returns_and_advantages(
+            last_values,
+            values,
+            dones,
+            rewards,
+            self.config.gamma,
+            self.config.lam,
+            self.gpu_world_size if self.is_multi_gpu else None,
+        )
 
     def _training_step(self) -> dict[str, float]:
         generator = self.storage.mini_batch_generator(self.config.num_mini_batches, self.config.num_learning_epochs)
@@ -566,21 +555,10 @@ class PPO(BaseAlgo):
             # Compute the KL divergence between the old and new action distributions
             kl_mean = self._compute_kl_div(old_mu_batch, old_sigma_batch, mu_batch, sigma_batch)
 
-        # Surrogate loss
-        ratio = torch.exp(actions_log_prob_batch - torch.squeeze(old_actions_log_prob_batch))
-        surrogate = -torch.squeeze(advantages_batch) * ratio
-        surrogate_clipped = -torch.squeeze(advantages_batch) * torch.clamp(
-            ratio, 1.0 - self.config.clip_param, 1.0 + self.config.clip_param
-        )
-        surrogate_loss = torch.max(surrogate, surrogate_clipped).mean()
-
-        # Value function loss
-        value_clipped = target_values_batch + (value_batch - target_values_batch).clamp(
-            -self.config.clip_param, self.config.clip_param
-        )
-        value_losses = (value_batch - returns_batch).pow(2)
-        value_losses_clipped = (value_clipped - returns_batch).pow(2)
-        value_loss = torch.max(value_losses, value_losses_clipped).mean()
+        surrogate_loss = clipped_surrogate_loss(
+            actions_log_prob_batch, old_actions_log_prob_batch, advantages_batch, self.config.clip_param
+        ).mean()
+        value_loss = clipped_value_loss(value_batch, target_values_batch, returns_batch, self.config.clip_param)
 
         if self.use_symmetry and (self.config.symmetry_actor_coef > 0.0 or self.config.symmetry_critic_coef > 0.0):
             mean_actions_batch = self.actor.action_mean
@@ -716,50 +694,13 @@ class PPO(BaseAlgo):
         # Set model to evaluation mode for export so we don't affect gradients mid-rollout
         self._eval_mode()
 
-        # Save the .onnx file to filesystem
-        motion_command = self.env.command_manager.get_state("motion_command")
-        if motion_command is not None:
-            export_motion_and_policy_as_onnx(
-                self.actor_onnx_wrapper,
-                motion_command,
-                onnx_file_path,
-                self.device,
-            )
-        else:
-            export_policy_as_onnx(
-                wrapper=self.actor_onnx_wrapper,
-                onnx_file_path=onnx_file_path,
-                example_obs_dict={"actor_obs": self._get_zero_input()},
-            )
-
-        # Extract control gains and velocity limits & attach to onnx as metadata
-        kp_list, kd_list = get_control_gains_from_env(self.env)
-        cmd_ranges = get_command_ranges_from_env(self.env)
-        action_scale_metadata = get_action_scales_from_env(self.env).detach().cpu().tolist()
-        # Extract URDF text from the robot config
-        urdf_file_path, urdf_str = get_urdf_text_from_robot_config(self.env.robot_config)
-        observation_manager = self.env.observation_manager
-
-        metadata = {
-            "dof_names": self.env.robot_config.dof_names,
-            "kp": kp_list,
-            "kd": kd_list,
-            "action_scale": action_scale_metadata,
-            "command_ranges": cmd_ranges,
-            "robot_urdf": urdf_str,
-            "robot_urdf_path": urdf_file_path,
-            "observation_layout": observation_manager.get_observation_layout(self.actor_obs_keys),
-            "observation_clip": observation_manager.cfg.clip_observations,
-        }
-        metadata.update(self._checkpoint_metadata(iteration=self.current_learning_iteration))
-
-        attach_onnx_metadata(
-            onnx_path=onnx_file_path,
-            metadata=metadata,
+        self._export_policy_onnx(
+            onnx_file_path,
+            self.env,
+            self.actor_obs_keys,
+            self._get_zero_input(),
+            self.current_learning_iteration,
         )
-
-        # Upload the .onnx file to wandb
-        self.logging_helper.save_to_wandb(onnx_file_path)
 
         # Restore original training state
         if was_training:
@@ -777,34 +718,12 @@ class PPO(BaseAlgo):
         self.logging_helper.post_epoch_logging(it=it, loss_dict=loss_dict, extra_log_dicts=extra_log_dicts)
 
     def _reduce_parameters(self) -> None:
-        models: list[nn.Module] = [self.actor, self.critic]
-        grads = [param.grad.view(-1) for model in models for param in model.parameters() if param.grad is not None]
-        if not grads:
-            return
-        all_grads = torch.cat(grads)
-
-        torch.distributed.all_reduce(all_grads, op=torch.distributed.ReduceOp.SUM)
-        all_grads /= self.gpu_world_size
-
-        offset = 0
-        for model in models:
-            for param in model.parameters():
-                if param.grad is not None:
-                    numel = param.numel()
-                    param.grad.data.copy_(all_grads[offset : offset + numel].view_as(param.grad))
-                    offset += numel
+        """Average actor and critic gradients across ranks."""
+        self._all_reduce_grads(itertools.chain(self.actor.parameters(), self.critic.parameters()))
 
     def _synchronize_model_weights(self) -> None:
-        """Synchronize actor and critic weights across all GPUs."""
-        # Broadcast actor weights from rank 0 to all other ranks
-        for param in self.actor.parameters():
-            torch.distributed.broadcast(param.data, src=0)
-
-        # Broadcast critic weights from rank 0 to all other ranks
-        for param in self.critic.parameters():
-            torch.distributed.broadcast(param.data, src=0)
-
-        logger.info(f"Synchronized model weights across {self.gpu_world_size} GPUs")
+        """Start every rank from rank zero's actor and critic weights."""
+        self._broadcast_from_rank_zero(itertools.chain(self.actor.parameters(), self.critic.parameters()))
 
     ##########################################################################################
     # Code for Evaluation

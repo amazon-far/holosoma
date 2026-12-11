@@ -19,23 +19,13 @@ from holosoma.agents.fast_sac.fast_sac_utils import (
     save_params,
 )
 from holosoma.agents.modules.augmentation_utils import SymmetryUtils
-from holosoma.agents.modules.logging_utils import LoggingHelper
 from holosoma.config_types.algo import FastSACConfig
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.utils.average_meters import TensorAverageMeterDict
-from holosoma.utils.inference_helpers import (
-    attach_onnx_metadata,
-    export_motion_and_policy_as_onnx,
-    export_policy_as_onnx,
-    get_action_scales_from_env,
-    get_command_ranges_from_env,
-    get_control_gains_from_env,
-    get_urdf_text_from_robot_config,
-)
+from holosoma.utils.inference_helpers import get_action_scales_from_env
 from holosoma.utils.safe_torch_import import (
     F,
     GradScaler,
-    TensorboardSummaryWriter,
     TensorDict,
     autocast,
     nn,
@@ -202,19 +192,8 @@ class FastSACAgent(BaseAlgo):
 
         super().__init__(wrapped_env, config, device, multi_gpu_cfg)  # type: ignore[arg-type]
         self.unwrapped_env = env
-        self.log_dir = log_dir
         self.global_step = 0
-        self.writer = TensorboardSummaryWriter(log_dir=self.log_dir, flush_secs=10)
-        self.logging_helper = LoggingHelper(
-            self.writer,
-            self.log_dir,
-            device=self.device,
-            num_envs=self.env.num_envs,
-            num_steps_per_env=config.logging_interval,
-            num_learning_iterations=config.num_learning_iterations,
-            is_main_process=self.is_main_process,
-            num_gpus=self.gpu_world_size,
-        )
+        self._init_logging(log_dir, config.logging_interval, config.num_learning_iterations)
 
         self.training_metrics = TensorAverageMeterDict()
 
@@ -347,44 +326,17 @@ class FastSACAgent(BaseAlgo):
             yield
 
     def _synchronize_model_parameters(self) -> None:
-        """Synchronize actor, qnet, and log_alpha parameters across all GPUs."""
-        # Broadcast actor weights from rank 0 to all other ranks
-        for param in self.actor.parameters():
-            torch.distributed.broadcast(param.data, src=0)
-
-        # Broadcast qnet weights from rank 0 to all other ranks
-        for param in self.qnet.parameters():
-            torch.distributed.broadcast(param.data, src=0)
-
-        # Broadcast log_alpha parameter from rank 0 to all other ranks
-        torch.distributed.broadcast(self.log_alpha.data, src=0)
-
-        # Load qnet_target weights from synced qnet
+        """Start every rank from rank zero's actor, qnet and log_alpha, and copy the qnet into its target."""
+        self._broadcast_from_rank_zero(
+            itertools.chain(self.actor.parameters(), self.qnet.parameters(), [self.log_alpha])
+        )
         self.qnet_target.load_state_dict(self.qnet.state_dict())
 
-        logger.info(f"Synchronized model parameters across {self.gpu_world_size} GPUs")
-
     def _all_reduce_model_grads(self, model: nn.Module) -> None:
-        """Batches and all-reduces gradients across GPUs to reduce NCCL call count.
-
-        This flattens all existing parameter gradients into a single contiguous
-        tensor, performs one all_reduce, averages by world size, and then
-        scatters the reduced values back into the original gradient tensors.
-        """
+        """Average ``model``'s gradients across ranks."""
         if not self.is_multi_gpu:
             return
-        grads = [p.grad.view(-1) for p in model.parameters() if p.grad is not None]
-        if not grads:
-            return
-        flat = torch.cat(grads)
-        torch.distributed.all_reduce(flat, op=torch.distributed.ReduceOp.SUM)
-        flat /= self.gpu_world_size
-        offset = 0
-        for p in model.parameters():
-            if p.grad is not None:
-                n = p.numel()
-                p.grad.copy_(flat[offset : offset + n].view_as(p.grad))
-                offset += n
+        self._all_reduce_grads(model.parameters())
 
     def _update_main(
         self, data: TensorDict
@@ -909,48 +861,13 @@ class FastSACAgent(BaseAlgo):
         # Create dummy all-zero input for ONNX tracing.
         example_input_list = torch.zeros(1, self.actor_obs_dim, device="cpu")
 
-        motion_command = self.unwrapped_env.command_manager.get_state("motion_command")
-        if motion_command is not None:
-            export_motion_and_policy_as_onnx(
-                self.actor_onnx_wrapper,
-                motion_command,
-                onnx_file_path,
-                self.device,
-            )
-        else:
-            export_policy_as_onnx(
-                wrapper=self.actor_onnx_wrapper,
-                onnx_file_path=onnx_file_path,
-                example_obs_dict={"actor_obs": example_input_list},
-            )
-
-        # Extract control gains and velocity limits & attach to onnx as metadata
-        kp_list, kd_list = get_control_gains_from_env(self.unwrapped_env)
-        cmd_ranges = get_command_ranges_from_env(self.unwrapped_env)
-        action_scale_metadata = get_action_scales_from_env(self.unwrapped_env).detach().cpu().tolist()
-        # Extract URDF text from the robot config
-        urdf_file_path, urdf_str = get_urdf_text_from_robot_config(self.env.robot_config)
-        observation_manager = self.unwrapped_env.observation_manager
-
-        metadata = {
-            "dof_names": self.env.robot_config.dof_names,
-            "kp": kp_list,
-            "kd": kd_list,
-            "action_scale": action_scale_metadata,
-            "command_ranges": cmd_ranges,
-            "robot_urdf": urdf_str,
-            "robot_urdf_path": urdf_file_path,
-            "observation_layout": observation_manager.get_observation_layout(self.config.actor_obs_keys),
-            "observation_clip": observation_manager.cfg.clip_observations,
-        }
-        metadata.update(self._checkpoint_metadata(iteration=self.global_step))
-
-        attach_onnx_metadata(
-            onnx_path=onnx_file_path,
-            metadata=metadata,
+        self._export_policy_onnx(
+            onnx_file_path,
+            self.unwrapped_env,
+            self.config.actor_obs_keys,
+            example_input_list,
+            self.global_step,
         )
-
-        self.logging_helper.save_to_wandb(onnx_file_path)
 
         # Restore original training state
         if was_training:

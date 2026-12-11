@@ -33,7 +33,12 @@ from typing_extensions import NotRequired
 
 from holosoma.agents.distillation.base import CRITIC_GROUP, DistillationBase
 from holosoma.agents.distillation_ppo.rollout_storage import RolloutStorageDistillation
-from holosoma.agents.modules.advantages import compute_gae_returns, normalize_advantages
+from holosoma.agents.modules.advantages import (
+    clipped_surrogate_loss,
+    clipped_value_loss,
+    gae_returns_and_advantages,
+    timeout_bootstrap,
+)
 from holosoma.agents.modules.module_utils import setup_student_teacher_module
 from holosoma.agents.modules.student_teacher_modules import StudentTeacherCritic
 from holosoma.config_types.algo import DistillationPPOConfig
@@ -217,9 +222,7 @@ class DistillationPPO(DistillationBase):
                 if time_outs is not None and final_critic_obs is not None:
                     # Final observations of envs that did not just time out are stale.
                     final_values = self.policy.evaluate({"critic_obs": final_critic_obs}).detach()
-                    final_rewards += torch.where(
-                        time_outs.to(self.device), self.config.gamma * torch.squeeze(final_values, 1), 0.0
-                    )
+                    final_rewards += timeout_bootstrap(time_outs.to(self.device), final_values, self.config.gamma)
 
                 self.storage.add(
                     **obs,
@@ -262,9 +265,15 @@ class DistillationPPO(DistillationBase):
         dones: torch.Tensor,
         rewards: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        returns = compute_gae_returns(last_values, values, dones, rewards, self.config.gamma, self.config.lam)
-        advantages = normalize_advantages(returns - values, self.gpu_world_size if self.is_multi_gpu else None)
-        return returns, advantages
+        return gae_returns_and_advantages(
+            last_values,
+            values,
+            dones,
+            rewards,
+            self.config.gamma,
+            self.config.lam,
+            self.gpu_world_size if self.is_multi_gpu else None,
+        )
 
     # ------------------------------------------------------------ training step
 
@@ -420,20 +429,9 @@ class DistillationPPO(DistillationBase):
         else:
             kl_mean = torch.tensor(0.0, device=self.device)
 
-        # Surrogate loss.
-        ratio = torch.exp(log_prob - torch.squeeze(old_log_prob))
-        surrogate = -torch.squeeze(advantages) * ratio
-        surrogate_clipped = -torch.squeeze(advantages) * torch.clamp(
-            ratio, 1.0 - self.config.clip_param, 1.0 + self.config.clip_param
-        )
-        surrogate_per_sample = torch.max(surrogate, surrogate_clipped)
+        surrogate_per_sample = clipped_surrogate_loss(log_prob, old_log_prob, advantages, self.config.clip_param)
         surrogate_loss = surrogate_per_sample.mean()
-
-        # Clipped value loss.
-        value_clipped = target_values + (value - target_values).clamp(-self.config.clip_param, self.config.clip_param)
-        value_losses = (value - returns).pow(2)
-        value_losses_clipped = (value_clipped - returns).pow(2)
-        value_loss = torch.max(value_losses, value_losses_clipped).mean()
+        value_loss = clipped_value_loss(value, target_values, returns, self.config.clip_param)
 
         entropy_mean = entropy.mean()
 
