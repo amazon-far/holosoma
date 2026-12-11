@@ -364,6 +364,7 @@ class PPO(BaseAlgo):
         for obs_key in obs_dict:
             obs_dict[obs_key] = obs_dict[obs_key].to(self.device)
 
+        last_saved_iteration: int | None = None
         for it in range(
             self.current_learning_iteration,
             self.current_learning_iteration + self.config.num_learning_iterations,
@@ -386,8 +387,9 @@ class PPO(BaseAlgo):
             if it % self.config.save_interval == 0 and self.is_main_process:
                 self.save(os.path.join(self.log_dir, f"model_{it:05d}.pt"))
                 self.export(onnx_file_path=os.path.join(self.log_dir, f"model_{it:05d}.onnx"))
+                last_saved_iteration = it
 
-        if self.is_main_process:
+        if self.is_main_process and last_saved_iteration != self.current_learning_iteration:
             self.save(os.path.join(self.log_dir, f"model_{self.current_learning_iteration:05d}.pt"))
             self.export(onnx_file_path=os.path.join(self.log_dir, f"model_{self.current_learning_iteration:05d}.onnx"))
 

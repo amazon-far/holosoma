@@ -685,6 +685,7 @@ class FastSACAgent(BaseAlgo):
         actor_loss = torch.tensor(0.0, device=device)
         actor_grad_norm = torch.tensor(0.0, device=device)
         pbar = tqdm.tqdm(total=args.num_learning_iterations, initial=self.global_step)
+        last_saved_step: int | None = None
 
         while self.global_step <= args.num_learning_iterations:
             if uses_cudagraphs:
@@ -806,6 +807,7 @@ class FastSACAgent(BaseAlgo):
                         logger.info(f"Saving model at global step {self.global_step}")
                         self.save(os.path.join(self.log_dir, f"model_{self.global_step:07d}.pt"))
                         self.export(onnx_file_path=os.path.join(self.log_dir, f"model_{self.global_step:07d}.onnx"))
+                        last_saved_step = self.global_step
 
             # Avoid global_step being incremented beyond args.num_learning_iterations, so that the final checkpoint is
             # saved at exactly args.num_learning_iterations. In the `while` condition, we check for self.global_step <=
@@ -816,7 +818,7 @@ class FastSACAgent(BaseAlgo):
             self.global_step += 1
             pbar.update(1)
 
-        if self.is_main_process:
+        if self.is_main_process and last_saved_step != self.global_step:
             self.save(os.path.join(self.log_dir, f"model_{self.global_step:07d}.pt"))
             self.export(onnx_file_path=os.path.join(self.log_dir, f"model_{self.global_step:07d}.onnx"))
 

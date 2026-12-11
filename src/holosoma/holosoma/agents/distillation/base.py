@@ -281,6 +281,7 @@ class DistillationBase(BaseAlgo):
         )
         start_iter = self.current_learning_iteration
         stop_iter = start_iter + total_iters
+        last_saved_iteration: int | None = None
 
         for it in range(start_iter, stop_iter):
             # Warm-up is an absolute initial-training window. A resumed run must
@@ -306,8 +307,13 @@ class DistillationBase(BaseAlgo):
 
             if it % self.config.save_interval == 0 and self.is_main_process:
                 self.save(os.path.join(self.log_dir, f"model_{it:05d}.pt"))
+                last_saved_iteration = it
 
-        if self.is_main_process and self.current_learning_iteration > start_iter:
+        if (
+            self.is_main_process
+            and self.current_learning_iteration > start_iter
+            and last_saved_iteration != self.last_completed_iteration
+        ):
             self.save(os.path.join(self.log_dir, f"model_{self.last_completed_iteration:05d}.pt"))
 
     def _on_iteration_start(self, iteration: int) -> None:

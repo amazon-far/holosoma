@@ -99,10 +99,14 @@ def test_learn_synchronizes_curriculum_every_iteration_on_multi_gpu(
     assert events == [("sync", 2), ("rollout",), ("sync", 2), ("rollout",)]
 
 
+@pytest.mark.parametrize("save_interval", [1, 2])
 @pytest.mark.parametrize("algo_cls", [Distillation, DistillationPPO])
-def test_learn_leaves_export_ownership_to_application_save_hook(algo_cls: type[Distillation | DistillationPPO]) -> None:
+def test_learn_leaves_export_ownership_to_application_save_hook(
+    algo_cls: type[Distillation | DistillationPPO], save_interval: int
+) -> None:
     events: list[tuple[Any, ...]] = []
     algo = _stub_learn_loop(algo_cls, events)
+    algo.config.save_interval = save_interval
     algo.env = SimpleNamespace(reset_envs_idx=lambda: None, compute_reset_observations=dict)
     algo.is_multi_gpu = False
     algo.is_main_process = True
@@ -114,7 +118,8 @@ def test_learn_leaves_export_ownership_to_application_save_hook(algo_cls: type[D
 
     saved = [event[1] for event in events if event[0] == "save"]
     exported = [event[1] for event in events if event[0] == "export"]
-    assert saved == ["/tmp/run/model_00000.pt", "/tmp/run/model_00001.pt", "/tmp/run/model_00001.pt"]
+    # Each iteration is saved once, whether the in-loop interval or the final save writes it.
+    assert saved == ["/tmp/run/model_00000.pt", "/tmp/run/model_00001.pt"]
     assert exported == []
 
 
@@ -563,7 +568,7 @@ def test_learning_in_chunks_continues_after_the_completed_iteration(
     # The second call runs iteration 1, which is past the one-iteration warmup.
     assert warmup == [True, False]
     assert algo.current_learning_iteration == 2
-    assert saved == [f"/tmp/run/model_0000{i}.pt" for i in (0, 0, 1, 1)]
+    assert saved == ["/tmp/run/model_00000.pt", "/tmp/run/model_00001.pt"]
 
 
 @pytest.mark.parametrize("algo_cls", [Distillation, DistillationPPO])
