@@ -4,7 +4,7 @@ import dataclasses
 import datetime
 import json
 from contextlib import AbstractContextManager
-from typing import TYPE_CHECKING, Annotated, Any, Protocol, cast, runtime_checkable
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Protocol, cast, runtime_checkable
 
 import yaml
 from pydantic import model_validator
@@ -44,6 +44,9 @@ from holosoma.utils.config_registry import UseRegistry
 
 if TYPE_CHECKING:
     from holosoma.envs.policy_task import PolicyTask
+
+CONFIG_CLASS_KEY = "__config_class__"
+"""Saved-config key holding the experiment config's class path, so reloading restores subclasses."""
 
 
 def now_timestamp() -> str:
@@ -132,6 +135,11 @@ class ExperimentConfig:
     """Top-level experiment configuration used by the Tyro CLI."""
 
     env_class: str = "holosoma.envs.policy_task.PolicyTask"
+
+    # type[Any]: holosoma.config_types.env imports this module, so EnvConfig can't be named here.
+    env_config_class: ClassVar[type[Any] | None] = None
+    """EnvConfig subclass to build for the task, or None for EnvConfig. Fields it adds are filled from the
+    experiment fields of the same name."""
 
     device: str | None = None
     """Device for the task. None (the default) resolves from the simulator backend and process
@@ -294,7 +302,8 @@ class ExperimentConfig:
         """Return a JSON-friendly representation of the config."""
         # Directly using yaml.safe_dump does not handle string enums properly,
         # so round-trip through JSON to coerce typing objects into primitives.
-        return cast("dict[str, Any]", json.loads(json.dumps(dataclasses.asdict(self), default=_serialize_set)))
+        data = {**dataclasses.asdict(self), CONFIG_CLASS_KEY: f"{type(self).__module__}.{type(self).__qualname__}"}
+        return cast("dict[str, Any]", json.loads(json.dumps(data, default=_serialize_set)))
 
 
 def _serialize_set(value: Any) -> list[Any]:

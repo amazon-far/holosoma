@@ -6,8 +6,10 @@ from contextlib import redirect_stderr, redirect_stdout
 import pytest
 import tyro
 from pydantic import ValidationError
+from pydantic.dataclasses import dataclass
 
 from holosoma.config_types.distribution import DistributionSpec
+from holosoma.config_types.env import EnvConfig, get_tyro_env_config
 from holosoma.config_types.experiment import ExperimentConfig
 from holosoma.config_types.randomization import MujocoMaterialDR
 from holosoma.utils.tyro_utils import TYRO_CONIFG
@@ -135,3 +137,31 @@ def test_robot_tag_dict_rejects_new_key_at_cli() -> None:
     text = " ".join(err.getvalue().split())
     assert "Unrecognized" in text and "--robot.body-tags.#wings" in text
     assert "Unknown body" not in text
+
+
+@dataclass(frozen=True)
+class _ExtendedEnvConfig(EnvConfig):
+    task_setting: int = 0
+
+
+@dataclass(frozen=True)
+class _ExtendedExperimentConfig(ExperimentConfig):
+    env_config_class = _ExtendedEnvConfig
+    task_setting: int = 0
+
+
+def test_experiment_fields_reach_an_env_config_subclass() -> None:
+    cfg = tyro.cli(_ExtendedExperimentConfig, args=("--task-setting", "3"), config=TYRO_CONIFG)
+    env_config = get_tyro_env_config(cfg)
+    assert type(env_config) is _ExtendedEnvConfig
+    assert env_config.task_setting == 3
+    assert type(get_tyro_env_config(ExperimentConfig())) is EnvConfig
+
+
+def test_env_config_subclass_fields_must_exist_on_the_experiment() -> None:
+    @dataclass(frozen=True)
+    class Unpaired(ExperimentConfig):
+        env_config_class = _ExtendedEnvConfig
+
+    with pytest.raises(ValueError, match=r"\['task_setting'\]"):
+        get_tyro_env_config(Unpaired())

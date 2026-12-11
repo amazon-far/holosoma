@@ -10,8 +10,9 @@ import pytest
 import torch
 import yaml
 from omegaconf import OmegaConf
+from pydantic.dataclasses import dataclass
 
-from holosoma.config_types.experiment import ExperimentConfig
+from holosoma.config_types.experiment import CONFIG_CLASS_KEY, ExperimentConfig
 from holosoma.config_types.mujoco import MujocoConfig, MujocoWarpConfig
 from holosoma.config_values.simulator import SIMULATOR_REGISTRY
 from holosoma.utils.config_utils import CONFIG_NAME
@@ -204,6 +205,28 @@ def test_load_saved_experiment_config_from_checkpoint(tmp_path: Path) -> None:
     loaded_cfg, run_path = load_saved_experiment_config(checkpoint_cfg)
     assert loaded_cfg == cfg
     assert run_path == "entity/project/run"
+
+
+@dataclass(frozen=True)
+class _ServedExperimentConfig(ExperimentConfig):
+    address: str = ""
+
+
+@pytest.mark.parametrize("source", ["checkpoint", "wandb"])
+def test_saved_config_restores_experiment_subclass(
+    source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _ServedExperimentConfig(address="127.0.0.1:1")
+    loaded, _ = _load_saved_config(cfg.to_serializable_dict(), source, tmp_path, monkeypatch)
+    assert loaded == cfg
+
+
+def test_saved_config_with_unimportable_class_loads_as_experiment_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = {**ExperimentConfig().to_serializable_dict(), CONFIG_CLASS_KEY: "_holosoma_config_file_1.Served"}
+    loaded, _ = _load_saved_config(saved, "checkpoint", tmp_path, monkeypatch)
+    assert type(loaded) is ExperimentConfig
 
 
 def _load_saved_config(
