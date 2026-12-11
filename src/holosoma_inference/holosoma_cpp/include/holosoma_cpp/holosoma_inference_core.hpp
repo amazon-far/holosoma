@@ -96,6 +96,7 @@ class WbtPolicy {
   double ControlRateHz() const { return control_rate_hz_; }
   const std::string &TrackerKind() const { return tracker_kind_; }
   bool UsesRootPosition() const { return uses_root_position_; }
+  const std::vector<std::string> &SparseModes() const { return sparse_modes_; }
 
   static bool IsWbtModelFile(const std::string &model_path);
   // True for a .onnx file whose metadata carries a Holosoma tracker contract.
@@ -122,6 +123,9 @@ class WbtPolicy {
     kJointPosVelFuture,  // all lookahead joint positions, then all joint velocities
     kAnchorPosDelta,     // aligned reference anchor position minus the root, in the base frame
     kPoseValidity,       // 1 with a world root pose, 0 without one
+    kKeypointPoses,
+    kKeypointMasks,
+    kTrackingMode,
   };
 
   struct Term {
@@ -150,6 +154,7 @@ class WbtPolicy {
   bool BuildTrackerTermValue(const Term &term, const RobotObservation &obs, const WbtReferenceSequence &reference,
                              std::vector<float> &value) const;
   bool TrackerRootPoseFinite(const RobotObservation &obs, const WbtReferenceSequence &reference) const;
+  bool TrackerSparseInputValid(const RobotObservation &obs, const WbtReferenceSequence &reference) const;
   void AlignReferenceRoot(const RobotObservation &obs, const WbtReferenceSequence &reference);
 
   bool initialized_ = false;
@@ -186,6 +191,7 @@ class WbtPolicy {
   double control_rate_hz_ = 0.0;
   std::string tracker_kind_;
   bool uses_root_position_ = false;
+  std::vector<std::string> sparse_modes_;
   // Yaw and translation mapping the reference root onto the robot root, captured at the first
   // observation with a world root pose after a reset (global trackers).
   bool alignment_initialized_ = false;

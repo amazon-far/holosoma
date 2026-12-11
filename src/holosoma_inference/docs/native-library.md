@@ -122,6 +122,47 @@ command = policy.step(state)
 
 The equivalent C++ sequence is `policy.set_reference(&next_clip_window); policy.reset(); policy.step(state);`. Merely setting a new pointer intentionally continues using the old heading anchors.
 
+### Global sparse references
+
+`Policy.sparse_modes` lists the sparse inputs understood by the loaded Global
+contract. It reports an input capability, not a validated deployment mode.
+Local checkpoints remain dense-only. Set `ReferenceWindow.tracking_mode` to
+`"three_point"`, `"five_point"`, or `"two_point"` only if listed; the default
+`"full_body"` preserves dense inference.
+
+Supply `RobotState.keypoint_pos_w` and `keypoint_quat_wxyz` for six actual robot
+body poses (for example, forward kinematics composed with the measured root).
+Their fixed order is pelvis, torso_link, right_ankle_roll_link,
+left_ankle_roll_link, left_wrist_yaw_link, right_wrist_yaw_link. Supply the same
+fields on `ReferenceWindow` for the targets, offset-major then body-major:
+five trained offsets require 30 poses. Positions are metres in a shared world
+frame; orientations are unit WXYZ quaternions. Dense reference fields must still
+be valid. The host owns target timing, world alignment and source freshness.
+
+The engine computes each target relative to the **current corresponding robot
+body**, using `R_body^-1 (p_target - p_body)` and the first two columns of
+`R_body^-1 R_target` in row-major order. It repeats the visibility mask over
+the future offsets, zeroes invisible residuals and selects the sparse encoder.
+Two-point exposes the wrists; three-point adds the torso; five-point adds both
+ankles. A headset is not a measured torso: an input adapter must label and
+validate any torso estimate or prescribed torso target separately. This API
+does not generate missing body tracking, dense motion or a locomotion reference.
+
+Sparse world targets are already aligned by the caller and are **not** translated
+by the dense root's initial alignment. Replacing a sparse window preserves
+history. Invalid dimensions, modes, non-finite poses and non-unit quaternions
+are rejected before changing inference history. Mode-transition suitability,
+contact handling and actuator ownership remain the host coordinator's job.
+
+The v1 Global assets declare sparse modes but stamp their inputs as the exact
+`obs1_sparse_poses`/`obs2_sparse_masks` zero blocks and `obs3_encoder_select`
+constant `[1, 0]`. The native parser recognizes that complete layout in addition
+to explicit `keypoint_poses`, `keypoint_masks`, and `encoder_select` terms. It
+does not rewrite weights or metadata. Full-body mode still writes the same
+zeros and `[1, 0]`; sparse mode writes visibility and `[1, 1]`. Other reserved
+zero blocks are untouched. The release's CLI evaluation remains dense-only;
+this library extension does not imply upstream qualification of sparse control.
+
 ## C++
 
 ```sh

@@ -4,11 +4,19 @@
 #include <array>
 #include <cmath>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace holosoma::live {
 
 inline constexpr int kActionDim = 29;
+inline constexpr int kKeypointCount = 6;
+// pelvis, torso_link, right_ankle_roll_link, left_ankle_roll_link,
+// left_wrist_yaw_link, right_wrist_yaw_link; orientations WXYZ, positions world-frame.
+struct KeypointPose {
+  std::array<float, 3> pos{};
+  std::array<float, 4> quat{1, 0, 0, 0};
+};
 inline constexpr std::array<const char*, kActionDim> kG1BodyJointNames = {
     {"left_hip_pitch_joint",     "left_hip_roll_joint",     "left_hip_yaw_joint",         "left_knee_joint",
      "left_ankle_pitch_joint",   "left_ankle_roll_joint",   "right_hip_pitch_joint",      "right_hip_roll_joint",
@@ -33,6 +41,7 @@ struct RobotObservation {
   // translation residual, root linear velocity and pose validity as zero.
   std::optional<std::array<float, 3>> base_pos_w;
   std::optional<std::array<float, 3>> base_lin_vel_w;
+  std::vector<KeypointPose> keypoints;
 };
 struct WbtReferenceFrame {
   std::array<float, kActionDim> dof_pos{};
@@ -44,6 +53,8 @@ struct WbtReferenceFrame {
 struct WbtReferenceSequence {
   WbtReferenceFrame current;
   std::vector<WbtReferenceFrame> lookahead;
+  std::string tracking_mode = "full_body";
+  std::vector<KeypointPose> keypoints;  // offset-major then body-major, already world-aligned
 };
 
 namespace math {

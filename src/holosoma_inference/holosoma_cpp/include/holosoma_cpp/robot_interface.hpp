@@ -1,6 +1,7 @@
 // Hardware abstraction shared by the Unitree SDK2 backend and the test doubles.
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -21,6 +22,10 @@ struct RobotState {
   std::vector<double> base_ang_vel = std::vector<double>(3, 0.0);
   std::vector<double> dof_vel;
   std::optional<std::vector<double>> projected_gravity;
+  // Optional measured/FK body poses for sparse trackers, in the same world frame as base_pos.
+  // Slot order: pelvis, torso, right ankle, left ankle, left wrist, right wrist.
+  std::vector<std::array<double, 3>> keypoint_pos_w;
+  std::vector<std::array<double, 4>> keypoint_quat_wxyz;
 
   uint32_t tick_ms = 0;             // LowState.tick; the simulator bridge writes sim time here.
   uint64_t sequence = 0;            // Increments for every accepted LowState message.
