@@ -72,5 +72,5 @@ class RolloutStorageDagger(RolloutStorage):
         self, num_mini_batches: int, num_epochs: int = 8, reshuffle_each_epoch: bool = True
     ) -> Iterator[dict[str, torch.Tensor]]:
         """Same as :meth:`RolloutStorage.mini_batch_generator`, but reshuffles every
-        epoch by default, as the reference distillation implementation does."""
+        epoch by default."""
         return super().mini_batch_generator(num_mini_batches, num_epochs, reshuffle_each_epoch=reshuffle_each_epoch)

@@ -103,7 +103,7 @@ def build_robot_articulation_cfg(
 
     articulation_kwargs: dict[str, Any] = {
         "enabled_self_collisions": robot_asset_cfg.enable_self_collisions,
-        # NOTE: (4, 0) -> (8, 4) necessary for reproducing FAR-tracking-implementation
+        # Solver iteration counts match the reference motion-tracking setup's values.
         "solver_position_iteration_count": 8,
         "solver_velocity_iteration_count": 4,
     }

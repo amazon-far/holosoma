@@ -1,6 +1,6 @@
 """Depth input for the contextual policy: one path for hardware and simulation.
 
-``far_zed_driver --depth`` publishes a 32FC1 ``sensor_msgs/Image`` in metres on
+A ZED camera driver publishes a 32FC1 ``sensor_msgs/Image`` in metres on
 ``<ns>/depth/depth_registered``, and a simulator publishes the same message on a topic of its
 own, so both reach the policy through :class:`DepthConsumer`. Producers that preprocess frames
 themselves (holosoma's ``DepthShmPlugin``, an on-robot depth server) write them to a shared-memory
@@ -207,7 +207,7 @@ class DepthConsumer:
 
         _ensure_ros2_init()
         self._node = Node("contextual_depth_consumer")
-        # Matches far_zed_driver's publisher, so the subscription is compatible as published.
+        # Sensor-data QoS (best effort, volatile, keep-last), compatible with the camera driver's publisher.
         qos = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
             durability=DurabilityPolicy.VOLATILE,

@@ -193,7 +193,7 @@ class WholeBodyTrackingPolicy(BasePolicy):
                 input()
                 logger.info(colored("✓ Entering stiff hold mode", "green"))
             except EOFError:
-                # [drockyd] seems like in some cases, input() will raise EOFError even in interactive mode.
+                # In some cases input() raises EOFError even in interactive mode.
                 _show_warning()
         else:
             _show_warning()

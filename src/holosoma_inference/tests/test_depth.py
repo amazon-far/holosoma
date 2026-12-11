@@ -60,7 +60,7 @@ def test_rejects_a_non_2d_frame():
 
 
 class _Image:
-    """Shape-compatible stand-in for far_zed_driver's published sensor_msgs/Image."""
+    """Shape-compatible stand-in for a ZED depth ``sensor_msgs/Image``."""
 
     def __init__(self, frame, encoding="32FC1", step=None):
         self.header = SimpleNamespace(stamp=SimpleNamespace(sec=12, nanosec=500_000_000))

@@ -102,8 +102,8 @@ def test_an_empty_environment_value_is_not_a_limit(
 
 @pytest.mark.parametrize("name", THREAD_LIMIT_VARIABLES)
 def test_explicit_environment_limit_wins(requested: list[int], monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    # Nothing in this repo sets these; the FAR-pi sim launcher sets them on the container child,
-    # and an operator may export them by hand. Either way the process must not override them.
+    # Nothing in this repo sets these; a launcher or an operator may export them.
+    # Either way the process must not override them.
     monkeypatch.setenv(name, "8")
     limit_cpu_math_threads(_config(CLASSIC_PRESET, "cpu"))
     assert requested == []

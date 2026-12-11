@@ -1,8 +1,8 @@
 """Shared-memory depth sensor.
 
 Attaches to a POSIX shared-memory block published by an external depth server
-(e.g. the MuJoCo image server in the ``holosoma`` sim package, or an on-robot
-camera daemon) and hands the latest frame stack to a policy.
+(e.g. holosoma's ``DepthShmPlugin`` in simulation, or an on-robot camera
+daemon) and hands the latest frame stack to a policy.
 
 The producer owns the block and writes a float32 array of shape
 ``(num_cameras, 1, height, width)`` containing depth that is already resized,

@@ -6,13 +6,11 @@ but strips away every PPO-only concern: no critic, no value loss, no surrogate
 ``loss_fn(student_mean, teacher_action)`` and the optimizer is Adam over the
 student (and its depth backbone, if it has one).
 
-This mirrors an internal FAR ``DepthDistillation`` and exists as a first-class
-algorithm so a pure-DAgger preset doesn't have to pretend-via-huge-schedule
-inside ``DistillationPPO``. That upstream is itself built on rsl_rl's
-:class:`Distillation` (``rsl_rl/algorithms/distillation.py``, BSD-3-Clause; see
-``THIRD_PARTY_LICENSES``), which is where the behavior-cloning-against-teacher-
-actions formulation and the ``"behavior"`` loss key come from. Every reference to
-"the reference" below means that internal FAR implementation.
+It exists as a first-class algorithm so a pure-DAgger preset doesn't have to
+pretend-via-huge-schedule inside ``DistillationPPO``. The behavior-cloning-
+against-teacher-actions formulation and the ``"behavior"`` loss key come from
+rsl_rl's :class:`Distillation` (``rsl_rl/algorithms/distillation.py``,
+BSD-3-Clause; see ``THIRD_PARTY_LICENSES``).
 """
 
 from __future__ import annotations
@@ -132,9 +130,8 @@ class Distillation(DistillationBase):
             depth_obs = mini_batch.get("depth_obs")
             teacher_actions = mini_batch["teacher_actions"]
 
-            # Deterministic student forward (distribution mean); this is what
-            # the reference implementation uses for behavior cloning, not a
-            # sampled action. Rows without a teacher are masked out.
+            # Deterministic student forward (distribution mean), not a sampled
+            # action. Rows without a teacher are masked out.
             student_mean = self.policy.student(self.policy._student_input(actor_obs, depth_obs))
             loss = self._dagger_loss(student_mean, teacher_actions, mini_batch["teacher_valid"])
 
@@ -150,9 +147,7 @@ class Distillation(DistillationBase):
 
         loss_dict: dict[str, float] = {"warmup_active": float(self._warmup_active)}
         if num_updates > 0:
-            # Logged as "behavior" to match the reference DepthDistillation
-            # loss-dict key, keeping wandb plot axes consistent across the two
-            # codebases.
+            # Logged as "behavior", rsl_rl Distillation's loss key.
             loss_dict["behavior"] = loss_accum.item() / num_updates
 
         self.storage.clear()
