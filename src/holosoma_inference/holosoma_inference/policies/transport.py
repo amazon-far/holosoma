@@ -63,8 +63,7 @@ class RunnerTransport:
         if "keyboard" in sources:
             from holosoma_inference.inputs.impl.keyboard import get_keyboard_listener
 
-            self.use_keyboard = get_keyboard_listener().start()
-            if not self.use_keyboard:
+            if not get_keyboard_listener().start():
                 self.use_policy_action = True
 
     def _create_input_providers(self):

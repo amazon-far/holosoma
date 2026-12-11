@@ -470,7 +470,6 @@ class TestCreateInputFactory:
     def _make_policy_for_factory(self, monkeypatch=None, **overrides):
         p = _make_policy()
         p.use_joystick = overrides.pop("use_joystick", True)
-        del p._shared_hardware_source
         if monkeypatch is not None:
             p.logger = MagicMock()
         for k, v in overrides.items():

@@ -23,11 +23,10 @@ import math
 import numpy as np
 from loguru import logger
 
-from holosoma_inference.sensors.base import Sensor
 from holosoma_inference.sensors.depth_heartbeat import STATE_FAILED, DepthHeartbeatMonitor, DepthLiveness
 
 
-class DepthShmSensor(Sensor):
+class DepthShmSensor:
     """Read-only view of a depth-image shared-memory block.
 
     Parameters

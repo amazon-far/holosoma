@@ -23,13 +23,7 @@ class PreciseRateLimiter:
 
         # Time control variables
         self._next_time = None
-        self._last_sleep_time = 0.0
         self._lock = threading.Lock()
-
-        # Statistics
-        self._total_sleeps = 0
-        self._total_drift = 0.0
-        self._max_drift = 0.0
 
     def sleep(self) -> float:
         """
@@ -46,11 +40,8 @@ class PreciseRateLimiter:
 
             sleep_time = self._next_time - current_time
 
-            # If already timed out, record drift and return immediately
+            # If already timed out, return immediately
             if sleep_time <= 0:
-                drift = -sleep_time
-                self._total_drift += drift
-                self._max_drift = max(self._max_drift, drift)
                 self._next_time = current_time + self.period
                 return 0.0
 
@@ -68,47 +59,7 @@ class PreciseRateLimiter:
 
             self._next_time += self.period
 
-            self._total_sleeps += 1
-            self._last_sleep_time = actual_sleep_time
-
             return actual_sleep_time
-
-    def set_frequency(self, frequency: float):
-        """
-        Dynamically set frequency
-
-        Args:
-            frequency: New target frequency (Hz)
-        """
-        with self._lock:
-            self.frequency = frequency
-            self.period = 1.0 / frequency
-
-    def get_stats(self) -> dict:
-        """
-        Get statistics
-
-        Returns:
-            Dictionary containing statistics
-        """
-        with self._lock:
-            avg_drift = self._total_drift / max(self._total_sleeps, 1)
-            return {
-                "frequency": self.frequency,
-                "period": self.period,
-                "total_sleeps": self._total_sleeps,
-                "total_drift": self._total_drift,
-                "max_drift": self._max_drift,
-                "avg_drift": avg_drift,
-                "last_sleep_time": self._last_sleep_time,
-            }
-
-    def reset_stats(self):
-        """Reset statistics"""
-        with self._lock:
-            self._total_sleeps = 0
-            self._total_drift = 0.0
-            self._max_drift = 0.0
 
 
 RateLimiter = PreciseRateLimiter

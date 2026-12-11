@@ -8,8 +8,7 @@ from holosoma_inference.config.config_types.robot import RobotConfig
 class BasicStateProcessor(ABC):
     """Abstract base class for state processor implementations."""
 
-    def __init__(self, config: RobotConfig, lcm=None):
-        self.lcm = lcm
+    def __init__(self, config: RobotConfig):
         self.config = config
         self.num_motor = self.config.num_motors
         self.sdk_type = self.config.sdk_type

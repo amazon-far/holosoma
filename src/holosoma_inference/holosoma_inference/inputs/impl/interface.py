@@ -42,8 +42,7 @@ class InterfaceInput(InputProvider):
         if wc_msg is None:
             return None
 
-        # Sticks are only read when no buttons are pressed, matching the
-        # behaviour of BaseInterface.process_joystick_input.
+        # Sticks are only read when no buttons are pressed.
         if getattr(wc_msg, "keys", 0) != 0:
             return None
 

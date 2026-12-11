@@ -273,6 +273,9 @@ class DepthShmConsumer:
     An exception on the polling thread stops it; it is logged and re-raised by :meth:`stop`.
     """
 
+    _POLL_PERIOD_S = 1.0 / 200.0
+    _HEARTBEAT_WAIT_WARN_S = 2.0
+
     def __init__(
         self,
         policy,
@@ -280,10 +283,6 @@ class DepthShmConsumer:
         shape: tuple[int, ...],
         name: str = "depth_img_shm",
         heartbeat: bool = True,
-        heartbeat_endpoint: str | None = None,
-        camera: int = 0,
-        poll_hz: float = 200.0,
-        heartbeat_wait_warn_s: float = 2.0,
         clock=time.monotonic,
     ):
         from holosoma_inference.sensors.depth_heartbeat import default_heartbeat_endpoint
@@ -291,17 +290,14 @@ class DepthShmConsumer:
 
         if len(shape) != 4 or shape[1] != 1:
             raise ValueError(f"expected a (num_cameras, 1, height, width) block, got shape {shape}")
-        endpoint = (heartbeat_endpoint or default_heartbeat_endpoint(name)) if heartbeat else None
+        endpoint = default_heartbeat_endpoint(name) if heartbeat else None
         self._sensor = DepthShmSensor(shape, name=name, required=False, heartbeat_endpoint=endpoint)
         self._name = name
         self._clock = clock
-        self._heartbeat_wait_warn_s = heartbeat_wait_warn_s
         self._waiting_since: float | None = None
         self._warned_no_heartbeat = False
         self.error: BaseException | None = None
         self._policy = policy
-        self._camera = camera
-        self._period_s = 1.0 / poll_hz
         self._last_seq: int | None = None
         self.frames = 0
         self.rejected = 0
@@ -327,7 +323,7 @@ class DepthShmConsumer:
             return False  # heartbeat expected but none received yet
         else:
             stamp = None
-        frame = self._sensor.get_latest()[self._camera, 0]
+        frame = self._sensor.get_latest()[0, 0]
         if self._policy.set_depth(frame, stamp):
             self.frames += 1
             return True
@@ -338,7 +334,7 @@ class DepthShmConsumer:
         now = self._clock()
         if self._waiting_since is None:
             self._waiting_since = now
-        if not self._warned_no_heartbeat and now - self._waiting_since > self._heartbeat_wait_warn_s:
+        if not self._warned_no_heartbeat and now - self._waiting_since > self._HEARTBEAT_WAIT_WARN_S:
             logger.warning(
                 f"[DepthShmConsumer] no heartbeat from the producer of '{self._name}': no depth frames "
                 f"will be delivered until one arrives. If the producer runs without a heartbeat, pass "
@@ -361,7 +357,7 @@ class DepthShmConsumer:
         try:
             while not self._stop.is_set():
                 self.poll_once()
-                self._stop.wait(self._period_s)
+                self._stop.wait(self._POLL_PERIOD_S)
         except Exception as exc:
             # The policy keeps its last frame; nothing is pushed from here on.
             logger.error(f"[DepthShmConsumer] stopped reading '{self._name}': {exc}")

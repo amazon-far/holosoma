@@ -312,11 +312,22 @@ def run_scenario(spec: dict) -> dict:
     from holosoma_inference.policies.dual_mode import DualModePolicy
 
     def _select_policy_class(config):
-        return (
+        cls = (
             WholeBodyTrackingPolicy
             if "motion_command" in config.observation.obs_dict.get("actor_obs", [])
             else LocomotionPolicy
         )
+
+        # The reference policies read shared hardware from an attribute set before __init__.
+        def make(config, shared_hardware=None):
+            policy = object.__new__(cls)
+            if shared_hardware is not None:
+                policy._shared_hardware_source = shared_hardware
+            policy.__init__(config=config)
+            return policy
+
+        make.__name__ = cls.__name__
+        return make
 
     from holosoma_inference.sdk.unitree.unitree_interface import UnitreeInterface
 

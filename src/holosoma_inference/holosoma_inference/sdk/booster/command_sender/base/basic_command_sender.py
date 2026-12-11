@@ -8,8 +8,7 @@ from holosoma_inference.config.config_types.robot import RobotConfig
 class BasicCommandSender(ABC):
     """Abstract base class for command sender implementations."""
 
-    def __init__(self, config: RobotConfig, lcm=None):
-        self.lcm = lcm
+    def __init__(self, config: RobotConfig):
         self.config = config
         self.sdk_type = config.sdk_type
         self.motor_type = config.motor_type
@@ -17,8 +16,6 @@ class BasicCommandSender(ABC):
         # Initialize control gains
         self.kp_level = 1.0
         self.kd_level = 1.0
-
-        self.weak_motor_joint_index = list((self.config.weak_motor_joint_index or {}).values())
 
         # Initialize SDK-specific components
         self._init_sdk_components()
@@ -30,10 +27,6 @@ class BasicCommandSender(ABC):
     @abstractmethod
     def send_command(self, cmd_q, cmd_dq, cmd_tau, dof_pos_latest=None, kp_override=None, kd_override=None):
         """Send command to robot. Must be implemented by subclasses."""
-
-    def is_weak_motor(self, motor_index):
-        """Check if a motor is a weak motor."""
-        return motor_index in self.weak_motor_joint_index
 
     def _set_motor_command(
         self,

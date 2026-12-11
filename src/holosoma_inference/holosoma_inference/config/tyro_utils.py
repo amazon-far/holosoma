@@ -45,13 +45,6 @@ def split_import_file_args(argv: list[str]) -> tuple[list[str], list[str]]:
     return known.import_file, remaining
 
 
-def pop_import_file_args() -> list[str]:
-    """Remove ``--import-file`` options from ``sys.argv`` and return their paths."""
-    paths, remaining = split_import_file_args(sys.argv[1:])
-    sys.argv = [sys.argv[0]] + remaining
-    return paths
-
-
 def dynamic_dict_decl_pattern(field: str) -> re.Pattern[str]:
     """Return the matcher for ``<field>.<key>:<variant>`` tokens."""
     return re.compile(rf"^{re.escape(field)}\.([^.:=\s]+):([^.:=\s]+)$")

@@ -109,8 +109,3 @@ class LatencyTracker:
         if not self.fps_measurements:
             return 0.0
         return statistics.mean(self.fps_measurements)
-
-    def reset(self):
-        """Reset all measurements."""
-        self.measurements.clear()
-        self.current_cycle.clear()

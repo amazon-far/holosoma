@@ -5,74 +5,8 @@ This module provides ZMQ-based clock synchronization between the simulation
 and policy inference to resolve timing issues when simulation rates vary.
 """
 
-import time
-
 import zmq
 from loguru import logger
-
-
-class ClockPub:
-    """
-    Clock publisher that publishes elapsed milliseconds via ZMQ.
-    Used by the simulation to broadcast timing information.
-    """
-
-    def __init__(self, port=5555):
-        """Initialize the clock publisher.
-
-        Args:
-            port (int): ZMQ port to publish on (default: 5555)
-        """
-        self.port = port
-        self.context = None
-        self.socket = None
-        self.start_time = None
-        self.enabled = False
-
-    def start(self):
-        """Start the clock publisher."""
-        try:
-            self.context = zmq.Context()
-            self.socket = self.context.socket(zmq.PUB)
-            self.socket.bind(f"tcp://*:{self.port}")
-            self.start_time = time.time()
-            self.enabled = True
-            logger.info(f"Clock publisher started on port {self.port}")
-        except Exception as e:
-            logger.error(f"Failed to start clock publisher: {e}")
-            self.enabled = False
-
-    def restart(self):
-        """Restart the clock publisher (reset start time)."""
-        if self.enabled:
-            self.start_time = time.time()
-            logger.info("Clock publisher restarted")
-
-    def publish(self, sim_time):
-        """Publish simulation time in milliseconds.
-
-        Args:
-            sim_time (float): Current simulation time in seconds
-        """
-        if not self.enabled or not self.socket:
-            return
-
-        try:
-            sim_time_ms = int(sim_time * 1000)
-            self.socket.send_string(str(sim_time_ms), zmq.NOBLOCK)
-        except zmq.Again:
-            # Non-blocking send failed, skip this publish
-            pass
-        except Exception as e:
-            logger.warning(f"Clock publish failed: {e}")
-
-    def close(self):
-        """Close the clock publisher."""
-        if self.socket:
-            self.socket.close()
-        if self.context:
-            self.context.term()
-        self.enabled = False
 
 
 class ClockSub:

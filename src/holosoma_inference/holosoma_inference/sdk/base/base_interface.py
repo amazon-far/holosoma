@@ -17,9 +17,6 @@ class BaseInterface(ABC):
         self.domain_id = domain_id
         self.interface_str = interface_str
         self.use_joystick = use_joystick
-        # Initialize key state tracking for joystick
-        self._key_states: dict[str, bool] = {}
-        self._last_key_states: dict[str, bool] = {}
         self._wc_key_map = self._default_wc_key_map()
 
     @abstractmethod
@@ -91,40 +88,6 @@ class BaseInterface(ABC):
         if wc_msg is None:
             return None
         return self._wc_key_map.get(getattr(wc_msg, "keys", 0), None)
-
-    def process_joystick_input(self, lin_vel_command, ang_vel_command, stand_command, upper_body_motion_active):
-        """
-        Process joystick input and update commands in a unified way.
-
-        Args:
-            lin_vel_command: np.ndarray, shape (1, 2)
-            ang_vel_command: np.ndarray, shape (1, 1)
-            stand_command: np.ndarray, shape (1, 1)
-            upper_body_motion_active: bool
-
-        Returns:
-            (lin_vel_command, ang_vel_command, key_states): updated values
-        """
-        wc_msg = self.get_joystick_msg()
-        if wc_msg is None:
-            return lin_vel_command, ang_vel_command, self._key_states
-        # Process stick input
-        if getattr(wc_msg, "keys", 0) == 0 and not upper_body_motion_active:
-            lx = getattr(wc_msg, "lx", 0.0)
-            ly = getattr(wc_msg, "ly", 0.0)
-            rx = getattr(wc_msg, "rx", 0.0)
-            lin_vel_command[0, 1] = -(lx if abs(lx) > 0.1 else 0.0) * stand_command[0, 0]
-            lin_vel_command[0, 0] = (ly if abs(ly) > 0.1 else 0.0) * stand_command[0, 0]
-            ang_vel_command[0, 0] = -(rx if abs(rx) > 0.1 else 0.0) * stand_command[0, 0]
-        # Process button input
-        cur_key = self.get_joystick_key(wc_msg)
-        self._last_key_states = self._key_states.copy()
-        if cur_key:
-            self._key_states[cur_key] = True
-        else:
-            self._key_states = dict.fromkeys(self._wc_key_map.values(), False)
-
-        return lin_vel_command, ang_vel_command, self._key_states
 
     def _default_wc_key_map(self):
         """Default wireless controller key mapping."""

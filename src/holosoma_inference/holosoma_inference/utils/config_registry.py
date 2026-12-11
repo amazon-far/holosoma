@@ -13,12 +13,11 @@ import sys
 import typing
 import warnings
 from collections.abc import Callable
+from importlib.metadata import entry_points
 from typing import Any, TypeVar
 
 import tyro
 from loguru import logger
-
-from holosoma_inference.pycompat import entry_points
 
 T = TypeVar("T")
 

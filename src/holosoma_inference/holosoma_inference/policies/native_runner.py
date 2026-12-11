@@ -64,7 +64,6 @@ class NativeRunnerPolicy(RunnerTransport):
         self._init_rate_handler()
         self._init_latency_tracking()
         self.use_phase = config.task.use_phase
-        self.use_keyboard = False
         self.use_joystick = bool({"interface", "joystick"} & {config.task.velocity_input, config.task.state_input})
         self.cmd_q = np.zeros(self.num_dofs)
         self._state_ready = False
@@ -84,7 +83,6 @@ class NativeRunnerPolicy(RunnerTransport):
         else:
             self.interface = interface
             self.sdk_type = config.robot.sdk_type
-        self._resolve_control_gains()
         if velocity_input is not None and command_provider is not None:
             self._velocity_input = velocity_input
             self._command_provider = command_provider
@@ -132,12 +130,6 @@ class NativeRunnerPolicy(RunnerTransport):
     def active_model_path(self):
         return self.model_paths[self.active_policy_index]
 
-    def _resolve_control_gains(self):
-        # Both native commands and Python SDK overrides are joint-ordered.
-        # SDK transport owns motor permutation and its operator gain scale.
-        self._kp = np.asarray(self.native._engine.joint_kp)
-        self._kd = np.asarray(self.native._engine.joint_kd)
-
     def _tick_ms(self):
         return self._clock.get_clock() if self._clock is not None else 0
 
@@ -182,7 +174,6 @@ class NativeRunnerPolicy(RunnerTransport):
             # locomotion engine handles ZERO_VELOCITY, so zero it here for every policy.
             if command == StateCommand.ZERO_VELOCITY or self.native._engine.velocity_zero_requests != zero_requests:
                 self._velocity_input.zero()
-        self._resolve_control_gains()
         if self.active_policy_index != previous_index:
             self._on_policy_switched(self.active_model_path)
 

@@ -24,8 +24,9 @@ def _select_policy_class(config: InferenceConfig):
     3. The ``holosoma.policies.wbt`` / ``holosoma.policies.locomotion`` groups, keyed by ``robot_type``,
        chosen by whether ``actor_obs`` contains ``motion_command``.
     """
+    from importlib.metadata import entry_points
+
     from holosoma_inference.policies.native_runner import NativeLocomotionRunner, NativeWbtRunner
-    from holosoma_inference.pycompat import entry_points
 
     # 1. A contextual section selects the depth-conditioned policy, as make_policy does in C++.
     if getattr(config, "contextual", None) is not None:
@@ -84,15 +85,7 @@ class DualModePolicy:
 
         # Init secondary with shared hardware
         logger.info(colored("Initializing secondary policy (shared hardware)...", "magenta"))
-        from holosoma_inference.policies.native_runner import NativeRunnerPolicy
-
-        if issubclass(secondary_cls, NativeRunnerPolicy):
-            secondary = secondary_cls(config=secondary_config, shared_hardware=self.primary)
-        else:
-            secondary = object.__new__(secondary_cls)
-            secondary._shared_hardware_source = self.primary
-            secondary.__init__(config=secondary_config)
-        self.secondary = secondary
+        self.secondary = secondary_cls(config=secondary_config, shared_hardware=self.primary)
 
         self.active = self.primary
         self.active_label = "primary"
@@ -141,8 +134,6 @@ class DualModePolicy:
 
         target = self.secondary if self.active is self.primary else self.primary
         target_label = "secondary" if target is self.secondary else "primary"
-
-        target._resolve_control_gains()
 
         # Carry over joystick key_states so edge detection doesn't see a false
         # rising edge on the X button (which is still physically held down).
