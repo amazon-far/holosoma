@@ -431,12 +431,14 @@ class RetargetingEvaluator:
             if self.object_name in (mujoco.mj_id2name(self.robot_model, mujoco.mjtObj.mjOBJ_GEOM, g) or "")
         ]
 
-        for _q, demo_joints in zip(q_trajectory, human_joints_motion, strict=False):
+        for q, demo_joints in zip(q_trajectory, human_joints_motion, strict=False):
             # demo contacts (object only)
             dc = self.detect_demo_contact(demo_joints, joint_names)
             if not dc:
                 continue
 
+            self.robot_data.qpos[:] = q
+            mujoco.mj_forward(self.robot_model, self.robot_data)
             ok = True
             for jn in dc:
                 rb = self.joints_mapping.get(jn, "")
