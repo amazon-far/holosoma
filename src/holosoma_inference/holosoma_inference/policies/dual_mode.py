@@ -163,34 +163,10 @@ class DualModePolicy:
     def run(self):
         """Main run loop — delegates to the active policy."""
         try:
-            for it in itertools.count():
-                self.active.latency_tracker.start_cycle()
-
-                vc = self.active._velocity_input.poll_velocity()
-                if vc is not None:
-                    self.active._apply_velocity(vc)
-                commands = self.active._command_provider.poll_commands()
-                for cmd in commands:
-                    self.active._dispatch_command(cmd)
-                if commands:
-                    self.active._print_control_status()
-                if self.active.use_phase:
-                    self.active.update_phase_time()
-
-                self.active.policy_action()
-
-                self.active.latency_tracker.end_cycle()
-
-                if it % 50 == 0 and self.active.use_policy_action:
-                    debug_str = (
-                        f"[{self.active_label}] "
-                        f"RL FPS: {self.active.latency_tracker.get_fps():.2f} | "
-                        f"{self.active.latency_tracker.get_stats_str()}"
-                    )
-                    self.active.logger.info(debug_str)
-
-                self.active.rate.sleep()
-
+            for tick in itertools.count():
+                self.active._poll_inputs()
+                # A SWITCH_MODE command changes self.active; the new policy steps this tick.
+                self.active._step(tick, label=f"[{self.active_label}] ")
         except KeyboardInterrupt:
             pass
         finally:

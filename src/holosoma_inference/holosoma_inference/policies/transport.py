@@ -91,25 +91,33 @@ class RunnerTransport:
     def _on_command_sent(self, cmd_q, robot_state_data):
         """Observe final commands without replacing policy computation."""
 
+    def _poll_inputs(self):
+        """Start a control cycle: apply the operator's velocity and dispatch their commands."""
+        self.latency_tracker.start_cycle()
+        velocity = self._velocity_input.poll_velocity()
+        if velocity is not None:
+            self._apply_velocity(velocity)
+        commands = self._command_provider.poll_commands()
+        for command in commands:
+            self._dispatch_command(command)
+        if commands:
+            self._print_control_status()
+
+    def _step(self, tick, label=""):
+        """Finish a control cycle: step the policy, log FPS every 50th tick with ``label``, and sleep."""
+        if self.use_phase:
+            self.update_phase_time()
+        sent = self.policy_action()
+        self.latency_tracker.end_cycle()
+        # An idle loop is not inference: report FPS only for ticks that sent a command.
+        if tick % 50 == 0 and self.use_policy_action and sent is not False:
+            self.logger.info("{}RL FPS: {:.2f}", label, self.latency_tracker.get_fps())
+        self.rate.sleep()
+
     def run(self):
         try:
             for tick in itertools.count():
-                self.latency_tracker.start_cycle()
-                velocity = self._velocity_input.poll_velocity()
-                if velocity is not None:
-                    self._apply_velocity(velocity)
-                commands = self._command_provider.poll_commands()
-                for command in commands:
-                    self._dispatch_command(command)
-                if commands:
-                    self._print_control_status()
-                if self.use_phase:
-                    self.update_phase_time()
-                sent = self.policy_action()
-                self.latency_tracker.end_cycle()
-                # An idle loop is not inference: report FPS only for ticks that sent a command.
-                if tick % 50 == 0 and self.use_policy_action and sent is not False:
-                    self.logger.info("RL FPS: {:.2f}", self.latency_tracker.get_fps())
-                self.rate.sleep()
+                self._poll_inputs()
+                self._step(tick)
         except KeyboardInterrupt:
             pass
