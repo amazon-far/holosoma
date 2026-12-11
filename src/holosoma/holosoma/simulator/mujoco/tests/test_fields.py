@@ -7,10 +7,12 @@ from typing import Any
 
 import pytest
 
+pytest.importorskip("mujoco")
+
 from holosoma.config_types.simulator import MujocoBackend
 from holosoma.simulator.mujoco.fields import prepare_fields
 
-pytestmark = pytest.mark.no_sim
+pytestmark = pytest.mark.mujoco
 
 
 def _warp_sim(expanded: set[str]) -> Any:
