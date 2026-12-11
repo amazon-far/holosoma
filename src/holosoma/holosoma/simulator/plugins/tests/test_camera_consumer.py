@@ -27,7 +27,12 @@ from holosoma.config_types.sensor import (
     SensorMountConfig,
 )
 from holosoma.hooks import HookCloseError, HookRegistry, Phase
-from holosoma.simulator.plugins.camera_consumer import CameraConsumerPlugin, FramePacket, StreamKey
+from holosoma.simulator.plugins.camera_consumer import (
+    CameraConsumerPlugin,
+    FramePacket,
+    StreamKey,
+    select_camera_modalities,
+)
 from holosoma.simulator.plugins.tests._task import FakeSimulatorConfig, plugin_task
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.simulator_config import SimulatorType
@@ -279,3 +284,8 @@ def test_validation_rejects_bad_stream(stream: StreamKey, match: str) -> None:
     sim = _FakeSimulator(_sensors("head", data_types=("rgb",)), {("head", "rgb"): _rgb()}, num_envs=1)
     with pytest.raises(ValueError, match=match):
         FakeConsumer(None, sim, streams=[stream])
+
+
+def test_select_camera_modalities_rejects_unknown_camera() -> None:
+    with pytest.raises(ValueError, match=r"Unknown camera 'hed' \(cameras: \['head', 'wrist'\]\)"):
+        select_camera_modalities(_sensors("head", "wrist"), ["hed"], None)

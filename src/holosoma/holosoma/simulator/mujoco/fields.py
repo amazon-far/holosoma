@@ -64,9 +64,11 @@ def prepare_manager_fields(simulator: MuJoCo, **managers: Any) -> None:
 
 
 def prepare_fields(simulator: MuJoCo, field_names: list[str]) -> None:
-    """Expand MuJoCo model fields per environment on the Warp backend.
+    """Check that the requested model fields are expanded per environment on the Warp backend.
 
-    No-op on ClassicBackend or for an empty list.
+    The Warp step graph is captured with the fields expanded in ``WarpBackend.__init__``; a field
+    expanded later would be written to an array the graph never reads. No-op on ClassicBackend,
+    with one environment, or for an empty list.
 
     Parameters
     ----------
@@ -74,20 +76,25 @@ def prepare_fields(simulator: MuJoCo, field_names: list[str]) -> None:
         The MuJoCo simulator instance.
     field_names : list[str]
         MuJoCo model field names, e.g. ``body_mass`` or ``geom_friction``.
+
+    Raises
+    ------
+    ValueError
+        If a field was not expanded before graph capture.
     """
     if not field_names:
         return
 
-    if simulator.simulator_config.mujoco_backend != MujocoBackend.WARP:
+    if simulator.simulator_config.mujoco_backend != MujocoBackend.WARP or simulator.num_envs <= 1:
         return
 
     backend = cast("WarpBackend", simulator.backend)
-
-    logger.info(f"Preparing {len(field_names)} fields for per-environment operations")
-
-    from holosoma.simulator.mujoco.backends.randomization import expand_model_fields
-
-    expand_model_fields(backend.mjw_model, nworld=simulator.num_envs, fields_to_expand=field_names)
-    backend.warp_model_bridge.clear_cache()
-
-    logger.info("Field expansion complete")
+    expanded: set[str] = getattr(backend.mjw_model, "_expanded_fields", set())
+    missing = sorted(set(field_names) - expanded)
+    if missing:
+        raise ValueError(
+            f"MuJoCo Warp fields {missing} are not expanded per environment, so writes to them would not "
+            "reach the captured step graph. Add them to _PER_WORLD_FIELDS in "
+            "holosoma/simulator/mujoco/backends/warp_backend.py. "
+            f"Expanded fields: {sorted(expanded)}"
+        )

@@ -77,9 +77,7 @@ class ClockPublishPlugin:
     def publish(self) -> None:
         sim_time = float(self.simulator.time())
         msg = self._clock_msg_cls()
-        # rosgraph_msgs/Clock carries a builtin_interfaces/Time (sec + nanosec).
-        msg.clock.sec = int(sim_time)
-        msg.clock.nanosec = int((sim_time - int(sim_time)) * 1e9)
+        msg.clock = _sim_time_to_stamp(sim_time)
         self._pub.publish(msg)
 
     def close(self) -> None:

@@ -108,9 +108,12 @@ def select_camera_modalities(
     """``(camera, modality)`` pairs for ``cameras`` (default: all), each limited to the modalities it renders.
 
     ``modalities`` (default: all) filters each camera's ``data_types``, keeping its order.
+    Raises ``ValueError`` if ``cameras`` names a camera not in ``cams_by_name``.
     """
     pairs: list[tuple[str, str]] = []
     for name in cameras if cameras is not None else list(cams_by_name):
+        if name not in cams_by_name:
+            raise ValueError(f"Unknown camera '{name}' (cameras: {sorted(cams_by_name)}).")
         cam_mods: list[str] = list(cams_by_name[name].data_types)
         mods = cam_mods if modalities is None else [m for m in modalities if m in cam_mods]
         pairs.extend((name, m) for m in mods)

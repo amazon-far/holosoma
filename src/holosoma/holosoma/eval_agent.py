@@ -67,7 +67,6 @@ def run_eval_with_tyro(
         checkpoint_dir = os.path.dirname(checkpoint_path)
 
         exported_policy_dir_path = os.path.join(checkpoint_dir, "exported")
-        os.makedirs(exported_policy_dir_path, exist_ok=True)
         exported_policy_name = checkpoint_path.split("/")[-1]  # example: model_5000.pt
         exported_onnx_name = exported_policy_name.replace(".pt", ".onnx")  # example: model_5000.onnx
 
@@ -78,6 +77,7 @@ def run_eval_with_tyro(
                     f"{algo_class.__name__} is missing an `export` method required for ONNX export during evaluation."
                 )
 
+            os.makedirs(exported_policy_dir_path, exist_ok=True)
             algo.export(onnx_file_path=exported_onnx_path)
             logger.info(f"Exported policy as onnx to: {exported_onnx_path}")
 

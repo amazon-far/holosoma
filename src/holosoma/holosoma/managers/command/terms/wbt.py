@@ -977,7 +977,7 @@ class MotionCommand(CommandTermBase):
         self.body_quat_relative_w = torch.zeros(
             self.num_envs, len(self.motion_cfg.body_names_to_track), 4, device=self.device
         )
-        self.body_quat_relative_w[:, :, 0] = 1.0
+        self.body_quat_relative_w[:, :, 3] = 1.0
 
         if self.motion_cfg.use_adaptive_timesteps_sampler:
             self.adaptive_timesteps_sampler.init_buffers()
