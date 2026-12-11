@@ -157,3 +157,12 @@ def test_experiment_fields_reach_an_env_config_subclass() -> None:
     assert type(env_config) is _ExtendedEnvConfig
     assert env_config.task_setting == 3
     assert type(get_tyro_env_config(ExperimentConfig())) is EnvConfig
+
+
+def test_env_config_subclass_fields_must_exist_on_the_experiment() -> None:
+    @dataclass(frozen=True)
+    class Unpaired(ExperimentConfig):
+        env_config_class: ClassVar[type[Any] | None] = _ExtendedEnvConfig
+
+    with pytest.raises(ValueError, match=r"\['task_setting'\]"):
+        get_tyro_env_config(Unpaired())

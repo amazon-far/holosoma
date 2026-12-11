@@ -374,9 +374,20 @@ These include the episode length recorded for curriculum, the episode reward sum
 The command manager is not stepped between the reset and `compute_reset_observations(env_ids)`.
 A motion command is therefore observed at its reset frame, one frame earlier than after an automatic reset.
 
-To give such a task its own settings, subclass both `EnvConfig` and `ExperimentConfig` with the same extra fields, and point the experiment at the env config:
+## Task settings
+
+A custom task can take settings of its own through an `EnvConfig` subclass.
+Subclass `ExperimentConfig` with the same extra fields and point it at the env config:
 
 ```python
+from typing import Any, ClassVar
+
+from pydantic.dataclasses import dataclass
+
+from holosoma.config_types.env import EnvConfig
+from holosoma.config_types.experiment import ExperimentConfig
+
+
 @dataclass(frozen=True)
 class ServedEnvConfig(EnvConfig):
     address: str = "127.0.0.1:50051"
@@ -384,8 +395,11 @@ class ServedEnvConfig(EnvConfig):
 
 @dataclass(frozen=True)
 class ServedExperimentConfig(ExperimentConfig):
+    env_class: str = "my_extension.task.ServedTask"
     env_config_class: ClassVar[type[Any] | None] = ServedEnvConfig
     address: str = "127.0.0.1:50051"
 ```
 
-The extra fields are CLI flags (`--address`), and `get_tyro_env_config()` copies them into the `EnvConfig` subclass, so the task reads `self.config.address`.
+The experiment's extra fields are CLI flags (`--address`), and `get_tyro_env_config()` copies them into the `EnvConfig` subclass, so the task reads `self.config.address`.
+`env_config_class` is annotated `type[Any]` because `holosoma.config_types.env` imports the experiment module.
+Saved configs record the experiment class, so evaluating a checkpoint rebuilds the subclass with its settings.

@@ -80,11 +80,14 @@ def get_tyro_env_config(tyro_config: ExperimentConfig) -> EnvConfig:
     """
     _validate_cameras(tyro_config.sensor)
     config_class = tyro_config.env_config_class or EnvConfig
-    extra = {
-        field.name: getattr(tyro_config, field.name)
-        for field in dataclasses.fields(config_class)
-        if field.name not in _ENV_CONFIG_FIELDS
-    }
+    names = [field.name for field in dataclasses.fields(config_class) if field.name not in _ENV_CONFIG_FIELDS]
+    missing = [name for name in names if not hasattr(tyro_config, name)]
+    if missing:
+        raise ValueError(
+            f"{config_class.__name__} adds fields {missing} that {type(tyro_config).__name__} does not define; "
+            "declare them on the experiment config too"
+        )
+    extra = {name: getattr(tyro_config, name) for name in names}
     return config_class(
         env_class=tyro_config.env_class,
         training=tyro_config.training,

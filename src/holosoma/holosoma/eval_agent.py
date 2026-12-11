@@ -116,7 +116,7 @@ def main() -> None:
     saved_cfg, saved_wandb_path = load_saved_experiment_config(checkpoint_cfg)
     eval_cfg = saved_cfg.get_eval_config()
     overwritten_tyro_config = parse_config(
-        ExperimentConfig,
+        type(eval_cfg),
         default=eval_cfg,
         args=remaining_args,
         description="Overriding config on top of what's loaded.",

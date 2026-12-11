@@ -3,14 +3,16 @@ from __future__ import annotations
 import copy
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest import mock
 
 import pytest
 import torch
 import yaml
 from omegaconf import OmegaConf
+from pydantic.dataclasses import dataclass
 
+from holosoma.config_types.env import EnvConfig, get_tyro_env_config
 from holosoma.config_types.experiment import ExperimentConfig
 from holosoma.config_types.mujoco import MujocoConfig, MujocoWarpConfig
 from holosoma.config_values.simulator import SIMULATOR_REGISTRY
@@ -204,6 +206,29 @@ def test_load_saved_experiment_config_from_checkpoint(tmp_path: Path) -> None:
     loaded_cfg, run_path = load_saved_experiment_config(checkpoint_cfg)
     assert loaded_cfg == cfg
     assert run_path == "entity/project/run"
+
+
+@dataclass(frozen=True)
+class _ServedEnvConfig(EnvConfig):
+    address: str = ""
+
+
+@dataclass(frozen=True)
+class _ServedExperimentConfig(ExperimentConfig):
+    env_config_class: ClassVar[type[Any] | None] = _ServedEnvConfig
+    address: str = ""
+
+
+@pytest.mark.parametrize("source", ["checkpoint", "wandb"])
+def test_saved_config_restores_experiment_subclass(
+    source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _ServedExperimentConfig(address="127.0.0.1:1")
+    loaded, _ = _load_saved_config(cfg.to_serializable_dict(), source, tmp_path, monkeypatch)
+    assert loaded == cfg
+    env_config = get_tyro_env_config(loaded.get_eval_config())
+    assert isinstance(env_config, _ServedEnvConfig)
+    assert env_config.address == "127.0.0.1:1"
 
 
 def _load_saved_config(

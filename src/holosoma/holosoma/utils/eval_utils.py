@@ -18,7 +18,7 @@ from tqdm import tqdm
 
 # CONFIG_NAME is "holosoma_config.yaml" - the primary configuration file for Holosoma
 # This file contains all settings for training and evaluation of models
-from holosoma.config_types.experiment import ExperimentConfig
+from holosoma.config_types.experiment import CONFIG_CLASS_KEY, ExperimentConfig
 from holosoma.utils.config_migration import migrate_legacy_experiment_config
 from holosoma.utils.config_utils import CONFIG_NAME
 from holosoma.utils.file_cache import get_cached_file_path
@@ -147,6 +147,10 @@ def _terms_named(manager: Any, func_suffix: str) -> list[dict[str, Any]]:
 
 def _experiment_config_from_saved(config_data: dict[str, Any]) -> ExperimentConfig:
     """Transition historical saved fields; CLI/YAML inputs keep the current schema."""
+    config_data = dict(config_data)
+    config_class = get_class(config_data.pop(CONFIG_CLASS_KEY, "holosoma.config_types.experiment.ExperimentConfig"))
+    if not issubclass(config_class, ExperimentConfig):
+        raise TypeError(f"Saved config class {config_class.__name__} is not an ExperimentConfig subclass")
     data = _fold_task_subclass(migrate_legacy_experiment_config(config_data))
     # Stored metadata cannot define membership for the reserved canonical-name selection.
     robot = data.get("robot")
@@ -171,7 +175,7 @@ def _experiment_config_from_saved(config_data: dict[str, Any]) -> ExperimentConf
         if "gravity" in extra and extra["gravity"] != gravity:
             raise ValueError("Saved config has conflicting sim.mujoco.gravity and sim.mujoco.extra.gravity")
         extra["gravity"] = gravity
-    return _trainer_algo_config(ExperimentConfig(**data), data.get("algo", {}).get("config", {}))
+    return _trainer_algo_config(config_class(**data), data.get("algo", {}).get("config", {}))
 
 
 def _trainer_algo_config(experiment: ExperimentConfig, saved_config: dict[str, Any]) -> ExperimentConfig:

@@ -9,7 +9,7 @@ import pytest
 import yaml
 from pydantic import TypeAdapter, ValidationError
 
-from holosoma.config_types.experiment import ExperimentConfig
+from holosoma.config_types.experiment import CONFIG_CLASS_KEY, ExperimentConfig
 from holosoma.config_types.mujoco import MujocoConfig, MujocoWarpConfig
 from holosoma.config_types.run_sim import RunSimConfig
 from holosoma.config_types.scene import MujocoPhysicsConfig
@@ -60,7 +60,10 @@ def test_shared_entrypoint_cli_yaml_and_preset_roundtrip(
     adapter: TypeAdapter[RunSimConfig | ExperimentConfig] = TypeAdapter(kind)
     encoded = adapter.dump_python(parsed, mode="json")
     if kind is ExperimentConfig:
-        assert parsed.to_serializable_dict() == encoded
+        assert parsed.to_serializable_dict() == {
+            **encoded,
+            CONFIG_CLASS_KEY: "holosoma.config_types.experiment.ExperimentConfig",
+        }
     restored = adapter.validate_python(yaml.safe_load(yaml.safe_dump(encoded)))
     assert restored.simulator.config.sim.mujoco == native
     assert "mujoco_warp" not in encoded["simulator"]["config"]
