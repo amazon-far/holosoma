@@ -86,7 +86,6 @@ def test_learn_synchronizes_curriculum_every_iteration_on_multi_gpu(
     algo.env = SimpleNamespace(
         reset_envs_idx=lambda: None,
         compute_reset_observations=dict,
-        use_reward_penalty_curriculum=True,
         synchronize_curriculum_state=synchronize_curriculum_state,
     )
     algo.device = "cpu"

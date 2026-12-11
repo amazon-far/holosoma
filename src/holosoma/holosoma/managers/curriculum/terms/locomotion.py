@@ -253,46 +253,7 @@ class PenaltyCurriculum(CurriculumTermBase):
         self._apply_scale()
 
     def step(self) -> None:
-        """Clamp penalty scale within bounds each step."""
-        if not self.enabled or not hasattr(self.env, "reward_manager"):
-            return
-
-        if not self.penalty_reward_names or not self.original_weights:
-            return
-
-        # Clamp current_scale
-        self.current_scale = float(np.clip(self.current_scale, self.min_scale, self.max_scale))
-
-        # Re-apply clamped scale to weights
-        self._apply_weights()
-
-
-def clamp_reward_penalty(env: Any, **_: Any) -> None:
-    """Ensure penalty scale stays within configured bounds each step.
-
-    Re-applies clamping to reward weights in case of any drift.
-    """
-    if not getattr(env, "use_reward_penalty_curriculum", False):
-        return
-
-    cfg = getattr(env, "_curriculum_penalty_cfg", None)
-    penalty_names = getattr(env, "_curriculum_penalty_reward_names", [])
-    original_weights = getattr(env, "_curriculum_penalty_original_weights", {})
-    if not cfg or not penalty_names or not hasattr(env, "reward_manager"):
-        return
-
-    # Clamp current_scale
-    current_scale = cfg.get("current_scale", 1.0)
-    current_scale = float(np.clip(current_scale, cfg["min_scale"], cfg["max_scale"]))
-    cfg["current_scale"] = current_scale
-
-    # Re-apply clamped scale to weights
-    for name in penalty_names:
-        if name not in original_weights or name not in env.reward_manager.active_terms:
-            continue
-        term_cfg = env.reward_manager.get_term_cfg(name)
-        scaled_cfg = replace(term_cfg, weight=original_weights[name] * current_scale)
-        env.reward_manager.set_term_cfg(name, scaled_cfg)
+        """No per-step work: :meth:`reset` runs every frame and applies the clamped scale."""
 
 
 def convert_legacy_checkpoint_state(curriculum_manager: CurriculumManager, state: dict[str, Any]) -> dict[str, Any]:
