@@ -169,88 +169,6 @@ multibody_override = SceneConfig(
 )
 
 
-_RUBBER_DUCK = "holosoma/data/scene_objects/rubber_duck/rubber_duck.urdf"
-_RUBBER_DUCK_XML = "holosoma/data/scene_objects/rubber_duck/rubber_duck.xml"
-_LARGE_RUBBER_DUCK = "holosoma/data/scene_objects/rubber_duck/large_rubber_duck.urdf"
-_LARGE_RUBBER_DUCK_XML = "holosoma/data/scene_objects/rubber_duck/large_rubber_duck.xml"
-_HUGE_RUBBER_DUCK = "holosoma/data/scene_objects/rubber_duck/huge_rubber_duck.urdf"
-_HUGE_RUBBER_DUCK_XML = "holosoma/data/scene_objects/rubber_duck/huge_rubber_duck.xml"
-
-
-def _falling_duck(
-    urdf: str, xml: str, spawn_height: float, impact_time: float, impact_height: float, spin: float = 0.3
-) -> RigidObjectConfig:
-    """A duck tossed straight up from (0, 0, spawn_height) that falls back to impact_height at
-    the origin after impact_time seconds. The upward throw buys the wait without an absurd spawn
-    height (a 5 s delay needs vz ~25 m/s, not a 30 m drop). vz from z0 + vz*t - g*t^2/2 = z_hit.
-    """
-    _GRAVITY = 9.81  # m/s^2; matches the simulators' default downward acceleration.
-
-    vz = (impact_height - spawn_height) / impact_time + 0.5 * _GRAVITY * impact_time
-    return RigidObjectConfig(
-        urdf_file=urdf,
-        xml_file=xml,
-        position=[0.0, 0.0, spawn_height],
-        linear_velocity=[0.0, 0.0, vz],
-        angular_velocity=[0.0, 0.0, spin],  # gentle tumble; high spin drifts the duck off-center
-    )
-
-
-# DUCKNADO: rubber ducks rain straight down onto the robot at the origin. An unreferenced showcase
-# preset (no automated test consumes it) kept reachable via ``--scene ducknado``.
-#   1. A large static duck stands guard nearby.
-#   2. A cluster of regular ducks drops, staggered in time and impact height (first hit past 5 s).
-#   3. Two large ducks follow, each on its own beat.
-#   4. A dramatic pause.
-#   5. A huge duck plummets dead-center for the finale.
-# All ducks spawn at (0, 0) but at DISTINCT heights in a vertical column — overlapping spawns make
-# the solver eject bodies sideways, so they'd miss. vx=vy=0 means each falls straight back down.
-def _ducknado_scene() -> SceneConfig:
-    robot_height = 1.5
-    column_z = 3.0  # running spawn height, bumped per duck so nothing overlaps at t=0
-    ducks: dict[str, RigidObjectConfig] = {}
-
-    # Cluster: 8 regular ducks, impacts 5.2 -> 7.0 s, heights swept feet -> head.
-    num_ducks, ring_t0, ring_t1 = 8, 5.2, 7.0
-    for i in range(num_ducks):
-        impact_time = ring_t0 + (ring_t1 - ring_t0) * (i / (num_ducks - 1))
-        impact_height = robot_height * (i + 0.5) / num_ducks
-        ducks[f"duck_{i}"] = _falling_duck(_RUBBER_DUCK, _RUBBER_DUCK_XML, column_z, impact_time, impact_height)
-        column_z += 0.4
-
-    # Two large ducks, solo beats at 8.0 and 9.0 s.
-    column_z += 0.6
-    for j in range(2):
-        impact_height = robot_height * (0.85 if j == 0 else 0.4)
-        ducks[f"large_duck_{j}"] = _falling_duck(
-            _LARGE_RUBBER_DUCK,
-            _LARGE_RUBBER_DUCK_XML,
-            column_z,
-            ring_t1 + 1.0 + j,
-            impact_height,
-        )
-        column_z += 0.8
-
-    # Pause, then the huge finale dead-center at 12 s.
-    column_z += 2.0
-    ducks["finale_huge_duck"] = _falling_duck(
-        _HUGE_RUBBER_DUCK, _HUGE_RUBBER_DUCK_XML, column_z, ring_t1 + 2.0 + 3.0, robot_height
-    )
-
-    # Static set-piece duck standing guard (no velocity allowed on fixed bodies).
-    large_static_duck = RigidObjectConfig(
-        urdf_file=_LARGE_RUBBER_DUCK,
-        xml_file=_LARGE_RUBBER_DUCK_XML,
-        position=[1.0, 1.0, 0.0],
-        fixed=True,
-    )
-
-    return SceneConfig(rigid_objects={"large_static_duck": large_static_duck, **ducks})
-
-
-ducknado = _ducknado_scene()
-
-
 # =====================================================================================
 # Behavioral-test presets (consumed by tests/simulators/behavior_assert.py).
 #
@@ -709,7 +627,6 @@ TEST_PRESETS: dict[str, SceneConfig] = {
     "velocity-box": velocity_box,
     "physics-box": physics_box,
     "friction-slide": friction_slide,
-    "ducknado": ducknado,
     "multibody": multibody,
     "multibody-override": multibody_override,
     # Behavioral-test presets (tests/simulators/behavior_assert.py).
