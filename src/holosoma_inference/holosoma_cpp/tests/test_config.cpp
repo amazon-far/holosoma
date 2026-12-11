@@ -40,6 +40,12 @@ TEST(Config, PresetsLoad) {
   EXPECT_FALSE(wbt.secondary->is_wbt());
 }
 
+TEST(Config, GaitLeadFootAcceptsOnlyLeftRightOrEmpty) {
+  EXPECT_EQ(parse({"inference:g1-29dof-loco"}).config.task.gait_lead_foot, "");
+  EXPECT_EQ(parse({"inference:g1-29dof-loco", "--task.gait-lead-foot", "left"}).config.task.gait_lead_foot, "left");
+  EXPECT_THROW(parse({"inference:g1-29dof-loco", "--task.gait-lead-foot", "up"}), ConfigError);
+}
+
 TEST(Config, BackendComesFromOneField) {
   EXPECT_EQ(parse({"inference:g1-29dof-loco"}).config.runtime.backend, Backend::kCpu);
   EXPECT_EQ(parse({"inference:g1-29dof-loco", "--runtime.backend", "tensorrt"}).config.runtime.backend,
