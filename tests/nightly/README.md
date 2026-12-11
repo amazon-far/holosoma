@@ -97,23 +97,15 @@ The report includes:
 
 Usage:
 ```bash
-# Generate report for last 24 hours of runs
+# Report on the GitHub Actions run in $GITHUB_RUN_ID
 uv run --script ./tests/nightly/generate_report.py
 
-# Generate report for last 48 hours
-uv run --script ./tests/nightly/generate_report.py --hours 48
-
-# Filter by GitHub Actions run ID
+# Report on a specific GitHub Actions run
 uv run --script ./tests/nightly/generate_report.py --github-run-id=123456789
-
-# Make report public (requires manual visibility setting in wandb UI)
-uv run --script ./tests/nightly/generate_report.py --publish
 ```
 
 Options:
-- `--hours`: Number of hours to look back for runs (default: 24)
-- `--github-run-id`: Filter runs by specific GitHub Actions run ID
-- `--publish`: Flag to indicate the report should be made public (note: visibility must be set manually in wandb UI)
+- `--github-run-id`: Filter runs by specific GitHub Actions run ID (default: `$GITHUB_RUN_ID`)
 
 The script automatically:
 - Groups runs by experiment type (g1-29dof, t1-29dof, g1-29dof-wbt, etc.)

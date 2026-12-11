@@ -19,7 +19,7 @@ class ViserConfig:
     """Path to object URDF file (optional)."""
 
     fps: int = 30
-    """Frames per second for playback."""
+    """Frames per second for playback, used when the npz file has no ``fps``."""
 
     assume_object_in_qpos: bool = True
     """Whether object pose is included in qpos array."""

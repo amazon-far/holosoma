@@ -327,14 +327,12 @@ def create_comparison_section(all_run_ids: dict[str, list[str]], gh_run_id: str)
     return blocks
 
 
-def create_nightly_report(gh_run_id: str, hours: int = 24, publish: bool = False) -> str:
+def create_nightly_report(gh_run_id: str) -> str:
     """
     Create a comprehensive wandb report for nightly runs.
 
     Args:
-        hours: Number of hours to look back for runs
-        gh_run_id: Optional GitHub run ID to filter by
-        publish: Whether to make the report public
+        gh_run_id: GitHub run ID to filter by
 
     Returns:
         URL of the created report
@@ -396,19 +394,12 @@ def create_nightly_report(gh_run_id: str, hours: int = 24, publish: bool = False
         entity=WANDB_ENTITY,
         project=WANDB_PROJECT,
         title=report_title,
-        description=f"Automated analysis of nightly training runs from the past {hours} hours",
+        description=f"Automated analysis of nightly training runs from GHA run {gh_run_id}",
         blocks=report_blocks,  # type: ignore[arg-type]
     )
 
     report.save()
     report_url = report.url
-
-    if publish:
-        print("Making report public...")
-        # Note: wandb-workspaces doesn't have a direct publish method in v2
-        # The report is created with default visibility settings
-        # To make it public, you may need to use the wandb API directly or do it manually
-        print("Note: Please set the report visibility to 'public' manually in the wandb UI")
 
     print("\nReport created successfully!")
     print(f"URL: {report_url}")
@@ -419,21 +410,10 @@ def create_nightly_report(gh_run_id: str, hours: int = 24, publish: bool = False
 def main():
     parser = argparse.ArgumentParser(description="Generate a wandb report for nightly training runs")
     parser.add_argument(
-        "--hours",
-        type=int,
-        default=24,
-        help="Number of hours to look back for runs (default: 24)",
-    )
-    parser.add_argument(
         "--github-run-id",
         type=str,
         default=None,
         help="Filter runs by GitHub Actions run ID",
-    )
-    parser.add_argument(
-        "--publish",
-        action="store_true",
-        help="Make the report public (note: may require manual action)",
     )
 
     args = parser.parse_args()
@@ -441,11 +421,7 @@ def main():
     # Use environment variable if available
     gh_run_id = args.github_run_id or GITHUB_RUN_ID
 
-    create_nightly_report(
-        gh_run_id=gh_run_id,
-        hours=args.hours,
-        publish=args.publish,
-    )
+    create_nightly_report(gh_run_id=gh_run_id)
 
 
 if __name__ == "__main__":

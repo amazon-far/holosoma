@@ -136,28 +136,12 @@ def prep_smplx_model(model_root_folder):
     # Prepare SMPLX model
     support_base_dir = model_root_folder
     surface_model_type = "smplx"
-    surface_model_male_fname = os.path.join(support_base_dir, surface_model_type, "SMPLX_MALE.npz")
-    surface_model_female_fname = os.path.join(support_base_dir, surface_model_type, "SMPLX_FEMALE.npz")
     surface_model_neutral_fname = os.path.join(support_base_dir, surface_model_type, "SMPLX_NEUTRAL.npz")
     dmpl_fname = None
     num_dmpls = None
     num_expressions = None
     num_betas = 16
 
-    male_bm = BodyModel(
-        bm_fname=surface_model_male_fname,
-        num_betas=num_betas,
-        num_expressions=num_expressions,
-        num_dmpls=num_dmpls,
-        dmpl_fname=dmpl_fname,
-    )
-    female_bm = BodyModel(
-        bm_fname=surface_model_female_fname,
-        num_betas=num_betas,
-        num_expressions=num_expressions,
-        num_dmpls=num_dmpls,
-        dmpl_fname=dmpl_fname,
-    )
     neutral_bm = BodyModel(
         bm_fname=surface_model_neutral_fname,
         num_betas=num_betas,
@@ -165,11 +149,7 @@ def prep_smplx_model(model_root_folder):
         num_dmpls=num_dmpls,
         dmpl_fname=dmpl_fname,
     )
-    return {
-        "male": male_bm,
-        "female": female_bm,
-        "neutral": neutral_bm,
-    }
+    return {"neutral": neutral_bm}
 
 
 def compute_height(bm_dict, betas, gender):
@@ -229,13 +209,13 @@ def get_npz_files(amass_root_folder, subdataset_folder=None):
 class Config:
     """Configuration for processing AMASS SMPLX data."""
 
-    amass_root_folder: str = "/home/ubuntu/datasets/rt_ori_human_data/amass-smplx"
+    amass_root_folder: str
     """Root folder containing AMASS SMPLX npz files."""
 
-    output_folder: str = "/home/ubuntu/datasets/rt_processed_data/amass-smplx-processed"
+    output_folder: str
     """Output folder for processed data."""
 
-    model_root_folder: str = "/home/ubuntu/datasets/rt_ori_human_data/smpl_all_models"
+    model_root_folder: str
     """Root folder containing SMPLX model files."""
 
     subdataset_folder: str | None = None

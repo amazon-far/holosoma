@@ -18,7 +18,7 @@ def load_npz(npz_path: str):
     data = np.load(npz_path, allow_pickle=True)
     # expected: qpos [T, ?], and optional fps
     qpos = data["qpos"]
-    fps = int(data["fps"]) if "fps" in data else 30
+    fps = int(data["fps"]) if "fps" in data else None
     return qpos, fps
 
 

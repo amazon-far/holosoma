@@ -355,7 +355,7 @@ def run_simulator(args_cli: DataConversionConfig):
 
     object_name = args_cli.object_name
     if object_name is None:
-        object_name = "largebox" if has_dynamic_object else None
+        object_name = "largebox" if has_dynamic_object else "ground"
 
     if args_cli.robot_config.robot_type != args_cli.robot:
         robot_config = RobotConfig(robot_type=args_cli.robot)
@@ -380,15 +380,12 @@ def run_simulator(args_cli: DataConversionConfig):
     )
 
     # Load Mujoco model
-    object_name = constants.OBJECT_NAME
     robot_model_path = constants.ROBOT_URDF_FILE
     if object_name == "ground":
         robot_xml_path = robot_model_path.replace(".urdf", ".xml")
     elif object_name == "multi_boxes":
         robot_xml_path = constants.SCENE_XML_FILE
     else:
-        if object_name is None:
-            raise ValueError("object_name cannot be None when it's not 'ground' or 'multi_boxes'")
         robot_xml_path = robot_model_path.replace(".urdf", "_w_" + object_name + ".xml")
 
     robot = mujoco.MjModel.from_xml_path(robot_xml_path)

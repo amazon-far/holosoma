@@ -138,7 +138,7 @@ jobs:
           WANDB_ENTITY: ${{ vars.WANDB_ENTITY }}
           WANDB_API_KEY: ${{ secrets.WANDB_API_KEY }}
           WANDB_BASE_URL: ${{ vars.WANDB_BASE_URL }}
-        run: uv run --script ./tests/nightly/generate_report.py --publish --github-run-id=${{ github.run_id }}
+        run: uv run --script ./tests/nightly/generate_report.py --github-run-id=${{ github.run_id }}
       - name: Post to Slack
         env:
           WANDB_ENTITY: ${{ vars.WANDB_ENTITY }}
