@@ -1,0 +1,82 @@
+{
+  "built_in": {
+    "action_bound_from_env_scales": true,
+    "compact_replay": true,
+    "lr_schedule_type": "warmup_cosine",
+    "motion_sampler_hooks": true,
+    "normalize_rewards": true,
+    "use_lr_warmup_cosine": true,
+    "use_zeta_noise_repeat": true
+  },
+  "dropped": {
+    "actor_mean_hinge_lambda": 0.0,
+    "actor_mean_hinge_threshold": 2.0,
+    "actor_mean_hinge_threshold_mode": "global",
+    "actor_trunk": "mlp",
+    "actor_use_layer_norm": false,
+    "adam_beta2": 0.95,
+    "critic_weight_decay": null,
+    "memory_diagnostics_interval": 0
+  },
+  "learner": {
+    "actor_hidden_dim": 1024,
+    "actor_learning_rate": 0.00015,
+    "actor_obs_keys": [
+      "actor_obs",
+      "actor_targets"
+    ],
+    "alpha_init": 0.001,
+    "alpha_learning_rate": 0.00015,
+    "amp": true,
+    "amp_dtype": "bf16",
+    "batch_size": 65536,
+    "buffer_size": 8192,
+    "compile": true,
+    "critic_hidden_dim": 3072,
+    "critic_learning_rate": 0.00015,
+    "critic_obs_keys": [
+      "critic_obs",
+      "critic_history"
+    ],
+    "encoder_obs_key": "perception_obs",
+    "encoder_obs_shape": [
+      1,
+      13,
+      9
+    ],
+    "eval_callbacks": null,
+    "gamma": 0.99,
+    "learning_starts": 10,
+    "leg_torque_headroom": true,
+    "log_std_max": 0.0,
+    "log_std_min": -5.0,
+    "logging_interval": 10,
+    "lr_end_factor": 0.5,
+    "lr_warmup_steps": 1000,
+    "max_grad_norm": 0.0,
+    "num_atoms": 501,
+    "num_learning_iterations": 120000,
+    "num_q_networks": 2,
+    "num_steps": 3,
+    "num_updates": 4,
+    "obs_norm_clip": 10.0,
+    "obs_normalization": true,
+    "policy_frequency": 2,
+    "replay_dtype": "float16",
+    "reward_norm_eps": 0.0001,
+    "sampler_env_steps": 24,
+    "save_interval": 5000,
+    "target_entropy_ratio": -0.65,
+    "tau": 0.005,
+    "use_autotune": true,
+    "use_cnn_encoder": false,
+    "use_layer_norm": false,
+    "use_symmetry": false,
+    "use_tanh": true,
+    "v_max": 10.0,
+    "v_min": -10.0,
+    "weight_decay": 0.001,
+    "zeta_max": 16,
+    "zeta_mu": 2.0
+  }
+}

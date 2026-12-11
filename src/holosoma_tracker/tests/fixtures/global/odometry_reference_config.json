@@ -1,0 +1,54 @@
+{
+ "crossfade": {
+  "base_lin_vel_noise": 1.0,
+  "bias": {
+   "ramp_steps": 250,
+   "strength": 1.0,
+   "vel_range_xy_mps": 0.2,
+   "vel_range_z_mps": 0.05,
+   "xy_range_m": 0.2,
+   "yaw_range_rad": 0.2,
+   "z_range_m": 0.15
+  },
+  "iterations": 500,
+  "keypoint_noise": 0.05,
+  "root_ori_noise": 0.05,
+  "root_pos_noise": 0.1,
+  "steps_per_iteration": 24
+ },
+ "dropout": {
+  "belief_drift_horizon_steps": 3000,
+  "belief_drift_rms_m": 0.5,
+  "belief_fraction": 0.5,
+  "belief_reanchor_steps": 25,
+  "belief_vel_bias_sigma": 0.01,
+  "belief_vel_sigma": 0.08,
+  "length_steps": [50, 500],
+  "reset_prob": 0.1,
+  "start_prob": 0.005
+ },
+ "error_model": {
+  "heavy_tail_prob": 0.15,
+  "heavy_tail_scale": 2.0,
+  "onset_ramp_s": 1.0,
+  "reloc_fade_s": [1.0, 5.0],
+  "reloc_xy_m": [0.2, 2.0],
+  "reloc_yaw_rad": [0.0, 0.17453292519943295],
+  "scale": 1.0,
+  "stale_dur_s": [0.3, 7.0],
+  "stale_prob": 0.25,
+  "stale_start_s": [1.0, 10.0],
+  "vel_bias_mps": 0.011560591964455582,
+  "vel_lag_alpha": 0.5,
+  "vel_white_mps": 0.09280794608853991,
+  "xy_drift_per_m": 0.07198474289160395,
+  "xy_rw_m_per_sqrt_s": 0.007738058612314267,
+  "xy_white_m": 0.009626367959873688,
+  "yaw_bias_rad": 0.07084872359007627,
+  "yaw_rw_rad_per_sqrt_s": 0.0038618747584094,
+  "yaw_white_rad": 0.003073133357808957,
+  "z_bias_m": 0.03514655019704095,
+  "z_rw_m_per_sqrt_s": 0.006321695471305843,
+  "z_white_m": 0.014098865673352019
+ }
+}

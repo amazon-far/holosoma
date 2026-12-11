@@ -380,6 +380,10 @@ class ObservationManager:
             for term in group_terms.values():
                 term.reset(env_ids_tensor)
 
+    def get_term(self, group_name: str, term_name: str) -> ObservationTermBase:
+        """The term instance ``term_name`` of group ``group_name`` (e.g. to read a stateful term's state)."""
+        return self._terms[group_name][term_name]
+
     def term_shape(self, group_name: str, term_name: str) -> tuple[int, ...]:
         """Per-env output shape of one term, measured without advancing it.
 
