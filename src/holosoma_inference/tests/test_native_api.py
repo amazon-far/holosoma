@@ -22,25 +22,31 @@ from holosoma_inference.config.config_types.robot import RobotConfig
 from holosoma_inference.policies.tests.helpers import THREE_JOINT_ROBOT, three_joint_contextual_config, velocity_models
 
 
-@pytest.fixture
-def native_config(tmp_path):
-    config = inference.get_config("g1-29dof-loco")
+def _identity_loco_config(tmp_path, preset):
+    """`preset` with a model whose actions are the first num_joints observations."""
+    config = inference.get_config(preset)
+    n = config.robot.num_joints
     obs = config.observation
     width = sum(obs.obs_dims[name] for name in obs.obs_dict["actor_obs"]) * obs.history_length_dict.get("actor_obs", 1)
-    weights = np.zeros((width, 29), dtype=np.float32)
-    weights[:29] = np.eye(29, dtype=np.float32)
+    weights = np.zeros((width, n), dtype=np.float32)
+    weights[:n] = np.eye(n, dtype=np.float32)
     graph = helper.make_graph(
         [helper.make_node("MatMul", ["actor_obs", "weights"], ["actions"])],
         "native-api-fixture",
         [helper.make_tensor_value_info("actor_obs", TensorProto.FLOAT, [1, width])],
-        [helper.make_tensor_value_info("actions", TensorProto.FLOAT, [1, 29])],
+        [helper.make_tensor_value_info("actions", TensorProto.FLOAT, [1, n])],
         [numpy_helper.from_array(weights, "weights")],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=9)
-    helper.set_model_props(model, {"kp": json.dumps([40.0] * 29), "kd": json.dumps([2.0] * 29)})
+    helper.set_model_props(model, {"kp": json.dumps([40.0] * n), "kd": json.dumps([2.0] * n)})
     path = tmp_path / "policy.onnx"
     onnx.save(model, path)
     return replace(config, task=replace(config.task, model_path=str(path)), secondary=None), width
+
+
+@pytest.fixture
+def native_config(tmp_path):
+    return _identity_loco_config(tmp_path, "g1-29dof-loco")
 
 
 def test_library_import_has_no_robot_side_effects():
@@ -1027,6 +1033,33 @@ def test_booster_command_sender_uses_joint_gains_when_the_config_has_none():
             assert (motors[motor_id].kp, motors[motor_id].kd) == (kp[joint_id], kd[joint_id])
     with pytest.raises(ValueError, match="No KP gain"):
         sender._fill_motor_commands(motors, np.zeros(n), np.zeros(n), np.zeros(n))
+
+
+def test_booster_low_state_steps_the_native_t1_policy(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest import mock
+
+    monkeypatch.setitem(sys.modules, "booster_robotics_sdk", mock.MagicMock())
+    from holosoma_inference.sdk.booster.booster_interface import BoosterInterface
+
+    config, _ = _identity_loco_config(tmp_path, "t1-29dof-loco")
+    n = config.robot.num_joints
+    interface = BoosterInterface(config.robot, use_joystick=False)
+    motors = [SimpleNamespace(q=0.01 * i, dq=0.1 * i, tau_est=1.0 * i) for i in range(config.robot.num_motors)]
+    imu = SimpleNamespace(rpy=[0.0, 0.0, 0.0], gyro=[0.1, 0.2, 0.3], acc=[0.0, 0.0, 9.8])
+    interface.state_processor.low_state_handler_b1(
+        SimpleNamespace(imu_state=imu, motor_state_serial=motors, motor_state_parallel=motors)
+    )
+
+    state = interface.get_low_state()
+    assert state.shape == (1, 13 + 2 * n)
+    joint2motor = np.asarray(config.robot.joint2motor)
+    np.testing.assert_allclose(state[0, 3:7], [1.0, 0.0, 0.0, 0.0])
+    np.testing.assert_allclose(state[0, 7 : 7 + n], 0.01 * joint2motor)
+    np.testing.assert_allclose(state[0, 10 + n : 13 + n], [0.1, 0.2, 0.3])
+    np.testing.assert_allclose(state[0, 13 + n :], 0.1 * joint2motor)
+    command = inference.LocomotionPolicy(config).step_state(state)
+    assert np.isfinite(command.q).all()
 
 
 def _live_wbt_command(tmp_path, gravity=None, **debug):

@@ -47,8 +47,11 @@ class BoosterInterface(BaseInterface):
         self.state_processor.config = robot_config
 
     def get_low_state(self) -> np.ndarray:
-        """Get robot state as numpy array."""
-        return self.state_processor.get_robot_state_data()
+        """Get robot state in the BaseInterface layout, or None before the first message."""
+        state = self.state_processor.get_robot_state_data()
+        if state is None:
+            return None
+        return state[:, : 13 + 2 * self.robot_config.num_joints]
 
     def send_low_command(
         self,
