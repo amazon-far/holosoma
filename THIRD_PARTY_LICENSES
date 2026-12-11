@@ -1158,13 +1158,12 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ========================================================================
-Unitree robot descriptions (G1, H1)
-Original Source: https://github.com/unitreerobotics/unitree_ros (robots/g1_description, robots/h1_description)
+Unitree robot descriptions (G1)
+Original Source: https://github.com/unitreerobotics/unitree_ros (robots/g1_description)
 Also: https://github.com/unitreerobotics/unitree_mujoco
 Used in: the G1 meshes, MJCF and URDF files under src/holosoma/holosoma/data/robots/g1/ and
-src/holosoma_retargeting/holosoma_retargeting/models/g1/ (meshes/, assets/), and the H1 URDF and meshes under
-src/holosoma_retargeting/holosoma_retargeting/models/h1/. Some reached this repository through other projects,
-as each file's header records. Derived from them:
+src/holosoma_retargeting/holosoma_retargeting/models/g1/ (meshes/, assets/). Some reached this repository through
+other projects, as each file's header records. Derived from them:
   - src/holosoma/holosoma/data/robots/g1/g1_29dof.xml (actuators added), g1_29dof.urdf,
     main_mesh_collision_halfspherehand.urdf and scenes/scene_g1_29dof_wbt_plane.xml;
   - src/holosoma_retargeting/holosoma_retargeting/models/g1/g1_29dof_spherehand.urdf, g1_29dof_spherehand.xml and
