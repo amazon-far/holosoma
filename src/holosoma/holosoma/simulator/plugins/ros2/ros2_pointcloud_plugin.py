@@ -44,9 +44,16 @@ class ROS2PointCloudPlugin(LidarConsumerPlugin):
         return {(route.lidar, self.config.env_id) for route in self.config.routes.values()}
 
     def start(self) -> None:
-        """Create ROS resources. ``LidarConsumerPlugin`` rolls back a partial start with ``stop()``."""
+        """Create ROS resources, rolling back partial startup on failure."""
         self._spin_stop = threading.Event()
-        self._start()
+        try:
+            self._start()
+        except BaseException:
+            try:
+                self.stop()
+            except Exception:
+                logger.exception("ROS2 point-cloud cleanup failed while preserving the startup error")
+            raise
 
     def _start(self) -> None:
         from rclpy.executors import SingleThreadedExecutor
