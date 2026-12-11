@@ -52,6 +52,7 @@ add_library(holosoma_cpp_core SHARED
   src/timing.cpp
   src/tracker_contract.cpp
   src/tracker_policy.cpp
+  src/trt_cache_key.cpp
   src/urdf_kinematics.cpp
   src/wbt_policy.cpp)
 add_library(holosoma::inference ALIAS holosoma_cpp_core)
