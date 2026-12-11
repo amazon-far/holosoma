@@ -34,6 +34,26 @@ mirror.
   is available). Its training recipe is in the [package README](README.md). The released inference code runs the dense
   full-body mode.
 
+## Training checkpoints
+
+Holosoma-Local and the two Holosoma-Global policies are released together with their training checkpoints, as assets of
+the same release: `holosoma_local.pt`, `holosoma_global_mocap.pt` and `holosoma_global_superodom.pt`, with the
+conversion script `to_trainer_checkpoint.py`. Each checkpoint holds the actor and critic weights and the mean and
+variance of the observation normalizers, and a small config: the experiment preset it loads into
+(`exp:holosoma-local`, `exp:holosoma-global` or `exp:holosoma-global-superodom`), the observation and action sizes, the
+joint order and the control constants of the policy (default pose, joint gains, action scales, clips, control rate), as
+in the ONNX contract. There is no optimizer state and no training state. The files hold only plain tensors and a plain
+config and load with `torch.load(path, weights_only=True)`; the ONNX exported from a checkpoint gives the same actions
+as the released ONNX file.
+
+To train a policy further, convert its checkpoint into the file the trainer loads, then pass that file to the trainer:
+
+    python to_trainer_checkpoint.py holosoma_local.pt holosoma_local_trainer.pt
+    python -m holosoma.train_agent exp:holosoma-local --training.checkpoint=holosoma_local_trainer.pt \
+        --algo.config.load_optimizer=False --command.setup_terms.motion_command.params.motion_config.motion_dir=<corpus>
+
+The Holosoma-Global checkpoints load the same way with `exp:holosoma-global` and `exp:holosoma-global-superodom`.
+
 ## Simulation results
 
 The technical report's MuJoCo evaluation (seed 0, full horizon), reproduced by the
