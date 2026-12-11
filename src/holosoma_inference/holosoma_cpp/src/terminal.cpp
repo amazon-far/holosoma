@@ -24,7 +24,6 @@ void restore_saved_terminal() {
 }  // namespace
 
 bool stdin_is_tty() { return ::isatty(STDIN_FILENO) == 1; }
-bool stdout_is_tty() { return ::isatty(STDOUT_FILENO) == 1; }
 
 TerminalMode& TerminalMode::instance() {
   static TerminalMode mode;

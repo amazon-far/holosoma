@@ -25,7 +25,7 @@ import carb
 import torch
 import isaaclab.sim as sim_utils
 import warp as wp
-from isaaclab.sensors import MultiMeshRayCaster, TiledCamera, TiledCameraCfg, patterns
+from isaaclab.sensors import MultiMeshRayCaster, MultiMeshRayCasterCfg, TiledCamera, TiledCameraCfg, patterns
 from isaaclab.utils.math import quat_apply
 
 from holosoma.config_types.frequency import resolve_decimation
@@ -39,6 +39,7 @@ from holosoma.config_types.sensor import (
 )
 from holosoma.simulator.isaacsim.camera_projection import camera_spawn_cfg_for
 from holosoma.simulator.isaacsim.contact_setup import build_contacts, register_contacts
+from holosoma.simulator.isaacsim.render_capture import PLAY_SIMULATIONS
 from holosoma.simulator.isaacsim.raycast_targets import (
     TERRAIN_PRIM_PATH,
     RobotMeshPoses,
@@ -75,8 +76,6 @@ def build_cameras(sim: IsaacSim) -> None:
         if isinstance(cam, CameraSensorConfig) and cam.remote:
             continue
         if is_isaacsim_raycast_camera(cam):
-            from isaaclab.sensors import MultiMeshRayCasterCfg
-
             # The native sensor participates in the scene's initialization/reset lifecycle, sharing
             # USD extraction, mesh caching and transform tracking with LiDAR. It never casts rays.
             cfg = MultiMeshRayCasterCfg(
@@ -109,10 +108,10 @@ def build_cameras(sim: IsaacSim) -> None:
 
 
 def _camera_mount_prim_path(mount: SensorMountConfig) -> str:
-    """Resolve a sensor mount to a per-env camera prim path (parent = the mount body prim).
+    """Resolve a sensor mount to the per-env prim path of its parent (the mount body prim).
 
     ``robot_link`` -> a robot link prim (name the root link to mount on the base);
-    ``actor`` -> a spawned scene-object prim. The camera prim is created as a child of this
+    ``actor`` -> a spawned scene-object prim. The sensor prim is created as a child of this
     path so the USD transform hierarchy makes it follow the body natively.
     """
     ns = "/World/envs/env_.*"
@@ -124,7 +123,7 @@ def _camera_mount_prim_path(mount: SensorMountConfig) -> str:
         # Free-floating: child of the env prim itself, so the mount offset is the pose in the
         # per-env frame (each cloned env carries its own copy at the same relative pose).
         return ns
-    raise ValueError(f"Unknown camera mount target_kind '{mount.target_kind}'.")
+    raise ValueError(f"Unknown sensor mount target_kind '{mount.target_kind}'.")
 
 
 def register_cameras(sim: IsaacSim, manager: SensorManager) -> None:
@@ -175,10 +174,8 @@ def sync_camera_fabric_transforms(
     each TiledCamera during the reset; its first pose read syncs the camera into Fabric through an
     app update that also steps physics. The camera's world pose comes from USD, where the mount body
     has not moved, so a camera synced after its mount body moved gets a local offset derived against
-    the moved body, and renders off its mount for the whole run by an amount that depends on the
-    physics dt. This was measured on one of four cameras (the last created; 4-8 cm and 5-8 deg on a
-    wrist camera); which cameras are hit is not explained. The USD offset stays correct, so it is
-    copied back into Fabric for every camera.
+    the moved body, and renders off its mount for the whole run. The USD offset stays correct, so it
+    is copied back into Fabric for every camera.
     """
     if not sim.tiled_cameras:
         return
@@ -193,7 +190,6 @@ def sync_camera_fabric_transforms(
 
 def copy_local_transforms_to_fabric(sim: IsaacSim, prims: list[Any]) -> None:
     """Copy each prim's authored USD local transform into Fabric and recompute Fabric world transforms."""
-    import carb
     import usdrt
     from pxr import Usd, UsdGeom
     from usdrt import Rt
@@ -262,8 +258,6 @@ def _mesh_view_pattern(_native_config: Any, device: str) -> tuple[torch.Tensor, 
 
 def _mesh_targets(paths: list[str]) -> list[Any]:
     """Configure scene geometry once for both LiDAR and depth views."""
-    from isaaclab.sensors import MultiMeshRayCasterCfg
-
     return [
         MultiMeshRayCasterCfg.RaycastTargetCfg(
             prim_expr=path,
@@ -360,7 +354,7 @@ class MutableMultiMeshRayCaster(MultiMeshRayCaster):
     def _update_mesh_transforms(self, *, skip_paths: frozenset[str] = frozenset()) -> None:
         """Refresh cached mesh poses with correct body-to-mesh transform composition."""
         from isaaclab.sensors.ray_caster.ray_cast_utils import obtain_world_pose_from_view
-        from isaaclab.utils.math import quat_apply, quat_mul
+        from isaaclab.utils.math import quat_mul
 
         mesh_idx = 0
         for view, target_cfg in zip(self._mesh_views, self._raycast_targets_cfg):
@@ -500,17 +494,6 @@ class SceneMeshRayCaster(MutableMultiMeshRayCaster):
         pass
 
 
-def _mount_parent_path(mount: SensorMountConfig) -> str:
-    namespace = "/World/envs/env_.*"
-    if mount.target_kind == "robot_link":
-        return resolve_robot_link_prim_expression(mount.target)
-    if mount.target_kind == "actor":
-        return f"{namespace}/{mount.target}"
-    if mount.target_kind == "world":
-        return namespace
-    raise ValueError(f"Unknown LiDAR mount target_kind '{mount.target_kind}'.")
-
-
 def _is_visual_raycast_prim(prim: Any) -> bool:
     """Select geometry that represents an optical surface for ray-cast sensor discovery.
 
@@ -625,13 +608,8 @@ def build_lidars(sim: IsaacSim) -> None:
     """Create one mutable MultiMeshRayCaster per configured LiDAR before environment cloning."""
     control_hz = sim.simulator_config.sim.fps / sim.simulator_config.sim.control_decimation_steps
     lidars = [(name, config) for name, config in sim.sensor_config.items() if isinstance(config, LidarSensorConfig)]
-    if not lidars:
-        return
-
     for name, lidar in lidars:
-        from isaaclab.sensors import MultiMeshRayCasterCfg
-
-        parent = _mount_parent_path(lidar.mount)
+        parent = _camera_mount_prim_path(lidar.mount)
         if lidar.mount.target_kind == "world":
             mount_path = f"{parent}/holosoma_lidar_{name}"
             source_path = mount_path.replace("env_.*", "env_0")
@@ -701,12 +679,12 @@ def _app_updates_without_physics() -> Iterator[None]:
     (``isaaclab.sim.utils.update_stage``), which would otherwise step physics while the timeline plays.
     """
     settings = carb.settings.get_settings()
-    previous = settings.get_as_bool("/app/player/playSimulations")
-    settings.set_bool("/app/player/playSimulations", False)
+    previous = settings.get_as_bool(PLAY_SIMULATIONS)
+    settings.set_bool(PLAY_SIMULATIONS, False)
     try:
         yield
     finally:
-        settings.set_bool("/app/player/playSimulations", previous)
+        settings.set_bool(PLAY_SIMULATIONS, previous)
 
 
 def render_lidars(sim: IsaacSim, due: list[LidarRecord], env_ids: torch.Tensor | None = None) -> None:

@@ -7,12 +7,11 @@ import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
+from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Generic, Protocol, TypeVar
 
 from loguru import logger
-
-from holosoma.utils.pycompat import entry_points
 
 PATH_LOADER_ENTRYPOINT_GROUP = "holosoma.path_loader"
 PATHS_LOADER_ENTRYPOINT_GROUP = "holosoma.paths_loader"

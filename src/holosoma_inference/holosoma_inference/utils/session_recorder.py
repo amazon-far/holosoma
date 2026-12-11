@@ -2,8 +2,7 @@
 
 Spawns ``ros2 bag record --all`` in its own process group for the lifetime of a
 policy run, then SIGINTs it for a clean MCAP close on exit. Each run_policy
-invocation gets its own short, self-contained bag, so debugging a single run no
-longer means hunting for a timestamp inside a long fleet-telemetry recording.
+invocation gets its own short, self-contained bag.
 
 Usage::
 
@@ -69,10 +68,7 @@ class SessionRecorder:
                 "-o", str(self.bag_path),
             ]
             # fmt: on
-            # Pin the recorder off the policy core: as a child of the (often
-            # taskset-pinned) policy process it would otherwise inherit the
-            # policy's CPU affinity and steal cycles from inference, adding
-            # control-loop jitter. taskset -c <cpu> moves it to its own core.
+            # Pin the recorder to its own core; it would otherwise inherit the policy's CPU affinity.
             if self.cpu >= 0:
                 cmd = ["taskset", "-c", str(self.cpu), *cmd]
             # setsid: own process group so we can SIGINT only the recorder on exit.

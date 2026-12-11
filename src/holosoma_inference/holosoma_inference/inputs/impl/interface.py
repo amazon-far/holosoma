@@ -12,13 +12,10 @@ from typing import TYPE_CHECKING
 
 from holosoma_inference.inputs.api.base import InputProvider
 from holosoma_inference.inputs.api.commands import StateCommand, VelCmd
-from holosoma_inference.inputs.impl.joystick import JOYSTICK_COMMANDS
+from holosoma_inference.inputs.impl.joystick import JOYSTICK_COMMANDS, STICK_DEADZONE, _sticks_to_velcmd  # noqa: F401
 
 if TYPE_CHECKING:
     from holosoma_inference.sdk.base.base_interface import BaseInterface
-
-
-STICK_DEADZONE = 0.1
 
 
 class InterfaceInput(InputProvider):
@@ -50,15 +47,7 @@ class InterfaceInput(InputProvider):
         if getattr(wc_msg, "keys", 0) != 0:
             return None
 
-        lx = getattr(wc_msg, "lx", 0.0)
-        ly = getattr(wc_msg, "ly", 0.0)
-        rx = getattr(wc_msg, "rx", 0.0)
-
-        lin_x = ly if abs(ly) > STICK_DEADZONE else 0.0
-        lin_y = -lx if abs(lx) > STICK_DEADZONE else 0.0
-        ang_z = -rx if abs(rx) > STICK_DEADZONE else 0.0
-
-        return VelCmd((lin_x, lin_y), ang_z)
+        return _sticks_to_velcmd(getattr(wc_msg, "lx", 0.0), getattr(wc_msg, "ly", 0.0), getattr(wc_msg, "rx", 0.0))
 
     def zero(self) -> None:
         pass

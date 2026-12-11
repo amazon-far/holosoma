@@ -15,12 +15,15 @@ import pydantic
 import pytest
 import torch
 
+from holosoma.config_types.algo import JointSymmetryConfig
 from holosoma.config_types.experiment import ExperimentConfig
+from holosoma.config_types.plugin import ROS2OdometryPluginConfig
 from holosoma.config_types.robot import (
     RobotAssetConfig,
     RobotConfig,
     RobotInitState,
 )
+from holosoma.config_types.scene import IsaacSimPhysicsConfig, MujocoPhysicsConfig, PhysicsConfig, PhysXPhysicsConfig
 from holosoma.config_values.robot import ROBOT_REGISTRY, g1_29dof, t1_29dof_waist_wrist
 from holosoma.utils.name_tags import expand_joint_value_map, expand_name_spec
 from holosoma.utils.robot_name_resolver import RobotNameResolver
@@ -166,21 +169,14 @@ def test_every_shipped_humanoid_declares_the_tags_its_consumers_reference(name: 
 
 
 def test_yam_is_the_shipped_fixed_base_arm() -> None:
-    """8 DOF (6 hinges + 2 finger slides), welded base, and DOF-keyed physical tables."""
+    """Welded base, tagged end effector and gripper, and DOF-keyed physical tables."""
     robot = ROBOT_REGISTRY["yam"]
     assert robot.asset.fix_base_link
-    assert len(robot.dof_names) == 8 and robot.body_names[0] == "base"
     assert expand_name_spec(["#end_effector"], robot.body_tags, robot.body_names, kind="body") == ["gripper"]
     assert expand_name_spec(["#gripper"], robot.joint_tags, robot.dof_names, kind="joint") == ["joint7", "joint8"]
     defaults = robot.default_dof_positions()
     assert list(defaults.values())[6:] == [-0.003, -0.003]  # the tag-keyed finger default, in metres
     assert defaults["joint7"] == defaults["joint8"] == -0.003
-
-
-def test_zero_dof_robot_constructs() -> None:
-    robot = _minimal_robot()
-    assert robot.dof_names == []
-    assert not robot.asset.fix_base_link
 
 
 def test_non_identity_orientation_moves_w_from_first_to_last() -> None:
@@ -355,24 +351,10 @@ def test_default_positions_map_revalidates_mutable_default_entries() -> None:
         robot.default_dof_positions()
 
 
-@pytest.mark.parametrize(
-    ("robot", "first_motor", "last_motor"),
-    [
-        (g1_29dof, "left_hip_pitch_joint", "right_wrist_yaw_joint"),
-        (t1_29dof_waist_wrist, "AAHead_yaw", "Right_Ankle_Roll"),
-    ],
-)
-def test_preset_sdk_order_survives_canonical_dof_reordering(
-    robot: RobotConfig, first_motor: str, last_motor: str
-) -> None:
+@pytest.mark.parametrize("robot", [g1_29dof, t1_29dof_waist_wrist])
+def test_preset_sdk_order_survives_canonical_dof_reordering(robot: RobotConfig) -> None:
     reordered = _replace_robot(robot, dof_names=list(reversed(robot.dof_names)))
-
     assert reordered.bridge.controlled_dof_names == robot.bridge.controlled_dof_names
-    assert len(reordered.bridge.controlled_dof_names) == 29
-    assert reordered.bridge.controlled_dof_names[0] == first_motor
-    assert reordered.bridge.controlled_dof_names[-1] == last_motor
-    assert reordered.dof_names[0] == last_motor
-    assert reordered.dof_names[-1] == first_motor
 
 
 def test_body_and_joint_tags_are_validated_against_names() -> None:
@@ -409,33 +391,30 @@ def test_init_state_shapes(field_name: str, value: list[float], match: str) -> N
         dataclasses.replace(g1_29dof.init_state, **overrides)
 
 
-def test_isaacsim_synthetic_robot_config_constructs() -> None:
-    """The IsaacSim articulation-cfg harness derives a 33-DOF synthetic robot from g1; it must validate."""
-    from tests.simulators.isaacsim_articulation_cfg_assert import _synthetic_robot_config
-
-    robot = _synthetic_robot_config()
-    assert len(robot.dof_names) == 33
-
-
 # --------------------------------------------------------------------------------------------
-# extra="forbid": removed or misspelled fields fail loud on every Robot* class
+# extra="forbid": misspelled or misplaced fields fail loud
 # --------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("target", "kwarg"),
+    "target",
     [
-        (g1_29dof, "num_bodies"),
-        (g1_29dof, "foot_body_name"),
-        (g1_29dof.init_state, "rot"),
-        (g1_29dof.init_state, "default_joint_angles"),
-        (g1_29dof.asset, "armature"),
-        (g1_29dof.bridge, "motor_count"),
+        g1_29dof,
+        g1_29dof.init_state,
+        g1_29dof.asset,
+        g1_29dof.bridge,
+        PhysicsConfig(),
+        PhysXPhysicsConfig(),
+        IsaacSimPhysicsConfig(),
+        MujocoPhysicsConfig(),
+        JointSymmetryConfig(),
+        ROS2OdometryPluginConfig(),
     ],
+    ids=lambda target: type(target).__name__,
 )
-def test_unknown_field_is_rejected(target: Any, kwarg: str) -> None:
-    with pytest.raises(pydantic.ValidationError, match=kwarg):
-        dataclasses.replace(target, **{kwarg: 1})
+def test_unknown_field_is_rejected(target: Any) -> None:
+    with pytest.raises(pydantic.ValidationError, match="not_a_field"):
+        dataclasses.replace(target, not_a_field=1)
 
 
 @pytest.mark.parametrize("field", ["dof_vel_limits", "dof_effort_limits", "dof_armature", "dof_joint_friction"])

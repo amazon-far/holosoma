@@ -35,7 +35,6 @@ from tests.simulators._sim_harness import (
 if TYPE_CHECKING:
     from holosoma.config_types.sensor import CameraSensorConfig
 
-SKIP_EXIT_CODE = 77
 _TERMS = "holosoma.managers.observation.terms.cameras"
 
 

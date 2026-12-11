@@ -7,6 +7,8 @@ per-env loop bit-for-bit.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 import torch
@@ -87,7 +89,7 @@ def _shared_term_draw_within_run(
 
 
 def test_shared_term_invariant_across_different_runs() -> None:
-    """User-requested consistency guarantee: run DR with one set of terms+params, then AGAIN with
+    """Run DR with one set of terms+params, then AGAIN with
     DIFFERENT terms and DIFFERENT params for everything EXCEPT one shared term — that shared term must
     produce identical values per (env, episode) across both runs. (Independence from the term
     set/order and from other terms' parameters is the whole reason for counter-based keying.)"""
@@ -106,24 +108,36 @@ def test_shared_term_invariant_across_different_runs() -> None:
     assert not torch.equal(run1, run3), "shared term did not vary with episode"
 
 
-def test_term_independence() -> None:
-    a = TermSampler.bind(SEED, "term_A", STAGE_RESET).draw((0.0, 1.0), env_ids=torch.arange(64))
-    b = TermSampler.bind(SEED, "term_B", STAGE_RESET).draw((0.0, 1.0), env_ids=torch.arange(64))
-    assert not torch.equal(a, b)
+_ENVS = torch.arange(64)
 
 
-def test_stage_independence() -> None:
-    setup = TermSampler.bind(SEED, "term_A", STAGE_SETUP).draw((0.0, 1.0), env_ids=torch.arange(64))
-    reset = TermSampler.bind(SEED, "term_A", STAGE_RESET).draw((0.0, 1.0), env_ids=torch.arange(64))
-    assert not torch.equal(setup, reset)
-
-
-def test_stream_coord_independence() -> None:
-    # An int coord is a STREAM tag: two draws differing only in their int coord must decorrelate
-    # (this is what used to be ``axis=``). It adds no dimension, so the shape stays [E].
-    s = _binder()
-    x = s.draw((0.0, 1.0), env_ids=torch.arange(64), coords=(0,))
-    y = s.draw((0.0, 1.0), env_ids=torch.arange(64), coords=(1,))
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            lambda: TermSampler.bind(SEED, "term_A", STAGE_RESET).draw((0.0, 1.0), env_ids=_ENVS),
+            lambda: TermSampler.bind(SEED, "term_B", STAGE_RESET).draw((0.0, 1.0), env_ids=_ENVS),
+        ),
+        (
+            lambda: TermSampler.bind(SEED, "term_A", STAGE_SETUP).draw((0.0, 1.0), env_ids=_ENVS),
+            lambda: TermSampler.bind(SEED, "term_A", STAGE_RESET).draw((0.0, 1.0), env_ids=_ENVS),
+        ),
+        # An int coord is a stream tag: it decorrelates draws without adding a dimension.
+        (
+            lambda: _binder().draw((0.0, 1.0), env_ids=_ENVS, coords=(0,)),
+            lambda: _binder().draw((0.0, 1.0), env_ids=_ENVS, coords=(1,)),
+        ),
+        (
+            lambda: TermSampler.bind(1, "term_A", STAGE_RESET).draw((0.0, 1.0), env_ids=_ENVS),
+            lambda: TermSampler.bind(2, "term_A", STAGE_RESET).draw((0.0, 1.0), env_ids=_ENVS),
+        ),
+    ],
+    ids=["term", "stage", "stream_coord", "seed"],
+)
+def test_key_component_decorrelates_draws(
+    first: Callable[[], torch.Tensor], second: Callable[[], torch.Tensor]
+) -> None:
+    x, y = first(), second()
     assert tuple(x.shape) == (64,) and tuple(y.shape) == (64,)
     assert not torch.equal(x, y)
 
@@ -152,12 +166,6 @@ def test_async_episode_per_env() -> None:
     assert a[0].item() != b[0].item()  # env 0 differs (ep3 vs ep12)
 
 
-def test_seed_sensitivity() -> None:
-    a = TermSampler.bind(1, "term_A", STAGE_RESET).draw((0.0, 1.0), env_ids=torch.arange(64))
-    b = TermSampler.bind(2, "term_A", STAGE_RESET).draw((0.0, 1.0), env_ids=torch.arange(64))
-    assert not torch.equal(a, b)
-
-
 def test_unseeded_bind_raises() -> None:
     # A seed is REQUIRED — there is NO global-RNG fallback. bind(None) must fail loudly so a seedless
     # DR run is caught at bind time rather than silently producing non-reproducible draws.
@@ -175,12 +183,12 @@ def test_draw_gaussian_truncated_in_band() -> None:
     assert abs(x.mean().item()) < 0.02
 
 
-def test_per_actor_loop_draw_reproducible() -> None:
-    # A per-actor loop pre-draws the full [n_env, 1] vector once and indexes it.
+def test_draw_in_band_and_reproducible() -> None:
+    # No caller coords: the output is just the env dimension [E].
     s = _binder()
-    a = s.draw((2.0, 3.0), env_ids=torch.arange(5)).squeeze(-1)
-    b = s.draw((2.0, 3.0), env_ids=torch.arange(5)).squeeze(-1)
-    assert torch.equal(a, b)
+    a = s.draw((2.0, 3.0), env_ids=torch.arange(5))
+    assert tuple(a.shape) == (5,)
+    assert torch.equal(a, s.draw((2.0, 3.0), env_ids=torch.arange(5)))
     assert a.min() >= 2.0 and a.max() <= 3.0
 
 
@@ -232,37 +240,17 @@ def test_permute_is_keyed_valid_and_coord_independent() -> None:
 # --- variadic-coordinate shaping: rank comes from the tensor coords' broadcast -------------------
 
 
-def test_zero_coord_global_flag_shape() -> None:
-    # A global flag (a single value shared by every env): no caller coords -> output is just the env
-    # dimension [E]. This is the degenerate "one stream, per env" draw.
+@pytest.mark.parametrize(("n_env", "rows", "cols"), [(5, 3, 4), (2, 3, 3)], ids=["geom_pair", "matrix"])
+def test_two_tensor_coords_draw_independent_grid(n_env: int, rows: int, cols: int) -> None:
+    # Two tensor coords on distinct trailing axes broadcast against the [E]-on-axis-0 env coord to
+    # [E, R, C], e.g. a friction-pair matrix between shapes or a 3x3 inertia-like block.
     s = _binder()
-    x = s.draw((2.0, 3.0), env_ids=torch.arange(8))
-    assert tuple(x.shape) == (8,)
-    assert x.min() >= 2.0 and x.max() <= 3.0
-
-
-def test_geom_pair_2d_entity_shape() -> None:
-    # A per-(env, i, j) geom-PAIR draw: two tensor coords placed on distinct trailing axes broadcast
-    # against the [E]-on-axis-0 env coord -> [E, I, J]. (e.g. a friction-pair matrix between shapes.)
-    s = _binder()
-    rows = torch.arange(3).reshape(1, 3, 1)  # i on axis 1
-    cols = torch.arange(4).reshape(1, 1, 4)  # j on axis 2
-    x = s.draw((0.0, 1.0), env_ids=torch.arange(5), coords=(rows, cols))
-    assert tuple(x.shape) == (5, 3, 4)
-    # distinct (i, j) cells decorrelate
-    assert not torch.equal(x[:, 0, 0], x[:, 1, 2])
-
-
-def test_matrix_draw_shape() -> None:
-    # A per-(env, r, c) matrix draw (e.g. a 3x3 inertia-like block): same mechanism as the geom-pair,
-    # asserting the full [E, R, C] grid materialises with independent cells.
-    s = _binder()
-    r = torch.arange(3).reshape(1, 3, 1)
-    c = torch.arange(3).reshape(1, 1, 3)
-    x = s.draw((0.0, 1.0), env_ids=torch.arange(2), coords=(r, c))
-    assert tuple(x.shape) == (2, 3, 3)
-    flat = x.reshape(2, 9)
-    assert flat.unique().numel() == flat.numel()  # all 18 cells distinct (no accidental aliasing)
+    r = torch.arange(rows).reshape(1, rows, 1)
+    c = torch.arange(cols).reshape(1, 1, cols)
+    x = s.draw((0.0, 1.0), env_ids=torch.arange(n_env), coords=(r, c))
+    assert tuple(x.shape) == (n_env, rows, cols)
+    flat = x.reshape(n_env, rows * cols)
+    assert flat.unique().numel() == flat.numel()  # every cell distinct (no accidental aliasing)
 
 
 # --- env and episode are ONE zipped dimension (not an outer product) -----------------------------
@@ -332,8 +320,6 @@ def test_coord_form_invariance_scalar_vs_tensor() -> None:
 def test_coord_form_invariance_numpy_python_tensor_equal() -> None:
     # The coord container is irrelevant — a Python int, a numpy int, and a 0-d/CPU/CUDA tensor of the
     # same value all key identically (the value is converted to int64 before hashing).
-    import numpy as np
-
     s = _binder()
     env_ids = torch.arange(4)
     base = s.draw((0.0, 1.0), env_ids=env_ids, coords=(5,))

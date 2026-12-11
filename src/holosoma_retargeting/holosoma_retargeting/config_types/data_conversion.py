@@ -44,11 +44,7 @@ _ROBOT_JOINT_NAMES_DEFAULT = {
 
 @dataclass(frozen=True)
 class DataConversionConfig:
-    """Configuration for data conversion.
-
-    This follows the pattern from holosoma's config_types.
-    Uses a flat structure with all conversion parameters.
-    """
+    """Configuration for data conversion."""
 
     input_file: str
     """Path to input motion file."""

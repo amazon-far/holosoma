@@ -6,11 +6,11 @@ Each backend loads a different subset of the tri-format sibling fields on
     backend     supported formats (in preference order)
     --------    ----------------------------------------
     MuJoCo      xml, urdf            (MjSpec cannot load USD)
-        IsaacSim    usd, urdf            (UrdfFileCfg converts URDF->USD)
+    IsaacSim    usd, urdf            (UrdfFileCfg converts URDF->USD)
 
 ``select_asset_format`` is the single place that turns "what the object provides"
-plus "what this backend supports" into the chosen ``(format, path)`` — so all three
-backends share one selection rule. A format the backend cannot load is never silently
+plus "what this backend supports" into the chosen ``(format, path)`` — so every
+backend shares one selection rule. A format the backend cannot load is never silently
 dropped: if the object only provides unsupported formats, it raises with the full
 matrix (what was provided vs. what the backend supports).
 

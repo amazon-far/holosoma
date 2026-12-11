@@ -177,8 +177,6 @@ class BaseSimulator:
     # read/write, .shape/.device/.dtype/.clone(), not Tensor-only methods (.view/.reshape/.to).
     all_root_states: torch.Tensor
 
-    height_samples: None | torch.Tensor
-
     num_envs: int
 
     debug_viz_enabled: bool = False
@@ -222,6 +220,7 @@ class BaseSimulator:
         self.joint_drive = tyro_config.joint_drive
         self.video_config = tyro_config.logger.video
         self.sim_device = device
+        self.device = device
         self.headless = False
         self.debug_viz_enabled = self.simulator_config.debug_viz
         self.object_registry = ObjectRegistry(device)
@@ -251,9 +250,7 @@ class BaseSimulator:
         )
         # Cooperative shutdown flag: set via request_shutdown(), polled by the SimulationTask run loop.
         self.shutdown_requested = False
-        self._shutdown_reason = ""
 
-        # Virtual gantry system
         self.virtual_gantry: VirtualGantry | None = None
 
         # Camera controller for viewer tracking
@@ -262,7 +259,6 @@ class BaseSimulator:
         # Video recording system
         self.video_recorder: VideoRecorderInterface | None = None
 
-        # Bridge system
         self.bridge: SimulatorBridge | None = None
 
         # The registry stays available even without sensors; native resources are created at setup.
@@ -284,18 +280,13 @@ class BaseSimulator:
             before=self.sensor_rerender_hook,
         )
 
-        # To be overridden by subclasses
-        self.height_samples = None
-
         if tyro_config.experiment_dir is not None and self.video_config.save_dir is None:
             self.video_config = dataclasses.replace(
                 self.video_config, save_dir=str(get_video_dir(Path(tyro_config.experiment_dir)))
             )
 
-        self.logger_cfg = tyro_config.logger
-
         # force video recording when headless_recording=true for backwards compatibility
-        video_recording_enabled = self.logger_cfg.headless_recording or self.video_config.enabled
+        video_recording_enabled = tyro_config.logger.headless_recording or self.video_config.enabled
         self.video_config = dataclasses.replace(self.video_config, enabled=video_recording_enabled)
 
     @property
@@ -355,10 +346,7 @@ class BaseSimulator:
 
     def setup_terrain(self) -> None:
         """
-        Configures the terrain based on specified mesh type.
-
-        Args:
-            mesh_type (str): Type of terrain mesh ('plane', 'trimesh').
+        Configures the terrain.
         """
         raise NotImplementedError("The 'setup_terrain' method must be implemented in subclasses.")
 
@@ -402,8 +390,8 @@ class BaseSimulator:
 
         Args:
             num_envs (int): Number of environments to create.
-            env_origins (list): List of origin positions for each environment.
-            base_init_state (array): Initial state of the base.
+            env_origins (torch.Tensor): Origin position of each environment.
+            base_init_state (torch.Tensor): Initial state of the base.
             env_config (dict): Configuration for each environment.
         """
         raise NotImplementedError("The 'create_envs' method must be implemented in subclasses.")
@@ -426,17 +414,16 @@ class BaseSimulator:
         items = sorted(items, key=lambda item: item[0])
 
         # The robot's name/type/position are fixed and it carries no scene-configured velocity,
-        # so it's the same constant entry for every backend (only its pose differs). A fixed-base
-        # robot stays in the ROBOT band at slot 0 but is flagged static like a welded SCENE body.
+        # so it's the same constant entry for every backend (only its pose differs).
         # The rest split into the SCENE (static) / INDIVIDUAL (free) bands; pose/velocity pass through.
-        entries = [("robot", ObjectType.ROBOT, 0, robot_pose, None, self.robot_config.asset.fix_base_link)]
+        entries = [("robot", ObjectType.ROBOT, 0, robot_pose, None)]
         free_pos = scene_pos = 0
         for name, is_static, pose, velocity in items:
             if is_static:
-                entries.append((name, ObjectType.SCENE, scene_pos, pose, velocity, True))
+                entries.append((name, ObjectType.SCENE, scene_pos, pose, velocity))
                 scene_pos += 1
             else:
-                entries.append((name, ObjectType.INDIVIDUAL, free_pos, pose, velocity, False))
+                entries.append((name, ObjectType.INDIVIDUAL, free_pos, pose, velocity))
                 free_pos += 1
 
         self.object_registry.setup_ranges(
@@ -446,8 +433,8 @@ class BaseSimulator:
             individual_count=free_pos,
         )
 
-        for name, object_type, position, pose, velocity, is_static in entries:
-            self.object_registry.register_object(name, object_type, position, pose, velocity, is_static=is_static)
+        for name, object_type, position, pose, velocity in entries:
+            self.object_registry.register_object(name, object_type, position, pose, velocity)
         self.object_registry.finalize_registration()
         # Resolved once, so cache refreshes need no host readback and keep one ordering.
         self._object_state_pairs = tuple(
@@ -506,8 +493,14 @@ class BaseSimulator:
 
         Returns:
             int: Index of the rigid body.
+
+        Raises:
+            ValueError: ``body_name`` is not in ``body_names``.
         """
-        raise NotImplementedError("The 'find_rigid_body_indice' method must be implemented in subclasses.")
+        try:
+            return self.body_names.index(body_name)
+        except ValueError:
+            raise ValueError(f"Body '{body_name}' not found in body_names: {self.body_names}") from None
 
     # ----- External forces (public, cross-backend) -----
 
@@ -590,10 +583,10 @@ class BaseSimulator:
         Args:
             torques (tensor): Tensor containing torques to apply. When ``dof_indices`` is None it is
                 the full per-DOF vector; otherwise it is aligned with ``dof_indices``.
-            dof_indices (list[int] | None): When None (default), write every DOF (the historical
-                full-width path). When a list, scatter ``torques`` into ONLY those DOFs' actuators,
-                leaving the other slots as their owner wrote them this substep (so a co-controller
-                driving the complementary DOFs is not clobbered).
+            dof_indices (list[int] | None): When None (default), write every DOF. When a list,
+                scatter ``torques`` into ONLY those DOFs' actuators, leaving the other slots as their
+                owner wrote them this substep (so a co-controller driving the complementary DOFs is
+                not clobbered).
         """
         raise NotImplementedError("The 'apply_torques_at_dof' method must be implemented in subclasses.")
 
@@ -839,18 +832,14 @@ class BaseSimulator:
         if self.simulator_config.viewer.camera is None:
             raise ValueError("viewer.camera must be provided when viewer.enable_tracking=True")
 
-        try:
-            # Conditional import to avoid circular dependencies
-            from holosoma.simulator.shared.camera_controller import CameraController
+        # Conditional import to avoid circular dependencies
+        from holosoma.simulator.shared.camera_controller import CameraController
 
-            self.camera_controller = CameraController(
-                config=self.simulator_config.viewer.camera,
-                simulator=self,
-            )
-            logger.info("Viewer camera controller initialized successfully")
-        except Exception as e:
-            logger.error(f"Failed to initialize viewer camera controller: {e}")
-            raise
+        self.camera_controller = CameraController(
+            config=self.simulator_config.viewer.camera,
+            simulator=self,
+        )
+        logger.info("Viewer camera controller initialized successfully")
 
     # ----- Bridge System Helper Methods -----
 
@@ -874,15 +863,11 @@ class BaseSimulator:
                 f"The SDK bridge writes joint torques, which {type(self).__name__}'s native joint drive rejects."
             )
 
-        try:
-            # Conditional import to avoid SDK dependencies
-            from holosoma.simulator.shared.simulator_bridge import SimulatorBridge
+        # Conditional import to avoid SDK dependencies
+        from holosoma.simulator.shared.simulator_bridge import SimulatorBridge
 
-            self.bridge = SimulatorBridge(self, self.simulator_config.bridge)
-            logger.info("Bridge system initialized successfully")
-        except Exception as e:
-            logger.error(f"Failed to initialize bridge system: {e}")
-            raise
+        self.bridge = SimulatorBridge(self, self.simulator_config.bridge)
+        logger.info("Bridge system initialized successfully")
 
     def register_mount_poses(self) -> None:
         """Serve each sensor's mount offsets as writable state ``mount_pose/<sensor>``, ``[E, 7]`` XYZ + XYZW."""
@@ -922,12 +907,11 @@ class BaseSimulator:
 
         Cooperative: sets :attr:`shutdown_requested`; ``SimulationTask.run`` checks it once per
         control frame and exits its loop, running the normal CLOSE teardown. Lets a plugin end a
-        finite run (e.g. motion playback reaching the end of its clip). Idempotent; the first
-        reason is kept.
+        finite run (e.g. motion playback reaching the end of its clip). Idempotent; ``reason``
+        is logged on the first call.
         """
         if not self.shutdown_requested:
             self.shutdown_requested = True
-            self._shutdown_reason = reason
             logger.info(f"Simulator shutdown requested{f': {reason}' if reason else ''}")
 
     # ----- Actor/Object Access Interface -----
@@ -942,7 +926,7 @@ class BaseSimulator:
 
         Usage Patterns
         --------------
-        **Automatic sync (current default behavior):**
+        **Automatic sync (default):**
         >>> sim.set_actor_states(["obj0"], env_ids, states)  # Auto-synced
 
         **Manual batching for performance:**
@@ -969,47 +953,51 @@ class BaseSimulator:
         """
         raise NotImplementedError("Must be implemented in subclasses.")
 
-    # Default methods - delegate to by_names
     def get_actor_states(self, names: ActorNames, env_ids: EnvIds) -> ActorStates:
-        """Get actor states by name (default interface).
-
-        This is the standard interface that maintains backward compatibility.
-        Delegates to get_actor_states_by_names().
+        """Get actor states by actor names.
 
         Parameters
         ----------
         names : ActorNames
             Actor names to query (see ActorNames type)
-        env_ids : EnvIds | None, default=None
-            Environment IDs to query (see EnvIds type). If None, returns indices for all environments.
+        env_ids : EnvIds
+            Environment IDs to query (see EnvIds type)
 
         Returns
         -------
         ActorStates
-            Actor states for the specified actors and environments
+            Actor states for the specified actors and environments, ``[len(names) * len(env_ids), 13]``
 
         Examples
         --------
-        >>> # Standard usage (backward compatible)
-        >>> actor_names = ["obj0", "table_pantene", "robot"]
-        >>> env_ids = torch.tensor([0, 1, 2], device=device)
-        >>> states = sim.get_actor_states(actor_names, env_ids)
-        >>> # Shape: [9, 13] for 3 objects x 3 environments
+        >>> states = sim.get_actor_states(["obj0", "table"], env_ids)
+        >>> positions = states[:, :3]      # Extract positions
+        >>> quaternions = states[:, 3:7]   # Extract orientations (xyzw)
+        >>> velocities = states[:, 7:]     # Extract velocities
+
+        Notes
+        -----
+        - Returns current simulation states, not initial/default poses
+        - State ordering matches ObjectRegistry index calculation
+        - Environment origins are already applied in returned positions
+        - Unified 13-vector layout ``[pos(3), quat_xyzw(4), lin_vel(3), ang_vel(3)]``. Both
+          linear AND angular velocity are WORLD-frame and the quaternion is xyzw, for every
+          backend. Backends whose native storage differs (e.g. MuJoCo's freejoint qvel keeps
+          angular velocity body-local) convert at their own get/set boundary so callers see one
+          consistent frame. ``set_actor_states`` accepts the same layout (inverse conversion).
 
         See Also
         --------
-        get_actor_states_by_names : Explicit names-based method
-        get_actor_states_by_index : Performance-optimized indices method
+        get_actor_states_by_index : Performance-optimized version
+        get_actor_initial_poses : Get default/initial poses for reset
         """
-        return self.get_actor_states_by_names(names, env_ids)
+        indices: ActorIndices = self.get_actor_indices(names, env_ids)
+        return self.get_actor_states_by_index(indices)
 
     def set_actor_states(
         self, names: ActorNames, env_ids: EnvIds, states: ActorStates, write_updates: bool = True
     ) -> None:
-        """Set actor states by name (default interface).
-
-        This is the standard interface that maintains backward compatibility.
-        Delegates to set_actor_states_by_names().
+        """Set actor states by actor names.
 
         Parameters
         ----------
@@ -1024,15 +1012,28 @@ class BaseSimulator:
 
         Examples
         --------
-        >>> # Standard usage (backward compatible)
         >>> sim.set_actor_states(["obj0", "table"], env_ids, new_states)
+
+        Notes
+        -----
+        - Input poses are **WORLD-frame on every backend**: pass world coordinates directly, do
+          NOT pre-add ``env_origins`` (and never branch on simulator type). A
+          ``get_actor_initial_poses`` result feeds straight back in unchanged. Velocities are
+          world-frame too (see :meth:`get_actor_states` for the 13-vector layout).
+        - Need env-LOCAL coordinates? Convert at the call site (position columns only; quat and
+          velocity are origin-invariant). For a name-major/env-minor tensor ``t`` over ``names`` x
+          ``env_ids``: ``t[:, 0:3] -= self.env_origins[env_ids].repeat(len(names), 1)`` to go
+          world->local, ``+=`` to go local->world. (No frame kwarg exists; poses are world-frame.)
+        - IsaacSim: write_updates=False allows batching for performance
+        - State ordering matches ObjectRegistry index calculation
 
         See Also
         --------
-        set_actor_states_by_names : Explicit names-based method
-        set_actor_states_by_index : Performance-optimized indices method
+        set_actor_states_by_index : Performance-optimized version
+        write_state_updates : Manual sync method for batched updates
         """
-        return self.set_actor_states_by_names(names, env_ids, states, write_updates)
+        indices: ActorIndices = self.get_actor_indices(names, env_ids)
+        return self.set_actor_states_by_index(indices, states, write_updates)
 
     def set_static_body_pose(self, names: ActorNames, env_ids: EnvIds | None, poses: ActorPoses) -> None:
         """Kinematically relocate static (SCENE) scene bodies at runtime.
@@ -1154,10 +1155,6 @@ class BaseSimulator:
         buf = record.buffer_on(data_type, device)
         return buf if env_ids is None else buf[env_ids]
 
-    def get_sensor_names(self) -> list[str]:
-        """Names of all created sensors, or ``[]`` if none."""
-        return self.sensor_manager.names
-
     def get_contact_data(
         self,
         name: str,
@@ -1215,103 +1212,6 @@ class BaseSimulator:
         buf = record.buffer_on(data_type, device)
         return buf if env_ids is None else buf[env_ids]
 
-    # Explicit names-based methods
-    def get_actor_states_by_names(self, names: ActorNames, env_ids: EnvIds) -> ActorStates:
-        """Get actor states by actor names.
-
-        Parameters
-        ----------
-        names : ActorNames
-            Actor names to query (see ActorNames type)
-        env_ids : EnvIds
-            Environment IDs to query (see EnvIds type)
-
-        Returns
-        -------
-        ActorStates
-            Actor states for the specified actors and environments
-
-        Examples
-        --------
-        >>> # Explicit names-based access
-        >>> states = sim.get_actor_states_by_names(["obj0", "table"], env_ids)
-        >>> positions = states[:, :3]      # Extract positions
-        >>> quaternions = states[:, 3:7]   # Extract orientations (xyzw)
-        >>> velocities = states[:, 7:]     # Extract velocities
-
-        Notes
-        -----
-        - Returns current simulation states, not initial/default poses
-        - State ordering matches ObjectRegistry index calculation
-        - Environment origins are already applied in returned positions
-        - Unified 13-vector layout ``[pos(3), quat_xyzw(4), lin_vel(3), ang_vel(3)]``. Both
-          linear AND angular velocity are WORLD-frame and the quaternion is xyzw, for every
-          backend. Backends whose native storage differs (e.g. MuJoCo's freejoint qvel keeps
-          angular velocity body-local) convert at their own get/set boundary so callers see one
-          consistent frame. ``set_actor_states`` accepts the same layout (inverse conversion).
-
-        See Also
-        --------
-        get_actor_states_by_index : Performance-optimized version
-        get_actor_initial_poses : Get default/initial poses for reset
-        """
-        indices: ActorIndices = self.get_actor_indices(names, env_ids)
-        return self.get_actor_states_by_index(indices)
-
-    def set_actor_states_by_names(
-        self, names: ActorNames, env_ids: EnvIds, states: ActorStates, write_updates: bool = True
-    ) -> None:
-        """Set actor states by actor names.
-
-        Parameters
-        ----------
-        names : ActorNames
-            Actor names to update (see ActorNames type)
-        env_ids : EnvIds
-            Environment IDs to update (see EnvIds type)
-        states : ActorStates
-            New actor states (see ActorStates type)
-        write_updates : bool
-            Whether to sync changes immediately
-
-        Examples
-        --------
-        >>> # Explicit names-based update
-        >>> sim.set_actor_states_by_names(["obj0", "table"], env_ids, new_states)
-
-        >>> # Reset objects to initial poses with zero velocity
-        >>> objects = ["obj0", "table_pantene"]
-        >>> env_ids = torch.tensor([0, 1, 2], device=device)
-        >>> initial_poses = sim.get_actor_initial_poses(objects, env_ids)
-        >>>
-        >>> # Build full states: [num_objects * num_envs, 13]
-        >>> new_states = torch.zeros(len(objects) * len(env_ids), 13, device=device)
-        >>> new_states[:, :7] = initial_poses  # Position + quaternion
-        >>> new_states[:, 7:] = 0.0           # Zero velocities
-        >>>
-        >>> sim.set_actor_states_by_names(objects, env_ids, new_states)
-
-        Notes
-        -----
-        - Input poses are **WORLD-frame on every backend**: pass world coordinates directly, do
-          NOT pre-add ``env_origins`` (and never branch on simulator type). A
-          ``get_actor_initial_poses`` result feeds straight back in unchanged. Velocities are
-          world-frame too (see :meth:`get_actor_states_by_names` for the 13-vector layout).
-        - Need env-LOCAL coordinates? Convert at the call site (position columns only; quat and
-          velocity are origin-invariant). For a name-major/env-minor tensor ``t`` over ``names`` x
-          ``env_ids``: ``t[:, 0:3] -= self.env_origins[env_ids].repeat(len(names), 1)`` to go
-          world->local, ``+=`` to go local->world. (No frame kwarg exists; poses are world-frame.)
-        - IsaacSim: write_updates=False allows batching for performance
-        - State ordering matches ObjectRegistry index calculation
-
-        See Also
-        --------
-        set_actor_states_by_index : Performance-optimized version
-        write_state_updates : Manual sync method for batched updates
-        """
-        indices: ActorIndices = self.get_actor_indices(names, env_ids)
-        return self.set_actor_states_by_index(indices, states, write_updates)
-
     # Explicit indices-based methods (performance optimized)
     def get_actor_states_by_index(self, indices: ActorIndices) -> ActorStates:
         """Get actor states by pre-computed indices (performance optimized).
@@ -1348,7 +1248,7 @@ class BaseSimulator:
         See Also
         --------
         get_actor_indices : Get indices from names
-        get_actor_states_by_names : Names-based version
+        get_actor_states : Names-based version
 
         Raises
         ------
@@ -1395,7 +1295,7 @@ class BaseSimulator:
         See Also
         --------
         get_actor_indices : Get indices from names
-        set_actor_states_by_names : Names-based version
+        set_actor_states : Names-based version
         write_state_updates : Manual sync method for batched updates
 
         Raises
@@ -1418,7 +1318,7 @@ class BaseSimulator:
             Single object name or list of object names to get indices for.
             Examples: "obj0", ["obj0", "table_pantene", "robot"]
         env_ids : EnvIds | None, default=None
-            Environment IDs to query (see EnvIds type). If None, returns poses for all environments.
+            Environment IDs to query (see EnvIds type). If None, returns indices for all environments.
 
         Returns
         -------
@@ -1462,13 +1362,16 @@ class BaseSimulator:
         --------
         get_actor_states : Preferred method for getting object states
         set_actor_states : Preferred method for setting object states
-
-        Raises
-        ------
-        NotImplementedError
-            If not implemented by subclass
         """
-        raise NotImplementedError("Must be implemented in subclasses.")
+        return self.object_registry.get_object_indices(names, env_ids)
+
+    def get_actor_initial_velocities(self, names: list[str], env_ids: EnvIds | None = None) -> torch.Tensor:
+        """Get initial velocities for any registered actor (sibling of get_actor_initial_poses).
+
+        Returns [len(names) * len(env_ids), 6] world-frame [vx,vy,vz,wx,wy,wz], same row order as
+        get_actor_initial_poses (so the two concatenate into the 13-vector set_actor_states wants).
+        """
+        return self.object_registry.get_initial_velocities_batch(names, env_ids)
 
     def get_actor_initial_poses(self, names: list[str], env_ids: EnvIds | None = None) -> torch.Tensor:
         """Get the poses set during the initial scene setup and before play.
@@ -1494,23 +1397,12 @@ class BaseSimulator:
         Examples
         --------
         >>> # Get initial poses for reset/randomization
+        >>> objects = ["obj0", "table"]
         >>> env_ids = torch.tensor([0, 1], device=device)
-        >>> initial_poses = sim.get_actor_initial_poses(["obj0", "table"], env_ids)
+        >>> initial_poses = sim.get_actor_initial_poses(objects, env_ids)
         >>> # Shape: [4, 7] for 2 objects x 2 environments
 
-        >>> # Use for randomization
-        >>> new_states = torch.zeros(len(env_ids) * len(objects), 13, device=device)
-        >>> new_states[:, :7] = initial_poses  # Position + quaternion
-        >>> new_states[:, 7:] = 0.0           # Zero velocities
-        >>> # Apply random offsets...
-        >>> sim.set_actor_states(objects, env_ids, new_states)
-
-        >>> # Reset to exact initial configuration
-        >>> objects = ["obj0", "table_pantene"]
-        >>> env_ids = torch.tensor([0, 1, 2], device=device)
-        >>> initial_poses = sim.get_actor_initial_poses(objects, env_ids)
-        >>>
-        >>> # Build full reset states
+        >>> # Reset to exact initial configuration with zero velocity
         >>> reset_states = torch.zeros(len(objects) * len(env_ids), 13, device=device)
         >>> reset_states[:, :7] = initial_poses  # Use exact initial poses
         >>> reset_states[:, 7:] = 0.0           # Zero velocities

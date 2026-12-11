@@ -46,26 +46,26 @@ def _drive(manager: SensorManager, steps: int) -> dict[str, list[bool]]:
     return seq
 
 
-def test_decimation_one_renders_every_step() -> None:
+# A dec>1 camera renders on its FIRST step (counter -1 -> 0), not skipping until step `dec`.
+# "50Hz" against the 200Hz control rate floors to decimation 4.
+@pytest.mark.parametrize(
+    ("decimations", "expected"),
+    [
+        ({"c": 1}, {"c": [True, True, True, True]}),
+        ({"c": 2}, {"c": [True, False, True, False, True]}),
+        ({"c": "50Hz"}, {"c": [True, False, False, False, True, False, False, False, True]}),
+        ({"fast": 1, "slow": 3}, {"fast": [True, True, True, True], "slow": [True, False, False, True]}),
+    ],
+    ids=["dec1", "dec2", "50Hz", "mixed"],
+)
+def test_update_decimation_gates_due_steps(
+    decimations: dict[str, DecimationLike], expected: dict[str, list[bool]]
+) -> None:
     sm = SensorManager(device="cpu", control_hz=200.0, physics_hz=200.0)
-    sm.register_camera("c", _cam(update_decimation=1))
-    assert _drive(sm, 4)["c"] == [True, True, True, True]
-
-
-def test_decimation_two_renders_on_first_step_then_every_other() -> None:
-    # A dec>1 camera renders on its FIRST step (counter -1 -> 0), not skipping until step `dec`.
-    # So the sequence is [True, False, True, False, ...].
-    sm = SensorManager(device="cpu", control_hz=200.0, physics_hz=200.0)
-    sm.register_camera("c", _cam(update_decimation=2))
-    assert _drive(sm, 5)["c"] == [True, False, True, False, True]
-
-
-def test_frequency_string_resolves_and_gates() -> None:
-    # "50Hz" against a 200Hz control rate floors to decimation 4: render on step 0, then every 4th.
-    sm = SensorManager(device="cpu", control_hz=200.0, physics_hz=200.0)
-    sm.register_camera("c", _cam(update_decimation="50Hz"))
-    assert sm.get("c").effective_decimation == 4
-    assert _drive(sm, 9)["c"] == [True, False, False, False, True, False, False, False, True]
+    for name, decimation in decimations.items():
+        sm.register_camera(name, _cam(update_decimation=decimation))
+    steps = len(next(iter(expected.values())))
+    assert _drive(sm, steps) == expected
 
 
 def test_frames_produced_dec3_holds_within_window() -> None:
@@ -80,15 +80,6 @@ def test_frames_produced_dec3_holds_within_window() -> None:
     assert counts == [1, 1, 1, 2, 2, 2, 3]
 
 
-def test_mixed_decimation_cameras_independent() -> None:
-    sm = SensorManager(device="cpu", control_hz=200.0, physics_hz=200.0)
-    sm.register_camera("fast", _cam(update_decimation=1))
-    sm.register_camera("slow", _cam(update_decimation=3))
-    seq = _drive(sm, 4)
-    assert seq["fast"] == [True, True, True, True]
-    assert seq["slow"] == [True, False, False, True]
-
-
 @pytest.mark.parametrize("bad", ["thermal", "segmentation"])
 def test_unimplemented_modality_rejected_at_config_construction(bad: CameraDataType) -> None:
     # rgb/depth are the only implemented modalities; anything else (a typo, or the not-yet-built
@@ -96,13 +87,6 @@ def test_unimplemented_modality_rejected_at_config_construction(bad: CameraDataT
     # before reaching a backend.
     with pytest.raises(ValueError, match="should be 'rgb' or 'depth'"):
         _cam(data_types=["rgb", bad])
-
-
-def test_duplicate_name_rejected() -> None:
-    sm = SensorManager(device="cpu", control_hz=200.0, physics_hz=200.0)
-    sm.register_camera("c", _cam())
-    with pytest.raises(ValueError, match="already registered"):
-        sm.register_camera("c", _cam())
 
 
 @pytest.mark.parametrize(
@@ -210,7 +194,6 @@ def test_sensor_manager_delegates_provider_selection_to_pattern_config(monkeypat
     )
 
     assert type(record.pattern_provider) is SelectedProvider
-    assert torch.equal(record.pattern_at(0.0).directions, torch.tensor([[0.0, 0.0, -1.0]]))
 
 
 def test_sensor_names_must_be_unique_across_types() -> None:

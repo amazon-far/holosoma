@@ -34,8 +34,6 @@ class CommandProvider {
  public:
   virtual ~CommandProvider() = default;
   virtual std::vector<StateCommand> poll_commands() = 0;
-  // Adds (or replaces) a key binding; used by dual mode to bind its switch key.
-  virtual void bind(const std::string& key, StateCommand command) = 0;
 };
 
 // keyboard.py KEYBOARD_COMMANDS / KEYBOARD_VELOCITY_LOCOMOTION.
@@ -112,7 +110,6 @@ class KeyboardInput : public VelocityProvider, public CommandProvider {
   std::optional<VelCmd> poll_velocity() override;
   void zero() override;
   std::vector<StateCommand> poll_commands() override;
-  void bind(const std::string& key, StateCommand command) override { mapping_[key] = command; }
 
  private:
   void drain();
@@ -135,7 +132,6 @@ class InterfaceInput : public VelocityProvider, public CommandProvider {
   std::optional<VelCmd> poll_velocity() override;
   void zero() override {}
   std::vector<StateCommand> poll_commands() override;
-  void bind(const std::string& key, StateCommand command) override { mapping_[key] = command; }
 
  private:
   RobotInterface& robot_;

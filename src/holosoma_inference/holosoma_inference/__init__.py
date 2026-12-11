@@ -29,18 +29,8 @@ __all__ = [
     "get_policy_from_preset",
 ]
 
-_LIVE_TYPES = {
-    "ContextualInput",
-    "LiveWbtPolicy",
-    "LiveRobotObservation",
-    "ReferenceFrame",
-    "ReferenceSequence",
-    "Policy",
-    "PolicyReferenceFrame",
-    "RobotState",
-    "JointCommand",
-    "ReferenceWindow",
-}
+# Names in __all__ not imported above resolve lazily from the native extension.
+_LIVE_TYPES = set(__all__) - set(globals())
 
 
 def __getattr__(name):

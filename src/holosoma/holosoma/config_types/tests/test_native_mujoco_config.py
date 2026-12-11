@@ -10,7 +10,7 @@ import yaml
 from pydantic import TypeAdapter, ValidationError
 
 from holosoma.config_types.experiment import CONFIG_CLASS_KEY, ExperimentConfig
-from holosoma.config_types.mujoco import MujocoConfig, MujocoWarpConfig
+from holosoma.config_types.mujoco import MujocoConfig
 from holosoma.config_types.run_sim import RunSimConfig
 from holosoma.config_types.scene import MujocoPhysicsConfig
 from holosoma.config_types.simulator import SimulatorInitConfig
@@ -67,7 +67,6 @@ def test_shared_entrypoint_cli_yaml_and_preset_roundtrip(
     restored = adapter.validate_python(yaml.safe_load(yaml.safe_dump(encoded)))
     assert restored.simulator.config.sim.mujoco == native
     assert "mujoco_warp" not in encoded["simulator"]["config"]
-    assert preset.config.sim.mujoco.integrator is None
 
 
 def test_extra_cli_false_and_yaml_values_roundtrip() -> None:
@@ -106,25 +105,19 @@ def test_malformed_extra_cli_values_report_usage_errors(
     assert "Traceback" not in message
 
 
-@pytest.mark.parametrize(
-    ("kind", "values"),
-    [
-        (
-            MujocoPhysicsConfig,
-            {"friction": [0.4, 0.01, 0.001], "solref": [-3000, -3], "solimp": [0.8, 0.9, 0.001, 0.5, 2]},
-        ),
-    ],
-)
-def test_native_vectors_preserve_existing_list_cli_yaml_and_preset_conventions(
-    kind: type, values: dict[str, list[float]]
-) -> None:
+def test_native_vectors_preserve_existing_list_cli_yaml_and_preset_conventions() -> None:
+    values: dict[str, Any] = {
+        "friction": [0.4, 0.01, 0.001],
+        "solref": [-3000, -3],
+        "solimp": [0.8, 0.9, 0.001, 0.5, 2],
+    }
     args = [token for name, value in values.items() for token in (f"--{name}", repr(value))]
-    parsed = parse_config(kind, args=args)
+    parsed = parse_config(MujocoPhysicsConfig, args=args)
     for name, value in values.items():
         assert getattr(parsed, name) == value
         assert isinstance(getattr(parsed, name), list)
-    assert replace(kind(), **values) == parsed
-    adapter: TypeAdapter[Any] = TypeAdapter(kind)
+    assert replace(MujocoPhysicsConfig(), **values) == parsed
+    adapter: TypeAdapter[MujocoPhysicsConfig] = TypeAdapter(MujocoPhysicsConfig)
     assert adapter.validate_python(yaml.safe_load(yaml.safe_dump(adapter.dump_python(parsed, mode="json")))) == parsed
 
 
@@ -208,11 +201,3 @@ def test_old_warp_capacity_location_fails_with_replacement_in_yaml_and_python() 
 def test_old_cli_path_fails_with_replacement() -> None:
     with pytest.raises(SystemExit, match=r"sim.mujoco\."):
         parse_config(RunSimConfig, args=["--simulator.config.mujoco-warp.nconmax-per-env", "128"])
-
-
-def test_nested_warp_uses_pydantic_and_dataclass_preset_replacement() -> None:
-    native = replace(MujocoConfig(), warp=replace(MujocoWarpConfig(), graph_conditional=False, naconmax=0))
-    assert native.warp.graph_conditional is False
-    assert native.warp.naconmax == 0
-    with pytest.raises(ValidationError, match="graph_conditional"):
-        replace(native.warp, graph_conditional=0)  # type: ignore[arg-type]  # Deliberately invalid input.

@@ -4,7 +4,6 @@
 #include <cctype>
 #include <cmath>
 #include <filesystem>
-#include <iostream>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <set>
@@ -12,6 +11,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "holosoma_cpp/logging.hpp"
 #include "holosoma_cpp/robot_config.hpp"
 #include "holosoma_cpp/urdf_kinematics.hpp"
 #include "live_metadata.hpp"
@@ -162,18 +162,16 @@ bool WbtPolicy::Initialize(const std::string &model_path, holosoma::Backend back
   anchor_body_name_ = "pelvis";
   motion_command_dim_ = 0;
   if (!IsWbtModelFile(model_path)) {
-    std::cerr << "[WbtPolicy] single-file checkpoint does not exist or is not "
-                 "an .onnx file: "
-              << model_path << std::endl;
+    log::error(log::cat("[WbtPolicy] single-file checkpoint does not exist or is not an .onnx file: ", model_path));
     return false;
   }
 
   try {
     auto session = std::make_shared<holosoma::OnnxModel>(model_path, backend, intra_op_threads);
-    std::cout << "[WbtPolicy] inference provider: " << session->provider() << std::endl;
+    log::info(log::cat("[WbtPolicy] inference provider: ", session->provider()));
     return Initialize(std::move(session));
   } catch (const std::exception &e) {
-    std::cerr << "[WbtPolicy] failed to load " << model_path << ": " << e.what() << std::endl;
+    log::error(log::cat("[WbtPolicy] failed to load ", model_path, ": ", e.what()));
     return false;
   }
 }
@@ -186,37 +184,36 @@ bool WbtPolicy::Initialize(std::shared_ptr<holosoma::OnnxModel> session) {
   motion_command_dim_ = 0;
   if (!session_) return false;
   const auto &model_path = session_->path();
-  model_path_ = model_path;
 
   std::string error;
   bool valid = false;
   try {
     if (!ParseMetadata(error)) {
-      std::cerr << "[WbtPolicy] " << model_path << ": " << error << std::endl;
+      log::error(log::cat("[WbtPolicy] ", model_path, ": ", error));
       return false;
     }
     valid = ValidateShapes(error);
   } catch (const std::exception &e) {
-    std::cerr << "[WbtPolicy] " << model_path << ": unexpected exception while validating ONNX shapes: " << e.what()
-              << std::endl;
+    log::error(log::cat("[WbtPolicy] ", model_path, ": unexpected exception while validating ONNX shapes: ", e.what()));
     return false;
   }
   if (!valid) {
-    std::cerr << "[WbtPolicy] " << model_path << ": " << error << std::endl;
+    log::error(log::cat("[WbtPolicy] ", model_path, ": ", error));
     return false;
   }
 
   Reset();
   initialized_ = true;
-  std::cout << "[WbtPolicy] Loaded holosoma WBT model " << model_path << " (obs=" << obs_input_.size()
-            << ", anchor=" << anchor_body_name_ << ", lookahead=" << trained_lookahead_offsets_.size() << " slots / "
-            << TrainedLookaheadFrames() << " trained frames, history=" << ToString(history_initialization_)
-            << (has_tracker_contract_ ? std::string(" [tracker contract")
+  log::info(
+      log::cat("[WbtPolicy] Loaded holosoma WBT model ", model_path, " (obs=", obs_input_.size(),
+               ", anchor=", anchor_body_name_, ", lookahead=", trained_lookahead_offsets_.size(), " slots / ",
+               TrainedLookaheadFrames(), " trained frames, history=", ToString(history_initialization_),
+               (has_tracker_contract_ ? std::string(" [tracker contract")
                 : !declared_history_  ? std::string(" [runtime; checkpoint declares none")
                 : *declared_history_ == history_initialization_
                     ? std::string(" [runtime; checkpoint agrees")
-                    : std::string(" [runtime; checkpoint declares ") + ToString(*declared_history_) + ", overridden")
-            << "], action_clip=" << action_clip_ << " [" << action_clip_source_ << "])" << std::endl;
+                    : std::string(" [runtime; checkpoint declares ") + ToString(*declared_history_) + ", overridden"),
+               "], action_clip=", action_clip_, " [", action_clip_source_, "])"));
   return true;
 }
 
@@ -751,18 +748,18 @@ bool WbtPolicy::ComputeAction(const RobotObservation &obs, const WbtReferenceSeq
       !IsFinite(obs.base_ang_vel.data(), obs.base_ang_vel.size()) ||
       !IsFinite(reference.current.dof_pos.data(), reference.current.dof_pos.size()) ||
       !IsFinite(reference.current.dof_vel.data(), reference.current.dof_vel.size())) {
-    std::cerr << "[WbtPolicy] non-finite robot/reference observation" << std::endl;
+    log::error("[WbtPolicy] non-finite robot/reference observation");
     return false;
   }
   for (const WbtReferenceFrame &frame : reference.lookahead) {
     if (!IsFinite(frame.dof_pos.data(), frame.dof_pos.size()) ||
         !IsFinite(frame.dof_vel.data(), frame.dof_vel.size())) {
-      std::cerr << "[WbtPolicy] non-finite lookahead frame" << std::endl;
+      log::error("[WbtPolicy] non-finite lookahead frame");
       return false;
     }
   }
   if (has_tracker_contract_ && !TrackerRootPoseFinite(obs, reference)) {
-    std::cerr << "[WbtPolicy] non-finite world root pose" << std::endl;
+    log::error("[WbtPolicy] non-finite world root pose");
     return false;
   }
 
@@ -770,7 +767,7 @@ bool WbtPolicy::ComputeAction(const RobotObservation &obs, const WbtReferenceSeq
   math::Quatf motion_raw;
   if (!AnchorOrientation(obs.root_quat_wxyz, obs.dof_pos_mj, robot_raw) ||
       !AnchorOrientation(reference.current.root_quat_wxyz, reference.current.dof_pos, motion_raw)) {
-    std::cerr << "[WbtPolicy] anchor FK failed" << std::endl;
+    log::error("[WbtPolicy] anchor FK failed");
     return false;
   }
   if (!heading_initialized_) {
@@ -785,7 +782,7 @@ bool WbtPolicy::ComputeAction(const RobotObservation &obs, const WbtReferenceSeq
   std::vector<std::vector<float>> values(terms_.size());
   for (std::size_t i = 0; i < terms_.size(); ++i) {
     if (!BuildTermValue(terms_[i], obs, reference, robot_anchor, motion_anchor, values[i])) {
-      std::cerr << "[WbtPolicy] failed to build finite observation term " << terms_[i].name << std::endl;
+      log::error(log::cat("[WbtPolicy] failed to build finite observation term ", terms_[i].name));
       return false;
     }
   }
@@ -812,8 +809,8 @@ bool WbtPolicy::ComputeAction(const RobotObservation &obs, const WbtReferenceSeq
     }
   }
   if (output_offset != obs_input_.size()) {
-    std::cerr << "[WbtPolicy] observation builder wrote " << output_offset << " floats into a " << obs_input_.size()
-              << "-float input" << std::endl;
+    log::error(log::cat("[WbtPolicy] observation builder wrote ", output_offset, " floats into a ", obs_input_.size(),
+                        "-float input"));
     return false;
   }
   for (float &v : obs_input_) v = std::clamp(v, -observation_clip_, observation_clip_);
@@ -827,7 +824,7 @@ bool WbtPolicy::ComputeAction(const RobotObservation &obs, const WbtReferenceSeq
     const auto &raw = session_->output("actions");
     for (int i = 0; i < kActionDim; ++i) {
       if (!std::isfinite(raw[i])) {
-        std::cerr << "[WbtPolicy] ONNX produced a non-finite action" << std::endl;
+        log::error("[WbtPolicy] ONNX produced a non-finite action");
         return false;
       }
     }
@@ -837,7 +834,7 @@ bool WbtPolicy::ComputeAction(const RobotObservation &obs, const WbtReferenceSeq
       action_out[i] = last_action_[i] * action_scale_[i];
     }
   } catch (const std::exception &e) {
-    std::cerr << "[WbtPolicy] inference failed: " << e.what() << std::endl;
+    log::error(log::cat("[WbtPolicy] inference failed: ", e.what()));
     return false;
   }
   ++tick_;
@@ -857,7 +854,7 @@ void WbtPolicy::SetControlInterval(double interval_s) {
 float WbtPolicy::NextTimeStep() {
   if (!elapsed_seconds_fn_) {
     // No clock wired (unit tests, and any caller that has not opted in): fall
-    // back to the tick count so behaviour is unchanged rather than frozen.
+    // back to the tick count so the phase still advances.
     return static_cast<float>(tick_);
   }
   const double now = elapsed_seconds_fn_();
@@ -869,12 +866,8 @@ float WbtPolicy::NextTimeStep() {
   }
   const double elapsed = now - engage_elapsed_s_;
   if (elapsed <= 0.0) return 0.0f;
-  // Nudge before flooring. `now` is steady_clock seconds since epoch, so it is
-  // large (~1e5+ on a booted machine) and `now - anchor` carries double
-  // subtraction error: an exact 0.02s advance can land at 0.019999999999996,
-  // which floors to 0 instead of 1 and stalls the phase a step behind forever.
-  // 1e-6 of a step is 20ns at 50Hz — far below any real timing effect, and
-  // enough to absorb that error at realistic clock magnitudes.
+  // Nudge before flooring: `now - anchor` on large steady_clock values carries
+  // rounding error that can floor an exact one-step advance to 0.
   const double steps = std::floor(elapsed / control_interval_s_ + kTimeStepEpsilon);
   // TimestepUtil re-anchors instead of accepting a large jump on the first
   // step, for the same reason: a clock that jumped ahead before the first tick

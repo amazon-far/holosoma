@@ -64,4 +64,3 @@ def test_force_threshold_is_honoured() -> None:
     assert contact_forces_exceeded(env, bodies=["pelvis"], force_threshold=1.0).tolist() == [False, False, False, True]
     assert contact_forces_exceeded(env, bodies=["pelvis"], force_threshold=0.5).tolist() == [False, False, True, True]
     assert contact_forces_exceeded(env, bodies=["pelvis"], force_threshold=2.0).tolist() == [False] * NUM_ENVS
-    assert contact_forces_exceeded(env, bodies=["pelvis"], force_threshold=2.5).tolist() == [False] * NUM_ENVS

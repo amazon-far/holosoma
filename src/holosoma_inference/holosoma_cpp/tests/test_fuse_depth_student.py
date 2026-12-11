@@ -149,16 +149,6 @@ def test_a_different_recorded_order_changes_the_gather(tmp_path: Path) -> None:
     assert fuser.check(backbone_path, student_path, out) == 0.0
 
 
-def test_without_term_names_the_usual_order_is_assumed_and_recorded(tmp_path: Path) -> None:
-    fuser = _fuser()
-    backbone_path, student_path = _write_pair(tmp_path)
-
-    fused = fuser.fuse(onnx.load(backbone_path), onnx.load(student_path))
-
-    fused_from = json.loads({p.key: p.value for p in fused.metadata_props}["fused_from"])
-    assert fused_from["student_obs_order_source"].startswith("assumed")
-
-
 @pytest.mark.parametrize(
     "names",
     [

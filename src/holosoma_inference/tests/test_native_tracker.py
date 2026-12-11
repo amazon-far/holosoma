@@ -16,11 +16,12 @@ import holosoma_inference as inference
 from holosoma_inference.inputs.api.commands import StateCommand
 from holosoma_inference.tracking.tests.helpers import (
     ROBOT_DOF_NAMES,
+    ReleaseContract,
     make_clip,
-    release_contract,
     robot_state,
     write_tracker_onnx,
 )
+from holosoma_inference.utils.math.quat import quat_mul, rpy_to_quat
 
 START = 3
 FRAMES = 16
@@ -28,7 +29,7 @@ FRAMES = 16
 
 @pytest.fixture
 def contract():
-    return release_contract("local")
+    return ReleaseContract("local")
 
 
 @pytest.fixture
@@ -330,7 +331,7 @@ class _Root:
 
 
 def _global_runner(request, tmp_path, kind="global-pose-validity", root=None, models=1, **task):
-    contract = release_contract(kind)
+    contract = ReleaseContract(kind)
     path = tmp_path / f"{kind}.onnx"
     write_tracker_onnx(path, contract.to_metadata(), contract.observation_dim)
     np.savez(tmp_path / "clip.npz", **make_clip(FRAMES, walking=True))
@@ -394,7 +395,7 @@ def test_the_reference_is_checked_before_the_root_source_starts(monkeypatch, tmp
 
     started = []
     monkeypatch.setattr(tracker, "build_root_source", lambda task, _interface: started.append(task) or _Root())
-    contract = release_contract("global")
+    contract = ReleaseContract("global")
     path = tmp_path / "global.onnx"
     write_tracker_onnx(path, contract.to_metadata(), contract.observation_dim)
     np.savez(tmp_path / "slow.npz", **{**make_clip(FRAMES, walking=True), "fps": np.array(30)})
@@ -424,19 +425,6 @@ def test_a_deferred_start_engages_on_the_first_fresh_sample(request, tmp_path):
     assert runner.use_policy_action
 
 
-def _yaw_quat(yaw):
-    return np.array([np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)])
-
-
-def _quat_mul(a, b):
-    w1, x1, y1, z1 = a
-    w2, x2, y2, z2 = b
-    return np.array([
-        w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
-        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
-    ])  # fmt: skip
-
-
 def test_motion_capture_samples_are_rotated_into_the_imu_yaw_frame(request, tmp_path):
     """A mocap world frame at an arbitrary yaw to the IMU's gives the same observation as one aligned with it."""
     offset = 1.2  # the mocap room's x axis, in IMU yaw terms
@@ -452,7 +440,7 @@ def test_motion_capture_samples_are_rotated_into_the_imu_yaw_frame(request, tmp_
             position = np.array([0.4 + 0.1 * tick, -0.3, 0.78])
             root.position = to_mocap @ position if root is mocap else position
             if root is mocap:
-                root.quat_wxyz = _quat_mul(_yaw_quat(-offset), interface.state[0, 3:7])
+                root.quat_wxyz = quat_mul(rpy_to_quat((0.0, 0.0, -offset)), interface.state[0, 3:7])[0]
             if tick == 1:
                 runner._dispatch_command(StateCommand.START)
             runner.policy_action()

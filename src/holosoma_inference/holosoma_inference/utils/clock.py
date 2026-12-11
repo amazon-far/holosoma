@@ -120,7 +120,6 @@ class ClockSub:
         Returns:
             int: Elapsed milliseconds since simulation start
         """
-        # Try to receive the latest clock value (drain all pending messages)
         self._drain_messages()
 
         self._offset = min(self._offset, self.last_clock)

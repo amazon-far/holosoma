@@ -43,16 +43,10 @@ class SymmetryUtils:
         self.env = env
         self.symmetry = symmetry
 
-        # Initialize attributes that will be set during initialization
         self.observation_dims: dict[str, int] = {}
-        self.observation_dims_single_frame: dict[str, int] = {}  # Dimension without history
         self.history_lengths: dict[str, int] = {}
         self.sub_observation_keys: dict[str, list[str]] = {}
         self.sub_observation_indices: dict[str, dict[str, torch.Tensor]] = {}
-        self.sub_observation_indices_single_frame: dict[
-            str, dict[str, torch.Tensor]
-        ] = {}  # Indices within single frame
-        self.sub_observation_dims: dict[str, int] = {}
         self.joint_index_map: torch.Tensor = torch.empty(0)
         self.sign_flip_mask: torch.Tensor = torch.empty(0)
         self._mirror_maps: dict[tuple[Any, ...], tuple[torch.Tensor, torch.Tensor] | None] = {}
@@ -72,55 +66,24 @@ class SymmetryUtils:
 
     def _init_observation_config_from_manager(self) -> None:
         """Initialize observation config from observation manager."""
-        import torch
-
         obs_manager = self.env.observation_manager
 
-        # Compute sub_observation_dims: dimension of each observation term
-        self.sub_observation_dims = {}
-        self.observation_dims = {}
-        self.observation_dims_single_frame = {}
-        self.sub_observation_keys = {}
-        self.sub_observation_indices = {}
-        self.sub_observation_indices_single_frame = {}
-
         for group_name, group_cfg in obs_manager.cfg.groups.items():
-            # Compute dimension for each term in this group
             term_keys = sorted(group_cfg.terms.keys())
             self.sub_observation_keys[group_name] = term_keys
             self.sub_observation_indices[group_name] = {}
-            self.sub_observation_indices_single_frame[group_name] = {}
+            num_frames = max(group_cfg.history_length, 1)
 
             idx = 0
-            idx_single_frame = 0
             for term_name in term_keys:
-                term_dim = obs_manager.term_shape(group_name, term_name)[0]
-
-                # Store the base dimension (without history)
-                self.sub_observation_dims[term_name] = term_dim
-
-                # Create indices for this term in the concatenated observation
-                # Account for history at group level
-                if group_cfg.history_length > 1:
-                    term_dim_with_history = term_dim * group_cfg.history_length
-                else:
-                    term_dim_with_history = term_dim
-
-                # Indices for full observation (with history flattened)
+                # Each term's slice spans all of its history frames.
+                term_dim_with_history = obs_manager.term_shape(group_name, term_name)[0] * num_frames
                 self.sub_observation_indices[group_name][term_name] = torch.arange(
                     idx, idx + term_dim_with_history, device=self.env.device
                 )
-                # Indices for single frame (used during mirroring after reshape)
-                self.sub_observation_indices_single_frame[group_name][term_name] = torch.arange(
-                    idx_single_frame, idx_single_frame + term_dim, device=self.env.device
-                )
                 idx += term_dim_with_history
-                idx_single_frame += term_dim
 
-            # Total dimension for this group (with history)
             self.observation_dims[group_name] = idx
-            # Total dimension for this group (single frame, without history)
-            self.observation_dims_single_frame[group_name] = idx_single_frame
 
     def _init_robot_config(self) -> None:
         """Build the joint index map and sign mask from validated symmetry pairs."""

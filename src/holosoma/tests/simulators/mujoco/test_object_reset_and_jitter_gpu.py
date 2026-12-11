@@ -1,8 +1,8 @@
 """GPU (WarpBackend, multi-env) tests for the object-reset callback and pose-jitter term.
 
 These exercise the live multi-object set_actor_states path end-to-end against the real
-WarpBackend — the handoff's Part 1 (subset-env reset) and Part 2c (pose jitter) — which the
-CPU/fake-sim unit tests cannot reach. Skipped without CUDA / the MuJoCo-Warp stack.
+WarpBackend, which the CPU/fake-sim unit tests cannot reach. Skipped without CUDA / the
+MuJoCo-Warp stack.
 
 Covered:
 - _reset_objects_callback restores free bodies to their initial pose + configured initial
@@ -10,8 +10,6 @@ Covered:
 - a free body configured with a nonzero initial velocity is reset back to THAT velocity
   (not zero) by both the baseline reset and the jitter term.
 - jitter_object_pose_on_reset writes within range, per-env distinct, on free bodies only.
-- multi-object set/get round-trips without scrambling objects across envs (the name-major
-  reshape contract, on the Warp backend).
 """
 
 from __future__ import annotations
@@ -28,11 +26,10 @@ if not torch.cuda.is_available():
     pytest.skip("WarpBackend multi-env tests require a CUDA device", allow_module_level=True)
 
 from holosoma.config_types.scene import RigidObjectConfig, SceneConfig  # noqa: E402
-from holosoma.envs.base_task.base_task import BaseTask  # noqa: E402
 from holosoma.managers.randomization.terms.objects import jitter_object_pose_on_reset  # noqa: E402
 from holosoma.simulator.shared.object_registry import ObjectType  # noqa: E402
 from tests.simulators._dr_matrix import _sampler  # noqa: E402
-from tests.simulators.mujoco._build import build_warp_sim, env_shell  # noqa: E402
+from tests.simulators.mujoco._build import base_task_shell, build_warp_sim, env_shell  # noqa: E402
 
 SMALL_BOX = "holosoma/data/scene_objects/boxes/small_box.urdf"
 NUM_ENVS = 4
@@ -46,15 +43,6 @@ def _free_and_static_scene():
             "pillar": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.7, 0.0, 0.3], fixed=True),
         }
     )
-
-
-def _task_for(sim) -> BaseTask:
-    """A BaseTask shell wired to a live sim (bypasses heavy __init__)."""
-    task = BaseTask.__new__(BaseTask)
-    task.simulator = sim
-    task.device = sim.sim_device
-    task.num_envs = NUM_ENVS
-    return task
 
 
 @pytest.fixture(scope="module")
@@ -82,7 +70,7 @@ def test_reset_objects_callback_subset_envs(sim):
 
     # Reset only envs {0, 2}.
     reset_envs = torch.tensor([0, 2], device=sim.sim_device)
-    task = _task_for(sim)
+    task = base_task_shell(sim)
     task._reset_objects_callback(reset_envs)
 
     after = {n: sim.get_actor_states([n], all_envs) for n in free}
@@ -105,7 +93,7 @@ def test_jitter_reset_term_multi_env(sim):
     Z/velocity/quat-norm intact, applies a pure yaw, and never touches the static body."""
     all_envs = torch.arange(NUM_ENVS, device=sim.sim_device)
     # Start from a clean baseline reset so we jitter around the initial pose.
-    _task_for(sim)._reset_objects_callback(all_envs)
+    base_task_shell(sim)._reset_objects_callback(all_envs)
     base = {n: sim.get_actor_states([n], all_envs).clone() for n in ("free0", "free1")}
     pillar_xy = sim.get_actor_states(["pillar"], all_envs)[:, :2].clone()
 
@@ -139,7 +127,7 @@ def test_jitter_reset_term_multi_env(sim):
 def test_jitter_noop_disabled_zero_range_and_object_subset(sim):
     """jitter is a no-op when disabled or both ranges are zero; object_names narrows targeting."""
     all_envs = torch.arange(NUM_ENVS, device=sim.sim_device)
-    _task_for(sim)._reset_objects_callback(all_envs)
+    base_task_shell(sim)._reset_objects_callback(all_envs)
     env = env_shell(sim, NUM_ENVS)
 
     def snap():
@@ -158,7 +146,7 @@ def test_jitter_noop_disabled_zero_range_and_object_subset(sim):
         assert torch.allclose(sim.get_actor_states([n], all_envs), before[n], atol=1e-5)
 
     # object_names subset -> only free1 jittered, free0 untouched.
-    _task_for(sim)._reset_objects_callback(all_envs)
+    base_task_shell(sim)._reset_objects_callback(all_envs)
     before = snap()
     jitter_object_pose_on_reset(env, all_envs, sampler=_sampler(env), xy_range=0.15, object_names=["free1"])
     assert torch.allclose(sim.get_actor_states(["free0"], all_envs), before["free0"], atol=1e-5), (
@@ -180,7 +168,7 @@ def test_jitter_composes_onto_nonidentity_orientation():
     )
     s = build_warp_sim(scene, seed=42)
     all_envs = torch.arange(NUM_ENVS, device=s.sim_device)
-    _task_for(s)._reset_objects_callback(all_envs)
+    base_task_shell(s)._reset_objects_callback(all_envs)
     base_q = s.get_actor_states(["rbox"], all_envs)[:, 3:7].clone()  # xyzw
 
     env = env_shell(s, NUM_ENVS)
@@ -218,7 +206,7 @@ def test_reset_restores_configured_initial_velocity():
     assert not torch.allclose(s.get_actor_states(["vbox"], all_envs)[:, 7:], want_vel.expand(NUM_ENVS, 6), atol=1e-2)
 
     # Baseline reset must restore the configured initial velocity in every env (not zero it).
-    _task_for(s)._reset_objects_callback(all_envs)
+    base_task_shell(s)._reset_objects_callback(all_envs)
     vel_after_reset = s.get_actor_states(["vbox"], all_envs)[:, 7:]
     assert torch.allclose(vel_after_reset, want_vel.expand(NUM_ENVS, 6), atol=1e-3), (
         f"reset did not restore configured velocity: got {vel_after_reset[0].cpu()}, want {want_vel.cpu()}"

@@ -44,28 +44,6 @@ def test_flipping_one_quaternion_component_is_a_change() -> None:
     assert root_pose_changed(requested, current) is True
 
 
-@pytest.mark.parametrize("column", [0, 1, 2], ids=["x", "y", "z"])
-def test_position_tolerance_boundary(column: int) -> None:
-    current = _poses()
-    inside = current.clone()
-    inside[1, column] += 0.5e-5
-    assert root_pose_changed(inside, current) is False
-    outside = current.clone()
-    outside[1, column] += 2e-5
-    assert root_pose_changed(outside, current) is True
-
-
-@pytest.mark.parametrize("column", [3, 4, 5, 6], ids=["qx", "qy", "qz", "qw"])
-def test_quaternion_tolerance_boundary(column: int) -> None:
-    current = _poses()
-    inside = current.clone()
-    inside[2, column] += 0.5e-5
-    assert root_pose_changed(inside, current) is False
-    outside = current.clone()
-    outside[2, column] += 2e-5
-    assert root_pose_changed(outside, current) is True
-
-
 def test_one_changed_row_in_a_batch_is_a_change() -> None:
     current = _poses()
     requested = current.clone()

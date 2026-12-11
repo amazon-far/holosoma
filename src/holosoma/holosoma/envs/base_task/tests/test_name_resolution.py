@@ -73,14 +73,8 @@ class _ConstructorSimulator(_Simulator):
     def register_mount_poses(self) -> None:
         pass
 
-    def install_plugins(self) -> None:
-        pass
-
     def render_sensors(self, *, num_renders: int) -> None:
         assert num_renders == 1
-
-    def close(self) -> None:
-        pass
 
 
 def _constructor_config(robot_dof_names: list[str]) -> Any:

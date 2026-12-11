@@ -27,6 +27,21 @@ def colour_warnings() -> Iterator[list[str]]:
         logger.remove(sink)
 
 
+def _assert_apply_is_noop(urdf: Path, usd: Path, count: int) -> None:
+    """``apply_urdf_visual_colors`` returns ``count`` and leaves ``usd`` byte-identical."""
+    saved = usd.read_bytes()
+    assert apply_urdf_visual_colors(str(urdf), str(usd)) == count
+    assert usd.read_bytes() == saved
+
+
+def _assert_sources_unchanged(sources: dict[Path, bytes]) -> None:
+    assert {p: p.read_bytes() for p in sources} == sources
+
+
+def _expected_colour(name: str) -> tuple[int, int, int]:
+    return {"red": (1, 0, 0), "blue": (0, 0, 1)}.get(name, (1, 1, 1))
+
+
 def _shader(stage: Usd.Stage, path: str) -> UsdShade.Shader:
     shader = UsdShade.Shader.Define(stage, path)
     shader.CreateIdAttr("OmniPBR")
@@ -86,10 +101,7 @@ def test_unbound_shader_definitions_are_left_unchanged(tmp_path: Path, colour_wa
     for destination in ("/Robot/plain/visuals/shape", "/Robot/source/collisions/shape"):
         stage.DefinePrim(destination).GetReferences().AddInternalReference(source)
     stage.GetRootLayer().Save()
-    saved = usd.read_bytes()
-
-    assert apply_urdf_visual_colors(str(urdf), str(usd)) == 0
-    assert usd.read_bytes() == saved
+    _assert_apply_is_noop(urdf, usd, 0)
     assert not stage.GetRootLayer().dirty
     assert source in "\n".join(colour_warnings)
     assert "unbound shaders" in "\n".join(colour_warnings)
@@ -237,7 +249,7 @@ def test_colours_are_local_and_idempotent(
             assert after[name][key] == before[name][key]
     assert {path: stage.GetRelationshipAtPath(path).GetTargets() for path in original_bindings} == original_bindings
     assert after["red"]["material"] != after["blue"]["material"]
-    assert {p: p.read_bytes() for p in sources} == sources
+    _assert_sources_unchanged(sources)
     assert all(not Sdf.Layer.Find(str(p)).dirty for p in sources)
     saved = usd.read_bytes()
     prim_paths = [str(prim.GetPath()) for prim in stage.Traverse(Usd.TraverseInstanceProxies())]
@@ -246,7 +258,7 @@ def test_colours_are_local_and_idempotent(
     assert usd.read_bytes() == saved
     assert [str(prim.GetPath()) for prim in stage.Traverse(Usd.TraverseInstanceProxies())] == prim_paths
     assert {name: _bound_state(stage, path + suffix) for name, path in paths.items()} == after
-    assert {p: p.read_bytes() for p in sources} == sources
+    _assert_sources_unchanged(sources)
     assert all(not Sdf.Layer.Find(str(p)).dirty for p in sources)
 
 
@@ -269,10 +281,8 @@ def test_material_inside_one_visual_shared_by_other_visuals_is_isolated(tmp_path
         assert result[name]["color"] == (1, 1, 1)
         assert stage.GetPrimAtPath(paths[name]).IsInstance()
     assert len({values["material"] for values in result.values()}) == 3
-    saved = usd.read_bytes()
-    assert apply_urdf_visual_colors(str(urdf), str(usd)) == 2
-    assert usd.read_bytes() == saved
-    assert {p: p.read_bytes() for p in sources} == sources
+    _assert_apply_is_noop(urdf, usd, 2)
+    _assert_sources_unchanged(sources)
 
 
 def test_strong_binding_above_coloured_branches_is_skipped_without_changes(
@@ -292,7 +302,7 @@ def test_strong_binding_above_coloured_branches_is_skipped_without_changes(
     assert any("strong ancestor material binding" in message for message in colour_warnings)
     assert usd.read_bytes() == saved
     assert not stage.GetRootLayer().dirty
-    assert {p: p.read_bytes() for p in sources} == sources
+    _assert_sources_unchanged(sources)
     assert all(stage.GetPrimAtPath(path).IsInstance() for path in paths.values())
 
 
@@ -335,10 +345,8 @@ def test_skipped_branch_stays_unchanged_while_supported_branches_paint(
         assert _bound_state(stage, path + "/Geometry")["color"] == {"red": (1, 0, 0), "blue": (0, 0, 1)}.get(
             name, (1, 1, 1)
         )
-    assert {p: p.read_bytes() for p in sources} == sources
-    saved = usd.read_bytes()
-    assert apply_urdf_visual_colors(str(urdf), str(usd)) == 2
-    assert usd.read_bytes() == saved
+    _assert_sources_unchanged(sources)
+    _assert_apply_is_noop(urdf, usd, 2)
 
 
 @pytest.mark.parametrize("selected", [False, True], ids=["unrelated-material", "selected-material"])
@@ -371,7 +379,7 @@ def test_unresolved_material_connections_do_not_interrupt_other_colours(
     for name in ("uncolored", "collision"):
         assert _bound_state(stage, paths[name] + "/Geometry")["color"] == (1, 1, 1)
         assert stage.GetPrimAtPath(paths[name]).IsInstance()
-    assert {p: p.read_bytes() for p in sources} == sources
+    _assert_sources_unchanged(sources)
 
 
 def test_weak_ancestor_binding_is_isolated_without_deinstancing_inner_geometry(tmp_path: Path) -> None:
@@ -388,12 +396,10 @@ def test_weak_ancestor_binding_is_isolated_without_deinstancing_inner_geometry(t
     assert parent_binding.GetDirectBindingRel().GetTargets() == [material.GetPath()]
     for name, path in paths.items():
         state = _bound_state(stage, path + "/inner/Geometry")
-        assert state["color"] == {"red": (1, 0, 0), "blue": (0, 0, 1)}.get(name, (1, 1, 1))
+        assert state["color"] == _expected_colour(name)
         assert stage.GetPrimAtPath(path + "/inner").IsInstance()
-    assert {p: p.read_bytes() for p in sources} == sources
-    saved = usd.read_bytes()
-    assert apply_urdf_visual_colors(str(urdf), str(usd)) == 2
-    assert usd.read_bytes() == saved
+    _assert_sources_unchanged(sources)
+    _assert_apply_is_noop(urdf, usd, 2)
 
 
 def test_preview_binding_and_connected_colour_are_isolated(tmp_path: Path) -> None:
@@ -413,7 +419,7 @@ def test_preview_binding_and_connected_colour_are_isolated(tmp_path: Path) -> No
 
     assert apply_urdf_visual_colors(str(urdf), str(usd)) == 4
     for name, path in paths.items():
-        expected = {"red": (1, 0, 0), "blue": (0, 0, 1)}.get(name, (1, 1, 1))
+        expected = _expected_colour(name)
         assert _bound_state(stage, path + "/Geometry")["color"] == expected
         state = _bound_state(stage, path + "/Geometry", UsdShade.Tokens.preview)
         assert state["color"] == expected
@@ -423,10 +429,8 @@ def test_preview_binding_and_connected_colour_are_isolated(tmp_path: Path) -> No
         assert connections == ([] if name in ("red", "blue") else original_connections)
         assert stage.GetRelationshipAtPath(state["binding"]).GetCustomDataByKey("fixture") == "preserved"
     assert preview_shader.GetInput("diffuseColor").GetAttr().GetConnections() == original_connections
-    saved = usd.read_bytes()
-    assert apply_urdf_visual_colors(str(urdf), str(usd)) == 4
-    assert usd.read_bytes() == saved
-    assert {p: p.read_bytes() for p in sources} == sources
+    _assert_apply_is_noop(urdf, usd, 4)
+    _assert_sources_unchanged(sources)
 
 
 def test_material_without_supported_colour_input_causes_no_edits(tmp_path: Path) -> None:
@@ -440,13 +444,10 @@ def test_material_without_supported_colour_input_causes_no_edits(tmp_path: Path)
     for path in paths.values():
         UsdShade.MaterialBindingAPI(stage.GetPrimAtPath(path)).Bind(replacement)
     stage.GetRootLayer().Save()
-    saved = usd.read_bytes()
-
-    assert apply_urdf_visual_colors(str(urdf), str(usd)) == 0
-    assert usd.read_bytes() == saved
+    _assert_apply_is_noop(urdf, usd, 0)
     assert not stage.GetRootLayer().dirty
     assert all(stage.GetPrimAtPath(path).IsInstance() for path in paths.values())
-    assert {p: p.read_bytes() for p in sources} == sources
+    _assert_sources_unchanged(sources)
 
 
 @pytest.mark.parametrize("arc", ["material_reference", "material_inherit", "visual_reference"])
@@ -501,9 +502,7 @@ def test_internal_composition_consumers_keep_independent_colours(tmp_path: Path,
             if arc == "visual_reference" and name != "source":
                 assert stage.GetPrimAtPath(path).IsInstance()
         assert not stage.GetCompositionErrors()
-        saved = usd.read_bytes()
-        assert apply_urdf_visual_colors(str(urdf), str(usd)) == 2
-        assert usd.read_bytes() == saved
+        _assert_apply_is_noop(urdf, usd, 2)
 
 
 def test_existing_root_collections_keep_distinct_material_details(tmp_path: Path) -> None:
@@ -535,9 +534,7 @@ def test_existing_root_collections_keep_distinct_material_details(tmp_path: Path
             assert state["color"] == ((1, 0, 0) if group == "source" else (1, 1, 1))
             assert state["metallic"] == metallic
     assert {name: root.GetRelationship(name).GetTargets() for name in original_targets} == original_targets
-    saved = usd.read_bytes()
-    assert apply_urdf_visual_colors(str(urdf), str(usd)) == 2
-    assert usd.read_bytes() == saved
+    _assert_apply_is_noop(urdf, usd, 2)
 
 
 def test_colour_bindings_survive_referencing_a_nested_default_prim(tmp_path: Path) -> None:
@@ -554,7 +551,7 @@ def test_colour_bindings_survive_referencing_a_nested_default_prim(tmp_path: Pat
     assert not scene.GetCompositionErrors()
     for name, path in paths.items():
         imported_path = path.replace("/World/Robot", "/Scene/Robot") + "/inner/Geometry"
-        assert _bound_state(scene, imported_path)["color"] == {"red": (1, 0, 0), "blue": (0, 0, 1)}.get(name, (1, 1, 1))
+        assert _bound_state(scene, imported_path)["color"] == _expected_colour(name)
         assert scene.GetPrimAtPath(imported_path).IsInstanceProxy()
 
 
@@ -579,13 +576,11 @@ def test_material_resolved_outside_default_traversal_is_discovered(tmp_path: Pat
     assert apply_urdf_visual_colors(str(urdf), str(usd)) == 2
     for name, path in paths.items():
         state = _bound_state(stage, path + "/Geometry")
-        assert state["color"] == {"red": (1, 0, 0), "blue": (0, 0, 1)}.get(name, (1, 1, 1))
+        assert state["color"] == _expected_colour(name)
         assert stage.GetPrimAtPath(path).IsInstance()
     assert _root_branch(stage, material_path) == original
-    assert {p: p.read_bytes() for p in sources} == sources
-    saved = usd.read_bytes()
-    assert apply_urdf_visual_colors(str(urdf), str(usd)) == 2
-    assert usd.read_bytes() == saved
+    _assert_sources_unchanged(sources)
+    _assert_apply_is_noop(urdf, usd, 2)
 
 
 @pytest.mark.parametrize(
@@ -669,7 +664,7 @@ def test_prior_inline_material_reuse_reaches_both_bound_visuals(tmp_path: Path) 
         expected = (1, 0, 0) if name in ("red", "blue") else (1, 1, 1)
         assert _bound_state(stage, path + "/inner/Geometry")["color"] == expected
         assert stage.GetPrimAtPath(path).IsInstance()
-    assert {p: p.read_bytes() for p in sources} == sources
+    _assert_sources_unchanged(sources)
 
 
 def test_optional_colour_failure_restores_cached_layer_and_keeps_asset_usable(

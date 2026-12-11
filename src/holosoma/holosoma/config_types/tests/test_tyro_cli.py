@@ -12,37 +12,37 @@ from holosoma.config_types.distribution import DistributionSpec
 from holosoma.config_types.env import EnvConfig, get_tyro_env_config
 from holosoma.config_types.experiment import ExperimentConfig
 from holosoma.config_types.randomization import MujocoMaterialDR
-from holosoma.utils.tyro_utils import TYRO_CONIFG
+from holosoma.utils.tyro_utils import TYRO_CONFIG
 
 pytestmark = pytest.mark.no_sim
 
 
 def test_experiment_config() -> None:
-    assert isinstance(tyro.cli(ExperimentConfig, args=(), config=TYRO_CONIFG), ExperimentConfig)
+    assert isinstance(tyro.cli(ExperimentConfig, args=(), config=TYRO_CONFIG), ExperimentConfig)
 
 
 def test_distribution_like_field_is_a_cli_flag() -> None:
     # A DistributionLike range is ONE token holding a Python literal. Without the CLI constructor
     # on DistributionLike, tyro cannot build a parser for the union's Dict[str, Any] member and
     # errors as soon as a flag targets such a field ("struct-type values requires a default value").
-    cfg = tyro.cli(MujocoMaterialDR, args=("--sliding-friction", "[0.3, 0.9]"), config=TYRO_CONIFG)
+    cfg = tyro.cli(MujocoMaterialDR, args=("--sliding-friction", "[0.3, 0.9]"), config=TYRO_CONFIG)
     assert cfg.sliding_friction == [0.3, 0.9]
 
     cfg = tyro.cli(
         MujocoMaterialDR,
         args=("--sliding-friction", "{'kind': 'gaussian', 'low': 0.1, 'high': 0.9}"),
-        config=TYRO_CONIFG,
+        config=TYRO_CONFIG,
     )
     # pydantic validates the dict form into the union's DistributionSpec member.
     assert cfg.sliding_friction == DistributionSpec(kind="gaussian", low=0.1, high=0.9)
 
-    cfg = tyro.cli(MujocoMaterialDR, args=("--solref", "0", "[0.02, 0.05]"), config=TYRO_CONIFG)
+    cfg = tyro.cli(MujocoMaterialDR, args=("--solref", "0", "[0.02, 0.05]"), config=TYRO_CONFIG)
     assert cfg.solref == {0: [0.02, 0.05]}
 
 
 def test_distribution_like_invalid_range_rejected_at_cli() -> None:
     with pytest.raises(SystemExit), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-        tyro.cli(MujocoMaterialDR, args=("--sliding-friction", "[0.9, 0.3]"), config=TYRO_CONIFG)
+        tyro.cli(MujocoMaterialDR, args=("--sliding-friction", "[0.9, 0.3]"), config=TYRO_CONFIG)
 
 
 def test_randomization_configs_build_eager_parser() -> None:
@@ -63,7 +63,7 @@ def test_robot_tag_dicts_expose_per_key_flags(
     field: str, tag: str, value: str, untouched: str, original: list[str]
 ) -> None:
     cfg = tyro.cli(
-        ExperimentConfig, args=(f"--robot.{field.replace('_', '-')}.{tag}", repr({value})), config=TYRO_CONIFG
+        ExperimentConfig, args=(f"--robot.{field.replace('_', '-')}.{tag}", repr({value})), config=TYRO_CONFIG
     )
     tags = getattr(cfg.robot, field)
     assert tags[tag] == frozenset({value})
@@ -72,7 +72,7 @@ def test_robot_tag_dicts_expose_per_key_flags(
 
 @pytest.mark.parametrize("literal", ["{'left_knee_joint', 'left_knee_joint'}", "{'left_knee_joint'}"])
 def test_tag_members_collapse_duplicates_at_cli(literal: str) -> None:
-    cfg = tyro.cli(ExperimentConfig, args=("--robot.joint-tags.#legs", literal), config=TYRO_CONIFG)
+    cfg = tyro.cli(ExperimentConfig, args=("--robot.joint-tags.#legs", literal), config=TYRO_CONFIG)
     assert cfg.robot.joint_tags["#legs"] == frozenset({"left_knee_joint"})
 
 
@@ -87,7 +87,7 @@ def test_action_controller_gain_dict_keys_are_cli_flags() -> None:
             *("--action.terms.joint-control.controller.damping.waist-yaw-joint", "3"),
             *("--action.terms.joint-control.controller.damping.#knees", "7"),
         ),
-        config=TYRO_CONIFG,
+        config=TYRO_CONFIG,
     )
     robot = cfg.robot
     assert cfg.action is not None
@@ -112,7 +112,7 @@ def test_robot_joint_tag_override_feeds_gain_coverage_at_cli() -> None:
         tyro.cli(
             ExperimentConfig,
             args=("action:g1-29dof-joint-pos", "--robot.joint-tags.#knees", "{'left_knee_joint'}"),
-            config=TYRO_CONIFG,
+            config=TYRO_CONFIG,
         )
     assert "joint controller stiffness has no key covering DOF(s) ['right_knee_joint']" in " ".join(
         (err.getvalue() + str(exc.value)).split()
@@ -122,7 +122,7 @@ def test_robot_joint_tag_override_feeds_gain_coverage_at_cli() -> None:
 def test_robot_tag_with_unknown_body_rejected_at_cli() -> None:
     err = io.StringIO()
     with pytest.raises(SystemExit), redirect_stdout(io.StringIO()), redirect_stderr(err):
-        tyro.cli(ExperimentConfig, args=("--robot.body-tags.#feet", "{'nope'}"), config=TYRO_CONIFG)
+        tyro.cli(ExperimentConfig, args=("--robot.body-tags.#feet", "{'nope'}"), config=TYRO_CONFIG)
     # The exit must come from the RobotConfig validator (its message reaches stderr), not from a CLI usage
     # error, which is also a SystemExit. tyro wraps its output, so compare with whitespace collapsed.
     assert "Unknown body name 'nope'" in " ".join(err.getvalue().split())
@@ -133,7 +133,7 @@ def test_robot_tag_dict_rejects_new_key_at_cli() -> None:
     # to be declared in the preset (docs, 'Adding a robot'). The exit is a CLI usage error, not a validator one.
     err = io.StringIO()
     with pytest.raises(SystemExit), redirect_stdout(io.StringIO()), redirect_stderr(err):
-        tyro.cli(ExperimentConfig, args=("--robot.body-tags.#wings", "['pelvis']"), config=TYRO_CONIFG)
+        tyro.cli(ExperimentConfig, args=("--robot.body-tags.#wings", "['pelvis']"), config=TYRO_CONFIG)
     text = " ".join(err.getvalue().split())
     assert "Unrecognized" in text and "--robot.body-tags.#wings" in text
     assert "Unknown body" not in text
@@ -151,7 +151,7 @@ class _ExtendedExperimentConfig(ExperimentConfig):
 
 
 def test_experiment_fields_reach_an_env_config_subclass() -> None:
-    cfg = tyro.cli(_ExtendedExperimentConfig, args=("--task-setting", "3"), config=TYRO_CONIFG)
+    cfg = tyro.cli(_ExtendedExperimentConfig, args=("--task-setting", "3"), config=TYRO_CONFIG)
     env_config = get_tyro_env_config(cfg)
     assert type(env_config) is _ExtendedEnvConfig
     assert env_config.task_setting == 3

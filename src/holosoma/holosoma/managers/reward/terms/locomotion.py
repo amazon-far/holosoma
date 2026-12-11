@@ -1,8 +1,4 @@
-"""Reward terms for locomotion tasks.
-
-These terms are migrated from LeggedRobotBase._reward_* methods to be
-compatible with the reward manager system.
-"""
+"""Reward terms for locomotion tasks."""
 
 from __future__ import annotations
 
@@ -211,7 +207,6 @@ def base_height(
     env: PolicyTask,
     desired_base_height: float = 0.89,
     zero_vel_penalty_scale: float = 1.0,
-    stance_penalty_scale: float = 1.0,
 ) -> torch.Tensor:
     """Penalize base height away from target.
 
@@ -219,7 +214,6 @@ def base_height(
         env: The environment instance
         desired_base_height: Target base height
         zero_vel_penalty_scale: Multiplier for base height penalty when robot has zero velocity commands
-        stance_penalty_scale: Multiplier for base height penalty when robot is in stance mode
 
     Returns:
         Reward tensor [num_envs]
@@ -234,12 +228,6 @@ def base_height(
         zero_vel_mask = torch.norm(commands[:, :2], dim=1) < 0.1
         base_height_penalty = torch.where(
             zero_vel_mask, base_height_penalty * zero_vel_penalty_scale, base_height_penalty
-        )
-
-    # Apply stronger penalty for stance mode if configured (used in decoupled locomotion)
-    if stance_penalty_scale != 1.0 and hasattr(env, "stance_mask"):
-        base_height_penalty = torch.where(
-            env.stance_mask, base_height_penalty * stance_penalty_scale, base_height_penalty
         )
 
     return base_height_penalty

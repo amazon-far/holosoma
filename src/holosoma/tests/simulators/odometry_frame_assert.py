@@ -158,10 +158,6 @@ def _sample(sim, plugin: ROS2OdometryPlugin) -> dict[str, np.ndarray]:
     }
 
 
-def _advance(sim) -> None:
-    sim.simulate_at_each_physics_step()
-
-
 def _norm(vector: np.ndarray) -> float:
     return float(np.linalg.norm(vector))
 
@@ -178,11 +174,11 @@ def main() -> int:
 
     # Let backend caches and the articulation settle onto the seeded state, then collect a central
     # difference stencil around the middle sample.
-    _advance(sim)
+    sim.simulate_at_each_physics_step()
     minus = _sample(sim, plugin)
-    _advance(sim)
+    sim.simulate_at_each_physics_step()
     middle = _sample(sim, plugin)
-    _advance(sim)
+    sim.simulate_at_each_physics_step()
     plus = _sample(sim, plugin)
     dt = float(sim.sim_dt)
 

@@ -17,6 +17,7 @@ import torch
 
 from holosoma.simulator.base_simulator.state import SimState
 from holosoma.simulator.isaacsim.state_adapter import IsaacSimStateAdapter
+from holosoma.simulator.shared.object_registry import ObjectType
 
 pytestmark = pytest.mark.no_sim
 
@@ -60,7 +61,7 @@ def _current_xyzw(env_ids: torch.Tensor) -> torch.Tensor:
 
 def _adapter(*, fixed_base: bool) -> tuple[IsaacSimStateAdapter, _Articulation]:
     robot = _Articulation(_current_wxyz())
-    registry = SimpleNamespace(get_object_type=lambda _name: "robot")
+    registry = SimpleNamespace(get_object_type=lambda _name: ObjectType.ROBOT)
     adapter = IsaacSimStateAdapter(
         torch.device("cpu"),
         cast("Any", registry),
@@ -83,10 +84,15 @@ def test_fixed_base_same_pose_with_zero_velocity_writes_nothing() -> None:
     assert adapter.is_dirty() is False
 
 
-@pytest.mark.parametrize("column", range(7, 13), ids=["vx", "vy", "vz", "wx", "wy", "wz"])
-@pytest.mark.parametrize("velocity", [-1e-12, 1e-12], ids=["negative", "positive"])
-@pytest.mark.parametrize("move_pose", [False, True], ids=["same-pose", "changed-pose"])
-@pytest.mark.parametrize("via_object", [False, True], ids=["root-writer", "object-writer"])
+@pytest.mark.parametrize(
+    ("column", "velocity", "move_pose", "via_object"),
+    [
+        pytest.param(7, 1e-12, False, False, id="vx-same-pose-root-writer"),
+        pytest.param(12, -1e-12, True, False, id="wz-changed-pose-root-writer"),
+        pytest.param(7, -1e-12, True, True, id="vx-changed-pose-object-writer"),
+        pytest.param(12, 1e-12, False, True, id="wz-same-pose-object-writer"),
+    ],
+)
 def test_fixed_base_nonzero_velocity_raises_before_any_write(
     column: int, velocity: float, move_pose: bool, via_object: bool
 ) -> None:

@@ -11,7 +11,6 @@ Usage:
   python dr_matrix_assert.py --simulator mujoco                 # ClassicBackend, 1 env, cpu
   python dr_matrix_assert.py --simulator mjwarp   --num-envs 4  # WarpBackend, cuda
   python dr_matrix_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
-  python dr_matrix_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
 
 The DR term calls are shared across backends (in _dr_matrix.py); only the read-back of the
 mutated model field differs, so each backend supplies a small reader object below.
@@ -42,9 +41,6 @@ if __name__ == "__main__" and sys.path and sys.path[0].endswith("tests/simulator
 class _MujocoReader:
     """MuJoCo classic (float64 numpy on backend.model) or Warp (per-world warp_model_bridge)."""
 
-    # MuJoCo writes CoM straight into ``body_ipos`` and reads it back from the same field, so the
-    # base-CoM band assertion reads the integrated value and is trusted.
-    COM_READBACK_TRUSTED = True
     # MuJoCo material DR sets sliding friction only; restitution is not modelled the same way, so
     # the restitution band assertion is gated off for this backend (see run_object_dr).
     RESTITUTION_READBACK_TRUSTED = False
@@ -100,8 +96,6 @@ class _MujocoReader:
 class _IsaacSimReader:
     """IsaacSim physx-view read-back via the isaaclab assets (env 0)."""
 
-    # PhysX get_coms reflects the CoM write, so the base-CoM band assertion is trusted.
-    COM_READBACK_TRUSTED = True
     # IsaacSim is the only backend that models restitution (PhysX material slot 2), so the
     # restitution band assertion is enabled here (see run_object_dr).
     RESTITUTION_READBACK_TRUSTED = True
@@ -209,9 +203,7 @@ def main() -> int:
         # is unreliable on IsaacSim. The result-file is the authoritative success signal; the test
         # checks it, not the exit code.
         #
-        # Scope the banner honestly: only claim "all verified" when nothing was skipped. Any check
-        # the backend cannot read back live (e.g. a base CoM) is listed as NOT-verified so
-        # the banner never claims a field it did not actually integrate-check.
+        # Any check the backend cannot read back live is listed as not verified in the banner.
         if skipped:
             msg = (
                 f"DR MATRIX OK: {args.simulator} ({num_envs} env(s)) — robot + push + object DR "

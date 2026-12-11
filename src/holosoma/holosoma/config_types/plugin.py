@@ -36,6 +36,35 @@ from holosoma.config_types.value_types import UnitQuaternionWXYZ
 _FORBID_EXTRA = ConfigDict(extra="forbid")
 
 
+def _validate_ros2_sink(
+    owner: str,
+    *,
+    qos: str,
+    env_id: int,
+    queue_maxlen: int | None = None,
+    node_name: str | None = None,
+    topics: Sequence[str] = (),
+) -> None:
+    """Raise ``ValueError`` for an invalid ROS2 sink qos, queue depth, env index or duplicate topic."""
+    if qos not in ("best_effort", "reliable"):
+        raise ValueError(f"{owner}.qos must be 'best_effort' or 'reliable', got '{qos}'.")
+    if queue_maxlen is not None and queue_maxlen < 1:
+        raise ValueError(f"{owner}.queue_maxlen must be >= 1, got {queue_maxlen}.")
+    if env_id < 0:
+        raise ValueError(f"{owner}.env_id must be >= 0, got {env_id}.")
+    duplicates = {topic for topic in topics if topics.count(topic) > 1}
+    if duplicates:
+        raise ValueError(f"{owner} node '{node_name}' has duplicate topics: {sorted(duplicates)}.")
+
+
+def _validate_env_ids(owner: str, env_ids: list[int]) -> None:
+    """Raise ``ValueError`` unless ``env_ids`` is non-empty and every index is >= 0."""
+    if not env_ids:
+        raise ValueError(f"{owner}.env_ids must be non-empty (default [0]).")
+    if any(env_id < 0 for env_id in env_ids):
+        raise ValueError(f"{owner}.env_ids must all be >= 0, got {env_ids}.")
+
+
 @dataclass(frozen=True)
 class PluginConfig(abc.ABC):
     """Base config for a task plugin.
@@ -169,8 +198,8 @@ class ROS2OdometryPluginConfig(PluginConfig):
     """Publish a robot-attached frame as ``nav_msgs/Odometry`` over ROS2.
 
     ``body_name`` selects any rigid body in the robot and ``position``/``orientation`` define the
-    published child frame relative to that body. Leaving ``body_name=None`` and using the identity
-    transform preserves the original behavior of publishing ``simulator.robot_root_states``.
+    published child frame relative to that body. ``body_name=None`` with the identity transform
+    publishes ``simulator.robot_root_states``.
     rclpy is optional (``holosoma[ros2]``), imported lazily via :meth:`get_cls`.
     """
 
@@ -187,8 +216,8 @@ class ROS2OdometryPluginConfig(PluginConfig):
     """``child_frame_id``: the published moving frame. Its twist is expressed in this frame."""
 
     body_name: str | None = None
-    """Robot body to attach ``child_frame_id`` to. ``None`` uses the robot root state for backward
-    compatibility; otherwise the name is resolved through ``simulator.find_rigid_body_indice``."""
+    """Robot body to attach ``child_frame_id`` to. ``None`` uses the robot root state; otherwise the
+    name is resolved through ``simulator.find_rigid_body_indice``."""
 
     position: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     """Child-frame position ``[x, y, z]`` in the selected body's frame, in meters."""
@@ -218,12 +247,9 @@ class ROS2OdometryPluginConfig(PluginConfig):
         return value
 
     def __post_init__(self) -> None:
-        if self.qos not in ("best_effort", "reliable"):
-            raise ValueError(f"ROS2OdometryPluginConfig.qos must be 'best_effort' or 'reliable', got '{self.qos}'.")
+        _validate_ros2_sink("ROS2OdometryPluginConfig", qos=self.qos, env_id=self.env_id)
         if not self.topic:
             raise ValueError("ROS2OdometryPluginConfig.topic must be a non-empty topic.")
-        if self.env_id < 0:
-            raise ValueError(f"ROS2OdometryPluginConfig.env_id must be >= 0, got {self.env_id}.")
         if self.body_name == "":
             raise ValueError("ROS2OdometryPluginConfig.body_name must be non-empty or None.")
         if len(self.position) != 3 or not all(math.isfinite(value) for value in self.position):
@@ -463,15 +489,12 @@ class ROS2ImageRoute:
         if not self.topic:
             raise ValueError(f"ROS2ImageRoute for camera '{self.camera}' needs a non-empty topic.")
         rgb_fmt = self.format in _RGB_FORMATS
-        # rgb modality must use an rgb format. depth modality accepts either: a depth format (raw) or
-        # an rgb format (colorized to RGB before encoding) — so only rgb+depth-format is rejected.
         if self.modality == "rgb" and not rgb_fmt:
             raise ValueError(
                 f"ROS2ImageRoute camera '{self.camera}': modality 'rgb' needs an rgb format "
                 f"{_RGB_FORMATS}, got '{self.format}'."
             )
-        # depth is colorized only when the format is an rgb one; the colormap/range knobs are used
-        # then. Validate the colormap and range regardless so a misconfig fails loud at construction.
+        # Validated for every route, including those that never colorize depth.
         if self.depth_colormap not in _DEPTH_COLORMAPS:
             raise ValueError(
                 f"ROS2ImageRoute camera '{self.camera}': depth_colormap '{self.depth_colormap}' "
@@ -516,8 +539,7 @@ class ROS2ImagePluginConfig(PluginConfig):
 
     routes: dict[str, ROS2ImageRoute] = field(default_factory=dict)
     """Camera-to-topic routes this node publishes, keyed by an arbitrary label. The key is a
-    CLI handle only (like a list index was) — it does not affect publishing; the route's
-    ``camera``/``topic`` fields do."""
+    CLI handle only and does not affect publishing; the route's ``camera``/``topic`` fields do."""
 
     def get_cls(self) -> Callable[..., Any]:
         # Deferred import: keeps rclpy out of CLI-build import.
@@ -527,18 +549,16 @@ class ROS2ImagePluginConfig(PluginConfig):
 
     @model_validator(mode="after")
     def validate_egress(self) -> ROS2ImagePluginConfig:
-        if self.qos not in ("best_effort", "reliable"):
-            raise ValueError(f"ROS2ImagePluginConfig.qos must be 'best_effort' or 'reliable', got '{self.qos}'.")
-        if self.queue_maxlen < 1:
-            raise ValueError(f"ROS2ImagePluginConfig.queue_maxlen must be >= 1, got {self.queue_maxlen}.")
         if not 1 <= self.jpeg_quality <= 100:
             raise ValueError(f"ROS2ImagePluginConfig.jpeg_quality must be in [1, 100], got {self.jpeg_quality}.")
-        if self.env_id < 0:
-            raise ValueError(f"ROS2ImagePluginConfig.env_id must be >= 0, got {self.env_id}.")
-        topics = [r.topic for r in self.routes.values()]
-        dupes = {t for t in topics if topics.count(t) > 1}
-        if dupes:
-            raise ValueError(f"ROS2ImagePluginConfig node '{self.node_name}' has duplicate topics: {sorted(dupes)}.")
+        _validate_ros2_sink(
+            "ROS2ImagePluginConfig",
+            qos=self.qos,
+            env_id=self.env_id,
+            queue_maxlen=self.queue_maxlen,
+            node_name=self.node_name,
+            topics=[route.topic for route in self.routes.values()],
+        )
         return self
 
 
@@ -614,18 +634,14 @@ class ROS2PointCloudPluginConfig(PluginConfig):
     def validate_egress(self) -> ROS2PointCloudPluginConfig:
         if not self.node_name.strip():
             raise ValueError("ROS2PointCloudPluginConfig.node_name must be non-empty.")
-        if self.qos not in ("best_effort", "reliable"):
-            raise ValueError(f"ROS2PointCloudPluginConfig.qos must be 'best_effort' or 'reliable', got '{self.qos}'.")
-        if self.queue_maxlen < 1:
-            raise ValueError(f"ROS2PointCloudPluginConfig.queue_maxlen must be >= 1, got {self.queue_maxlen}.")
-        if self.env_id < 0:
-            raise ValueError(f"ROS2PointCloudPluginConfig.env_id must be >= 0, got {self.env_id}.")
-        topics = [route.topic for route in self.routes.values()]
-        duplicates = {topic for topic in topics if topics.count(topic) > 1}
-        if duplicates:
-            raise ValueError(
-                f"ROS2PointCloudPluginConfig node '{self.node_name}' has duplicate topics: {sorted(duplicates)}."
-            )
+        _validate_ros2_sink(
+            "ROS2PointCloudPluginConfig",
+            qos=self.qos,
+            env_id=self.env_id,
+            queue_maxlen=self.queue_maxlen,
+            node_name=self.node_name,
+            topics=[route.topic for route in self.routes.values()],
+        )
         return self
 
 
@@ -760,10 +776,7 @@ class CameraVizPluginConfig(PluginConfig):
     @model_validator(mode="after")
     def validate_recorder(self) -> CameraVizPluginConfig:
         validate_decimation_like(self.update_decimation, field="CameraVizPluginConfig.update_decimation")
-        if not self.env_ids:
-            raise ValueError("CameraVizPluginConfig.env_ids must be non-empty (default [0]).")
-        if any(e < 0 for e in self.env_ids):
-            raise ValueError(f"CameraVizPluginConfig.env_ids must all be >= 0, got {self.env_ids}.")
+        _validate_env_ids("CameraVizPluginConfig", self.env_ids)
         if self.depth_range is not None and (len(self.depth_range) != 2 or self.depth_range[0] >= self.depth_range[1]):
             raise ValueError(
                 f"CameraVizPluginConfig.depth_range must be [min_m, max_m] with min<max, got {self.depth_range}."
@@ -834,10 +847,7 @@ class LidarVizPluginConfig(PluginConfig):
 
     @model_validator(mode="after")
     def validate_viz(self) -> LidarVizPluginConfig:
-        if not self.env_ids:
-            raise ValueError("LidarVizPluginConfig.env_ids must be non-empty (default [0]).")
-        if any(env_id < 0 for env_id in self.env_ids):
-            raise ValueError(f"LidarVizPluginConfig.env_ids must all be >= 0, got {self.env_ids}.")
+        _validate_env_ids("LidarVizPluginConfig", self.env_ids)
         if not math.isfinite(self.point_size) or self.point_size <= 0.0:
             raise ValueError(f"LidarVizPluginConfig.point_size must be finite and > 0, got {self.point_size}.")
         if self.max_points is not None and self.max_points < 1:

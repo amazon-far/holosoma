@@ -2,6 +2,8 @@
 
 Each test asserts one behavioral scenario at num_envs=4; all selected scenarios run in one shared
 subprocess and Kit app, each on a fresh stage. The harness asserts a physical OUTCOME in EVERY env.
+The kinematic-playback harness (``playback_assert.py``) needs different Kit launch settings, so it runs
+in its own subprocess.
 Marked ``isaacsim`` so the IsaacSim CI job (``-m isaacsim``) collects it; importorskip
 ("isaaclab")/CUDA-gated for direct/unfiltered runs.
 """
@@ -9,6 +11,7 @@ Marked ``isaacsim`` so the IsaacSim CI job (``-m isaacsim``) collects it; import
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -19,7 +22,7 @@ torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():
     pytest.skip("IsaacSim requires a CUDA device", allow_module_level=True)
 
-from tests.simulators._run_harness import run_batched  # noqa: E402
+from tests.simulators._run_harness import run_batched, run_harness  # noqa: E402
 
 # The full behavioral catalog runs on IsaacSim at num_envs=4 — every scenario (including the
 # multi-env ones) is supported here, so there are no static skips to mark. USD-backed; every
@@ -73,3 +76,20 @@ def _cell(item):
 @pytest.mark.parametrize("scenario", _SCENARIOS)
 def test_behavior_isaacsim(scenario, request):
     run_batched(request, _cell, label=f"isaacsim/{scenario} (num_envs=4)", timeout=1800)
+
+
+def test_kinematic_playback_isaacsim(tmp_path):
+    """Kinematic playback tracks the clip exactly, propagates FK and holds the engine clock."""
+    result_file = tmp_path / "playback_isaacsim.txt"
+    run_harness(
+        Path(__file__).resolve().parents[1] / "playback_assert.py",
+        "--simulator",
+        "isaacsim",
+        "--num-envs",
+        "2",
+        "--result-file",
+        str(result_file),
+        label="isaacsim/kinematic-playback (num_envs=2)",
+        timeout=900,
+        result_file=result_file,
+    )

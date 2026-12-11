@@ -1,20 +1,9 @@
-"""IsaacSim headless-render contract: the run loop must step and render without a display.
-
-The scene_spawn_assert.py harness drives render() every step, as the real run_sim loop does.
-IsaacSim's render() goes through self.sim.render() and never touches self.viewer, so this test
-locks in headless rendering without requiring a display.
-
-The launcher-configuration tests are CPU-only and replace Isaac Lab only at the external
-``AppLauncher`` import boundary. The live render cases are marked ``isaacsim`` so the IsaacSim
-CI job collects them; each sim runs in a subprocess because SimulationContext is a process
-singleton.
-"""
+"""Isaac Lab launcher configuration for each IsaacSim render mode (CPU-only; ``AppLauncher`` is faked)."""
 
 from __future__ import annotations
 
 import dataclasses
 import sys
-from pathlib import Path
 from types import ModuleType
 from typing import Any
 
@@ -25,8 +14,6 @@ from holosoma.config_types.run_sim import RunSimConfig
 from holosoma.config_types.simulator import IsaacSimRenderConfig
 from holosoma.config_values import run_sim as run_sim_values
 from holosoma.utils.sim_utils import setup_isaaclab_launcher
-
-_HARNESS = Path(__file__).resolve().parents[1] / "scene_spawn_assert.py"
 
 
 def _run_config(render_config: IsaacSimRenderConfig) -> RunSimConfig:

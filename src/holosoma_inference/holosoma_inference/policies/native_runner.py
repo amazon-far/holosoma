@@ -154,22 +154,17 @@ class NativeRunnerPolicy(RunnerTransport):
     def _dispatch_command(self, command):
         if command == StateCommand.KILL:
             raise SystemExit(0)
-        if command in {
-            StateCommand.KP_UP,
-            StateCommand.KP_DOWN,
-            StateCommand.KP_UP_FINE,
-            StateCommand.KP_DOWN_FINE,
-            StateCommand.KP_RESET,
-        }:
-            increments = {
-                StateCommand.KP_UP: 0.1,
-                StateCommand.KP_DOWN: -0.1,
-                StateCommand.KP_UP_FINE: 0.01,
-                StateCommand.KP_DOWN_FINE: -0.01,
-            }
-            self.interface.kp_level = (
-                1.0 if command == StateCommand.KP_RESET else max(0.0, self.interface.kp_level + increments[command])
-            )
+        kp_increments = {
+            StateCommand.KP_UP: 0.1,
+            StateCommand.KP_DOWN: -0.1,
+            StateCommand.KP_UP_FINE: 0.01,
+            StateCommand.KP_DOWN_FINE: -0.01,
+        }
+        if command == StateCommand.KP_RESET:
+            self.interface.kp_level = 1.0
+            return
+        if command in kp_increments:
+            self.interface.kp_level = max(0.0, self.interface.kp_level + kp_increments[command])
             return
         previous_index = self.active_policy_index
         if command == StateCommand.START:
@@ -390,11 +385,7 @@ class NativeContextualRunner(NativeRunnerPolicy):
         return self.native.step_contextual(state, inputs, tick_ms=self._tick_ms())
 
     def _handle_start_policy(self):
-        # Deferred, not refused, before the first frame: start arrives before the camera does, so
-        # refusing here would drop the engage with nothing to retry it. A zero frame reads as
-        # ground at the clip midpoint rather than as missing data, which is not something to engage
-        # on. Once frames have arrived, a stale one means the camera has gone, and a deferred start
-        # would engage by itself whenever it came back, so that start is refused instead.
+        # Defer start until the first frame arrives; once frames have arrived, refuse it on a stale one.
         frame, age = self._latest_depth()
         if frame is None:
             self._start_pending = True

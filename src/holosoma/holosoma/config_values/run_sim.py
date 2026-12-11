@@ -16,7 +16,6 @@ from holosoma.utils.config_registry import ConfigRegistry
 
 RUN_SIM_REGISTRY = ConfigRegistry(SimulatorConfig, group="holosoma.config.run_sim")
 
-# IsaacSim with sim2sim optimizations
 isaacsim = RUN_SIM_REGISTRY.add(
     "isaacsim",
     dataclasses.replace(
@@ -33,7 +32,6 @@ isaacsim = RUN_SIM_REGISTRY.add(
     ),
 )
 
-# MuJoCo with sim2sim optimizations
 mujoco = RUN_SIM_REGISTRY.add(
     "mujoco",
     dataclasses.replace(
@@ -50,7 +48,6 @@ mujoco = RUN_SIM_REGISTRY.add(
     ),
 )
 
-# MuJoCo Warp with sim2sim optimizations
 mjwarp = RUN_SIM_REGISTRY.add(
     "mjwarp",
     dataclasses.replace(

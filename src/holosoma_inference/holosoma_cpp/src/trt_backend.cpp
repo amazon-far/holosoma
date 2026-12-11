@@ -1,9 +1,8 @@
 // TensorRT execution of the same graphs ONNX Runtime runs, for hosts where the CPU is the budget.
 //
 // Only compiled when NvInfer is found. The engine is built once from the .onnx and cached, keyed
-// on everything that would invalidate it -- the model's bytes, the TensorRT version and the
-// device's compute capability -- because a plan is specific to all three and a stale one either
-// fails to deserialize or, worse, does not.
+// on the model's canonical path, size and modification time, the TensorRT version, the device's
+// compute capability and the input shapes. The file contents are not hashed.
 #include <NvInfer.h>
 #include <NvOnnxParser.h>
 #include <cuda_runtime_api.h>
@@ -145,7 +144,7 @@ class TrtBackend final : public ModelBackend {
     }
     const auto add = [this](const auto& tensors, bool input) {
       for (const auto& [info, host] : tensors) {
-        Tensor tensor{info->name, host, nullptr, static_cast<size_t>(info->element_count()) * sizeof(float), input};
+        Tensor tensor{host, nullptr, static_cast<size_t>(info->element_count()) * sizeof(float), input};
         check_cuda(cudaMalloc(&tensor.device, tensor.bytes), "cudaMalloc");
         if (!context_->setTensorAddress(info->name.c_str(), tensor.device))
           throw std::runtime_error("TensorRT rejected the address of tensor '" + info->name + "'");
@@ -177,7 +176,6 @@ class TrtBackend final : public ModelBackend {
 
  private:
   struct Tensor {
-    std::string name;
     float* host = nullptr;
     void* device = nullptr;
     size_t bytes = 0;

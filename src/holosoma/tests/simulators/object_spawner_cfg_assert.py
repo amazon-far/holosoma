@@ -48,7 +48,7 @@ def _check_format_symmetry(select_spawn_cfg, sim_utils) -> None:
     for fmt in ("urdf", "usd"):
         spawn = select_spawn_cfg(fmt, "/tmp/whatever.asset", fixed=False, physics=phys, source_prim_path=None)
 
-        # Mass override lands on BOTH formats (the URDF mass-drop fix).
+        # Mass override lands on BOTH formats.
         assert spawn.mass_props is not None, f"{fmt}: mass override dropped"
         assert _approx(spawn.mass_props.mass, 3.5), f"{fmt}: mass {spawn.mass_props.mass} != 3.5"
 
@@ -194,17 +194,12 @@ def _check_robot_link_physics_cfg() -> None:
     assert mat.friction_combine_mode == "max", "robot friction_combine_mode dropped"
     assert mat.restitution_combine_mode == "min", "robot restitution_combine_mode dropped"
 
-    # Gating. isaacsim.py builds collision_props only when the isaacsim sub-config is present;
-    # mass_props only when density/mass set; material only when isaacsim set. The predicates are
-    # mirrored here so a flip is caught at the cfg layer.
+    # Gating: mass_props only when density/mass is set; material only when the isaacsim sub-config is set.
     physx_only = PhysicsConfig(physx=PhysXPhysicsConfig(linear_damping=0.1))
     assert physics_to_mass_props(physx_only) is None, "physx-only must yield None mass_props (no density)"
     assert physics_material_cfg(physx_only) is None, "physx-only must yield None material (no isaacsim sub-config)"
-    # The robot collision_props gate is `link_physics.isaacsim is not None` (isaacsim.py): physx-only
-    # means isaacsim is None, yielding None, so no empty PhysxCollisionAPI is stamped on every link.
-    assert physx_only.isaacsim is None, "physx-only sentinel: isaacsim sub-config must be None (gate input)"
     none_mass = physics_to_mass_props(PhysicsConfig())
-    assert none_mass is None, "empty PhysicsConfig must yield None mass_props (byte-for-byte prior spawn)"
+    assert none_mass is None, "empty PhysicsConfig must yield None mass_props"
     print("OK: robot link_physics -> rigid/collision/mass/material cfg mapping + gating verified")
 
 
@@ -215,7 +210,7 @@ def _abs_asset(rel: str) -> str:
 
 
 def _check_scene_body_discovery() -> None:
-    """The 1->N body-discovery rules (Fix 3) on real USD assets, via the live USD runtime.
+    """The 1->N body-discovery rules on real USD assets, via the live USD runtime.
 
     Pins all three decomposition branches of ``_discover_scene_body_prim_paths`` plus the
     distinguishing-name step, with a booted app so ``pxr`` is real (these can't run in the CPU

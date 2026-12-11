@@ -42,10 +42,6 @@ class EvalRecordingCallback(RLEvalCallback):
         self._metadata: dict[str, Any] = {}
         self._step_count = 0
 
-    def _get_env(self) -> Any:
-        """Get the unwrapped BaseTask environment."""
-        return self.training_loop._unwrap_env()
-
     def _save(self) -> None:
         """Save recorded data to NPZ."""
         if self._step_count == 0:
@@ -122,11 +118,10 @@ class EvalRecordingCallback(RLEvalCallback):
             arr: npt.NDArray[Any] = t.detach().cpu().numpy()
             return arr.copy()
 
-        self._buffers["dof_pos"].append(_to_np(sim.dof_pos[eid]))  # post_eval_env_step, so after 4 decimation
+        # Values after the env step; ``torques`` is the last substep's.
+        self._buffers["dof_pos"].append(_to_np(sim.dof_pos[eid]))
         self._buffers["dof_vel"].append(_to_np(sim.dof_vel[eid]))
-        self._buffers["torques"].append(
-            _to_np(self._extract_torques(env, eid))
-        )  # pre_eval_env_step, so the torques is the last decimation
+        self._buffers["torques"].append(_to_np(self._extract_torques(env, eid)))
 
         # robot_root_states: [num_envs, 13] = pos(3), quat_xyzw(4), lin_vel(3), ang_vel(3)
         root = sim.robot_root_states[eid]
@@ -166,30 +161,31 @@ class EvalRecordingCallback(RLEvalCallback):
         The PD target is: actions_after_delay * action_scales + default_dof_pos.
         Returns shape [num_dof].
         """
-        for _term_name, term in env.action_manager.iter_terms():
-            if hasattr(term, "_actions_after_delay") and hasattr(term, "action_scales"):
-                return term._actions_after_delay[env_id] * term.action_scales + env.default_dof_pos[env_id]
-        raise RuntimeError("No action term with _actions_after_delay found")
+        term = self._find_action_term(env, "_actions_after_delay", "action_scales")
+        return term._actions_after_delay[env_id] * term.action_scales + env.default_dof_pos[env_id]
 
     def _extract_torques(self, env: Any, env_id: int) -> torch.Tensor:
         """Extract torques from the action manager's joint control term.
 
         Returns torques, shape [num_dof].
         """
-        for _term_name, term in env.action_manager.iter_terms():
-            if hasattr(term, "torques"):
-                return term.torques[env_id]
-        raise RuntimeError("No action term with torques found")
+        return self._find_action_term(env, "torques").torques[env_id]
 
     def _extract_substep_data(self, env: Any, env_id: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Extract sub-step torques, dof_pos, and dof_vel from the action manager's joint control term.
 
         Returns (torques_substep, dof_pos_substep, dof_vel_substep), each shape [decimation, num_dof].
         """
+        term = self._find_action_term(env, "torques_substep")
+        return term.torques_substep[env_id], term.dof_pos_substep[env_id], term.dof_vel_substep[env_id]
+
+    @staticmethod
+    def _find_action_term(env: Any, *attrs: str) -> Any:
+        """Return the first action term that has all of ``attrs``."""
         for _term_name, term in env.action_manager.iter_terms():
-            if hasattr(term, "torques_substep"):
-                return term.torques_substep[env_id], term.dof_pos_substep[env_id], term.dof_vel_substep[env_id]
-        raise RuntimeError("No action term with torques_substep found")
+            if all(hasattr(term, attr) for attr in attrs):
+                return term
+        raise RuntimeError(f"No action term with {attrs[0]} found")
 
     def on_post_evaluate_policy(self) -> None:
         self._save()

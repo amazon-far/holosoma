@@ -9,7 +9,7 @@ import pytest
 from pydantic import TypeAdapter
 from pydantic.dataclasses import dataclass
 
-from holosoma.config_types.algo import DistillationConfig, FastSACAlgoConfig, JointSymmetryConfig, PPOAlgoConfig
+from holosoma.config_types.algo import DistillationConfig, JointSymmetryConfig
 from holosoma.config_types.experiment import ExperimentConfig, SupportsJointSymmetry
 from holosoma.config_types.robot import RobotConfig
 from holosoma.config_values.algo import distillation
@@ -92,11 +92,6 @@ def test_invalid_regex_fails_even_with_explicit_pairs(pattern: str) -> None:
         JointSymmetryConfig(pairs=[("left", "right")], mirror_tag_pattern=pattern)
 
 
-def test_old_ordered_fields_are_not_silently_ignored() -> None:
-    with pytest.raises(ValueError, match="Unexpected keyword argument"):
-        JointSymmetryConfig(left=["left"], right=["right"])  # type: ignore[call-arg]
-
-
 @pytest.mark.parametrize("members", [["left"], ["left", "right", "center"], ["left", "left"]])
 def test_matched_tags_require_two_distinct_joints(members: list[str]) -> None:
     with pytest.raises(ValueError, match="mirror tag.*two distinct joints"):
@@ -156,12 +151,8 @@ def test_enabled_symmetry_requires_mirror_pairs(exp: ExperimentConfig) -> None:
     robot = dataclasses.replace(exp.robot, joint_tags=tags)
     with pytest.raises(ValueError, match="at least one.*use_symmetry=False"):
         dataclasses.replace(exp, robot=robot)
-    algo: PPOAlgoConfig | FastSACAlgoConfig
-    if isinstance(exp.algo, PPOAlgoConfig):
-        algo = dataclasses.replace(exp.algo, config=dataclasses.replace(exp.algo.config, use_symmetry=False))
-    else:
-        assert isinstance(exp.algo, FastSACAlgoConfig)
-        algo = dataclasses.replace(exp.algo, config=dataclasses.replace(exp.algo.config, use_symmetry=False))
+    algo: Any = exp.algo
+    algo = dataclasses.replace(algo, config=dataclasses.replace(algo.config, use_symmetry=False))
     disabled = dataclasses.replace(exp, algo=algo, robot=robot)
     assert _symmetry_config(disabled).use_symmetry is False
 

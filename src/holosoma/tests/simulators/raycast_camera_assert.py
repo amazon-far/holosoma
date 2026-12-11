@@ -82,6 +82,10 @@ def _check_flat_ground(sim):
     return fails
 
 
+def _check_frame_and_flat_ground(sim):
+    return _check_frame(sim) + _check_flat_ground(sim)
+
+
 def _check_rerender(sim):
     import torch
 
@@ -92,7 +96,6 @@ def _check_rerender(sim):
     states = sim.get_actor_states(["robot"], env_ids).clone()
     states[moved, 2] += 0.3
     sim.set_actor_states(["robot"], moved, states[moved])
-    sim.refresh_sim_tensors()
     sim.render_sensors(moved, num_renders=1)
     after = sim.get_camera_data("raycast", "depth")[..., 0]
 
@@ -135,7 +138,6 @@ def _check_scene(sim):
     states = sim.get_actor_states(["target"], moved).clone()
     states[:, 0] += 0.2
     sim.set_actor_states(["target"], moved, states)
-    sim.refresh_sim_tensors()
     sim.render_sensors(moved, num_renders=1)
     after = sim.get_camera_data("raycast", "depth")[..., 0]
     if abs(float(after[1, 32, 32]) - 0.55) > 0.01:
@@ -195,7 +197,6 @@ def _check_dynamic_scene(sim):
     states[1, 7] = 1.0  # Free-body translation, not a pose write after each step.
     states[1, 12] = 6.0  # Rotation changes the cube's ray intersection as well.
     sim.set_actor_states(["target"], env_ids, states)
-    sim.refresh_sim_tensors()
     sim.render_sensors()
     before = sim.get_camera_data("raycast", "depth")[..., 0].clone()
     excluded = sim.get_camera_data("without_target", "depth")[..., 0].clone()
@@ -213,7 +214,6 @@ def _check_dynamic_scene(sim):
             elapsed += count * sim.sim_dt
             # Hold the camera mount fixed; only the target's motion should change its depth.
             sim.set_actor_states(["robot"], env_ids, robot_states)
-            sim.refresh_sim_tensors()
             sim.render_sensors(moved, num_renders=1)
         state = sim.get_actor_states(["target"], moved)[0].cpu().numpy()
         expected = _box_center_depth(sim, state)
@@ -282,7 +282,6 @@ def main() -> int:
             LidarSensorConfig,
         )
 
-        _camera_presets.register()
         scene_name = "camera-target"
         camera = sensors["raycast"]
         sensors = {
@@ -350,16 +349,15 @@ def main() -> int:
     sim.set_actor_states(["robot"], env_ids, robot_states)
     step(sim, max(2, steps_for_seconds(sim, 0.05)))
     sim.set_actor_states(["robot"], env_ids, robot_states)
-    sim.refresh_sim_tensors()
     sim.render_sensors()
 
     checks = {
-        "frame": lambda sim: _check_frame(sim) + _check_flat_ground(sim),
+        "frame": _check_frame_and_flat_ground,
         "rerender": _check_rerender,
         "scene": _check_scene,
         "dynamic-scene": _check_dynamic_scene,
         "default-selection": _check_default_selection,
-        "custom-terrain": lambda sim: _check_frame(sim) + _check_flat_ground(sim),
+        "custom-terrain": _check_frame_and_flat_ground,
     }
     fails = checks[args.check](sim)
     for failure in fails:

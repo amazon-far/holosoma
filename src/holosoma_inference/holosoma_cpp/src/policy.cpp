@@ -50,7 +50,6 @@ BasePolicy::BasePolicy(InferenceConfig config, PolicyContext& context)
   last_policy_action_.assign(static_cast<size_t>(num_dofs_), 0.0);
   scaled_policy_action_.assign(static_cast<size_t>(num_dofs_), 0.0);
   desired_base_height_ = config_.task.desired_base_height;
-  base_height_command_ = desired_base_height_;
   const auto n = static_cast<size_t>(num_dofs_);
   command_.q.assign(n, 0.0);
   command_.dq.assign(n, 0.0);

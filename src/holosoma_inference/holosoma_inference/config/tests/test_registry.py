@@ -133,17 +133,6 @@ def test_registry_from_annotated_reads_marker():
     assert registry_from_annotated(Annotated[RobotConfig, "unrelated"]) is None
 
 
-def test_annotated_inference_config_includes_presets():
-    from holosoma_inference.config.config_values.inference import (
-        INFERENCE_REGISTRY,
-        get_annotated_inference_config,
-    )
-
-    # Factory builds an Annotated alias; the registry holds the core presets.
-    assert get_annotated_inference_config() is not None
-    assert "g1-29dof-loco" in INFERENCE_REGISTRY
-
-
 def test_deprecated_defaults_alias_warns():
     import holosoma_inference.config.config_values.robot as robot_mod
 

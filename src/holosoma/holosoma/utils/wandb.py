@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 from pathlib import Path
 from types import ModuleType
@@ -93,20 +94,11 @@ def download_wandb_file(uri: str, cache_path: Path) -> None:
         if not temp_file.exists():
             raise FileNotFoundError(f"Downloaded file not found: {temp_file}")
 
-        # Atomic move to cache location
-        import os
-
-        # Use process-specific temp name to avoid conflicts
+        # Process-specific temp name, then an atomic replace into the cache location
         temp_cache = cache_path.with_suffix(f".tmp.{os.getpid()}")
         try:
             temp_file.rename(temp_cache)
-            # Try atomic rename
-            try:
-                temp_cache.rename(cache_path)
-            except FileExistsError:
-                # Another process beat us to it, clean up our temp file
-                temp_cache.unlink()
-                logger.debug("Another process cached the file first")
+            temp_cache.replace(cache_path)
         except Exception:
             # Clean up on error
             if temp_cache.exists():

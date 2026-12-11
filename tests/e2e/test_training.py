@@ -17,28 +17,11 @@ import torch
 
 REPO_ROOT = Path(__file__).parent.parent.parent.absolute()
 
-# TODO: Restore whole_body_tracking test after transition to manager-based env
 
-
-# TODO: Figure out a better way to extract local checkpoint path for eval later
 def extract_checkpoint_path(training_output: str) -> str | None:
-    """Extract checkpoint path from training output."""
-    # Look for the specific log message with full path
-    patterns = [
-        r"Saving checkpoint to\s+(.+\.pt)",
-        r"Saved model at:\s*(.+\.pt)",
-        r"Checkpoint saved:\s*(.+\.pt)",
-        r"Model saved to:\s*(.+\.pt)",
-        r"checkpoint saved to\s*(.+\.pt)",
-        r"(logs/[^/\s]+/[^/\s]+/model_\d+\.pt)",  # Full path pattern
-    ]
-
-    for pattern in patterns:
-        matches = re.findall(pattern, training_output, re.IGNORECASE)
-        if matches:
-            return matches[-1]  # Return the last checkpoint
-
-    return None
+    """Return the last checkpoint path the trainer logged, or None."""
+    matches = re.findall(r"Saving checkpoint to\s+(.+\.pt)", training_output, re.IGNORECASE)
+    return matches[-1] if matches else None
 
 
 def tee(infile, *files):
@@ -115,7 +98,6 @@ def assert_training_and_eval_workflow(
 
     print(f"Using checkpoint for eval: {checkpoint_path}")
 
-    # Extract wandb run info from training output if available (tests only use local checkpoints)
     eval_cmd = [
         sys.executable,
         f"{REPO_ROOT}/src/holosoma/holosoma/eval_agent.py",
@@ -147,9 +129,8 @@ ISAACSIM_ONLY_WORKFLOWS = [
     "workflow_name",
     WORKFLOWS + ISAACSIM_ONLY_WORKFLOWS,
 )
-@pytest.mark.parametrize("multi_gpu", [False])
-def test_training_and_eval_workflow_isaacsim(workflow_name: str, multi_gpu: bool):
-    assert_training_and_eval_workflow(workflow_name, multi_gpu=multi_gpu, extra_config=["simulator:isaacsim"])
+def test_training_and_eval_workflow_isaacsim(workflow_name: str):
+    assert_training_and_eval_workflow(workflow_name, extra_config=["simulator:isaacsim"])
 
 
 # Distributed smoke test for the PR gate: one PPO and one FastSAC workflow under torch.distributed.run

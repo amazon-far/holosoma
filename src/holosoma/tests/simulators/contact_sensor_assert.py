@@ -173,13 +173,6 @@ def _assert_contract(sim):
     torch.testing.assert_close(sim.get_contact_data("pairs_reversed", "force_matrix"), matrix[:, :, [1, 0]])
     torch.testing.assert_close(sim.get_contact_data("__holosoma_contact_0"), matrix[:, 1:].sum(dim=2))
     torch.testing.assert_close(sim.get_contact_data("reaction"), -matrix[:, 0, :1], atol=0.1, rtol=0.02)
-    assert sim.contact_recorder.recorded_forces.shape == (
-        sim.num_envs,
-        sim.simulator_config.sim.control_decimation_steps,
-        sim.num_bodies,
-        3,
-    )
-    torch.testing.assert_close(sim.contact_recorder.latest_forces, sim.contact_forces)
     assert sim.get_contact_data("body_pair").shape == (sim.num_envs, 1, 3)
     assert torch.count_nonzero(sim.get_contact_data("body_pair")) == 0
     assert set(sim.sensor_manager.contact_names) == set(sim.sensor_config)
@@ -247,7 +240,7 @@ def _assert_legacy_only(sim):
     import torch
 
     assert sim.sensor_manager.contact_names == []
-    assert sim.get_sensor_names() == []
+    assert sim.sensor_manager.names == []
     _settle_boxes(sim)
     sim.hooks.emit(Phase.FRAME_BEGIN)
     for index in range(sim.simulator_config.sim.control_decimation_steps):

@@ -26,17 +26,8 @@ from holosoma.simulator.shared.asset_format import select_asset_format
 _FIELD = {"usd": "usd_file", "urdf": "urdf_file", "xml": "xml_file"}
 _PATH = {"usd": "a.usd", "urdf": "a.urdf", "xml": "a.xml"}
 
-# The expected support matrix. These values are hand-copied from each backend's
-# get_supported_scene_formats() return literal:
-#   MuJoCo.get_supported_scene_formats()    -> ["xml", "urdf"]   (mujoco.py)
-#   IsaacSim.get_supported_scene_formats()  -> ["usd", "urdf"]   (isaacsim.py)
-# They CANNOT be bound to source here: get_supported_scene_formats is a plain instance
-# method whose only access path is through the backend modules, and importing those drags
-# in cluster-only SDKs (isaacsim -> `import isaaclab.sim`) and torch (mujoco.py top-level),
-# neither of which is importorskip-guarded.
-# This file is deliberately pure (no simulator), so the matrix is mirrored by hand and the
-# selection contract is asserted against select_asset_format. If a backend's supported list
-# drifts in source, update the corresponding row here.
+# Mirrors each backend's get_supported_scene_formats() (mujoco.py, isaacsim.py), which can't be
+# imported without the simulator SDKs; update a row if that backend's list changes.
 BACKENDS = {
     "mujoco": ["xml", "urdf"],
     "isaacsim": ["usd", "urdf"],
@@ -78,20 +69,16 @@ def test_object_with_no_asset_errors():
             select_asset_format(obj, supported)
 
 
-def test_preference_order_mujoco_prefers_xml():
-    """MuJoCo picks xml over urdf when both are present."""
-    obj = RigidObjectConfig(urdf_file="a.urdf", xml_file="a.xml")
-    assert select_asset_format(obj, BACKENDS["mujoco"]) == ("xml", "a.xml")
-
-
-def test_preference_order_isaacsim_prefers_usd():
-    """IsaacSim picks usd over urdf when both are present."""
-    obj = RigidObjectConfig(usd_file="a.usd", urdf_file="a.urdf")
-    assert select_asset_format(obj, BACKENDS["isaacsim"]) == ("usd", "a.usd")
-
-
-def test_unsupported_format_falls_back_to_supported_sibling():
-    """An object with both an unsupported and a supported format uses the supported one."""
-    # USD (unsupported on MuJoCo) + urdf (supported) -> urdf, not an error.
-    obj = RigidObjectConfig(usd_file="a.usd", urdf_file="a.urdf")
-    assert select_asset_format(obj, BACKENDS["mujoco"]) == ("urdf", "a.urdf")
+@pytest.mark.parametrize(
+    ("backend", "fields", "expected"),
+    [
+        ("mujoco", {"urdf_file": "a.urdf", "xml_file": "a.xml"}, ("xml", "a.xml")),
+        ("isaacsim", {"usd_file": "a.usd", "urdf_file": "a.urdf"}, ("usd", "a.usd")),
+        # USD is unsupported on MuJoCo, so its urdf sibling is used rather than raising.
+        ("mujoco", {"usd_file": "a.usd", "urdf_file": "a.urdf"}, ("urdf", "a.urdf")),
+    ],
+    ids=["mujoco-prefers-xml", "isaacsim-prefers-usd", "unsupported-falls-back-to-sibling"],
+)
+def test_format_preference(backend, fields, expected):
+    """With several formats present, each backend picks its preferred supported one."""
+    assert select_asset_format(RigidObjectConfig(**fields), BACKENDS[backend]) == expected

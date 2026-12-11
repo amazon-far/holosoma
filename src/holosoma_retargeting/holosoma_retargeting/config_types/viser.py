@@ -7,11 +7,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class ViserConfig:
-    """Configuration for viser player visualization.
-
-    This follows the pattern from holosoma's config_types.
-    Uses a flat structure with default values.
-    """
+    """Configuration for viser player visualization."""
 
     qpos_npz: str = "rt_results/OMOMO_new/box_parallel/sub8_largebox_051_original.npz"
     """Path to .npz file with qpos data."""

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import fnmatch
 from dataclasses import field
-from typing import Annotated
+from typing import Annotated, Any
 
 import tyro
 from pydantic import ConfigDict, model_validator
@@ -251,6 +251,14 @@ class SceneFileConfig:
         """
         return pattern.removeprefix("*/")
 
+    def _first_override(self, body_name: str, attr: str) -> Any:
+        """``attr`` of the first ``object_configs`` entry matching ``body_name`` that sets it, else ``None``."""
+        for pattern, obj_config in (self.object_configs or {}).items():
+            value = getattr(obj_config, attr)
+            if value is not None and fnmatch.fnmatch(body_name, self._normalize_pattern(pattern)):
+                return value
+        return None
+
     def resolve_fixed(self, body_name: str, structural_default: bool) -> bool:
         """Whether ``body_name`` is static, applying any per-object config override.
 
@@ -259,10 +267,8 @@ class SceneFileConfig:
         An ``object_configs`` entry whose pattern matches the body and sets ``fixed`` to a
         non-None value overrides it. Shared by every backend so the rule is identical.
         """
-        for pattern, obj_config in (self.object_configs or {}).items():
-            if obj_config.fixed is not None and fnmatch.fnmatch(body_name, self._normalize_pattern(pattern)):
-                return obj_config.fixed
-        return structural_default
+        fixed: bool | None = self._first_override(body_name, "fixed")
+        return structural_default if fixed is None else fixed
 
     def resolve_physics(self, body_name: str) -> PhysicsConfig | None:
         """Per-body physics override from ``object_configs``, or ``None`` if none matches.
@@ -272,10 +278,8 @@ class SceneFileConfig:
         (mass/damping/material) is resolved identically whether it loads under
         IsaacSim, or MuJoCo — counterpart to :meth:`resolve_fixed` for the ``fixed`` field.
         """
-        for pattern, obj_config in (self.object_configs or {}).items():
-            if obj_config.physics is not None and fnmatch.fnmatch(body_name, self._normalize_pattern(pattern)):
-                return obj_config.physics
-        return None
+        physics: PhysicsConfig | None = self._first_override(body_name, "physics")
+        return physics
 
     def resolve_position_offset(self, body_name: str) -> list[float] | None:
         """Per-body world-frame position offset from ``object_configs``, or ``None`` if none matches.
@@ -284,10 +288,8 @@ class SceneFileConfig:
         ``position_offset`` wins; the offset is added to the body's composed world placement. Shared
         by every backend; counterpart to :meth:`resolve_fixed` / :meth:`resolve_physics`.
         """
-        for pattern, obj_config in (self.object_configs or {}).items():
-            if obj_config.position_offset is not None and fnmatch.fnmatch(body_name, self._normalize_pattern(pattern)):
-                return obj_config.position_offset
-        return None
+        offset: list[float] | None = self._first_override(body_name, "position_offset")
+        return offset
 
 
 @dataclass(frozen=True)
@@ -379,13 +381,7 @@ class SceneConfig:
 
     @model_validator(mode="after")
     def validate_unique_names(self) -> SceneConfig:
-        """Names are ObjectRegistry keys and must be unique across the whole scene.
-
-        Keys are unique within each dict by construction; the remaining hazard is a key
-        shared between ``rigid_objects`` and ``scene_files`` (their namespaces are one
-        space), which would let a file body (``{file}_{body}``) silently shadow a
-        standalone object, so reject overlaps up front (the registry is the final backstop).
-        """
+        """Reject a name shared by ``rigid_objects`` and ``scene_files``; both are ObjectRegistry keys."""
         dupes = set(self.rigid_objects) & set(self.scene_files)
         if dupes:
             raise ValueError(

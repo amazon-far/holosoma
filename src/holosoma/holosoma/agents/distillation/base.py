@@ -129,7 +129,7 @@ class DistillationBase(BaseAlgo):
         """Whether the student consumes a depth image through a backbone."""
         return self.config.module.depth_backbone is not None
 
-    def setup(self) -> None:  # type: ignore[override]
+    def setup(self) -> None:
         logger.info(f"Setting up {type(self).__name__}")
         self._resolve_obs_dims()
         self._build_policy()
@@ -269,7 +269,7 @@ class DistillationBase(BaseAlgo):
 
     # -------------------------------------------------------------------- learn
 
-    def learn(self, num_learning_iterations: int | None = None) -> None:  # type: ignore[override]
+    def learn(self, num_learning_iterations: int | None = None) -> None:
         self._train_mode()
         self.policy.require_loaded_teachers()
 
@@ -393,7 +393,7 @@ class DistillationBase(BaseAlgo):
         if teacher_count is not None:
             self.num_teachers = teacher_count
 
-    def load(self, path: str | None) -> dict[str, Any] | None:  # type: ignore[override]
+    def load(self, path: str | None) -> dict[str, Any] | None:
         if path is None:
             return None
         logger.info(f"Loading {type(self).__name__} checkpoint from {path}")
@@ -454,10 +454,6 @@ class DistillationBase(BaseAlgo):
             self.policy.load_teacher_checkpoint(torch.load(path, map_location="cpu"), teacher_index=i)
 
     # --------------------------------------------------------- inference / eval
-
-    @property
-    def inference_model(self) -> StudentTeacher:
-        return self.policy
 
     @property
     def actor_onnx_wrapper(self) -> nn.Module:
@@ -546,8 +542,8 @@ class DistillationBase(BaseAlgo):
             )
             exported_paths = [student_path]
 
-        # Same metadata as PPO.export, plus the joint order under the
-        # ``joint_names`` key the depth policy reads.
+        # PPO.export's metadata without ``observation_layout``/``observation_clip``, plus the
+        # joint order under the ``joint_names`` key the depth policy reads.
         kp_list, kd_list = get_control_gains_from_env(self.env)
         action_scale_metadata = get_action_scales_from_env(self.env).detach().cpu().tolist()
         urdf_file_path, urdf_str = get_urdf_text_from_robot_config(self.env.robot_config)

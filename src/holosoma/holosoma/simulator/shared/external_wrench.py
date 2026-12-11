@@ -169,9 +169,7 @@ class ExternalWrenchAccumulator:
         device = self._sim.sim_device
         if env_ids is None:
             return torch.arange(self._sim.num_envs, device=device, dtype=torch.long)
-        if not isinstance(env_ids, torch.Tensor):
-            env_ids = torch.as_tensor(env_ids, device=device, dtype=torch.long)
-        env_ids = env_ids.to(device=device, dtype=torch.long)
+        env_ids = torch.as_tensor(env_ids, device=device, dtype=torch.long)
         if env_ids.numel():
             lo, hi = env_ids.aminmax()
             if int(lo) < 0 or int(hi) >= self._sim.num_envs:

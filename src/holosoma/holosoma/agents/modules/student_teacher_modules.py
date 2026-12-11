@@ -82,7 +82,6 @@ class StudentTeacher(nn.Module):
         super().__init__()
         if num_teachers < 1:
             raise ValueError(f"num_teachers must be >= 1, got {num_teachers}")
-        self.num_actor_obs = num_actor_obs
         self.num_teacher_obs = num_teacher_obs
         self.num_actions = num_actions
         # Each teacher sees the whole teacher_obs. An application that smuggles
@@ -101,7 +100,7 @@ class StudentTeacher(nn.Module):
 
         self._loaded_teacher = [False] * num_teachers
 
-        print(f"Student MLP: {self.student}")
+        logger.info(f"Student MLP: {self.student}")
 
     @property
     def num_teachers(self) -> int:
@@ -245,9 +244,9 @@ class StudentTeacher(nn.Module):
           the algorithms exclude it from the behaviour-cloning loss.
 
         The index is an argument rather than a reserved observation column so
-        that this module has no opinion on how an application derives it. See
-        the ``DistillationPPO._dagger_loss`` docstring for the corresponding
-        loss-side extension point.
+        that this module has no opinion on how an application derives it. The
+        loss-side extension points are ``DistillationBase._dagger_loss`` and
+        ``DistillationPPO._dagger_loss_per_sample``.
         """
         self.require_loaded_teachers()
         if teacher_obs.ndim != 2 or teacher_obs.shape[1] != self.num_teacher_obs:
@@ -362,7 +361,20 @@ class _ExportedDepthStudent(nn.Module):
         return self.policy.student(self.policy._combine_student_input(actor_obs, depth_latent))
 
 
-class StudentTeacherCritic(StudentTeacher):
+class _PrivilegedCritic:
+    """Adds the privileged ``critic_obs`` value head to a student-teacher policy."""
+
+    critic: nn.Module
+
+    def _build_critic(self, num_critic_obs: int, critic_hidden_dims: list[int], activation: str) -> None:
+        self.critic = build_mlp(num_critic_obs, critic_hidden_dims, 1, activation)
+        logger.info(f"Critic MLP: {self.critic}")
+
+    def evaluate(self, policy_state_dict: dict[str, torch.Tensor]) -> torch.Tensor:
+        return self.critic(policy_state_dict["critic_obs"])
+
+
+class StudentTeacherCritic(_PrivilegedCritic, StudentTeacher):
     """Student-teacher with a privileged critic for PPO updates."""
 
     def __init__(
@@ -386,15 +398,10 @@ class StudentTeacherCritic(StudentTeacher):
             init_noise_std=init_noise_std,
             num_teachers=num_teachers,
         )
-        self.num_critic_obs = num_critic_obs
-        self.critic = build_mlp(num_critic_obs, critic_hidden_dims, 1, activation)
-        print(f"Critic MLP: {self.critic}")
-
-    def evaluate(self, policy_state_dict: dict[str, torch.Tensor]) -> torch.Tensor:
-        return self.critic(policy_state_dict["critic_obs"])
+        self._build_critic(num_critic_obs, critic_hidden_dims, activation)
 
 
-class DepthStudentTeacherCritic(DepthStudentTeacher):
+class DepthStudentTeacherCritic(_PrivilegedCritic, DepthStudentTeacher):
     """Depth-aware student, frozen teacher, and privileged critic."""
 
     def __init__(
@@ -422,9 +429,4 @@ class DepthStudentTeacherCritic(DepthStudentTeacher):
             init_noise_std=init_noise_std,
             num_teachers=num_teachers,
         )
-        self.num_critic_obs = num_critic_obs
-        self.critic = build_mlp(num_critic_obs, critic_hidden_dims, 1, activation)
-        print(f"Critic MLP: {self.critic}")
-
-    def evaluate(self, policy_state_dict: dict[str, torch.Tensor]) -> torch.Tensor:
-        return self.critic(policy_state_dict["critic_obs"])
+        self._build_critic(num_critic_obs, critic_hidden_dims, activation)

@@ -45,21 +45,19 @@ def _is_cache_enabled() -> bool:
 
 
 # URI parsing and classification
+_REMOTE_PROTOCOLS = ("s3", "wandb", "http", "https")
+
+
 def _is_remote_uri(uri: str) -> bool:
     """Check if URI is remote (s3://, wandb://, http://, https://)."""
-    return uri.startswith(("s3://", "wandb://", "http://", "https://"))
+    return _get_protocol(uri) != "local"
 
 
 def _get_protocol(uri: str) -> str:
-    """Extract protocol from URI (s3, wandb, http, https)."""
-    if uri.startswith("s3://"):
-        return "s3"
-    if uri.startswith("wandb://"):
-        return "wandb"
-    if uri.startswith("http://"):
-        return "http"
-    if uri.startswith("https://"):
-        return "https"
+    """Extract protocol from URI (s3, wandb, http, https), or "local" for anything else."""
+    for protocol in _REMOTE_PROTOCOLS:
+        if uri.startswith(f"{protocol}://"):
+            return protocol
     return "local"
 
 
@@ -149,10 +147,8 @@ def _is_cache_valid(cache_path: Path) -> bool:
 def _download_remote_file(uri: str, cache_path: Path) -> None:
     """Download a remote file using appropriate method based on protocol.
 
-    Implements race condition protection for concurrent downloads:
-    1. Double-check pattern: Check cache again before expensive download
-    2. Process-specific temp files: Use PID to avoid conflicts
-    3. Race-aware rename: Handle FileExistsError gracefully
+    Safe under concurrent downloads: the cache is re-checked before downloading, each process writes
+    its own PID-suffixed temp file, and ``Path.replace`` moves it into place atomically.
     """
     protocol = _get_protocol(uri)
 
@@ -170,9 +166,6 @@ def _download_remote_file(uri: str, cache_path: Path) -> None:
 
         cache_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Use process-specific temp file to avoid conflicts
-        import os
-
         temp_file = cache_path.with_suffix(cache_path.suffix + f".tmp.{os.getpid()}")
 
         try:
@@ -180,14 +173,8 @@ def _download_remote_file(uri: str, cache_path: Path) -> None:
             with smart_open.open(uri, "rb") as src, open(temp_file, "wb") as dst:
                 dst.write(src.read())
 
-            # Race-aware rename: Handle case where another process finished first
-            try:
-                temp_file.rename(cache_path)
-                logger.info(f"Cached {uri} to {cache_path}")
-            except FileExistsError:
-                # Another process won the race - that's fine!
-                logger.debug(f"Another process cached {uri}, using their version")
-                # Fall through to cleanup
+            temp_file.replace(cache_path)
+            logger.info(f"Cached {uri} to {cache_path}")
         finally:
             # Clean up our temp file if it still exists
             if temp_file.exists():
@@ -247,8 +234,6 @@ def get_cached_file_path(uri: str, *, use_cache: bool = True) -> str:
     # Handle remote files with caching disabled
     if not cache_enabled:
         # Download to temporary location
-        import os
-
         fd, temp_path = tempfile.mkstemp(suffix=Path(uri).suffix)
         os.close(fd)  # Close the file descriptor
         temp_file = Path(temp_path)
@@ -313,106 +298,3 @@ def cached_open(uri: str, mode: str = "rb", *, use_cache: bool = True, **kwargs:
     cache_path = get_cached_file_path(uri, use_cache=use_cache)
     with open(cache_path, mode, **kwargs) as f:
         yield f
-
-
-def clear_cache(uri: str | None = None, protocol: str | None = None) -> None:
-    """Clear cache for specific URI, protocol, or entire cache.
-
-    Parameters
-    ----------
-    uri : str | None
-        Specific URI to clear from cache. If None, clears based on protocol or all.
-    protocol : str | None
-        Protocol to clear (s3, wandb, http, https). If None and uri is None, clears all.
-
-    Examples
-    --------
-    >>> # Clear specific file
-    >>> clear_cache("s3://bucket/large_file.npz")
-
-    >>> # Clear all S3 cached files
-    >>> clear_cache(protocol="s3")
-
-    >>> # Clear entire cache
-    >>> clear_cache()
-    """
-    cache_dir = _get_cache_dir()
-
-    if uri is not None:
-        # Clear specific URI
-        cache_path = _get_cache_path(uri)
-        if cache_path.exists():
-            cache_path.unlink()
-            logger.info(f"Cleared cache for: {uri}")
-
-        metadata_path = _get_metadata_path(cache_path)
-        if metadata_path.exists():
-            metadata_path.unlink()
-
-    elif protocol is not None:
-        # Clear all files for a protocol
-        protocol_dir = cache_dir / protocol
-        if protocol_dir.exists():
-            for file in protocol_dir.iterdir():
-                file.unlink()
-            logger.info(f"Cleared all {protocol} cached files")
-
-    # Clear entire cache
-    elif cache_dir.exists():
-        for protocol_dir in cache_dir.iterdir():
-            if protocol_dir.is_dir():
-                for file in protocol_dir.iterdir():
-                    file.unlink()
-                protocol_dir.rmdir()
-        logger.info("Cleared entire cache")
-
-
-def get_cache_stats() -> dict[str, Any]:
-    """Get statistics about the cache.
-
-    Returns
-    -------
-    dict
-        Dictionary containing cache statistics:
-        - total_files: Total number of cached files
-        - total_size_bytes: Total size of cached files
-        - protocols: Per-protocol statistics
-    """
-    cache_dir = _get_cache_dir()
-
-    if not cache_dir.exists():
-        return {"total_files": 0, "total_size_bytes": 0, "protocols": {}}
-
-    total_files = 0
-    total_size = 0
-    protocols: dict[str, dict[str, int]] = {}
-
-    for protocol_dir in cache_dir.iterdir():
-        if not protocol_dir.is_dir():
-            continue
-
-        protocol = protocol_dir.name
-        protocol_files = 0
-        protocol_size = 0
-
-        for file in protocol_dir.iterdir():
-            # Skip metadata files
-            if file.suffix == ".json":
-                continue
-
-            protocol_files += 1
-            protocol_size += file.stat().st_size
-
-        protocols[protocol] = {
-            "files": protocol_files,
-            "size_bytes": protocol_size,
-        }
-
-        total_files += protocol_files
-        total_size += protocol_size
-
-    return {
-        "total_files": total_files,
-        "total_size_bytes": total_size,
-        "protocols": protocols,
-    }

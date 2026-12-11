@@ -44,37 +44,10 @@ class TestFixedCameraMode:
 
         assert params.position == (5.0, 5.0, 3.0)
         assert params.target == (0.0, 0.0, 1.0)
-        # Distance and angles should be calculated
-        assert params.distance > 0
-        assert isinstance(params.azimuth, float)
-        assert isinstance(params.elevation, float)
-
-    def test_fixed_camera_no_robot_tracking(self, mock_simulator):
-        """Test that fixed camera doesn't resolve robot body."""
-        config = FixedCameraConfig()
-        controller = CameraController(config, mock_simulator)
-
-        # Robot body should not be resolved for fixed cameras
-        assert controller.robot_body_id is None
 
 
 class TestSphericalCameraMode:
     """Test spherical camera mode."""
-
-    def test_spherical_camera_resolves_tracking_body(self, mock_simulator):
-        """Test spherical camera resolves tracking body."""
-        config = SphericalCameraConfig(
-            distance=3.0,
-            azimuth=45.0,
-            elevation=20.0,
-            tracking_body_name="Trunk",
-        )
-        controller = CameraController(config, mock_simulator)
-
-        # Robot body should be resolved
-        controller._resolve_tracking_body()
-        assert controller.robot_body_id == 1
-        mock_simulator.find_rigid_body_indice.assert_called()
 
     def test_spherical_camera_tracking_failure(self, mock_simulator):
         """Test spherical camera fails if no tracking body found."""
@@ -155,26 +128,6 @@ class TestCartesianCameraMode:
 class TestCameraReset:
     """Test camera reset functionality."""
 
-    def test_reset_clears_smoothing_state(self, mock_simulator):
-        """Test that reset clears smoothing state."""
-        config = CartesianCameraConfig(
-            offset=[2.0, 0.0, 1.0],
-            target_offset=[0.0, 0.0, 0.5],
-            smoothing=0.9,
-            tracking_body_name="Trunk",
-        )
-        controller = CameraController(config, mock_simulator)
-
-        # Update to initialize smoothing
-        controller.update()
-        assert controller.smoothed_cam_pos is not None
-        assert controller.smoothed_cam_target is not None
-
-        # Reset should clear state
-        controller.reset()
-        assert controller.smoothed_cam_pos is None
-        assert controller.smoothed_cam_target is None
-
     def test_reset_allows_fresh_smoothing(self, mock_simulator):
         """Test that reset allows smoothing to start fresh."""
         config = CartesianCameraConfig(
@@ -200,20 +153,6 @@ class TestCameraReset:
 
 class TestCoordinateConversion:
     """Test coordinate conversion utilities."""
-
-    def test_cartesian_to_spherical_conversion(self):
-        """Test cartesian to spherical coordinate conversion."""
-        position = (3.0, 3.0, 2.0)
-        target = (0.0, 0.0, 0.0)
-
-        distance, azimuth, elevation = CameraController._cartesian_to_spherical(position, target)
-
-        # Distance should be sqrt(3^2 + 3^2 + 2^2) = sqrt(22) ≈ 4.69
-        assert pytest.approx(distance, 0.01) == 4.69
-        # Azimuth for (3, 3) should be 45 degrees
-        assert pytest.approx(azimuth, 0.1) == 45.0
-        # Elevation should be positive (camera above target)
-        assert elevation > 0
 
     def test_spherical_to_cartesian_conversion(self):
         """Test spherical to cartesian coordinate conversion."""

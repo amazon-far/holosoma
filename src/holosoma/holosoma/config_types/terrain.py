@@ -34,7 +34,7 @@ class MeshType(str, Enum):
     """
 
     LOAD_OBJ = "load_obj"
-    """Load an OBJ file as a terrain. This is temporary."""
+    """Load an OBJ file as a terrain."""
 
     FAKE = "fake"
     """Mock terrain for testing purposes.
@@ -45,16 +45,6 @@ class MeshType(str, Enum):
     def __str__(self) -> str:
         """Return the string value for backward compatibility with existing configs."""
         return self.value
-
-    def __hash__(self) -> int:
-        """Return hash of the enum value for use in sets and as dict keys."""
-        return hash(self.value)
-
-    def __eq__(self, other: object) -> bool:
-        """Enable comparison with strings for backward compatibility."""
-        if isinstance(other, str):
-            return self.value == other
-        return super().__eq__(other)
 
 
 @dataclass(frozen=True)
@@ -127,14 +117,7 @@ class TerrainTermCfg:
     """Bounce/elasticity coefficient (0=no bounce, 1=perfect bounce)."""
 
     mesh_type: MeshType = MeshType.PLANE
-    """Type of terrain mesh representation.
-
-    See MeshType enum for options:
-    - "trimesh": Triangle mesh (default, highest fidelity)
-    - "plane": Simple flat plane
-    - "none": No terrain mesh
-    - "fake": Mock terrain for testing
-    """
+    """Type of terrain mesh representation. See ``MeshType``."""
 
     hide_visual: bool = False
     """Render the terrain invisible while keeping its collider (default ``False``). Set ``True`` when

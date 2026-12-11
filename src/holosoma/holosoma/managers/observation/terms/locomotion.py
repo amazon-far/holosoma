@@ -1,7 +1,6 @@
 """Basic locomotion observation terms.
 
 These functions compute individual observation components for legged locomotion tasks.
-Each function mirrors the manager-based observation pipeline that replaced the legacy direct `_get_obs_*()` helpers.
 """
 
 from __future__ import annotations
@@ -54,20 +53,23 @@ def command_ang_vel(env: PolicyTask) -> torch.Tensor:
     return env.command_manager.commands[:, 2:3]
 
 
+def _gait_phase(env: PolicyTask) -> torch.Tensor:
+    gait_state = env.command_manager.get_state("locomotion_gait")
+    if gait_state is None:
+        raise AttributeError("locomotion_gait is not registered with the command manager.")
+    phase = cast("LocomotionGait", gait_state).phase
+    if phase is None:
+        raise RuntimeError("Gait phase tensor has not been initialized.")
+    return phase
+
+
 def sin_phase(env: PolicyTask) -> torch.Tensor:
     """Sine of the gait phase.
 
     Returns:
         Tensor of shape [num_envs, 1]
     """
-    gait_state = env.command_manager.get_state("locomotion_gait")
-    if gait_state is None:
-        raise AttributeError("locomotion_gait is not registered with the command manager.")
-    gait_state = cast("LocomotionGait", gait_state)
-    phase = gait_state.phase
-    if phase is None:
-        raise RuntimeError("Gait phase tensor has not been initialized.")
-    return torch.sin(phase)
+    return torch.sin(_gait_phase(env))
 
 
 def cos_phase(env: PolicyTask) -> torch.Tensor:
@@ -76,11 +78,4 @@ def cos_phase(env: PolicyTask) -> torch.Tensor:
     Returns:
         Tensor of shape [num_envs, 1]
     """
-    gait_state = env.command_manager.get_state("locomotion_gait")
-    if gait_state is None:
-        raise AttributeError("locomotion_gait is not registered with the command manager.")
-    gait_state = cast("LocomotionGait", gait_state)
-    phase = gait_state.phase
-    if phase is None:
-        raise RuntimeError("Gait phase tensor has not been initialized.")
-    return torch.cos(phase)
+    return torch.cos(_gait_phase(env))

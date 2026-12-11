@@ -32,7 +32,6 @@ Usage:
   python all_root_states_unified_assert.py --simulator mujoco                 # ClassicBackend, 1 env, cpu
   python all_root_states_unified_assert.py --simulator mjwarp   --num-envs 4  # WarpBackend, cuda
   python all_root_states_unified_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
-  python all_root_states_unified_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
 """
 
 from __future__ import annotations
@@ -45,15 +44,12 @@ import sys
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
-# Reuse static_move_assert's scene/build/step helpers so the scene (robot + freebox + pillar) is
-# identical to the passing static-move test.
+# Reuse static_move_assert's freebox-on-pillar scene (robot + freebox + pillar).
 from holosoma.simulator.shared.object_registry import ObjectType
-from tests.simulators._sim_harness import run_and_hard_exit
+from tests.simulators._sim_harness import run_and_hard_exit, step, steps_for_seconds
 from tests.simulators.static_move_assert import (
     SETTLE_SECONDS,
     _build,
-    _step,
-    steps_for_seconds,
 )
 
 POS_ATOL = 2e-2  # world-position tolerance (m)
@@ -84,7 +80,7 @@ def main() -> int:
 
     env_ids = torch.arange(num_envs, device=sim.sim_device)
     # Settle so the box is at rest (a deterministic live state to read back).
-    _step(sim, steps_for_seconds(sim, SETTLE_SECONDS))
+    step(sim, steps_for_seconds(sim, SETTLE_SECONDS))
 
     names = ["robot", "freebox"]
     n_actors = len(names) * num_envs
@@ -138,7 +134,7 @@ def main() -> int:
     perturbed[:, 7:] = 0.0  # zero velocities for a clean static read-back
     sim.all_root_states[idx] = perturbed
     sim.write_state_updates()
-    _step(sim, STEPS_AFTER_WRITE)  # refresh the read cache (see STEPS_AFTER_WRITE)
+    step(sim, STEPS_AFTER_WRITE)  # refresh the read cache (see STEPS_AFTER_WRITE)
     after = sim.get_actor_states(names, env_ids)
     write_ok = torch.allclose(after[:, :3], perturbed[:, :3], atol=POS_ATOL)
     # Specifically confirm the ROBOT row moved (name-major first block).
@@ -156,7 +152,7 @@ def main() -> int:
     new_xyz[:, 0] += 0.10  # shift x only
     sim.all_root_states[idx, 0:3] = new_xyz
     sim.write_state_updates()
-    _step(sim, STEPS_AFTER_WRITE)  # refresh the read cache (see STEPS_AFTER_WRITE)
+    step(sim, STEPS_AFTER_WRITE)  # refresh the read cache (see STEPS_AFTER_WRITE)
     post = sim.get_actor_states(names, env_ids)
     x_ok = torch.allclose(post[:, 0], new_xyz[:, 0], atol=POS_ATOL)
     quat_ok = torch.allclose(post[:, 3:7], pre[:, 3:7], atol=QUAT_ATOL)
@@ -181,17 +177,15 @@ def main() -> int:
 
     # ---- 6. UNIFIED set_actor_states(robot + object) ---------------------------------------
     # The unified set_actor_states method (NOT the proxy) must accept the ROBOT alongside an
-    # object in one name-major call and write both straight through in WORLD frame. This is the
-    # the robot is just another actor here; it writes the robot's
-    # world state straight to the world-frame buffer (no env_origins re-add), exactly like an
-    # object. Pose round-trip catches an origin double-count / robot-vs-object asymmetry.
+    # object in one name-major call and write both straight through in WORLD frame, with no
+    # env_origins re-add. Pose round-trip catches an origin double-count / robot-vs-object asymmetry.
     base = sim.get_actor_states(names, env_ids).clone()  # name-major: [robot envs..., freebox envs...]
     target = base.clone()
     target[:, 2] += 0.06  # raise z for every actor (robot AND object)
     target[:, 7:] = 0.0  # zero velocity for a clean static read-back
-    sim.set_actor_states(names, env_ids, target)  # <-- the method whose guard we removed
+    sim.set_actor_states(names, env_ids, target)
     sim.write_state_updates()
-    _step(sim, STEPS_AFTER_WRITE)
+    step(sim, STEPS_AFTER_WRITE)
     got = sim.get_actor_states(names, env_ids)
     set_pos_ok = torch.allclose(got[:, :3], target[:, :3], atol=POS_ATOL)
     robot_block, obj_block = got[:num_envs], got[num_envs:]
@@ -213,13 +207,10 @@ def main() -> int:
     # freejoint angular velocity body-local, so the angular check specifically guards that
     # conversion FOR THE ROBOT, not just objects.
     #
-    # Read-back timing (verified on-cluster, all 4 backends):
+    # Read-back timing:
     #   - MuJoCo (classic + warp) reflects a set_actor_states velocity write IMMEDIATELY
     #     (pre-step) for BOTH robot and object — so we read back with no step and compare EXACTLY,
-    #     no dynamics/gravity drift to mask a frame bug. (Note: some backends have a one-step read
-    #     latency where a free object's velocity transiently reads 0 at exactly step 1 then recovers
-    #     from step 2 — irrelevant here since we read pre-step, but it's why we do NOT step on the
-    #     immediate path.)
+    #     no dynamics/gravity drift to mask a frame bug.
     #   - IsaacSim refreshes its read cache (.data.root_state_w) from PhysX only on a sim step, so a
     #     pre-step read is stale. For IsaacSim only, lift the actors clear of the ground (free
     #     flight) and step a couple times. After a physics step the velocity is no longer the exact
@@ -240,7 +231,7 @@ def main() -> int:
 
     if is_isaacsim:
         REFRESH_STEPS = 2  # clear IsaacSim's PhysX read-cache latency (introduces small dynamics drift)
-        _step(sim, REFRESH_STEPS)
+        step(sim, REFRESH_STEPS)
         LIN_ATOL, ANG_ATOL = 3e-2, 3e-2
         vel_back = sim.get_actor_states(names, env_ids)
         # Frame check: x/y conserved; z fell under gravity (bounded by g*dt*steps, sign negative).

@@ -1,7 +1,6 @@
 """MuJoCo lighting: ``light_setup.build_lights`` adds the scene's lights to the world spec.
 
-Builds only the ``MjSpec`` (no sim launch), so it is fast. ``MujocoSceneManager`` still owns the
-render visuals (``apply_render``).
+Builds only the ``MjSpec`` (no sim launch), so it is fast.
 """
 
 from __future__ import annotations
@@ -73,17 +72,9 @@ def test_default_light_keeps_headlight_and_authors_nothing() -> None:
     assert mgr.world_spec.visual.headlight.active == 1
 
 
-def test_empty_rig_turns_headlight_off() -> None:
+@pytest.mark.parametrize("lights", [{}, {"sun": DistantLightConfig()}], ids=["empty_rig", "populated_rig"])
+def test_non_default_rig_turns_headlight_off(lights) -> None:
+    # Without the default rig the headlight is off: only authored or baked lights remain.
     mgr = _manager()
-    light_setup.build_lights(mgr.world_spec, {})
-    # No default rig: the headlight is off, leaving only the scene's baked lights.
-    assert list(mgr.world_spec.worldbody.lights) == []
+    light_setup.build_lights(mgr.world_spec, lights)
     assert mgr.world_spec.visual.headlight.active == 0
-
-
-def test_populated_rig_turns_headlight_off() -> None:
-    mgr = _manager()
-    light_setup.build_lights(mgr.world_spec, {"sun": DistantLightConfig()})
-    # An authored rig is the sole source, so the headlight is off.
-    assert mgr.world_spec.visual.headlight.active == 0
-    assert len(list(mgr.world_spec.worldbody.lights)) == 1

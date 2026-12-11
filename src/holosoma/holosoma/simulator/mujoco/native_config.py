@@ -13,7 +13,9 @@ from __future__ import annotations
 import math
 from dataclasses import fields
 from enum import Flag
+from functools import reduce
 from numbers import Integral, Real
+from operator import or_
 from typing import Any
 
 import mujoco
@@ -85,9 +87,7 @@ def enum_value(enum: Any, value: Any, path: str) -> int:
             return int(matches[0])
     elif isinstance(value, int):
         if issubclass(enum, Flag):
-            allowed = 0
-            for member in members.values():
-                allowed |= int(member)
+            allowed = reduce(or_, (int(member) for member in members.values()), 0)
             if value >= 0 and not value & ~allowed:
                 return value
         elif value in {int(v) for v in members.values()}:
@@ -108,9 +108,7 @@ def native_value(name: str, value: Any, path: str) -> Any:
         enum = getattr(mujoco, enum_name)
         names = {k[len(prefix) :].lower(): int(v) for k, v in enum.__members__.items() if k.startswith(prefix)}
         if isinstance(value, int):
-            allowed = 0
-            for bit in names.values():
-                allowed |= bit
+            allowed = reduce(or_, names.values(), 0)
             if value < 0 or value & ~allowed:
                 raise ValueError(f"{path}: contains unknown {enum_name} bits")
             return value
@@ -127,8 +125,8 @@ def native_value(name: str, value: Any, path: str) -> Any:
     return value
 
 
-def resolve_public(target: Any, name: str, config_path: str) -> tuple[Any, str]:
-    """Find a public writable binding on an MjOption or MjsGeom.
+def require_public(target: Any, name: str, config_path: str) -> None:
+    """Require ``name`` to be a public writable binding on an MjOption or MjsGeom.
 
     Reject unknown/read-only names before assignment and include the Holosoma
     config path in the error. Generic settings do not traverse nested attributes.
@@ -136,7 +134,6 @@ def resolve_public(target: Any, name: str, config_path: str) -> tuple[Any, str]:
     descriptor = getattr(type(target), name, None)
     if name.startswith("_") or not isinstance(descriptor, property) or descriptor.fset is None:
         raise ValueError(f"{config_path}: unknown or read-only upstream setting {name!r}")
-    return target, name
 
 
 def validate_value(current: Any, value: Any, path: str) -> Any:
@@ -206,8 +203,8 @@ def apply_world_config(spec: mujoco.MjSpec, config: Any) -> None:
             if name in MujocoConfig.__dataclass_fields__
             else f"simulator.config.sim.mujoco.extra.{name}"
         )
-        target, key = resolve_public(spec.option, name, path)
-        setattr(target, key, validate_value(getattr(target, key), native_value(name, value, path), path))
+        require_public(spec.option, name, path)
+        setattr(spec.option, name, validate_value(getattr(spec.option, name), native_value(name, value, path), path))
     spec.option.timestep = 1.0 / config.sim.fps
 
 
@@ -230,5 +227,5 @@ def apply_fields(target: Any, config: MujocoGeomPhysicsConfig, path: str) -> Non
     for name, value in config.extra.items():
         if name in MODEL_AUTHORING or name in {"mass", "density"}:
             raise ValueError(f"{path}.extra.{name}: belongs to asset authoring or shared physics configuration")
-        obj, key = resolve_public(target, name, f"{path}.extra.{name}")
-        setattr(obj, key, validate_value(getattr(obj, key), value, f"{path}.extra.{name}"))
+        require_public(target, name, f"{path}.extra.{name}")
+        setattr(target, name, validate_value(getattr(target, name), value, f"{path}.extra.{name}"))

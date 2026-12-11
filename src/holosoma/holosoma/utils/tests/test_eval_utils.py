@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+import os
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -9,7 +11,6 @@ from unittest import mock
 import pytest
 import torch
 import yaml
-from omegaconf import OmegaConf
 from pydantic.dataclasses import dataclass
 
 from holosoma.config_types.experiment import CONFIG_CLASS_KEY, ExperimentConfig
@@ -18,7 +19,6 @@ from holosoma.config_values.simulator import SIMULATOR_REGISTRY
 from holosoma.utils.config_utils import CONFIG_NAME
 from holosoma.utils.eval_utils import (
     CheckpointConfig,
-    get_all_checkpoint_metadata,
     load_checkpoint,
     load_saved_experiment_config,
 )
@@ -26,165 +26,21 @@ from holosoma.utils.eval_utils import (
 pytestmark = pytest.mark.no_sim
 
 
-@pytest.fixture
-def mock_wandb_run() -> mock.MagicMock:
-    """Create a mock wandb run object."""
-    return mock.MagicMock()
-
-
-@pytest.fixture
-def mock_wandb_api(mock_wandb_run: mock.MagicMock) -> mock.MagicMock:
-    """Create a mock wandb API object."""
-    mock_api = mock.MagicMock()
-    mock_api.run.return_value = mock_wandb_run
-    return mock_api
-
-
-def test_get_all_checkpoint_metadata_from_wandb(mock_wandb_api: mock.MagicMock) -> None:
-    """Test getting checkpoint metadata from wandb run."""
-    # Create mock files with proper name attribute
-    mock_files = []
-    for name in ["model_100.pt", "model_2.pt", "config.yaml", "model_10.pt", "invalid.pt"]:
-        mock_file = mock.MagicMock()
-        mock_file.name = name
-        mock_files.append(mock_file)
-
-    # Set up the mock to return the files
-    mock_wandb_api.run.return_value.files.return_value = mock_files
-
-    # Mock the scan_history to return runtime data
-    mock_history = [
-        {"global_step": 2, "_runtime": 100.0, "Train/num_samples": 1000},
-        {"global_step": 10, "_runtime": 200.0, "Train/num_samples": 5000},
-        {"global_step": 100, "_runtime": 300.0, "Train/num_samples": 50000},
-    ]
-    mock_wandb_api.run.return_value.scan_history.return_value = mock_history
-
-    # Create override config
-    override_config = OmegaConf.create(
-        {
-            "wandb_run_path": "test_user/test_project/test_run",
-            "checkpoint_dir": None,
-        }
-    )
-
-    with mock.patch("wandb.Api", return_value=mock_wandb_api):
-        checkpoint_metadata = get_all_checkpoint_metadata(override_config)
-
-    # Verify the checkpoint metadata is in order
-    expected_metadata = [
-        {"file_name": "model_2.pt", "global_step": 2, "train_runtime": 100.0, "num_samples": 1000},
-        {"file_name": "model_10.pt", "global_step": 10, "train_runtime": 200.0, "num_samples": 5000},
-        {"file_name": "model_100.pt", "global_step": 100, "train_runtime": 300.0, "num_samples": 50000},
-    ]
-    assert checkpoint_metadata == expected_metadata
-    mock_wandb_api.run.assert_called_once_with("test_user/test_project/test_run")
-
-
-def test_get_all_checkpoint_metadata_from_local(tmp_path: Path) -> None:
-    """Test getting checkpoint metadata from local directory."""
-    # Create checkpoint files
-    checkpoint_dir = tmp_path / "checkpoints"
-    checkpoint_dir.mkdir()
-    (checkpoint_dir / "model_100.pt").touch()
-    (checkpoint_dir / "model_2.pt").touch()
-    (checkpoint_dir / "config.yaml").touch()
-    (checkpoint_dir / "model_10.pt").touch()
-    (checkpoint_dir / "invalid.pt").touch()
-
-    # Create override config
-    override_config = OmegaConf.create(
-        {
-            "wandb_run_path": None,
-            "checkpoint_dir": str(checkpoint_dir),
-        }
-    )
-
-    checkpoint_metadata = get_all_checkpoint_metadata(override_config)
-
-    # Verify the checkpoint metadata is in order
-    expected_metadata = [
-        {"file_name": "model_2.pt", "global_step": 2, "train_runtime": None, "num_samples": None},
-        {"file_name": "model_10.pt", "global_step": 10, "train_runtime": None, "num_samples": None},
-        {"file_name": "model_100.pt", "global_step": 100, "train_runtime": None, "num_samples": None},
-    ]
-    assert checkpoint_metadata == expected_metadata
-
-
-def test_get_all_checkpoint_metadata_resolves_user_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    checkpoint_dir = tmp_path / "checkpoints"
-    checkpoint_dir.mkdir()
-    (checkpoint_dir / "model_7.pt").touch()
-    monkeypatch.setenv("HOME", str(tmp_path))
-
-    metadata = get_all_checkpoint_metadata(
-        OmegaConf.create({"wandb_run_path": None, "checkpoint_dir": "~/checkpoints"})
-    )
-
-    assert metadata == [
-        {
-            "file_name": "model_7.pt",
-            "global_step": 7,
-            "train_runtime": None,
-            "num_samples": None,
-        }
-    ]
-
-
-def test_get_all_checkpoint_metadata_no_inputs() -> None:
-    """Test that get_all_checkpoint_metadata raises ValueError when no inputs are provided."""
-    override_config = OmegaConf.create(
-        {
-            "wandb_run_path": None,
-            "checkpoint_dir": None,
-        }
-    )
-
-    with pytest.raises(ValueError, match="No checkpoint directory or wandb run path provided"):
-        get_all_checkpoint_metadata(override_config)
-
-
-def _create_yaml_config(tmp_path: Path, content: str | None = None) -> Path:
+@pytest.mark.parametrize(
+    "checkpoint",
+    [
+        "wandb://test_entity/test_project/test_run_id/model_100.pt",
+        "wandb://test_entity/test_project/runs/test_run_id/model_100.pt",
+    ],
+    ids=["run-id", "runs-segment"],
+)
+def test_load_saved_experiment_config_from_wandb(checkpoint: str, tmp_path: Path) -> None:
+    cfg = ExperimentConfig()
     config_path = tmp_path / CONFIG_NAME
-    config_content = (
-        content
-        or """
-    base_field: original_value
-    nested:
-        field1: original_nested_value
-        field2: unchanged_value
-    override_field:
-        base_field: override_value
-        nested:
-            field1: overridden_nested_value
-    """
-    )
-    with open(config_path, "w") as f:
-        f.write(config_content)
-    return config_path
-
-
-def test_load_saved_experiment_config_with_wandb_prefix(tmp_path: Path) -> None:
-    """Test loading config with wandb:// prefix and checkpoint name."""
-    config_path = _create_yaml_config(tmp_path)
-    checkpoint_cfg = CheckpointConfig(
-        checkpoint="wandb://test_entity/test_project/test_run_id/model_100.pt",
-    )
+    config_path.write_text(yaml.safe_dump(cfg.to_serializable_dict()))
     with mock.patch("holosoma.utils.eval_utils.get_cached_file_path", return_value=str(config_path)):
-        loaded_cfg, run_path = load_saved_experiment_config(checkpoint_cfg)
-    assert loaded_cfg is not None
-    assert run_path == "test_entity/test_project/test_run_id"
-
-
-def test_load_saved_experiment_config_with_wandb_runs_segment(tmp_path: Path) -> None:
-    """Test loading config with 'runs' segment in path."""
-    config_path = _create_yaml_config(tmp_path)
-    checkpoint_cfg = CheckpointConfig(
-        checkpoint="wandb://test_entity/test_project/runs/test_run_id/model_100.pt",
-    )
-    with mock.patch("holosoma.utils.eval_utils.get_cached_file_path", return_value=str(config_path)):
-        loaded_cfg, run_path = load_saved_experiment_config(checkpoint_cfg)
-    assert loaded_cfg is not None
+        loaded_cfg, run_path = load_saved_experiment_config(CheckpointConfig(checkpoint=checkpoint))
+    assert loaded_cfg == cfg
     assert run_path == "test_entity/test_project/test_run_id"
 
 
@@ -334,8 +190,6 @@ def test_load_saved_experiment_config_uses_generic_remote_loader(
 @pytest.mark.parametrize("extra_default", [False, True], ids=["exact-defaults", "superset-defaults"])
 def test_load_saved_experiment_config_migrates_legacy_checkpoint(tmp_path: Path, extra_default: bool) -> None:
     """A checkpoint dumped before the RobotConfig refactor loads through the legacy migration."""
-    import yaml
-
     legacy_dump = Path(__file__).parent / "data" / "legacy_experiments" / "g1_29dof_isaacsim.yaml"
     raw = yaml.safe_load(legacy_dump.read_text())
     raw["robot"]["init_state"]["rot"] = [0.0, 0.6, 0.0, 0.8]  # xyzw; a non-identity rotation pins the reorder
@@ -365,43 +219,34 @@ def test_load_saved_experiment_config_no_inputs() -> None:
         load_saved_experiment_config(checkpoint_cfg)
 
 
-def test_load_checkpoint(tmp_path: Path) -> None:
-    """Test downloading checkpoints from W&B and using local checkpoints.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test files
-    """
-    # Create a fake cached checkpoint
-    cache_dir = tmp_path / "cache"
-    cache_dir.mkdir()
-    cached_file = cache_dir / "model_100.pt"
+@pytest.mark.parametrize(
+    ("checkpoint", "copy_name"),
+    [
+        ("wandb://test_user/test_project/test_run/model_100.pt", "test_run_model_100.pt"),
+        ("wandb://test_entity/test_project/runs/test_run_id/model_100.pt", "test_run_id_model_100.pt"),
+    ],
+    ids=["run-id", "runs-segment"],
+)
+def test_load_checkpoint_copies_wandb_file_under_run_prefixed_name(
+    checkpoint: str, copy_name: str, tmp_path: Path
+) -> None:
+    cached_file = tmp_path / "cache" / "def456hash.pt"
+    cached_file.parent.mkdir()
     cached_file.write_bytes(b"fake checkpoint")
-
-    # Test W&B download (mock get_cached_file_path)
     log_dir = tmp_path / "logs"
+
     with mock.patch("holosoma.utils.eval_utils.get_cached_file_path", return_value=str(cached_file)):
-        checkpoint_path = load_checkpoint(
-            checkpoint="wandb://test_user/test_project/test_run/model_100.pt",
-            log_dir=str(log_dir),
-        )
+        checkpoint_path = load_checkpoint(checkpoint=checkpoint, log_dir=str(log_dir))
 
-    # Should be copied to log_dir (not cache) with the ORIGINAL filename, under
-    # the run-id prefix that keeps multi-teacher checkpoints from colliding.
-    assert checkpoint_path == log_dir / "test_run_model_100.pt"
-    assert Path(checkpoint_path).exists()
-    assert Path(checkpoint_path).read_bytes() == b"fake checkpoint"
-    # Verify original filename is used, not hash
-    assert checkpoint_path.name == "test_run_model_100.pt"
+    # The run-id prefix keeps checkpoints from different runs from colliding.
+    assert checkpoint_path == log_dir / copy_name
+    assert checkpoint_path.read_bytes() == b"fake checkpoint"
 
-    # Test local checkpoint
+
+def test_load_checkpoint_returns_local_path_unchanged(tmp_path: Path) -> None:
     local_checkpoint = tmp_path / "local_model.pt"
     local_checkpoint.write_bytes(b"local checkpoint")
-    checkpoint_path = load_checkpoint(
-        checkpoint=str(local_checkpoint),
-        log_dir=str(log_dir),
-    )
+    checkpoint_path = load_checkpoint(checkpoint=str(local_checkpoint), log_dir=str(tmp_path / "logs"))
     assert str(checkpoint_path) == str(local_checkpoint)
 
 
@@ -417,31 +262,8 @@ def test_load_checkpoint_uses_generic_remote_loader(tmp_path: Path, monkeypatch:
     assert load_checkpoint(uri, str(tmp_path / "logs")) == local_checkpoint
 
 
-def test_load_checkpoint_with_wandb_runs_segment(tmp_path: Path) -> None:
-    """Test loading checkpoint with 'runs' segment in path."""
-    cache_dir = tmp_path / "cache"
-    cache_dir.mkdir()
-    cached_file = cache_dir / "def456hash.pt"
-    cached_file.write_bytes(b"fake checkpoint")
-
-    log_dir = tmp_path / "logs"
-    with mock.patch("holosoma.utils.eval_utils.get_cached_file_path", return_value=str(cached_file)):
-        checkpoint_path = load_checkpoint(
-            checkpoint="wandb://test_entity/test_project/runs/test_run_id/model_100.pt",
-            log_dir=str(log_dir),
-        )
-
-    # Should be copied to log_dir with ORIGINAL filename, not cache hash. The
-    # run-id prefix drops the "runs" segment along with the entity/project.
-    assert checkpoint_path == log_dir / "test_run_id_model_100.pt"
-    assert Path(checkpoint_path).exists()
-    assert checkpoint_path.name == "test_run_id_model_100.pt"  # Original name preserved
-
-
 def test_load_checkpoint_log_dir_copy_behavior(tmp_path: Path) -> None:
     """Test that checkpoints are copied from cache to log_dir."""
-    import time
-
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
     cached_file = cache_dir / "model_5000.pt"
@@ -476,9 +298,6 @@ def test_load_checkpoint_log_dir_copy_behavior(tmp_path: Path) -> None:
 
 def test_load_checkpoint_updates_stale_copy(tmp_path: Path) -> None:
     """Test that log_dir copy is refreshed when cache is newer."""
-    import os
-    import time
-
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
     cached_file = cache_dir / "model_5000.pt"
@@ -521,21 +340,10 @@ def _previous_schema(name: str) -> dict[str, Any]:
     return data
 
 
-def _load_through(boundary: str, data: dict[str, Any], tmp_path: Path) -> ExperimentConfig:
-    if boundary == "checkpoint":
-        checkpoint_path = tmp_path / "model.pt"
-        torch.save({"experiment_config": data, "wandb_run_path": None}, checkpoint_path)
-        loaded_cfg, _ = load_saved_experiment_config(CheckpointConfig(checkpoint=str(checkpoint_path)))
-        return loaded_cfg
-    config_path = tmp_path / CONFIG_NAME
-    config_path.write_text(yaml.safe_dump(data))
-    with mock.patch("holosoma.utils.eval_utils.get_cached_file_path", return_value=str(config_path)):
-        loaded_cfg, _ = load_saved_experiment_config(CheckpointConfig(checkpoint="wandb://entity/project/run"))
-    return loaded_cfg
-
-
 @pytest.mark.parametrize("boundary", ["checkpoint", "wandb"])
-def test_saved_all_membership_is_discarded_and_resolved_from_current_names(boundary: str, tmp_path: Path) -> None:
+def test_saved_all_membership_is_discarded_and_resolved_from_current_names(
+    boundary: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     saved = ExperimentConfig().to_serializable_dict()
     saved["robot"]["body_tags"]["#all"] = ["obsolete_body"]
     saved["robot"]["joint_tags"]["#all"] = ["obsolete_joint"]
@@ -543,7 +351,7 @@ def test_saved_all_membership_is_discarded_and_resolved_from_current_names(bound
     saved["robot"]["init_state"]["default_joint_positions"] = {"#whole": 0.0}
     original = copy.deepcopy(saved)
 
-    loaded = _load_through(boundary, saved, tmp_path)
+    loaded, _ = _load_saved_config(saved, boundary, tmp_path, monkeypatch)
 
     assert loaded.robot.default_dof_positions() == dict.fromkeys(loaded.robot.dof_names, 0.0)
     assert loaded.to_serializable_dict()["robot"]["joint_tags"]["#whole"] == ["#all"]
@@ -554,14 +362,14 @@ def test_saved_all_membership_is_discarded_and_resolved_from_current_names(bound
 @pytest.mark.parametrize("boundary", ["checkpoint", "wandb"])
 @pytest.mark.parametrize("fixture_name", sorted(_SURVIVING_BACKEND_FIXTURES))
 def test_previous_schema_configs_load_with_backend_settings_intact(
-    fixture_name: str, boundary: str, tmp_path: Path
+    fixture_name: str, boundary: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     saved = _previous_schema(fixture_name)
     if _SURVIVING_BACKEND_FIXTURES[fixture_name] == "mjwarp":
         # Old MuJoCo body order cannot be inferred from the saved schema.
         saved["command"]["setup_terms"]["motion_command"]["params"]["motion_config"]["root_body"] = "pelvis"
 
-    loaded_cfg = _load_through(boundary, saved, tmp_path)
+    loaded_cfg, _ = _load_saved_config(saved, boundary, tmp_path, monkeypatch)
     loaded = loaded_cfg.to_serializable_dict()
 
     preset = SIMULATOR_REGISTRY[_SURVIVING_BACKEND_FIXTURES[fixture_name]]
@@ -596,13 +404,13 @@ def test_previous_schema_configs_load_with_backend_settings_intact(
     [("g1_29dof_mujoco", True), ("g1_29dof_wbt_w_object_mjwarp_g1_head", False)],
 )
 def test_saved_task_subclass_configs_load_onto_policy_task_with_the_terms_that_replace_them(
-    fixture_name: str, locomotion: bool, tmp_path: Path
+    fixture_name: str, locomotion: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     saved = _previous_schema(fixture_name)
     if not locomotion:
         # This historical Warp fixture needs an explicit former motion-column-zero body.
         saved["command"]["setup_terms"]["motion_command"]["params"]["motion_config"]["root_body"] = "pelvis"
-    loaded = _load_through("checkpoint", saved, tmp_path)
+    loaded, _ = _load_saved_config(saved, "checkpoint", tmp_path, monkeypatch)
 
     assert loaded.env_class == "holosoma.envs.policy_task.PolicyTask"
     assert loaded.randomization is not None

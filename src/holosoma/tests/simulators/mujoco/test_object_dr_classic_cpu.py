@@ -1,18 +1,9 @@
 """Live CPU (ClassicBackend, single-env) tests for cross-backend object physics DR.
 
-The object DR terms (``randomize_object_rigid_body_{mass,material,inertia}_startup``) route
-all MuJoCo work through the shared ``randomize_field`` chokepoint. These tests prove the
-ClassicBackend branch of that path mutates the live single-env ``mujoco.MjModel`` fields
-(``body_mass`` / ``geom_friction`` / ``body_inertia``) in place — one sample, but real — so
-classic CPU is usable for sim2sim robustness checks, reproducing a randomized instance, and
-CPU-only CI. The GPU/multi-env analogue lives in test_object_dr_warp.py.
-
-Unlike the Warp path, the ClassicBackend needs NO field expansion: it writes the one CPU
-model field directly (the ``@mujoco_required_field`` attribute still names the field for the
-term, but ``randomize_field`` skips expansion/validation when not on the Warp backend).
-
-Runs in the MuJoCo (hsmujoco) CPU env — no CUDA required; mirrors the builder in
-test_object_observations_live.py.
+Cover the ClassicBackend branch of the shared ``randomize_field`` path: per-object mass
+isolation, the off-diagonal inertia warning, and the robot-only-scene no-op. The ClassicBackend
+writes the one CPU model field directly, with no field expansion. The GPU/multi-env analogue
+lives in test_object_dr_warp.py. No CUDA required.
 """
 
 from __future__ import annotations

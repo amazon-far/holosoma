@@ -123,6 +123,7 @@ def test_selection_excludes_articulated_and_unrelated_bodies_and_reuses_cache(
     model = mujoco.MjModel.from_xml_string(WELDED_ROBOT_XML)
     backend = object.__new__(warp_backend_module.WarpBackend)
     backend.model, backend.mjw_device = model, "cpu"
+    backend._static_geom_id_cache = {}
     root, mount = model.body("base").id, model.body("mount").id
     expected = [model.geom(name).id for name in STATIC_ROBOT_GEOMS]
 
@@ -158,6 +159,7 @@ def test_repair_translates_and_rotates_only_selected_welded_geometry(
     xpos, xquat, new_positions, new_matrices = reference_poses(positions, quats, joints)
     backend = object.__new__(warp_backend_module.WarpBackend)
     backend.model, backend.mjw_device = model, "cpu"
+    backend._static_geom_id_cache = {}
     backend.device, backend.num_envs = "cpu", num_envs
     with wp.ScopedDevice("cpu"):
         backend.mjw_model = SimpleNamespace(

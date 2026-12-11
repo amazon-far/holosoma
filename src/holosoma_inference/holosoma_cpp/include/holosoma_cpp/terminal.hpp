@@ -6,7 +6,6 @@
 namespace holosoma {
 
 bool stdin_is_tty();
-bool stdout_is_tty();
 
 // Puts the terminal into non-canonical, no-echo mode (Ctrl-C still raises SIGINT)
 // and restores the original settings on restore(), at exit, or on a fatal signal.

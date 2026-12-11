@@ -3,20 +3,12 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import numpy as np
 import pytest
 
 
 def _make_policy(**overrides):
-    """Build a minimal mock policy with all attributes providers touch."""
+    """Build a minimal mock policy with ROS2 topic and input-source config."""
     p = MagicMock()
-    p.lin_vel_command = np.array([[0.0, 0.0]])
-    p.ang_vel_command = np.array([[0.0]])
-    p.stand_command = np.array([[0]])
-    p.base_height_command = np.array([[0.5]])
-    p.desired_base_height = 0.5
-    p.active_policy_index = 0
-    p.model_paths = ["a.onnx", "b.onnx"]
     p.config = SimpleNamespace(
         task=SimpleNamespace(
             ros_cmd_vel_topic="cmd_vel",
@@ -28,11 +20,6 @@ def _make_policy(**overrides):
     for k, v in overrides.items():
         setattr(p, k, v)
     return p
-
-
-@pytest.fixture
-def policy():
-    return _make_policy()
 
 
 def _try_import_policies():

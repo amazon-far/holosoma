@@ -11,7 +11,6 @@ real transport.
 from __future__ import annotations
 
 import math
-import sys
 from collections.abc import Iterable, Sequence
 from typing import Any
 
@@ -29,8 +28,7 @@ from holosoma.config_types.sensor import (
 )
 from holosoma.hooks import HookCloseError, HookRegistry, Phase
 from holosoma.simulator.plugins.camera_consumer import CameraConsumerPlugin, FramePacket, StreamKey
-from holosoma.simulator.plugins.tests._task import plugin_task
-from holosoma.tests._without_ros import without_ros
+from holosoma.simulator.plugins.tests._task import FakeSimulatorConfig, plugin_task
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.simulator_config import SimulatorType
 
@@ -89,20 +87,6 @@ class _FakeSensorManager:
         self.last_due: set[str] = set()
 
 
-class _FakeSimEngineCfg:
-    fps = 200.0
-    control_decimation_steps = 4  # control_hz = 50
-
-
-class _FakeSimulatorConfig:
-    sim = _FakeSimEngineCfg()
-
-
-class _FakeTrainingConfig:
-    def __init__(self, num_envs: int) -> None:
-        self.num_envs = num_envs
-
-
 class _FakeSimulator:
     """Minimal stand-in exposing only what CameraConsumerPlugin touches on the simulator."""
 
@@ -116,9 +100,8 @@ class _FakeSimulator:
         self.sensor_render_hook = self.hooks.add(Phase.FRAME_END, lambda: None, name="sensors.render")
         self.sensor_config = sensors_config
         self.sensor_manager = _FakeSensorManager()
-        self.training_config = _FakeTrainingConfig(num_envs)
-        self.headless = True
-        self.simulator_config = _FakeSimulatorConfig()
+        self.num_envs = num_envs
+        self.simulator_config = FakeSimulatorConfig()
         self._frames = frames  # (camera, modality) -> [N, H, W, C] numpy
         self._t = 0.0
         self.reads: list[tuple[str, str]] = []
@@ -161,13 +144,6 @@ def _step(sim: _FakeSimulator) -> None:
 
 
 # ----- tests -----
-
-
-def test_registers_publish_and_close_callbacks() -> None:
-    sim = _FakeSimulator(_sensors("head"), {("head", "rgb"): _rgb()})
-    FakeConsumer(None, sim, streams=[("head", "rgb", 0)])
-    assert sim.hooks.names(Phase.FRAME_END) == ("sensors.render", "FakeConsumer.publish")
-    assert sim.hooks.names(Phase.CLOSE) == ("FakeConsumer.stop",)
 
 
 def test_publishes_only_fresh_wanted_streams() -> None:
@@ -239,19 +215,6 @@ def test_frame_intrinsics_report_the_chosen_focal_length_for_non_square_pixels()
         assert reported.vertical_fov == pytest.approx(math.degrees(2.0 * math.atan(240.0 / (2.0 * fy))))
 
 
-def test_snapshot_gives_each_consumer_its_frame() -> None:
-    sim = _FakeSimulator(_sensors("head"), {("head", "rgb"): _rgb()})
-    a = FakeConsumer(None, sim, streams=[("head", "rgb", 0)])
-    b = FakeConsumer(None, sim, streams=[("head", "rgb", 0)])
-    sim.sensor_manager.last_due = {"head"}
-    _step(sim)
-    # Both consumers got the frame. Each self-serves get_camera_data(device="cpu"); the FULL-buffer
-    # cache dedups the device->host copy across them at the runtime layer (covered in the runtime
-    # cache tests) — here we assert both received exactly one packet.
-    assert len(a.received) == 1
-    assert len(b.received) == 1
-
-
 def test_one_read_serves_multiple_envs() -> None:
     sim = _FakeSimulator(_sensors("head"), {("head", "rgb"): _rgb(n=3)}, num_envs=3)
     c = FakeConsumer(None, sim, streams=[("head", "rgb", 0), ("head", "rgb", 2)])
@@ -304,31 +267,15 @@ def test_stop_failure_propagates_to_close_registry() -> None:
         sim.hooks.emit(Phase.CLOSE)
 
 
-def test_validation_rejects_unknown_camera() -> None:
-    sim = _FakeSimulator(_sensors("head"), {("head", "rgb"): _rgb()})
-    with pytest.raises(ValueError, match="not among the configured cameras"):
-        FakeConsumer(None, sim, streams=[("nonexistent", "rgb", 0)])
-
-
-def test_validation_rejects_unrendered_modality() -> None:
-    sim = _FakeSimulator(_sensors("head", data_types=("rgb",)), {("head", "rgb"): _rgb()})
-    with pytest.raises(ValueError, match="renders only"):
-        FakeConsumer(None, sim, streams=[("head", "depth", 0)])
-
-
-def test_validation_rejects_out_of_range_env() -> None:
-    sim = _FakeSimulator(_sensors("head"), {("head", "rgb"): _rgb()}, num_envs=1)
-    with pytest.raises(ValueError, match="env 5"):
-        FakeConsumer(None, sim, streams=[("head", "rgb", 5)])
-
-
-@without_ros
-def test_config_layer_imports_without_rclpy() -> None:
-    # The optional-dependency guarantee: importing the config + config_values + plugins package must
-    # not import rclpy (the deferred get_cls import is the only path that would). Guards against a
-    # regression where someone top-level-imports a transport dep in the ROS-free layer.
-    import holosoma.config_types.plugin
-    import holosoma.config_values.plugin
-    import holosoma.simulator.plugins  # noqa: F401
-
-    assert "rclpy" not in sys.modules, "config/plugins layer must stay ROS-free; rclpy leaked in."
+@pytest.mark.parametrize(
+    ("stream", "match"),
+    [
+        pytest.param(("nonexistent", "rgb", 0), "not among the configured cameras", id="unknown_camera"),
+        pytest.param(("head", "depth", 0), "renders only", id="unrendered_modality"),
+        pytest.param(("head", "rgb", 5), "env 5", id="out_of_range_env"),
+    ],
+)
+def test_validation_rejects_bad_stream(stream: StreamKey, match: str) -> None:
+    sim = _FakeSimulator(_sensors("head", data_types=("rgb",)), {("head", "rgb"): _rgb()}, num_envs=1)
+    with pytest.raises(ValueError, match=match):
+        FakeConsumer(None, sim, streams=[stream])

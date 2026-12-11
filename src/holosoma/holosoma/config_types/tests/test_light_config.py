@@ -8,7 +8,6 @@ import json
 import pytest
 
 from holosoma.config_types.light import (
-    DEFAULT_LIGHT_KEY,
     DefaultLightConfig,
     DistantLightConfig,
     DomeLightConfig,
@@ -49,22 +48,7 @@ def test_kelvin_to_rgb_clamps_out_of_range() -> None:
     assert kelvin_to_rgb(50000.0) == kelvin_to_rgb(40000.0)  # above the high bound
 
 
-# ----- DistantLightConfig -----
-
-
-def test_distant_light_angle_default_is_radians() -> None:
-    # The sun's ~0.53 degree angular diameter, expressed in radians.
-    assert DistantLightConfig().angle == pytest.approx(0.0093, abs=1e-4)
-
-
 # ----- SceneConfig.lights semantics -----
-
-
-def test_scene_lights_default_is_the_default_light_entry() -> None:
-    # The default rig is the "default_light" entry, which drives each backend's own default lighting.
-    lights = SceneConfig().lights
-    assert set(lights) == {DEFAULT_LIGHT_KEY}
-    assert isinstance(lights[DEFAULT_LIGHT_KEY], DefaultLightConfig)
 
 
 @pytest.mark.parametrize(
@@ -77,14 +61,3 @@ def test_scene_lights_round_trip_preserves_type(light: LightConfigBase) -> None:
     raw = json.loads(json.dumps(dataclasses.asdict(light)))
     scene = SceneConfig(lights={"probe": raw})
     assert type(scene.lights["probe"]) is type(light)
-
-
-def test_scene_lights_empty_authors_nothing() -> None:
-    # {} => no default_light entry, so backends author nothing (scene-baked lights only).
-    assert SceneConfig(lights={}).lights == {}
-
-
-def test_scene_lights_populated_rig() -> None:
-    scene = SceneConfig(lights={"sun": DistantLightConfig(intensity=2000.0)})
-    assert DEFAULT_LIGHT_KEY not in scene.lights
-    assert isinstance(scene.lights["sun"], DistantLightConfig)

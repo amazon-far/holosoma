@@ -8,11 +8,7 @@ reports the new full pose) AND (b) is collided-with at the new pose — asserted
 MuJoCo contact list (a freebox<->pillar contact appears only when the pillar was relocated under
 the box), with a control proving no such contact when the pillar stays parked away.
 
-Contact is used rather than settling height because the small box falls slowly under gravity at
-this dt, so a "rests at height X" check would need many steps and a thin margin; a geom-pair
-contact is immediate and unambiguous.
-
-Runs in the MuJoCo (hsmujoco) CPU env — no CUDA. The Warp GPU analogue is the cluster test.
+Runs in the MuJoCo (hsmujoco) CPU env — no CUDA.
 """
 
 from __future__ import annotations
@@ -47,9 +43,7 @@ def _scene():
 
 
 def _geom_ids(sim, name):
-    body_ids = {b for b, _ in O._mujoco_object_bodies(sim, name)}
-    m = sim.backend.model
-    return {g for g in range(m.ngeom) if m.geom_bodyid[g] in body_ids}
+    return set(O._mujoco_object_geom_ids(sim, name))
 
 
 def _has_freebox_pillar_contact(sim, steps=120):

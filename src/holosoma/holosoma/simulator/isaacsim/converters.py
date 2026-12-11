@@ -28,22 +28,15 @@ def physics_to_mass_props(physics: PhysicsConfig | None) -> sim_utils.MassProper
     TypeError
         If physics is not a PhysicsConfig instance or None.
     """
-    # Handle None case
     if physics is None:
         return None
 
-    # Strict type checking
     if not isinstance(physics, PhysicsConfig):
         raise TypeError(f"Expected PhysicsConfig instance, got {type(physics)}")
 
-    # Check if we have mass or density to set
     if physics.mass is None and physics.density is None:
         return None
-
-    # Create mass properties config
-    mass_props = sim_utils.MassPropertiesCfg(mass=physics.mass, density=physics.density)
-
-    return mass_props
+    return sim_utils.MassPropertiesCfg(mass=physics.mass, density=physics.density)
 
 
 def physics_to_collision_props(physics: PhysicsConfig | None) -> sim_utils.CollisionPropertiesCfg:
@@ -95,16 +88,11 @@ def physics_to_rigid_body_props(physics: PhysicsConfig | None, fixed: bool) -> s
     TypeError
         If physics is not a PhysicsConfig instance or None.
     """
-    # Handle None case
     if physics is None:
         physics = PhysicsConfig()
 
-    # Strict type checking - should be PhysicsConfig by now
     if not isinstance(physics, PhysicsConfig):
-        raise TypeError(
-            f"Expected PhysicsConfig instance, got {type(physics)}. "
-            f"Physics config should be converted to PhysicsConfig in __post_init__ methods."
-        )
+        raise TypeError(f"Expected PhysicsConfig instance, got {type(physics)}")
 
     # PhysX solver knobs (damping / velocity limits) come from the shared physx sub-config;
     # None uses its defaults.
@@ -114,7 +102,7 @@ def physics_to_rigid_body_props(physics: PhysicsConfig | None, fixed: bool) -> s
     # tuning values, not currently exposed via PhysicsConfig. They deliberately override IsaacLab's
     # defaults (all None); max_depenetration_velocity=1.0 is a deliberate 1.0 m/s cap on the velocity
     # used to push overlapping bodies apart.
-    rigid_props = sim_utils.RigidBodyPropertiesCfg(
+    return sim_utils.RigidBodyPropertiesCfg(
         kinematic_enabled=fixed,
         disable_gravity=False,
         retain_accelerations=False,
@@ -123,7 +111,4 @@ def physics_to_rigid_body_props(physics: PhysicsConfig | None, fixed: bool) -> s
         max_linear_velocity=physx.max_linear_velocity,
         max_angular_velocity=physx.max_angular_velocity,
         max_depenetration_velocity=1.0,
-        # Note: density is handled by MaterialPropertiesCfg, not RigidBodyPropertiesCfg
     )
-
-    return rigid_props

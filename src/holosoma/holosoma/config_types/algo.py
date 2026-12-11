@@ -326,7 +326,7 @@ class FastSACConfig:
     """the discount factor gamma"""
 
     tau: float = 0.125
-    """target smoothing coefficient (default: 0.005)"""
+    """target smoothing coefficient"""
 
     batch_size: int = 8192
     """the batch size of sample from the replay memory"""

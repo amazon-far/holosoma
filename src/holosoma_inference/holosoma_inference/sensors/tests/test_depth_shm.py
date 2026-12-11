@@ -7,42 +7,12 @@ import numpy as np
 import pytest
 
 from holosoma_inference.sensors.depth_shm import DepthShmSensor
+from holosoma_inference.sensors.tests.shm_fakes import fake_shared_memory  # noqa: F401
 
 pytestmark = pytest.mark.no_sim
 
 SHAPE = (1, 1, 2, 3)
 NBYTES = int(np.prod(SHAPE)) * np.dtype(np.float32).itemsize
-
-
-class _FakeSharedMemory:
-    blocks: dict[str, bytearray] = {}
-
-    def __init__(self, *, name: str, create: bool = False, size: int = 0) -> None:
-        if create:
-            if name in self.blocks:
-                raise FileExistsError(name)
-            self.blocks[name] = bytearray(size)
-        elif name not in self.blocks:
-            raise FileNotFoundError(name)
-        self.name = name
-        self.buf = self.blocks[name]
-        self.size = len(self.buf)
-
-    def close(self) -> None:
-        pass
-
-    def unlink(self) -> None:
-        if self.name not in self.blocks:
-            raise FileNotFoundError(self.name)
-        del self.blocks[self.name]
-
-
-@pytest.fixture(autouse=True)
-def fake_shared_memory(monkeypatch: pytest.MonkeyPatch):
-    _FakeSharedMemory.blocks.clear()
-    monkeypatch.setattr(shared_memory, "SharedMemory", _FakeSharedMemory)
-    yield
-    _FakeSharedMemory.blocks.clear()
 
 
 def _name() -> str:

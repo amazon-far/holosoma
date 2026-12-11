@@ -3,7 +3,7 @@
 Pure numpy/cv2 (no rclpy): given a :class:`~holosoma.simulator.plugins.camera_consumer.FramePacket` array and a
 target wire format, produce the raw bytes + the ROS image fields (encoding string, dimensions,
 step, and whether it is a CompressedImage). Kept here so every encoding/format rule is unit-tested
-without a ROS environment; ``ros2_image_egress.py`` only wraps these bytes in messages.
+without a ROS environment; ``ros2_image_plugin.py`` only wraps these bytes in messages.
 
 Format → wire mapping (see ``ROS2ImageFormat`` in config_types/plugin.py):
   rgb8  -> raw sensor_msgs/Image, encoding "rgb8"      (R,G,B, NO swap — swap is a JPEG/cv2 artifact)
@@ -117,8 +117,6 @@ def _encode_depth(array: npt.NDArray[Any], fmt: str) -> EncodedImage:
 
     # 16UC1: millimeters, uint16. +inf/no-hit -> 0 (the OpenNI/REP-118 "no measurement" value),
     # and clamp to the uint16 range so a far-but-finite hit does not wrap.
-    # Scale in one pass into one new buffer: astype would copy the frame first even when it is
-    # already float32, which it is for every backend's depth output.
     mm: npt.NDArray[np.float32] = np.multiply(arr, 1000.0, dtype=np.float32)
     mm[~np.isfinite(mm)] = 0.0
     mm = np.clip(mm, 0.0, 65535.0)

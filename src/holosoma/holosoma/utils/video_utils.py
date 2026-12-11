@@ -161,7 +161,12 @@ def create_video(
     Returns
     -------
     Path | None
-        Path to the saved video file, or None if saving failed.
+        Path to the saved video file, or None when it was uploaded to wandb and deleted.
+
+    Raises
+    ------
+    RuntimeError
+        If encoding or saving the video fails.
     """
     shape: tuple[int, ...] = video_frames.shape
     h, w = shape[1], shape[2]

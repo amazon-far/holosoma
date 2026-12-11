@@ -50,7 +50,12 @@ from holosoma.simulator.isaacsim.converters import (
     physics_to_rigid_body_props,
 )
 from holosoma.simulator.isaacsim.prim_naming import distinguishing_names
-from holosoma.simulator.isaacsim.prim_utils import compute_world_transform, get_pose, is_rigid_body_enabled
+from holosoma.simulator.isaacsim.prim_utils import (
+    authored_kinematic_enabled,
+    compute_world_transform,
+    get_pose,
+    is_rigid_body_enabled,
+)
 from holosoma.simulator.isaacsim.spawners.from_files_cfg import CustomUsdFileCfg
 from holosoma.simulator.shared.asset_format import select_asset_format
 from holosoma.utils.path import resolve_asset_path
@@ -68,7 +73,7 @@ def _shared_spawn_kwargs(physics_cfg: PhysicsConfig, fixed: bool) -> dict[str, A
     USD built from the same ``PhysicsConfig`` physically identical. ``mass_props`` is ``None``
     when no mass/density override is set, which IsaacLab treats as "leave the asset's authored
     mass alone" — so a URDF without an override still uses its ``<inertial>``, a USD its
-    authored mass, but an explicit ``physics.mass`` now lands on EITHER format. ``fixed`` is
+    authored mass, and an explicit ``physics.mass`` applies to either format. ``fixed`` is
     threaded into ``rigid_props.kinematic_enabled`` (the static realization), kept off
     ``PhysicsConfig`` so ``RigidObjectConfig.fixed`` stays the single source of truth.
     """
@@ -106,19 +111,15 @@ def select_spawn_cfg(
         USD only — a specific prim path inside the file for a 1->N body, or None for a
         whole-file standalone object. Ignored for URDF (no sub-prim concept).
     """
-    # `fixed` is the single source of truth for static-vs-free; thread it into the rigid-props
-    # builder (-> kinematic_enabled) for both formats rather than storing it on PhysicsConfig.
     physics_cfg = physics or PhysicsConfig()
     shared = _shared_spawn_kwargs(physics_cfg, fixed)
     physics_material = physics_material_cfg(physics_cfg)
 
     if fmt == "urdf":
-        # URDF adds converter-only knobs on top of the shared props: the URDF->USD importer
-        # authors the geometry/joints, fix_base MUST stay False (see module docstring), and the
-        # articulation/joint-drive cfgs are converter inputs with no USD analogue.
+        # Converter-only knobs on top of the shared props; articulation/joint-drive have no USD analogue.
         urdf_cfg = sim_utils.UrdfFileCfg(
             asset_path=resolved_path,
-            fix_base=False,  # MUST stay False — see module docstring (kinematic, not welded base).
+            fix_base=False,  # MUST stay False — see module docstring.
             replace_cylinders_with_capsules=True,
             articulation_props=sim_utils.ArticulationRootPropertiesCfg(
                 enabled_self_collisions=True,
@@ -224,11 +225,10 @@ def _structural_static(prim: "Usd.Prim") -> bool:
     authored value, or no ``RigidBodyAPI`` at all, defaults to free.
     """
     for descendant in Usd.PrimRange(prim):
-        if not descendant.HasAPI(UsdPhysics.RigidBodyAPI):
-            continue
-        attr = UsdPhysics.RigidBodyAPI(descendant).GetKinematicEnabledAttr()
-        if attr and attr.HasAuthoredValue():
-            return bool(attr.Get())
+        if descendant.HasAPI(UsdPhysics.RigidBodyAPI):
+            kinematic = authored_kinematic_enabled(descendant)
+            if kinematic is not None:
+                return kinematic
     return False
 
 
@@ -274,9 +274,7 @@ def _geometry_owner_prims(stage: "Usd.Stage") -> list["Usd.Prim"]:
     ``leg_1`` holding a ``Cube``) IS a body; the geom leaf itself is not (it has no Gprim child);
     and a pure grouping prim whose children are all Xforms (e.g. a ``desk`` aggregating leg
     subassemblies) is not — so include/exclude match on body-level names, never geom leaves or
-    bare groups. We deliberately do NOT try to infer a body split from this set on our own — that
-    decomposition is exactly what authoring ``RigidBodyAPI`` (or a URDF/MJCF body tree) provides;
-    here the user has named the granularity explicitly via the patterns.
+    bare groups.
     """
     return [p for p in stage.Traverse() if any(child.IsA(UsdGeom.Gprim) for child in p.GetChildren())]
 
@@ -290,8 +288,7 @@ def _discover_scene_body_prim_paths(
     function only fixes the candidate universe):
 
     - AUTHORED — the file has >=1 enabled ``RigidBodyAPI`` prim: those prims ARE the bodies. The
-      file declared its own decomposition; honor it exactly (this is the only case the shipped
-      assets hit).
+      file declared its own decomposition; honor it exactly.
     - UNAUTHORED + DEFAULT patterns (``include=['*']``, no excludes): the file expresses no body
       split AND the user requested no subset, so collapse to ONE body on the ``defaultPrim`` (the
       USD's "what this file is"), warning that nothing was authored. Geometry is NOT inspected to

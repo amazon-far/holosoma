@@ -64,7 +64,6 @@ def quat_to_rpy(q):
 
 def quat_inverse(q01):
     "q01: (1, 4), wxyz"
-    # return np.concatenate((-q01[:, :3], q01[:, -1:]), axis=1)
     return np.concatenate((q01[:, 0:1], -q01[:, 1:]), axis=1)
 
 

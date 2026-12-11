@@ -8,8 +8,7 @@ Component order and sign are preserved, never inferred or converted.
 These are Pydantic annotations, not wrapper objects or validating constructors. Use
 them on Pydantic fields, or through ``TypeAdapter`` at a plain Python boundary.
 Each alias carries exactly ONE validator and never nests another validator-bearing
-alias: pydantic 2.11 keeps only the last validator reachable through an alias when it
-annotates a dataclass field. Preserve that shape when adding an alias here.
+alias; see :func:`_validated_unit_quaternion`. Preserve that shape when adding an alias here.
 Validation runs at construction; fields with defaults should set ``validate_default=True``
 in their dataclass field metadata. It cannot protect subsequent list mutation. List
 aliases preserve existing config/CLI representations; the tuple variant preserves
@@ -85,8 +84,6 @@ def _validated_unit_quaternion(value: _QuaternionValue) -> _QuaternionValue:
 
 
 # Keep the element type float: per-element Annotated types change Tyro's literal-list CLI.
-# Each alias below carries exactly one validator and never nests another validator-bearing
-# alias; see :func:`_validated_unit_quaternion` for why that shape is required.
 _QUATERNION_WIDTH = Field(min_length=4, max_length=4)
 
 QuaternionWXYZ: TypeAlias = Annotated[

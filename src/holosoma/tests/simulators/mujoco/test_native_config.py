@@ -309,20 +309,20 @@ def test_robot_native_masks_respect_native_body_collision_filters(tmp_path, xml)
     assert data.ncon == 0
 
 
-def test_disabling_parent_filter_requires_self_collision_permission(tmp_path):
-    for self_collisions in [False, True]:
-        manager = robot_scene(tmp_path, MujocoPhysicsConfig(conaffinity=1), self_collisions, xml=FILTERED_ROBOT_XML)
-        manager.simulator_config = replace(
-            preset.config, sim=replace(preset.config.sim, mujoco=MujocoConfig(disableflags=("filterparent",)))
-        )
-        if not self_collisions:
-            with pytest.raises(ValueError, match="enable_self_collisions=False"):
-                manager.compile()
-        else:
-            model = manager.compile()
-            data = mujoco.MjData(model)
-            mujoco.mj_step(model, data)
-            assert data.ncon == 1
+@pytest.mark.parametrize("self_collisions", [False, True])
+def test_disabling_parent_filter_requires_self_collision_permission(tmp_path, self_collisions):
+    manager = robot_scene(tmp_path, MujocoPhysicsConfig(conaffinity=1), self_collisions, xml=FILTERED_ROBOT_XML)
+    manager.simulator_config = replace(
+        preset.config, sim=replace(preset.config.sim, mujoco=MujocoConfig(disableflags=("filterparent",)))
+    )
+    if not self_collisions:
+        with pytest.raises(ValueError, match="enable_self_collisions=False"):
+            manager.compile()
+        return
+    model = manager.compile()
+    data = mujoco.MjData(model)
+    mujoco.mj_step(model, data)
+    assert data.ncon == 1
 
 
 @pytest.mark.parametrize(

@@ -28,16 +28,9 @@ def interquartile_mean(x: torch.Tensor, dim: int = -1) -> torch.Tensor:
     q1_idx = max(1, n // 4)  # 25th percentile index
     q3_idx = min(n - 1, 3 * n // 4)  # 75th percentile index
 
-    # Extract interquartile range and compute mean
-    if dim == -1 or dim == sorted_x.dim() - 1:
-        iqr_values = sorted_x[..., q1_idx : q3_idx + 1]
-    else:
-        # Handle arbitrary dimension
-        indices = [slice(None)] * sorted_x.dim()
-        indices[dim] = slice(q1_idx, q3_idx + 1)
-        iqr_values = sorted_x[tuple(indices)]
-
-    return torch.mean(iqr_values, dim=dim)
+    indices = [slice(None)] * sorted_x.dim()
+    indices[dim] = slice(q1_idx, q3_idx + 1)
+    return torch.mean(sorted_x[tuple(indices)], dim=dim)
 
 
 class TerrainLocomotion(TerrainTermBase):
@@ -47,9 +40,6 @@ class TerrainLocomotion(TerrainTermBase):
         super().__init__(cfg, env)
         self._terrain = Terrain(self._cfg, self.num_envs)
         assert hasattr(self._terrain, "mesh")
-        self._warp_mesh = warp_utils.convert_to_wp_mesh(
-            self._terrain.mesh.vertices, self._terrain.mesh.faces, self.device
-        )
         self._env_origins = torch.zeros(self.num_envs, 3, device=self.device, requires_grad=False)
         self._get_env_origins()
 
@@ -141,14 +131,9 @@ class TerrainLocomotion(TerrainTermBase):
         Returns:
             [torch.Tensor]: Tensor of shape (num_envs, self.num_base_height_points, 3)
         """
-        # Sampling spacing should match terrain resolution for meaningful measurements
-        terrain_res = self._cfg.horizontal_scale
-        base_spacing = terrain_res  # Match terrain grid resolution
-
-        # Create sampling range: use terrain resolution as spacing
-        # For 0.05m terrain: sample at [..., -0.10, -0.05, 0.0, 0.05, 0.10, ...]
-        # For 0.10m terrain: sample at [..., -0.10, 0.0, 0.10, ...]
-        max_range = 0.15  # 15cm radius around robot
+        # Sample on the terrain grid resolution, within 15 cm of the base.
+        base_spacing = self._cfg.horizontal_scale
+        max_range = 0.15
         num_points = int(2 * max_range / base_spacing) + 1
 
         # Ensure odd number for symmetric sampling around center
@@ -159,10 +144,7 @@ class TerrainLocomotion(TerrainTermBase):
         half_range = (num_points - 1) * base_spacing / 2
         points_1d = torch.linspace(-half_range, half_range, num_points, device=self.device, requires_grad=False)
 
-        y = points_1d
-        x = points_1d
-
-        grid_x, grid_y = torch.meshgrid(x, y, indexing="ij")
+        grid_x, grid_y = torch.meshgrid(points_1d, points_1d, indexing="ij")
 
         num_base_height_points = grid_x.numel()
         points = torch.zeros(
@@ -236,47 +218,30 @@ class TerrainLocomotion(TerrainTermBase):
         num_robots = xy_positions.shape[0]
 
         if use_grid_sampling:
-            # Generate grid offsets centered at origin
-            # For grid_size=3, spacing=0.3: offsets = [-0.3, 0.0, 0.3]
             half_extent = (grid_size - 1) * grid_spacing / 2.0
             offsets_1d = torch.linspace(-half_extent, half_extent, grid_size, device=self.device)
             grid_x, grid_y = torch.meshgrid(offsets_1d, offsets_1d, indexing="ij")
-            grid_offsets = torch.stack([grid_x.flatten(), grid_y.flatten()], dim=1)
-            # Shape: (grid_size^2, 2) e.g., (9, 2) for 3x3
-
-            # Expand positions to include all grid points
-            # xy_positions: (N, 2) -> (N, 1, 2)
-            # grid_offsets: (9, 2) -> (1, 9, 2)
-            # Result: (N, 9, 2) via broadcasting
+            grid_offsets = torch.stack([grid_x.flatten(), grid_y.flatten()], dim=1)  # (grid_size^2, 2)
             xy_expanded = xy_positions.unsqueeze(1) + grid_offsets.unsqueeze(0)
-
-            # Flatten for batched ray casting
             xy_flat = xy_expanded.reshape(-1, 2)  # (N*grid_size^2, 2)
             num_points = len(xy_flat)
         else:
             xy_flat = xy_positions
             num_points = num_robots
 
-        # Create ray starts high above terrain (100m should be above any realistic terrain)
+        # Cast straight down from 100 m, above any realistic terrain.
         ray_starts = torch.zeros(num_points, 3, device=self.device)
         ray_starts[:, :2] = xy_flat
-        ray_starts[:, 2] = 100.0  # Start 100m above ground for safety
-
-        # Ray directions pointing straight down
+        ray_starts[:, 2] = 100.0
         ray_directions = torch.zeros(num_points, 3, device=self.device)
         ray_directions[:, 2] = -1.0
-
-        # Cast rays to find terrain height
         ray_hits = warp_utils.ray_cast(ray_starts, ray_directions, self.warp_mesh)
 
         if use_grid_sampling:
-            # Reshape and take max per robot.
             terrain_heights_raw = ray_hits[:, 2]
             grid_points_per_robot = grid_size * grid_size
             terrain_heights_grid = terrain_heights_raw.reshape(num_robots, grid_points_per_robot)
-            # Takes max height across grid to improve likelihood robot clears all terrain
-            return terrain_heights_grid.max(dim=1)[0]  # Shape: (N,)
-        # Extract Z coordinates (assumes above terrain heights)
+            return terrain_heights_grid.max(dim=1)[0]
         return ray_hits[:, 2]
 
     def draw_debug_viz(self) -> None:

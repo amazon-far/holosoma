@@ -30,8 +30,6 @@ PERF_MEAN_METRICS = (
 )
 
 # Github assigned variables
-GITHUB_SERVER_URL = getenv("GITHUB_SERVER_URL")
-GITHUB_REPOSITORY = getenv("GITHUB_REPOSITORY")
 GITHUB_RUN_ID = getenv("GITHUB_RUN_ID")
 
 
@@ -47,9 +45,7 @@ def get_filters(
     Returns
         Filters specified
     """
-    # FilterExpr Tags are bugged
-    # filters = [ws.Tags().isin([f"gha-run-id-{gh_run_id}"])]
-
+    # FilterExpr Tags are bugged, so tag filters are written as a string expression.
     tags = extra_tags if extra_tags else []
     if gh_run_id:
         tags.append(f"gha-run-id-{gh_run_id}")
@@ -68,7 +64,6 @@ def get_nightly_run_ids(gh_run_id: str | None = None) -> dict[str, list[str]]:
     Fetches run IDs from nightly runs grouped by experiment type.
 
     Args:
-        hours: Number of hours to look back for runs
         gh_run_id: Optional GitHub run ID to filter by
 
     Returns:
@@ -248,19 +243,12 @@ def create_experiment_section(exp_name: str, run_ids: list[str], gh_run_id: str)
 
     # Add common training metrics to all experiments
     metric_groups["Training Metrics"] = [
-        # "Loss/Value",
-        # "Loss/Entropy",
-        # "Loss/Surrogate",
         "Train/mean_reward",
-        # "Loss/critic_learning_rate",
-        # "Loss/actor_learning_rate",
         "Loss/actor_loss",
-        # "Loss/critic_loss",
     ]
 
     metric_groups["Episode Statistics"] = [
         "Env/average_episode_length",
-        # "Episode/terrain_level",
     ]
 
     filters = get_filters(gh_run_id, extra_tags=[exp_name], expr=True)
@@ -304,7 +292,6 @@ def create_comparison_section(all_run_ids: dict[str, list[str]], gh_run_id: str)
     # Create comparison charts
     comparison_metrics = [
         ("Episode/rew_alive", "Alive Reward Comparison"),
-        # ("Env/average_episode_length", "Episode Length Comparison"),
         ("Train/mean_episode_length", "Episode Length Comparison"),
         ("Loss/actor_learning_rate", "Learning Rate Comparison"),
     ]

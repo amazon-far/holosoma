@@ -197,7 +197,7 @@ void WholeBodyTrackingPolicy::read_reference_outputs(const OnnxModel& model, std
   ref_quat_xyzw = {ref_quat[0], ref_quat[1], ref_quat[2], ref_quat[3]};
 }
 
-void WholeBodyTrackingPolicy::on_policy_switched() {
+void WholeBodyTrackingPolicy::reset_motion_state() {
   const MotionSlot& motion = motion_slot();
   motion_command_t_ = motion.motion_command_0;
   ref_quat_xyzw_t_ = motion.ref_quat_xyzw_0;
@@ -208,6 +208,8 @@ void WholeBodyTrackingPolicy::on_policy_switched() {
   robot_yaw_offset_ = 0.0;
   motion_yaw_offset_ = 0.0;
 }
+
+void WholeBodyTrackingPolicy::on_policy_switched() { reset_motion_state(); }
 
 math::Quat WholeBodyTrackingPolicy::ref_body_orientation(const RobotState& state) const {
   const math::Quat base{state.base_quat_wxyz[0], state.base_quat_wxyz[1], state.base_quat_wxyz[2],
@@ -329,15 +331,8 @@ void WholeBodyTrackingPolicy::capture_robot_yaw_offset() {
 void WholeBodyTrackingPolicy::handle_stop_policy() {
   use_policy_action_ = false;
   get_ready_state_ = false;
-  stiff_hold_active_ = true;
+  reset_motion_state();
   log::info("Actions set to stiff startup command");
-  motion_clip_progressing_ = false;
-  timestep_util_->reset(0);
-  curr_motion_timestep_ = timestep_util_->timestep();
-  ref_quat_xyzw_t_ = motion_slot().ref_quat_xyzw_0;
-  motion_command_t_ = motion_slot().motion_command_0;
-  robot_yaw_offset_ = 0.0;
-  motion_yaw_offset_ = 0.0;
 }
 
 void WholeBodyTrackingPolicy::handle_start_motion_clip() {

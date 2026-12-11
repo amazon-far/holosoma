@@ -8,6 +8,7 @@ from typing import Annotated
 import pytest
 import tyro
 
+from holosoma.utils import tyro_utils
 from holosoma.utils.tyro_utils import find_dynamic_dict_fields, pop_dynamic_dict_args
 
 
@@ -120,9 +121,14 @@ def test_scan_ignores_non_str_key_and_non_dict() -> None:
     assert find_dynamic_dict_fields(Cfg) == {}
 
 
-def test_scan_no_op_on_non_dataclass() -> None:
+def test_scan_unwraps_annotated_alias_and_ignores_non_dataclasses() -> None:
     # The Annotated[Union[...]] aliases from get_annotated_*_config() are not dataclasses.
     alias = Annotated[_RunConfig, "subcommand-ish"]
     assert find_dynamic_dict_fields(alias) == {"sensors": object}  # alias unwraps to the dataclass
     assert find_dynamic_dict_fields(int) == {}
     assert find_dynamic_dict_fields("not a type") == {}
+
+
+def test_misspelled_tyro_config_is_deprecated_alias() -> None:
+    with pytest.warns(FutureWarning, match="TYRO_CONFIG"):
+        assert tyro_utils.TYRO_CONIFG is tyro_utils.TYRO_CONFIG

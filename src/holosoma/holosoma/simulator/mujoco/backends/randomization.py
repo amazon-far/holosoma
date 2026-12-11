@@ -32,8 +32,7 @@ def repeat_array_kernel(
     dst: wp.array(dtype=Any),  # type: ignore[valid-type]
 ) -> None:
     """Warp kernel to repeat array elements across worlds."""
-    # 1-D launch, so wp.tid() is the scalar-int member of Warp's stubbed return union; mypy cannot
-    # narrow it, hence the operator ignore (comment-only — the Warp DSL rejects cast()).
+    # mypy cannot narrow Warp's stubbed wp.tid() union; the Warp DSL rejects cast().
     tid = wp.tid()
     src_idx = tid % nelems_per_world  # type: ignore[operator]
     dst[tid] = src[src_idx]
@@ -91,10 +90,7 @@ def expand_model_fields(
         return dst
 
     for field in model.__dataclass_fields__:
-        # Skip fields already expanded: re-tiling REALLOCATES the array (setattr below), which
-        # would invalidate a captured CUDA step-graph that still points at the old array. Making
-        # this idempotent lets the runtime static-move path call it safely (it's a no-op once the
-        # field was expanded at setup); only the first expansion per field allocates.
+        # Re-tiling reallocates the array and would orphan a captured graph, so expand once.
         if field in fields_to_expand and field not in model._expanded_fields:
             array = getattr(model, field)
             setattr(model, field, tile(array))
@@ -262,18 +258,12 @@ def randomize_field(
     """
     device = simulator.sim_device
 
-    # -----------------------------------------------------------
-    # 0. Pre-resolution: Name -> ID Logic
-    # -----------------------------------------------------------
     if entity_names is not None:
         if entity_ids is not None:
             raise ValueError("Cannot specify both 'entity_ids' and 'entity_names'. Choose one.")
-        # 1. Access the CPU model to look up names
         mj_model = simulator.backend.model
 
-        # 2. Infer entity type if not provided
         if entity_type is None:
-            # Simple heuristic based on common naming conventions
             if field.startswith("body_"):
                 entity_type = "body"
             elif field.startswith("geom_"):
@@ -290,14 +280,9 @@ def randomize_field(
                     "Please provide explicit 'entity_type' (e.g., 'body', 'geom')."
                 )
 
-        # 3. Resolve names to integer list
         ids_list = resolve_entity_ids(mj_model, entity_names, entity_type)
         entity_ids = torch.tensor(ids_list, device=device, dtype=torch.long)
 
-    # -----------------------------------------------------------
-    # 1. Retrieve the Field and Determine Shapes
-    # -----------------------------------------------------------
-    is_warp = hasattr(simulator.backend, "warp_model_bridge")
     model_field = _field_view(simulator, field)
     full_shape = model_field.shape
 
@@ -305,13 +290,8 @@ def randomize_field(
     n_world = full_shape[0]
     n_total_entities = full_shape[1]
 
-    # -----------------------------------------------------------
-    # 1.5. Validate Field Expansion
-    # -----------------------------------------------------------
-    # Per-env expansion (and its validation) only applies to the WarpBackend with >1 env. The
-    # single-env ClassicBackend writes the model field in place — no expansion needed.
-    num_envs = simulator.num_envs
-    if is_warp and num_envs > 1:
+    # Only a multi-env WarpBackend needs per-env expansion; Classic writes the field in place.
+    if hasattr(simulator.backend, "warp_model_bridge") and simulator.num_envs > 1:
         mjw_model = simulator.backend.mjw_model
         expanded_fields: set[str] = getattr(mjw_model, "_expanded_fields", set())
 
@@ -322,9 +302,6 @@ def randomize_field(
                 f"Currently expanded fields: {sorted(expanded_fields) if expanded_fields else 'none'}"
             )
 
-    # -----------------------------------------------------------
-    # 2. Resolve Indices (Broadcasting Prep)
-    # -----------------------------------------------------------
     if env_ids is None:
         env_ids = torch.arange(n_world, device=device, dtype=torch.long)
     else:
@@ -335,11 +312,8 @@ def randomize_field(
     else:
         entity_ids = entity_ids.to(device, dtype=torch.long)
 
-    # -- Target Axes & Ranges --
-    # Keep the raw per-axis ranges (each a [lo, hi] pair OR a {kind/low/high/mean/std} spec dict)
-    # rather than flattening to a float tensor, so an explicit-(mean,std) gaussian survives to the
-    # sampler. ``ranges`` itself may be a dict KEYED BY AXIS INDEX (int -> range) for a vector field;
-    # disambiguate that from a single spec-dict range by inspecting the keys.
+    # Keep raw per-axis ranges so a (mean, std) spec reaches the sampler. An int-keyed dict is an
+    # axis map; any other dict is a single spec.
     target_axes: torch.Tensor | None = None
     is_axis_map = isinstance(ranges, dict) and len(ranges) > 0 and all(isinstance(k, int) for k in ranges)
     if isinstance(ranges, dict) and len(ranges) == 0:
@@ -362,9 +336,6 @@ def randomize_field(
             raise ValueError("Cannot specify axis dict for a scalar (2D) field.")
         range_leaves = [cast("DistributionLike", ranges)]
 
-    # -----------------------------------------------------------
-    # 3. Create Broadcasting Views
-    # -----------------------------------------------------------
     idx_env = env_ids.view(-1, 1, 1)  # (N, 1, 1)
     idx_ent = entity_ids.view(1, -1, 1)  # (1, M, 1)
 
@@ -375,20 +346,11 @@ def randomize_field(
     else:
         indexer = (idx_env.squeeze(-1), idx_ent.squeeze(-1))
 
-    # -----------------------------------------------------------
-    # 4. Generate Random Values
-    # -----------------------------------------------------------
     n_e = len(env_ids)
     n_n = len(entity_ids)
     n_a = len(target_axes) if target_axes is not None else 1
 
-    # Sample each axis through the bound TermSampler so a MuJoCo config means exactly what it does on
-    # every other backend AND is reproducible per (term, env, episode). Entity ids are the stable MuJoCo
-    # indices (body/geom/dof), passed as a ``[1, n_n]`` coord so a per-entity draw lands on the trailing
-    # dimension and survives iteration-order changes; ``axis_base + k`` is the int STREAM coord keeping
-    # the K axis leaves on independent streams. Validation (log_uniform positivity, high>=low) fires at
-    # spec construction, raising a clean error instead of silently writing NaN. Stack the per-axis draws
-    # back into the (n_e, n_n, n_a) layout the indexer expects.
+    # Entity ids key per-entity draws; ``axis_base + k`` keeps each axis on its own stream.
     if num_buckets is None:
         per_axis = [
             sampler.draw(
@@ -397,11 +359,7 @@ def randomize_field(
             for k, leaf in enumerate(range_leaves)
         ]
     else:
-        # Bucketed: quantize each axis onto num_buckets stratified quantile values (mirrors the PhysX
-        # material writer). Fill a per-axis bucket table with the spec's quantiles, shuffle it with a
-        # KEYED permutation (distinct stream coord axis_base + k so axes are not rank-aligned), then let
-        # each (env, entity) pick a bucket via the keyed draw_int. Per-entity granularity is preserved —
-        # only the VALUE set is discretized, matching IsaacSim's staircase.
+        # Keyed-shuffled per-axis quantile table; each (env, entity) draws a bucket index.
         per_axis = []
         for k, leaf in enumerate(range_leaves):
             column = quantiles(DistributionSpec.parse(leaf), num_buckets, device)[
@@ -421,14 +379,9 @@ def randomize_field(
     if target_axes is None:
         random_values = random_values.squeeze(-1)
 
-    # Match the destination dtype: the WarpBridge fields are float32, but the ClassicBackend's
-    # fields are views of float64 numpy arrays — an "abs" assignment of float32 into a float64
-    # destination raises a dtype-mismatch in torch's index_put. Casting here is a no-op on Warp.
+    # Classic fields are float64 views; index_put rejects a float32 source.
     random_values = random_values.to(model_field.dtype)
 
-    # -----------------------------------------------------------
-    # 5. Apply Operation
-    # -----------------------------------------------------------
     current_data = model_field[indexer]
 
     if operation == "add":

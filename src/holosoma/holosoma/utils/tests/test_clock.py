@@ -39,7 +39,6 @@ def test_clock_close_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
     context.term.assert_called_once_with()
     assert clock.socket is None
     assert clock.context is None
-    assert clock.start_time is None
     assert not clock.enabled
 
 

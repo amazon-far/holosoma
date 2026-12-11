@@ -8,6 +8,7 @@
 
 #include "holosoma_cpp/contextual_policy.hpp"
 #include "holosoma_cpp/controller.hpp"
+#include "holosoma_cpp/math.hpp"
 #include "holosoma_cpp/wbt_policy.hpp"
 
 namespace holosoma {
@@ -22,7 +23,6 @@ class MemoryVelocity final : public VelocityProvider {
 class NoCommands final : public CommandProvider {
  public:
   std::vector<StateCommand> poll_commands() override { return {}; }
-  void bind(const std::string&, StateCommand) override {}
 };
 
 InferenceConfig load_preset(const std::string& preset, const std::string& checkpoint) {
@@ -44,6 +44,11 @@ struct Policy::Impl {
   std::unique_ptr<BasePolicy> policy;
   bool autostart = false;
   bool pending_engagement = false;
+
+  void force_active(bool wbt) {
+    policy->force_policy_active();
+    if (wbt) policy->dispatch_command(StateCommand::START_MOTION_CLIP);
+  }
 };
 
 Policy::Policy(const std::string& preset, const std::string& checkpoint) : Policy(load_preset(preset, checkpoint)) {}
@@ -56,10 +61,7 @@ Policy::Policy(InferenceConfig config, bool autostart) : impl_(std::make_unique<
   impl_->policy = make_policy(config, impl_->context);
   impl_->autostart = autostart;
   impl_->pending_engagement = autostart;
-  if (autostart) {
-    impl_->policy->force_policy_active();
-    if (config.is_wbt()) impl_->policy->dispatch_command(StateCommand::START_MOTION_CLIP);
-  }
+  if (autostart) impl_->force_active(config.is_wbt());
 }
 Policy::~Policy() = default;
 
@@ -79,7 +81,7 @@ std::vector<double> Policy::step(const std::vector<float>& observation) {
   offsets.insert(offsets.begin(), cfg.default_dof_angles.size() - offsets.size(), 0.0);
   for (size_t i = 0; i < offsets.size(); ++i) {
     offsets[i] += cfg.default_dof_angles[i];
-    if (cfg.joint_offsets_deg) offsets[i] += (*cfg.joint_offsets_deg)[i] * 3.14159265358979323846 / 180.0;
+    if (cfg.joint_offsets_deg) offsets[i] += (*cfg.joint_offsets_deg)[i] * math::kPi / 180.0;
     if (!std::isfinite(offsets[i])) throw std::runtime_error("Non-finite joint target");
   }
   return offsets;
@@ -151,10 +153,7 @@ void Policy::update_phase() {
 void Policy::reset() {
   impl_->policy->reset();
   impl_->pending_engagement = impl_->autostart;
-  if (impl_->autostart) {
-    impl_->policy->force_policy_active();
-    if (impl_->policy->config().is_wbt()) impl_->policy->dispatch_command(StateCommand::START_MOTION_CLIP);
-  }
+  if (impl_->autostart) impl_->force_active(impl_->policy->config().is_wbt());
 }
 BasePolicy& Policy::policy() { return *impl_->policy; }
 const BasePolicy& Policy::policy() const { return *impl_->policy; }

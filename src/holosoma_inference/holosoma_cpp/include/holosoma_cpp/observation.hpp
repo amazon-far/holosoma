@@ -33,9 +33,6 @@ class ObservationGroup {
   // Clears the history (zero padding again).
   void reset();
 
-  // Python's zero-initialized buffer, used before the first update (e.g. the WBT probe inference).
-  std::vector<float> zeros() const { return std::vector<float>(static_cast<size_t>(dim_), 0.0f); }
-
  private:
   struct Term {
     std::string name;

@@ -218,8 +218,6 @@ def _cast_cpu(
 def _warp_geom_groups(sensor_record: LidarRecord, wp: Any) -> Any:
     """Build the public six-component Warp vector required by ``mujoco_warp.rays``."""
     groups = _effective_geom_groups(sensor_record.config)
-    if len(groups) != 6:
-        raise RuntimeError(f"LiDAR '{sensor_record.name}' needs exactly six MuJoCo geom-group flags, got {groups}.")
     vec6f = wp.types.vector(length=6, dtype=wp.float32)
     return vec6f(*[float(enabled) for enabled in groups])
 

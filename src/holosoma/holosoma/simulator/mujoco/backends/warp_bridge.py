@@ -13,6 +13,7 @@ from typing import Any, Generic, TypeVar, cast
 
 import torch
 import warp as wp
+from loguru import logger
 
 T = TypeVar("T")
 
@@ -48,7 +49,7 @@ class TorchArray:
             return torch.cuda.ExternalStream(warp_stream.cuda_stream)
         except Exception as e:
             # Fallback to default stream if external stream creation fails.
-            print(f"Warning: Could not create external stream: {e}")
+            logger.warning(f"Could not create external stream: {e}")
             return torch.cuda.current_stream(self._tensor.device)
 
     @property

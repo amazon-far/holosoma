@@ -16,22 +16,12 @@ from holosoma.simulator.shared.ros2_lifecycle import (
     get_ros2_runtime,
     spin_executor_until_stopped,
 )
+from holosoma.simulator.shared.ros2_plugins import _sim_time_to_stamp
 
 if TYPE_CHECKING:
     from holosoma.config_types.plugin import ROS2PointCloudPluginConfig, ROS2PointCloudRoute
     from holosoma.envs.base_task.base_task import BaseTask
     from holosoma.simulator.plugins.lidar_consumer import LidarStreamKey, PointCloudPacket
-
-
-def _sim_time_to_stamp(sim_time: float) -> Any:
-    from builtin_interfaces.msg import Time
-
-    sec = int(sim_time)
-    nanosec = round((sim_time - sec) * 1e9)
-    if nanosec >= 1_000_000_000:
-        sec += 1
-        nanosec -= 1_000_000_000
-    return Time(sec=sec, nanosec=nanosec)
 
 
 class ROS2PointCloudPlugin(LidarConsumerPlugin):

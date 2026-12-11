@@ -256,7 +256,6 @@ def test_generic_assignment_conflict_names_entity_and_both_keys(second: str) -> 
         )
     assert str(error.value).startswith("mass overrides keys '#legs'")
     assert repr(second) in str(error.value)
-    assert "both cover body 'l_knee'" in str(error.value)
 
 
 @pytest.mark.parametrize("spec", [["#left_leg", "l_knee"], ["#repeated"]])

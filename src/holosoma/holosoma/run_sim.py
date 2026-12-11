@@ -23,25 +23,21 @@ _THREAD_LIMIT_VARIABLES = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_T
 def limit_cpu_math_threads(config: RunSimConfig, device: str | None = None) -> None:
     """Serialize Torch's CPU intra-op pool for classic MuJoCo on cpu, unless the operator set a limit.
 
-    Classic MuJoCo runs one env on the host, where every tensor is small enough that a machine-sized
-    pool costs more per elementwise op in fork/join than the op itself. A no-op for Warp and
-    IsaacSim, which keep this work on the GPU, and for training, which does not route through here.
+    Its tensors are small enough that a machine-sized pool costs more in fork/join than the ops themselves.
+    Any non-empty ``OMP_NUM_THREADS``, ``MKL_NUM_THREADS`` or ``OPENBLAS_NUM_THREADS`` leaves the pool alone.
     ``device`` is the resolved simulation device; it defaults to ``config.device``.
     """
     from holosoma.config_types.simulator import MujocoBackend
     from holosoma.utils.safe_torch_import import torch
 
-    # Both halves are needed: ``mujoco_backend`` lives on the shared SimulatorInitConfig and
-    # defaults to CLASSIC, so every backend's preset reports CLASSIC unless it overrides it. The
-    # name is the same discriminator ``resolve_simulation_device`` uses.
+    # ``mujoco_backend`` defaults to CLASSIC on every backend's config, so the name check is needed too.
     sim_config = config.simulator.config
     is_classic = sim_config.name == "mujoco" and getattr(sim_config, "mujoco_backend", None) == MujocoBackend.CLASSIC
     if device is None:
         device = config.device
     if not is_classic or device is None or not device.startswith("cpu"):
         return
-    # Truthiness, not presence: OpenMP and MKL ignore an empty value, so an empty one is not an
-    # operator's choice and must not suppress the cap.
+    # OpenMP and MKL ignore an empty value, so only a non-empty one counts as the operator's limit.
     preset = [name for name in _THREAD_LIMIT_VARIABLES if os.environ.get(name)]
     if preset:
         logger.info(f"{', '.join(preset)} already set - leaving Torch at {torch.get_num_threads()} CPU thread(s)")
@@ -75,11 +71,9 @@ def run_simulation(config: RunSimConfig) -> None:
 
 def main() -> None:
     """Main function using tyro configuration with compositional subcommands."""
-    # Initialize logging
     init_eval_logging()
 
     logger.info("Holosoma Direct Simulation Runner")
-    logger.info("Compositional configuration via subcommands (like eval_agent.py)")
 
     from holosoma.utils.config_registry import parse_config
 
@@ -93,7 +87,6 @@ def main() -> None:
         "  python -m holosoma.run_sim simulator:isaacsim robot:g1_29dof terrain:terrain_locomotion_mix",
     )
 
-    # Run simulation directly with parsed config
     run_simulation(config)
 
 

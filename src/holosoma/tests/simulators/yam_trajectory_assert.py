@@ -49,8 +49,8 @@ EE_BODY = "gripper"
 TIPS = ("tip_left", "tip_right")
 DOF_ATOL_ARM = 0.045  # rad; the gravity sag with kp 200 / 50 and no gravity compensation is 0.034 on every backend
 DOF_ATOL_FINGER = 0.004  # m
-EE_POS_ATOL = 0.025  # m (measured 0.019)
-EE_ANG_ATOL = 0.10  # rad (measured 0.081)
+EE_POS_ATOL = 0.025  # m
+EE_ANG_ATOL = 0.10  # rad
 VEL_ATOL = 0.25  # rad/s or m/s at the end of a hold
 BASE_ATOL = 1e-5
 FK_TABLE_ATOL = 5e-3  # EXPECTED is rounded to 4 decimals; a live MuJoCo forward-kinematics recompute must agree
@@ -145,20 +145,17 @@ def _build(simulator: str, record_dir: str | None = None) -> tuple[Any, Any]:
 def _run_until(sim: Any, t_end: float) -> None:
     """Advance physics with the phase schedule ``DirectSimulation.run`` uses, until sim time reaches ``t_end``.
 
-    FRAME_BEGIN opens on a control step's first substep and FRAME_END closes after its LAST substep (tensors
-    refreshed first), so a recorded frame shows the state that control step wrote.
+    FRAME_BEGIN opens on a control step's first substep and FRAME_END closes after its LAST substep, so a
+    recorded frame shows the state that control step wrote.
     """
     decimation = sim.simulator_config.sim.control_decimation_steps
     while sim.time() < t_end - 1e-9:
         step = round(sim.time() / sim.sim_dt)
-        sim.refresh_sim_tensors()
         if step % decimation == 0:
             sim.hooks.emit(Phase.FRAME_BEGIN)
         sim.simulate_at_each_physics_step()
         if step % decimation == decimation - 1:
-            sim.refresh_sim_tensors()
             sim.hooks.emit(Phase.FRAME_END)
-    sim.refresh_sim_tensors()
 
 
 def _quat_angle(q_xyzw: Any, expected_wxyz: list[float]) -> float:

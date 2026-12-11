@@ -9,6 +9,7 @@ keyed :class:`TermSampler` (covered in test_keyed_distributions.py); there is no
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import pytest
 import torch
@@ -31,45 +32,24 @@ def _draw(spec: DistributionSpec) -> torch.Tensor:
 # --------------------------------------------------------------------------------------------------
 
 
-def test_unknown_kind_raises() -> None:
-    with pytest.raises(ValueError, match="unknown distribution"):
-        DistributionSpec(kind="gaussain", low=0.0, high=1.0)  # type: ignore[arg-type]
-
-
-def test_uniform_requires_bounds() -> None:
-    with pytest.raises(ValueError, match="requires both 'low' and 'high'"):
-        DistributionSpec(kind="uniform", low=1.0)
-
-
-def test_high_below_low_raises() -> None:
-    with pytest.raises(ValueError, match="must be >= low"):
-        DistributionSpec(kind="uniform", low=1.0, high=0.0)
-
-
-@pytest.mark.parametrize("bounds", [(-1.0, 3.0), (0.0, 2.0), (-2.0, -1.0)])
-def test_log_uniform_non_positive_bounds_raise(bounds: tuple[float, float]) -> None:
-    with pytest.raises(ValueError, match="strictly positive bounds"):
-        DistributionSpec(kind="log_uniform", low=bounds[0], high=bounds[1])
-
-
-def test_uniform_rejects_mean_std() -> None:
-    with pytest.raises(ValueError, match="does not accept 'mean'/'std'"):
-        DistributionSpec(kind="uniform", low=0.0, high=1.0, mean=0.5, std=0.1)
-
-
-def test_gaussian_requires_params_or_bounds() -> None:
-    with pytest.raises(ValueError, match="requires either explicit"):
-        DistributionSpec(kind="gaussian")
-
-
-def test_gaussian_partial_mean_std_raises() -> None:
-    with pytest.raises(ValueError, match="together, or neither"):
-        DistributionSpec(kind="gaussian", mean=1.0)
-
-
-def test_gaussian_negative_std_raises() -> None:
-    with pytest.raises(ValueError, match="std must be >= 0"):
-        DistributionSpec(kind="gaussian", mean=1.0, std=-0.1)
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"kind": "gaussain", "low": 0.0, "high": 1.0}, "unknown distribution"),
+        ({"kind": "uniform", "low": 1.0}, "requires both 'low' and 'high'"),
+        ({"kind": "uniform", "low": 1.0, "high": 0.0}, "must be >= low"),
+        ({"kind": "log_uniform", "low": -1.0, "high": 3.0}, "strictly positive bounds"),
+        ({"kind": "log_uniform", "low": 0.0, "high": 2.0}, "strictly positive bounds"),
+        ({"kind": "log_uniform", "low": -2.0, "high": -1.0}, "strictly positive bounds"),
+        ({"kind": "uniform", "low": 0.0, "high": 1.0, "mean": 0.5, "std": 0.1}, "does not accept 'mean'/'std'"),
+        ({"kind": "gaussian"}, "requires either explicit"),
+        ({"kind": "gaussian", "mean": 1.0}, "together, or neither"),
+        ({"kind": "gaussian", "mean": 1.0, "std": -0.1}, "std must be >= 0"),
+    ],
+)
+def test_invalid_spec_raises(kwargs: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        DistributionSpec(**kwargs)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -177,30 +157,21 @@ def test_gaussian_explicit_params_with_bounds_truncate() -> None:
     assert x.min() >= 0.0 and x.max() <= 1.0
 
 
-def test_gaussian_zero_std_is_constant() -> None:
-    spec = DistributionSpec(kind="gaussian", mean=3.0, std=0.0)
-    x = _draw(spec)
-    assert torch.allclose(x, torch.full_like(x, 3.0))
-
-
-def test_degenerate_equal_bounds_constant() -> None:
-    spec = DistributionSpec(kind="gaussian", low=2.0, high=2.0)
-    x = _draw(spec)
-    assert torch.allclose(x, torch.full_like(x, 2.0))
-
-
-def test_gaussian_zero_std_with_bounds_clamps_to_band() -> None:
-    # Explicit mean outside [low, high] with std=0 -> constant clamped to the boundary.
-    spec = DistributionSpec(kind="gaussian", low=0.0, high=1.0, mean=5.0, std=0.0)
-    x = _draw(spec)
-    assert torch.allclose(x, torch.full_like(x, 1.0))
-
-
-def test_gaussian_equal_bounds_explicit_std_constant() -> None:
-    # low == high with explicit std>0 -> constant at the bound (truncated-normal short-circuit).
-    spec = DistributionSpec(kind="gaussian", low=2.0, high=2.0, mean=2.0, std=0.5)
-    x = _draw(spec)
-    assert torch.allclose(x, torch.full_like(x, 2.0))
+@pytest.mark.parametrize(
+    ("kwargs", "value"),
+    [
+        ({"mean": 3.0, "std": 0.0}, 3.0),
+        ({"low": 2.0, "high": 2.0}, 2.0),
+        # A mean outside [low, high] with std=0 clamps to the boundary.
+        ({"low": 0.0, "high": 1.0, "mean": 5.0, "std": 0.0}, 1.0),
+        # low == high with std>0 short-circuits the truncated normal to the bound.
+        ({"low": 2.0, "high": 2.0, "mean": 2.0, "std": 0.5}, 2.0),
+    ],
+    ids=["zero_std", "equal_bounds", "zero_std_clamped", "equal_bounds_with_std"],
+)
+def test_degenerate_gaussian_is_constant(kwargs: dict[str, float], value: float) -> None:
+    x = _draw(DistributionSpec(kind="gaussian", **kwargs))
+    assert torch.allclose(x, torch.full_like(x, value))
 
 
 # --------------------------------------------------------------------------------------------------

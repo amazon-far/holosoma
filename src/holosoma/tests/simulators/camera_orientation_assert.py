@@ -28,20 +28,17 @@ from tests.simulators._sim_harness import (
     step,
     steps_for_seconds,
 )
+from tests.simulators.camera_geometry_assert import _red_mask
 
 if TYPE_CHECKING:
     from holosoma.config_types.sensor import CameraSensorConfig
-
-SKIP_EXIT_CODE = 77
 
 
 def _red_centroid(img):
     """(row, col, count) of the red-panel pixels in one [H,W,3] frame, or (None, None, 0)."""
     import torch
 
-    r, g, b = img[..., 0].to(int), img[..., 1].to(int), img[..., 2].to(int)
-    mask = (r > g + 40) & (r > b + 40)
-    ys, xs = torch.nonzero(mask, as_tuple=True)
+    ys, xs = torch.nonzero(_red_mask(img), as_tuple=True)
     if ys.numel() == 0:
         return None, None, 0
     return float(ys.float().mean()), float(xs.float().mean()), int(ys.numel())

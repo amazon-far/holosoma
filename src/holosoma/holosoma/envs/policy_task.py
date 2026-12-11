@@ -15,7 +15,6 @@ from holosoma.managers.curriculum.terms.locomotion import convert_legacy_checkpo
 from holosoma.managers.observation import ObservationManager
 from holosoma.managers.reward import RewardManager
 from holosoma.utils.safe_torch_import import torch
-from holosoma.utils.sim_utils import setup_keyboard_listener
 
 
 class PolicyTask(BaseTask):
@@ -27,8 +26,6 @@ class PolicyTask(BaseTask):
                 raise ValueError(f"{name}_config must be provided for manager-based environments.")
         self.is_evaluating = False
         super().__init__(tyro_config)
-        if not self.headless:
-            setup_keyboard_listener(self)
 
     def _initialize_task_managers(self) -> None:
         super()._initialize_task_managers()
@@ -62,7 +59,6 @@ class PolicyTask(BaseTask):
     def _init_buffers(self) -> None:
         super()._init_buffers()
 
-        # Record history length from observation manager config
         self.history_length: dict[str, int] = {}
         for group_name, group_cfg in self.observation_manager.cfg.groups.items():
             self.history_length[group_name] = group_cfg.history_length
@@ -139,10 +135,8 @@ class PolicyTask(BaseTask):
         reward_extras = self.reward_manager.reset(env_ids)
 
         # Normalise extras dictionary to contain (possibly empty) sub-sections.
-        self.extras["episode"] = reward_extras.get("episode", {})
-        self.extras["episode_all"] = reward_extras.get("episode_all", {})
-        self.extras["raw_episode"] = reward_extras.get("raw_episode", {})
-        self.extras["raw_episode_all"] = reward_extras.get("raw_episode_all", {})
+        for key in ("episode", "episode_all", "raw_episode", "raw_episode_all"):
+            self.extras[key] = reward_extras.get(key, {})
 
         self.extras["time_outs"] = self.time_out_buf
 
@@ -268,7 +262,6 @@ class PolicyTask(BaseTask):
 
     def _pre_compute_observations_callback(self) -> None:
         """Hook invoked after physics but before observation terms compute (no-op by default)."""
-        return
 
     def _update_log_dict(self) -> None:
         """Hook invoked after rewards to append per-frame metrics to ``log_dict`` (no-op by default)."""

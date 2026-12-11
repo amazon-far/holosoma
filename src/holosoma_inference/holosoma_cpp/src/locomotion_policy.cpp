@@ -41,7 +41,6 @@ void LocomotionPolicy::maybe_switch_to_walk_mode(const VelCmd& vc) {
   if (!config_.task.auto_walk_on_vel_cmd || stand_command_ == 1.0) return;
   if (std::abs(vc.lin_vel_x) < 1e-3 && std::abs(vc.lin_vel_y) < 1e-3 && std::abs(vc.ang_vel) < 1e-3) return;
   stand_command_ = 1.0;
-  base_height_command_ = desired_base_height_;
   log::info("Auto-walk: non-zero velocity received", log::Color::kBlue);
 }
 
@@ -71,7 +70,6 @@ void LocomotionPolicy::dispatch_command(StateCommand command) {
       return;
     case StateCommand::WALK:
       stand_command_ = 1.0;
-      base_height_command_ = desired_base_height_;
       log::info("ROS2 command: walk");
       return;
     case StateCommand::STAND:
@@ -92,7 +90,6 @@ void LocomotionPolicy::handle_stand_command() {
     lin_vel_command_[1] = 0.0;
     log::info("Stance command", log::Color::kBlue);
   } else {
-    base_height_command_ = desired_base_height_;
     log::info("Walk command", log::Color::kBlue);
   }
 }

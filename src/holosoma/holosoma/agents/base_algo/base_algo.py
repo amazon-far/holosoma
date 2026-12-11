@@ -49,22 +49,18 @@ class BaseAlgo:
         self._wandb_run_path: str | None = None
         self.eval_callbacks: list[RLEvalCallback] = []
 
-    def setup(self) -> type[NotImplementedError]:
-        return NotImplementedError
+    def setup(self) -> None:
+        raise NotImplementedError
 
-    def learn(self) -> type[NotImplementedError]:
-        return NotImplementedError
+    def learn(self) -> None:
+        raise NotImplementedError
 
-    def load(self, path: str) -> type[NotImplementedError]:
-        return NotImplementedError
-
-    @property
-    def inference_model(self) -> type[NotImplementedError]:
-        return NotImplementedError
+    def load(self, path: str | None) -> Any:
+        raise NotImplementedError
 
     @property
-    def actor_onnx_wrapper(self) -> type[NotImplementedError]:
-        return NotImplementedError
+    def actor_onnx_wrapper(self) -> Any:
+        raise NotImplementedError
 
     def env_step(self, actor_state: dict[str, Any]) -> dict[str, Any]:
         obs_dict, rewards, dones, extras = self.env.step(actor_state)
@@ -98,32 +94,7 @@ class BaseAlgo:
         env.synchronize_curriculum_state(device=self.device, world_size=self.gpu_world_size)
 
     def get_inference_policy(self, device: str | None = None) -> Callable[[dict[str, torch.Tensor]], torch.Tensor]:
-        """Get a callable policy function for inference.
-
-        This method returns a function that takes observations as input and returns
-        actions. The policy function is configured to run on the specified device.
-
-        Parameters
-        ----------
-        device : str | None, optional
-            The device to run the policy on (e.g., 'cuda', 'cpu').
-            If None, uses the default device.
-
-        Returns
-        -------
-        Callable[[torch.Tensor], torch.Tensor]
-            A function that takes observations as input and returns actions.
-            The function expects input observations as a torch.Tensor and
-            returns actions as a torch.Tensor. Both input and output tensors
-            should be on the specified device.
-
-        Notes
-        -----
-        This is an abstract method that should be implemented by subclasses.
-        The returned policy function should:
-        - Run the policy network on the specified device
-        - Return actions in the expected format
-        """
+        """Return a function mapping an observation dict to actions, with the policy moved to ``device`` if given."""
         raise NotImplementedError
 
     @torch.no_grad()

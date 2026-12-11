@@ -6,22 +6,10 @@
 # Adapted from Isaac Lab v2.0.0 (https://github.com/isaac-sim/IsaacLab)
 # Contributors: https://github.com/isaac-sim/IsaacLab/blob/main/CONTRIBUTORS.md
 
-"""Torch utility functions for tensor operations and RL-specific helpers.
-
-This module contains utility functions for:
-- Tensor conversion and random number generation
-- RL trajectory processing (split, pad, unpad)
-- Custom batched quaternion operations for [N, M, 3] shapes
-
-Note:
-    For general rotation and quaternion math, use holosoma.isaac_utils.rotations instead.
-    This module only contains utilities and RL-specific helpers.
-"""
+"""Tensor helpers: normalisation, sign copying, tensor conversion, random floats and axis vectors."""
 
 from __future__ import annotations
 
-import os
-import random
 from typing import Any
 
 import numpy as np
@@ -30,7 +18,7 @@ import numpy.typing as npt
 from holosoma.utils.safe_torch_import import torch
 
 # ============================================================================
-# Math Utilities (from maths.py)
+# Math Utilities
 # ============================================================================
 
 
@@ -61,42 +49,6 @@ def copysign(a: float, b: torch.Tensor) -> torch.Tensor:
     """
     a_tensor = torch.tensor(a, device=b.device, dtype=torch.float).repeat(b.shape[0])
     return torch.abs(a_tensor) * torch.sign(b)
-
-
-def set_seed(seed: int, torch_deterministic: bool = False) -> int:
-    """Set random seed across all modules for reproducibility.
-
-    Args:
-        seed: Random seed value. If -1, generates random seed.
-        torch_deterministic: If True, enables deterministic operations.
-
-    Returns:
-        The seed that was set.
-    """
-    if seed == -1 and torch_deterministic:
-        seed = 42
-    elif seed == -1:
-        seed = np.random.randint(0, 10000)
-    print(f"Setting seed: {seed}")
-
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    os.environ["PYTHONHASHSEED"] = str(seed)
-    torch.cuda.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
-
-    if torch_deterministic:
-        # refer to https://docs.nvidia.com/cuda/cublas/index.html#cublasApi_reproducibility
-        os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
-        torch.backends.cudnn.benchmark = False
-        torch.backends.cudnn.deterministic = True
-        torch.use_deterministic_algorithms(True)
-    else:
-        torch.backends.cudnn.benchmark = True
-        torch.backends.cudnn.deterministic = False
-
-    return seed
 
 
 # ============================================================================

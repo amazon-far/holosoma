@@ -70,7 +70,6 @@ class Distillation(DistillationBase):
         if self.uses_depth:
             trainable_params += list(self.policy.depth_backbone.parameters())
         self.optimizer = torch.optim.Adam(trainable_params, lr=self.config.learning_rate)
-        self.learning_rate = self.config.learning_rate
 
     def _build_storage(self) -> None:
         self.storage = RolloutStorageDagger(

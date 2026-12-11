@@ -19,14 +19,12 @@ class DisabledLoggerConfig:
     type: Literal["disabled"] = "disabled"
     """Logger type identifier."""
 
-    # Video recording configuration. Set to disabled by default when logger is disabled.
     video: VideoConfig = field(default_factory=lambda: VideoConfig(enabled=False))
     """Comprehensive video recording configuration; disabled by default when logger is disabled."""
 
     headless_recording: bool = False
     """Enable video recording in headless mode (saves to local directory)."""
 
-    # Directory settings
     base_dir: str = "logs"
     """Base directory for all logs and outputs."""
 
@@ -69,7 +67,6 @@ class WandbLoggerConfig:
     resume: bool | None | Literal["allow", "never", "must", "auto"] = None
     """Resume behaviour passed directly to wandb.init."""
 
-    # Video recording configuration
     video: VideoConfig = field(default_factory=VideoConfig)
     """Video recording configuration."""
 
@@ -78,11 +75,9 @@ class WandbLoggerConfig:
        Kept for backwards compatibility, overrides video.enabled.
     """
 
-    # Directory settings
     base_dir: str = "logs"
     """Base directory for all logs and outputs."""
 
 
-# Union type for logger configs
 # Note: TensorBoard is always enabled. This config only controls Weights & Biases.
 LoggerConfig = Annotated[DisabledLoggerConfig | WandbLoggerConfig, Field(discriminator="type")]

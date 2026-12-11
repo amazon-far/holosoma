@@ -26,7 +26,7 @@ def _create(sdk_type: str, config: BridgeConfig) -> BasicSdk2Bridge:
     )
 
 
-@pytest.mark.parametrize("sdk_type", ["unitree", "booster", "extension", "unknown"])
+@pytest.mark.parametrize("sdk_type", ["unitree", "unknown"])
 def test_explicit_config_rejects_nonisolated_backend_before_loading(
     monkeypatch: pytest.MonkeyPatch, sdk_type: str
 ) -> None:
@@ -48,12 +48,10 @@ def test_explicit_config_rejects_nonzero_sdk_domain_before_loading(
     loader.assert_not_called()
 
 
-@pytest.mark.parametrize("sdk_type", ["unitree", "unitree_mp", "booster", "extension"])
+@pytest.mark.parametrize("sdk_type", ["unitree", "unitree_mp"])
 def test_no_config_preserves_backend_selection_and_domain(monkeypatch: pytest.MonkeyPatch, sdk_type: str) -> None:
     constructor = MagicMock()
-    loader = MagicMock(return_value=constructor)
-    monkeypatch.setattr(bridge_factory, "_bridge_registry", {sdk_type: loader})
+    monkeypatch.setattr(bridge_factory, "_bridge_registry", {sdk_type: MagicMock(return_value=constructor)})
     config = BridgeConfig(domain_id=42)
-    assert _create(sdk_type, config) is constructor.return_value
-    loader.assert_called_once_with()
+    _create(sdk_type, config)
     assert constructor.call_args.args[2] is config

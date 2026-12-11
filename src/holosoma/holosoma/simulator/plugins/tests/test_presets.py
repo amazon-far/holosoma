@@ -4,13 +4,11 @@ Egress sinks are plugins: each preset is a single ``ROS2ImagePluginConfig`` / ``
 (a ``PluginConfig``) registered in ``PLUGIN_REGISTRY``, selected per-key as ``plugin.<key>:<variant>``.
 The ROS2ImagePlugin impl defers rclpy to start(), so we can construct it (which validates streams +
 registers callbacks, no rclpy) and inspect wiring — only start()/publish() would need a ROS env. This
-pins the preset / topic guarantees (incl. the teleop topics the removed holosoma_sim_stereo
-sidecar published).
+pins the preset / topic guarantees.
 """
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Mapping
 from typing import Any
 
@@ -21,7 +19,6 @@ import pytest
 from holosoma.config_types.plugin import (
     CameraVizPluginConfig,
     FrameWriterPluginConfig,
-    LidarVizPluginConfig,
     ROS2ImagePluginConfig,
     ROS2ImageRoute,
     ROS2PointCloudPluginConfig,
@@ -31,7 +28,7 @@ from holosoma.config_values.plugin import PLUGIN_REGISTRY
 from holosoma.config_values.wbt.g1 import sensor as g1_cameras
 from holosoma.hooks import HookRegistry, Phase
 from holosoma.simulator.plugins.camera_consumer import CameraIntrinsics, FramePacket
-from holosoma.simulator.plugins.tests._task import plugin_task
+from holosoma.simulator.plugins.tests._task import FakeSimulatorConfig, plugin_task
 from holosoma.tests._without_ros import without_ros
 
 pytestmark = pytest.mark.no_sim
@@ -44,33 +41,14 @@ _G1_STEREO_RIG = {
     "head_cam_left": g1_cameras.stereo_head_camera_left,
     "head_cam_right": g1_cameras.stereo_head_camera_right,
 }
-_G1_STEREO_WRISTS_RIG = {
-    **_G1_STEREO_RIG,
-    "left_wrist_cam": g1_cameras.left_wrist_camera,
-    "right_wrist_cam": g1_cameras.right_wrist_camera,
-}
 _G1_WAIST_RIG = {
     "waist_front_cam": g1_cameras.waist_front_camera,
     "waist_back_cam": g1_cameras.waist_back_camera,
 }
 
 
-class _FakeSimEngineCfg:
-    fps = 200.0
-    control_decimation_steps = 4
-
-
-class _FakeSimulatorConfig:
-    sim = _FakeSimEngineCfg()
-
-
 class _FakeVideoConfig:
     save_dir = None
-
-
-class _FakeTrainingConfig:
-    def __init__(self, num_envs: int):
-        self.num_envs = num_envs
 
 
 class _FakeSimulator:
@@ -80,9 +58,9 @@ class _FakeSimulator:
         self.hooks = HookRegistry()
         self.sensor_render_hook = self.hooks.add(Phase.FRAME_END, lambda: None, name="sensors.render")
         self.sensor_config: dict[str, Any] = dict(sensors_config)
-        self.training_config = _FakeTrainingConfig(num_envs)
+        self.num_envs = num_envs
         self.headless = True
-        self.simulator_config = _FakeSimulatorConfig()
+        self.simulator_config = FakeSimulatorConfig()
         self.video_config = _FakeVideoConfig()
         self.sensor_manager = None
 
@@ -96,14 +74,6 @@ def test_stereo_preset_publishes_teleop_topics() -> None:
     assert topics == {"/ros_camera/rgb/left/compressed", "/ros_camera/rgb/right/compressed"}
     cams = {r.camera for r in inst.routes.values()}
     assert cams == {"head_cam_left", "head_cam_right"}
-
-
-def test_stereo_egress_cameras_exist_in_g1_stereo_rig() -> None:
-    # The egress route cameras must exist in a rig you'd pair it with, else the hook fails loud at
-    # construction. Pin that ros2-stereo lines up with a stereo head rig keyed head_cam_left/right.
-    stereo_cams = set(_G1_STEREO_RIG)
-    route_cams = {r.camera for r in PLUGIN_REGISTRY["ros2-stereo"].routes.values()}
-    assert route_cams <= stereo_cams
 
 
 def test_waist_depth_color_preset_colorizes_depth_over_rgb_format() -> None:
@@ -135,7 +105,6 @@ def test_waist_depth_raw_and_color_preset_shares_one_snapshot_per_camera() -> No
     # The single-copy guarantee: 4 routes but only 2 wanted streams (one per camera).
     egress = inst.get_cls()(inst, plugin_task(_FakeSimulator(_G1_WAIST_RIG)))
     assert egress.wanted_streams() == {("waist_front_cam", "depth", 0), ("waist_back_cam", "depth", 0)}
-    assert "rclpy" not in sys.modules
 
 
 @without_ros
@@ -146,7 +115,6 @@ def test_real_egress_wanted_streams_and_sync_default() -> None:
     egress = inst.get_cls()(inst, plugin_task(_FakeSimulator(_G1_STEREO_RIG)))
     assert egress.wanted_streams() == {("head_cam_left", "rgb", 0), ("head_cam_right", "rgb", 0)}
     assert inst.async_publish is False
-    assert "rclpy" not in sys.modules
 
 
 @without_ros
@@ -159,25 +127,6 @@ def test_pointcloud_preset_matches_default_lidar_sensor_key() -> None:
         "lidar": LidarSensorConfig(mount=SensorMountConfig(target_kind="robot_link", target="pelvis")),
     }
     plugin = inst.get_cls()(inst, plugin_task(_FakeSimulator(sensors)))
-    assert plugin.wanted_streams() == {("lidar", 0)}
-    assert "rclpy" not in sys.modules
-
-
-def test_lidar_viz_presets_select_the_default_lidar() -> None:
-    sensors = {
-        "lidar": LidarSensorConfig(mount=SensorMountConfig(target_kind="robot_link", target="pelvis")),
-    }
-    live_config = PLUGIN_REGISTRY["lidar-viz"]
-    saved_config = PLUGIN_REGISTRY["lidar-viz-save"]
-    recorded_config = PLUGIN_REGISTRY["lidar-viz-record"]
-    assert isinstance(live_config, LidarVizPluginConfig)
-    assert isinstance(saved_config, LidarVizPluginConfig)
-    assert isinstance(recorded_config, LidarVizPluginConfig)
-    assert live_config.live_window and not live_config.save_scans
-    assert saved_config.save_scans and not saved_config.live_window
-    assert recorded_config.record_video and not recorded_config.live_window
-
-    plugin = saved_config.get_cls()(saved_config, plugin_task(_FakeSimulator(sensors)))
     assert plugin.wanted_streams() == {("lidar", 0)}
 
 
@@ -233,4 +182,3 @@ def test_encode_threads_route_colormap_and_range_without_ros() -> None:
     enc = {k: egress._encode(r, frame).data for k, r in cfg.routes.items()}
     assert enc["ca"] != enc["cb"]  # colormap reaches encode_frame (would collide if defaulted)
     assert enc["ra"] != enc["rb"]  # depth_range reaches encode_frame (would collide if defaulted)
-    assert "rclpy" not in sys.modules

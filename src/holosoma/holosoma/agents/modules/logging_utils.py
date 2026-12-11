@@ -7,7 +7,7 @@ import time
 from collections import deque
 from collections.abc import Generator
 from contextlib import contextmanager
-from typing import Any, TypedDict
+from typing import Any
 
 import torch
 import wandb
@@ -22,25 +22,6 @@ from holosoma.utils.average_meters import TensorAverageMeterDict
 console = Console()
 
 
-class LogDict(TypedDict):
-    """Dictionary containing iteration info, timing, and buffers for logging."""
-
-    it: int
-    """Current iteration number."""
-
-    loss_dict: dict[str, float]
-    """Dictionary of loss values."""
-
-
-class TrainLogDict(TypedDict):
-    """Dictionary containing training metrics."""
-
-    fps: float
-    """Frames per second (training speed)."""
-
-    # Additional metrics can be added here
-
-
 class LoggingHelper:
     def __init__(
         self,
@@ -50,8 +31,6 @@ class LoggingHelper:
         num_steps_per_env: int,
         num_learning_iterations: int,
         device: str = "cpu",
-        prefix: str = "",
-        title: str = "Training Log",
         is_main_process: bool = True,
         num_gpus: int = 1,
     ):
@@ -71,10 +50,6 @@ class LoggingHelper:
             Number of total learning iterations.
         device : str, optional
             Device to use for tensors, by default "cpu"
-        prefix : str, optional
-            Prefix to add to all the logging keys.
-        title : str, optional
-            Title of the logging panel.
         is_main_process : bool, optional
             Whether this is the main process.
         num_gpus : int, optional
@@ -90,8 +65,6 @@ class LoggingHelper:
         self.num_envs: int = num_envs
         self.num_steps_per_env: int = num_steps_per_env
         self.num_learning_iterations: int = num_learning_iterations
-        self.prefix: str = prefix
-        self.title: str = title
         self.is_main_process: bool = is_main_process
         self.num_gpus: int = num_gpus
 
@@ -217,7 +190,7 @@ class LoggingHelper:
         )
 
         # Use rich Live to update console
-        with Live(Panel(log_string, title=self.title), refresh_per_second=4, console=console):
+        with Live(Panel(log_string, title="Training Log"), refresh_per_second=4, console=console):
             pass
 
         # Clear episode infos after logging
@@ -227,28 +200,27 @@ class LoggingHelper:
         self.collection_time = 0.0
 
     def _log_episode_info(self) -> tuple[str, dict[str, float]]:
-        """Log episode information and return formatted string.
-
-        Parameters
-        ----------
-        it : int
-            Current iteration number
+        """Average the buffered episode infos.
 
         Returns
         -------
-        str
-            Formatted string containing episode statistics
+        tuple[str, dict[str, float]]
+            The console summary and the ``Episode/*`` / ``RawEpisode/*`` scalars.
         """
         if not self.is_main_process:
             return "", {}
         ep_string = ""
         scalars_to_log: dict[str, float] = {}
 
-        # Process regular episode info
-        if self.ep_infos:
-            for key in self.ep_infos[0]:
+        for ep_infos, prefix, label in (
+            (self.ep_infos, "Episode", "Mean episode"),
+            (self.raw_ep_infos, "RawEpisode", "Mean raw episode"),
+        ):
+            if not ep_infos:
+                continue
+            for key in ep_infos[0]:
                 infotensor = torch.tensor([], device=self.device)
-                for ep_info in self.ep_infos:
+                for ep_info in ep_infos:
                     if not isinstance(ep_info[key], torch.Tensor):
                         ep_info[key] = torch.Tensor([ep_info[key]])
                     if len(ep_info[key].shape) == 0:
@@ -257,24 +229,8 @@ class LoggingHelper:
                 if len(infotensor) == 0:
                     continue
                 value = torch.mean(infotensor).item()
-                scalars_to_log[f"Episode/{key}"] = value
-                ep_string += f"""{f"Mean episode {key}:":>35} {value:.4f}\n"""
-
-        # Process raw episode info if it exists
-        if self.raw_ep_infos:
-            for key in self.raw_ep_infos[0]:
-                infotensor = torch.tensor([], device=self.device)
-                for ep_info in self.raw_ep_infos:
-                    if not isinstance(ep_info[key], torch.Tensor):
-                        ep_info[key] = torch.Tensor([ep_info[key]])
-                    if len(ep_info[key].shape) == 0:
-                        ep_info[key] = ep_info[key].unsqueeze(0)
-                    infotensor = torch.cat((infotensor, ep_info[key].to(self.device)))
-                if len(infotensor) == 0:
-                    continue
-                value = torch.mean(infotensor).item()
-                scalars_to_log[f"RawEpisode/{key}"] = value
-                ep_string += f"""{f"Mean raw episode {key}:":>35} {value:.4f}\n"""
+                scalars_to_log[f"{prefix}/{key}"] = value
+                ep_string += f"""{f"{label} {key}:":>35} {value:.4f}\n"""
 
         return ep_string, scalars_to_log
 
@@ -327,15 +283,10 @@ class LoggingHelper:
         # Log reward metrics if available
         if len(self.rewbuffer) > 0:
             scalars_to_log["Train/mean_reward"] = statistics.mean(self.rewbuffer)
-            scalars_to_log["Train/mean_reward/time"] = statistics.mean(self.rewbuffer)
         if len(self.lenbuffer) > 0:
             scalars_to_log["Train/mean_episode_length"] = statistics.mean(self.lenbuffer)
-            scalars_to_log["Train/mean_episode_length/time"] = statistics.mean(self.lenbuffer)
 
         scalars_to_log["Train/num_samples"] = self.tot_timesteps
-
-        # Add prefix to all keys
-        scalars_to_log = {f"{self.prefix}{k}": v for k, v in scalars_to_log.items()}
 
         for k, v in scalars_to_log.items():
             self.writer.add_scalar(k, v, global_step=it)

@@ -24,9 +24,9 @@ import numpy.typing as npt
 from loguru import logger
 
 from holosoma.config_types.frequency import is_frequency_string, resolve_decimation
-from holosoma.config_types.sensor import CameraSensorConfig
-from holosoma.simulator.plugins.camera_consumer import CameraConsumerPlugin
-from holosoma.simulator.plugins.viz.image_grid import colorize_depth, tile_images
+from holosoma.simulator.plugins.camera_consumer import CameraConsumerPlugin, mounted_cameras, select_camera_modalities
+from holosoma.simulator.plugins.depth_color import DEFAULT_DEPTH_RANGE, colorize_depth
+from holosoma.simulator.plugins.viz.image_grid import tile_images
 from holosoma.utils.video_utils import create_video
 
 if TYPE_CHECKING:
@@ -47,24 +47,9 @@ class CameraVizPlugin(CameraConsumerPlugin):
         self._step = -1  # batches seen (proxy for the fastest watched camera's render count)
         self._last_captured = -1
 
-        # Cameras to watch: configured selection or all cameras in the active camera dict. Read the
-        # sim's camera dict directly (the sensors_config property needs self.simulator, set by super
-        # below — but wanted_streams runs inside super().__init__, so the panels must exist first).
-        cams_by_name = {
-            name: sensor
-            for name, sensor in task.simulator.sensor_config.items()
-            if isinstance(sensor, CameraSensorConfig)
-        }
-        all_cams = list(cams_by_name)
-        self._cam_names = config.cameras if config.cameras is not None else all_cams
-
-        # A PANEL is one (camera, modality): its own grid column. For each watched camera take the
-        # modalities it actually produces, intersected with the config's modality selection.
-        self._panels: list[tuple[str, str]] = []
-        for name in self._cam_names:
-            cam_mods = list(cams_by_name[name].data_types)
-            mods = cam_mods if config.modalities is None else [m for m in config.modalities if m in cam_mods]
-            self._panels.extend((name, m) for m in mods)
+        # Built before super().__init__, which calls wanted_streams. A panel is one (camera, modality) grid column.
+        cams_by_name = mounted_cameras(task.simulator)
+        self._panels: list[tuple[str, str]] = select_camera_modalities(cams_by_name, config.cameras, config.modalities)
         if not self._panels:
             logger.warning(f"CameraVizPlugin: selected modalities {config.modalities} match no camera output.")
 
@@ -73,7 +58,9 @@ class CameraVizPlugin(CameraConsumerPlugin):
         self._multi_modality = {name for name, n in per_cam.items() if n > 1}
 
         self._env_ids = list(config.env_ids)
-        self._depth_range = (config.depth_range[0], config.depth_range[1]) if config.depth_range else (0.01, 5.0)
+        self._depth_range = (
+            (config.depth_range[0], config.depth_range[1]) if config.depth_range else DEFAULT_DEPTH_RANGE
+        )
 
         # Panels + env_ids are set, so wanted_streams() works: validate streams and register the
         # publish/close callbacks. Fields below use self.config / self.control_hz (set by super).
@@ -124,7 +111,7 @@ class CameraVizPlugin(CameraConsumerPlugin):
             for name, modality in self._panels:
                 packet = frames.get((name, modality, env))
                 if packet is None:
-                    w, h = self._cell_wh.get(name, (128, 128))
+                    w, h = self._cell_wh[name]
                     views.append(self._missing_tile(w, h))
                 else:
                     if modality == "depth":

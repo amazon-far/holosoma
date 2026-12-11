@@ -18,7 +18,6 @@ python tests/nightly/nightly.py exp:g1-29dof logger:wandb simulator:isaacsim
 ### `run_summary.py`
 Generates a summary of recent nightly runs and posts to Slack. Automatically includes a link to the most recent wandb report at the top of the message.
 
-Usage:
 The message also carries a performance trend for each configuration in `TREND_CELLS`,
 reported as its own block because the metric is not comparable across them. A
 configuration with too little history is skipped with a printed reason, so adding one
@@ -63,6 +62,7 @@ from `PERF_TREND_VIEW_URL_<CELL>` (see [Environment Variables](#environment-vari
 With that variable unset the link falls back to the whole project, which shows every
 configuration at once.
 
+Usage:
 ```bash
 # Print summary to console
 uv run --script ./tests/nightly/run_summary.py

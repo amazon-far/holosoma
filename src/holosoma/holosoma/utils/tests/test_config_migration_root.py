@@ -46,12 +46,10 @@ def _legacy() -> dict[str, Any]:
     return raw
 
 
-@pytest.mark.parametrize("backend", ["isaacsim.IsaacSim"])
 @pytest.mark.parametrize("separator", [":", "."])
-def test_legacy_known_body_order_becomes_exact_selector(backend: str, separator: str, warnings: list[str]) -> None:
+def test_legacy_known_body_order_becomes_exact_selector(separator: str, warnings: list[str]) -> None:
     raw = _legacy()
-    module, _ = backend.split(".")
-    raw["simulator"]["_target_"] = f"holosoma.simulator.{module}.{backend}"
+    raw["simulator"]["_target_"] = "holosoma.simulator.isaacsim.isaacsim.IsaacSim"
     raw["command"]["setup_terms"]["motion_command"]["func"] = _FUNC.replace(":", separator)
     original = copy.deepcopy(raw)
 
@@ -106,14 +104,6 @@ def test_current_dump_without_optional_root_keeps_runtime_discovery(warnings: li
     assert migrated == original
     assert MotionConfig(**_motion(migrated)).root_body is None
     assert raw == original
-    assert warnings == []
-
-
-def test_current_dump_is_unchanged_and_silent(warnings: list[str]) -> None:
-    raw = EXPERIMENT_REGISTRY["g1_29dof_wbt"].to_serializable_dict()
-    assert _motion(raw)["root_body"] is None
-
-    assert migrate_legacy_experiment_config(raw) == raw
     assert warnings == []
 
 

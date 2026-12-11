@@ -13,28 +13,21 @@ from holosoma_inference.policies.native_runner import NativeContextualRunner
 
 
 def _select_policy_class(config: InferenceConfig):
-    """Determine policy class from a contextual section, an explicit ``policy_type``, or the heuristic.
+    """Determine the policy class for ``config``.
 
     Resolution order:
 
-    0. ``config.contextual`` selects the depth-conditioned policy, mirroring ``make_policy`` in C++,
-       and a ``TrackerTaskConfig`` task the Holosoma tracker runner.
-    1. ``config.task.policy_type`` (when set) against the ``holosoma.policies.by_type``
-       entry-point group. This lets extensions register custom policy classes keyed by an
-       explicit type string -- the same mechanism the standalone ``run_policy`` path uses --
-       so a service launched with an extension preset resolves to the same class. The field
-       is optional (only some ``TaskConfig`` subclasses define it), hence ``getattr``; an
-       unregistered ``policy_type`` falls through to the heuristic rather than hard-failing.
-    2. The ``holosoma.policies.wbt`` / ``holosoma.policies.locomotion`` groups (keyed by
-       ``robot_type``) plus a ``motion_command`` observation heuristic.
-
-    All lookups are by string against entry-point groups, so core never imports or names
-    extension-private policy classes.
+    1. A ``config.contextual`` section selects the depth-conditioned runner, and a ``TrackerTaskConfig``
+       task the tracker runner.
+    2. ``config.task.policy_type``, when set, against the ``holosoma.policies.by_type`` entry-point group.
+       An unregistered type falls through to step 3.
+    3. The ``holosoma.policies.wbt`` / ``holosoma.policies.locomotion`` groups, keyed by ``robot_type``,
+       chosen by whether ``actor_obs`` contains ``motion_command``.
     """
     from holosoma_inference.policies.native_runner import NativeLocomotionRunner, NativeWbtRunner
     from holosoma_inference.pycompat import entry_points
 
-    # 0. A contextual section selects the depth-conditioned policy, as make_policy does in C++.
+    # 1. A contextual section selects the depth-conditioned policy, as make_policy does in C++.
     if getattr(config, "contextual", None) is not None:
         return NativeContextualRunner
     if isinstance(config.task, TrackerTaskConfig):
@@ -42,15 +35,15 @@ def _select_policy_class(config: InferenceConfig):
 
         return NativeTrackerRunner
 
-    # 1. Explicit policy_type -> by_type entry-point group.
+    # 2. Explicit policy_type -> by_type entry-point group.
     policy_type = getattr(config.task, "policy_type", None)
     if policy_type:
         for ep in entry_points(group="holosoma.policies.by_type"):
             if ep.name == policy_type:
                 return ep.load()
-        # policy_type set but unregistered: fall through to the heuristic below.
+        # policy_type set but unregistered: fall through to step 3.
 
-    # 2. robot_type-keyed groups + observation heuristic.
+    # 3. robot_type-keyed groups + observation heuristic.
     robot_type = config.robot.robot_type
     actor_obs = config.observation.obs_dict.get("actor_obs", [])
 
@@ -70,8 +63,8 @@ class DualModePolicy:
     """Wraps two policy instances (potentially different classes) with X-button switching.
 
     The primary policy is fully initialized and owns the hardware (SDK, interface,
-    input handlers). The secondary policy reuses the primary's hardware via the
-    _shared_hardware_source guard pattern in BasePolicy.
+    input handlers). The secondary policy is constructed with ``shared_hardware=primary``
+    and reuses it.
 
     Press X (joystick) or x (keyboard) to switch between policies at runtime.
     The existing Select/1-9 multi-model switching still works within each policy.
@@ -149,7 +142,6 @@ class DualModePolicy:
         target = self.secondary if self.active is self.primary else self.primary
         target_label = "secondary" if target is self.secondary else "primary"
 
-        # Update KP/KD on the shared interface for the target policy
         target._resolve_control_gains()
 
         # Carry over joystick key_states so edge detection doesn't see a false
@@ -204,7 +196,7 @@ class DualModePolicy:
                         f"RL FPS: {self.active.latency_tracker.get_fps():.2f} | "
                         f"{self.active.latency_tracker.get_stats_str()}"
                     )
-                    self.active.logger.info(debug_str, flush=True)
+                    self.active.logger.info(debug_str)
 
                 self.active.rate.sleep()
 

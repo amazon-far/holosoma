@@ -21,6 +21,17 @@ py::array_t<double> array(const std::vector<double>& values) {
   std::copy(values.begin(), values.end(), out.mutable_data());
   return out;
 }
+GeneralWBTPolicy& as_general_wbt(Policy& policy, const char* error) {
+  auto* wbt = dynamic_cast<GeneralWBTPolicy*>(&policy.policy());
+  if (!wbt) throw py::value_error(error);
+  return *wbt;
+}
+void set_elapsed_seconds(live::WbtPolicy& core, std::optional<double> elapsed) {
+  if (elapsed)
+    core.SetElapsedSecondsFn([value = *elapsed] { return value; });
+  else
+    core.SetElapsedSecondsFn({});
+}
 }  // namespace
 
 PYBIND11_MODULE(_native, m) {
@@ -69,8 +80,6 @@ PYBIND11_MODULE(_native, m) {
       .def_readwrite("quat", &ReferenceWindow::quat)
       .def_readwrite("current", &ReferenceWindow::current)
       .def_readwrite("pos", &ReferenceWindow::pos);
-  // Keep the former engine name source-compatible while exposing the public front door.
-  using InferenceEngine = Policy;
   py::class_<Policy>(m, "Policy", py::dynamic_attr())
       .def(py::init<const std::string&, const std::string&>(), py::arg("preset"), py::arg("checkpoint") = "")
       .def_static(
@@ -132,36 +141,25 @@ PYBIND11_MODULE(_native, m) {
       .def(
           "set_root_pose_valid",
           [](Policy& policy, bool valid) {
-            auto* wbt = dynamic_cast<GeneralWBTPolicy*>(&policy.policy());
-            if (!wbt) throw py::value_error("A world root pose requires a live WBT checkpoint");
-            wbt->set_root_pose_valid(valid);
+            as_general_wbt(policy, "A world root pose requires a live WBT checkpoint").set_root_pose_valid(valid);
           },
           py::arg("valid"))
       .def(
           "set_elapsed_seconds",
           [](Policy& policy, std::optional<double> elapsed) {
-            auto* tracker = dynamic_cast<GeneralWBTPolicy*>(&policy.policy());
-            if (!tracker) throw py::value_error("Elapsed reference time requires live WBT");
-            if (elapsed)
-              tracker->core().SetElapsedSecondsFn([value = *elapsed] { return value; });
-            else
-              tracker->core().SetElapsedSecondsFn({});
+            set_elapsed_seconds(as_general_wbt(policy, "Elapsed reference time requires live WBT").core(), elapsed);
           },
           py::arg("elapsed_seconds"))
       .def("set_control_interval",
            [](Policy& policy, double interval) {
-             auto* tracker = dynamic_cast<GeneralWBTPolicy*>(&policy.policy());
-             if (!tracker) throw py::value_error("Reference control interval requires live WBT");
-             tracker->core().SetControlInterval(interval);
+             as_general_wbt(policy, "Reference control interval requires live WBT").core().SetControlInterval(interval);
            })
       .def("reset_heading",
            [](Policy& policy) {
-             auto* tracker = dynamic_cast<GeneralWBTPolicy*>(&policy.policy());
-             if (!tracker) throw py::value_error("Reference heading reset requires live WBT");
-             tracker->core().ResetHeading();
+             as_general_wbt(policy, "Reference heading reset requires live WBT").core().ResetHeading();
            })
       .def("step",
-           [](InferenceEngine& engine, py::array_t<float, py::array::c_style | py::array::forcecast> obs) {
+           [](Policy& engine, py::array_t<float, py::array::c_style | py::array::forcecast> obs) {
              auto values = observation(obs);
              std::vector<double> result;
              {
@@ -170,11 +168,11 @@ PYBIND11_MODULE(_native, m) {
              }
              return array(result);
            })
-      .def("step_state", &InferenceEngine::step_state, py::arg("state"), py::arg("advance_phase") = true,
+      .def("step_state", &Policy::step_state, py::arg("state"), py::arg("advance_phase") = true,
            py::call_guard<py::gil_scoped_release>())
-      .def("set_state", &InferenceEngine::set_state)
+      .def("set_state", &Policy::set_state)
       .def("infer_offsets",
-           [](InferenceEngine& e, const RobotState& state) {
+           [](Policy& e, const RobotState& state) {
              std::vector<double> result;
              {
                py::gil_scoped_release release;
@@ -183,39 +181,39 @@ PYBIND11_MODULE(_native, m) {
              return array(result);
            })
       .def("command",
-           [](InferenceEngine& e, const std::string& name) {
+           [](Policy& e, const std::string& name) {
              auto command = state_command_from_string(name);
              if (!command) throw py::value_error("Unknown state command: " + name);
              e.command(*command);
            })
-      .def("velocity", [](InferenceEngine& e, double x, double y, double yaw) { e.velocity({x, y, yaw}); })
-      .def("update_phase", &InferenceEngine::update_phase)
-      .def("reset", &InferenceEngine::reset)
-      .def_property_readonly("active", [](const InferenceEngine& e) { return e.policy().use_policy_action(); })
-      .def_property_readonly("ready", [](const InferenceEngine& e) { return e.policy().get_ready_state(); })
-      .def_property_readonly("active_index", [](const InferenceEngine& e) { return e.policy().active_index(); })
+      .def("velocity", [](Policy& e, double x, double y, double yaw) { e.velocity({x, y, yaw}); })
+      .def("update_phase", &Policy::update_phase)
+      .def("reset", &Policy::reset)
+      .def_property_readonly("active", [](const Policy& e) { return e.policy().use_policy_action(); })
+      .def_property_readonly("ready", [](const Policy& e) { return e.policy().get_ready_state(); })
+      .def_property_readonly("active_index", [](const Policy& e) { return e.policy().active_index(); })
       .def_property_readonly("motion_timestep",
-                             [](const InferenceEngine& e) -> std::optional<int> {
+                             [](const Policy& e) -> std::optional<int> {
                                const auto* wbt = dynamic_cast<const WholeBodyTrackingPolicy*>(&e.policy());
                                return wbt ? std::optional<int>(wbt->motion_timestep()) : std::nullopt;
                              })
       .def_property_readonly("initial_motion",
-                             [](const InferenceEngine& e) {
+                             [](const Policy& e) {
                                const auto* wbt = dynamic_cast<const WholeBodyTrackingPolicy*>(&e.policy());
                                if (!wbt)
                                  throw py::value_error("Only embedded-motion WBT has an initial motion reference");
                                return array(wbt->initial_motion());
                              })
-      .def_property_readonly("last_observation", [](const InferenceEngine& e) { return e.policy().last_observation(); })
-      .def_property_readonly("joint_kp", [](const InferenceEngine& e) { return e.policy().joint_kp(); })
-      .def_property_readonly("joint_kd", [](const InferenceEngine& e) { return e.policy().joint_kd(); })
+      .def_property_readonly("last_observation", [](const Policy& e) { return e.policy().last_observation(); })
+      .def_property_readonly("joint_kp", [](const Policy& e) { return e.policy().joint_kp(); })
+      .def_property_readonly("joint_kd", [](const Policy& e) { return e.policy().joint_kd(); })
       // The active contextual model's declared depth preprocessing as a dict
       // (near_m, far_m, invalid_fill, raw_shape_hw, resize, name; the last
       // three None when undeclared), or None when it declares none or the
       // policy is not contextual.
       .def_property_readonly(
           "depth_contract",
-          [](const InferenceEngine& e) -> py::object {
+          [](const Policy& e) -> py::object {
             const auto* contextual = dynamic_cast<const ContextualPolicy*>(&e.policy());
             if (!contextual) return py::none();
             const auto contract = contextual->core().depth_contract();
@@ -232,15 +230,7 @@ PYBIND11_MODULE(_native, m) {
             out["name"] = contract->name ? py::object(py::str(*contract->name)) : py::object(py::none());
             return std::move(out);
           })
-      .def_property_readonly("velocity_zero_requests", &InferenceEngine::velocity_zero_requests);
-
-  // The serialized-config preview constructor remains available for existing callers.
-  m.def(
-      "InferenceEngine",
-      [](const std::string& config, bool autostart) {
-        return std::make_unique<Policy>(config_from_yaml(config), autostart);
-      },
-      py::arg("config"), py::arg("autostart") = true);
+      .def_property_readonly("velocity_zero_requests", &Policy::velocity_zero_requests);
 
   py::class_<live::RobotObservation>(m, "LiveRobotObservation")
       .def(py::init<>())
@@ -279,10 +269,7 @@ PYBIND11_MODULE(_native, m) {
           "step",
           [](live::WbtPolicy& p, const live::RobotObservation& obs, const live::WbtReferenceSequence& ref,
              std::optional<double> elapsed_seconds) {
-            if (elapsed_seconds)
-              p.SetElapsedSecondsFn([value = *elapsed_seconds] { return value; });
-            else
-              p.SetElapsedSecondsFn({});
+            set_elapsed_seconds(p, elapsed_seconds);
             std::array<float, live::kActionDim> offsets{};
             {
               py::gil_scoped_release release;

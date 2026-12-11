@@ -32,9 +32,7 @@ if TYPE_CHECKING:
 _FORBID_EXTRA = ConfigDict(extra="forbid")
 _FORBID_EXTRA_WITH_PATTERN = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
-# Camera data types. "rgb" and "depth" are implemented.
 CameraDataType = Literal["rgb", "depth"]
-CAMERA_DATA_TYPES = cast("tuple[CameraDataType, ...]", get_args(CameraDataType))
 
 # Isaac Sim camera projections exposed by Isaac Lab's PinholeCameraCfg/FisheyeCameraCfg.
 IsaacSimCameraProjectionType = Literal[
@@ -410,6 +408,14 @@ class LidarBodyFilterConfig:
         return self
 
 
+def _validate_near_far(owner: str, near: float, far: float) -> None:
+    """Raise ``ValueError`` unless ``0 <= near < far`` and both are finite."""
+    if not math.isfinite(near) or near < 0.0:
+        raise ValueError(f"{owner}.near must be finite and >= 0, got {near}.")
+    if not math.isfinite(far) or far <= near:
+        raise ValueError(f"{owner}.far must be finite and > near, got {near}..{far}.")
+
+
 def _validate_mesh_prim_paths(paths: list[str] | None, owner: str) -> None:
     """Reject an empty explicit list or blank entries; ``None`` means automatic discovery."""
     if paths is not None and (not paths or any(not path.strip() for path in paths)):
@@ -716,10 +722,7 @@ class CameraSensorConfig:
             raise ValueError(
                 f"CameraSensorConfig.vertical_fov must be finite and in (0, 180), got {self.vertical_fov}."
             )
-        if not math.isfinite(self.near) or self.near < 0.0:
-            raise ValueError(f"CameraSensorConfig.near must be finite and >= 0, got {self.near}.")
-        if not math.isfinite(self.far) or self.far <= self.near:
-            raise ValueError(f"CameraSensorConfig.far must be finite and > near, got {self.near}..{self.far}.")
+        _validate_near_far("CameraSensorConfig", self.near, self.far)
         if not self.data_types:
             raise ValueError("CameraSensorConfig must request at least one data_type.")
         if self.isaacsim.renderer == "raycast":
@@ -825,10 +828,7 @@ class LidarSensorConfig:
 
     @model_validator(mode="after")
     def validate_lidar(self) -> LidarSensorConfig:
-        if not math.isfinite(self.near) or self.near < 0.0:
-            raise ValueError(f"LidarSensorConfig.near must be finite and >= 0, got {self.near}.")
-        if not math.isfinite(self.far) or self.far <= self.near:
-            raise ValueError(f"LidarSensorConfig.far must be finite and > near, got {self.near}..{self.far}.")
+        _validate_near_far("LidarSensorConfig", self.near, self.far)
         validate_decimation_like(self.update_decimation, field="LidarSensorConfig update_decimation")
         if self.mount.target_kind == "actor" and self.mount.target == "robot":
             raise ValueError(

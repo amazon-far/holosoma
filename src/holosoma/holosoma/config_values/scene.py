@@ -29,14 +29,9 @@ _SMALL_BOX_USD = "holosoma/data/scene_objects/boxes/small_box.usda"
 # No scene assets (the default).
 empty = SceneConfig()
 
-# Showcase scene for the object-managers example (holosoma/examples/object_managers_demo.py):
-# combines BOTH asset kinds in one scene so the demo exercises the full surface —
-#   - standalone rigid bodies: a free box, a second free box with a configured initial
-#     velocity (so reset/jitter velocity-restore is observable), and a static pillar;
-#   - a 1->N scene FILE that expands to 'scene_free_box' (free) + 'scene_static_post' (static).
-# Tri-format on every asset (usd for IsaacSim, urdf/xml for MuJoCo) so the
-# same preset runs under all four backends. Names are the ObjectRegistry keys the managers
-# address: free bodies = {free_box, moving_box, scene_free_box}, static = {pillar, scene_static_post}.
+# Showcase scene for holosoma/examples/object_managers_demo.py: standalone rigid bodies (a free box, a free
+# box with an initial velocity, a static pillar) and a scene file that expands to 'scene_free_box' (free) +
+# 'scene_static_post' (static). Every asset has usd and urdf/xml forms, so it runs on all three backends.
 object_managers_demo = SceneConfig(
     rigid_objects={
         "free_box": RigidObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[0.4, 0.0, 0.6]),
@@ -61,8 +56,6 @@ object_managers_demo = SceneConfig(
     },
 )
 
-# Production scene presets only. Test-only scenes are added at test time by
-# tests/simulators/_scene_presets.register() (see this module's docstring).
 SCENE_REGISTRY.add("empty", empty)
 SCENE_REGISTRY.add("object-managers-demo", object_managers_demo)
 SCENE_REGISTRY.add("g1_29dof_wbt_object", g1_29dof_wbt_object_scene)

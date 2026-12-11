@@ -230,7 +230,6 @@ class BridgeConfig:
     enabled: bool = False
     """Whether to enable the bridge."""
 
-    # Core bridge settings (from holosoma_inference BaseSimulator)
     use_joystick: bool = False
     """Whether to enable joystick/wireless controller support."""
 
@@ -240,7 +239,6 @@ class BridgeConfig:
     joystick_type: str = "xbox"
     """Type of joystick controller."""
 
-    # SDK connection settings
     domain_id: int = 0
     """Domain ID for robot communication."""
 
@@ -256,7 +254,6 @@ class BridgeConfig:
     bridge's largest performance setting, traded against state freshness. See
     ``holosoma/bridge/README.md``."""
 
-    # ROS settings
     use_ros: bool = False
     """Whether to use ROS for communication."""
 
@@ -306,23 +303,7 @@ class SimulatorInitConfig:
     """Enable debug visualization (gantry lines, etc.)."""
 
     viewer: ViewerConfig = field(default_factory=ViewerConfig)
-    """Interactive viewer camera configuration.
-
-    Configures camera tracking for the interactive viewer with advanced features:
-    - Multiple camera modes (Fixed, Spherical, Cartesian)
-    - Camera smoothing for stable viewing
-    - Robot tracking with configurable body attachment
-
-    Example:
-        viewer=ViewerConfig(
-            enabled=True,
-            camera=SphericalCameraConfig(
-                distance=3.0,
-                azimuth=45.0,
-                elevation=30.0,
-            ),
-        )
-    """
+    """Interactive viewer camera configuration."""
 
     reset_manager: ResetManagerConfig = field(default_factory=ResetManagerConfig)
     """Reset event manager configuration."""
@@ -334,23 +315,8 @@ class SimulatorInitConfig:
     """Isaac Sim AppLauncher options (rendering mode + Kit/carb args)."""
 
     mujoco_backend: MujocoBackend = MujocoBackend.CLASSIC
-    """MuJoCo physics backend selection.
-
-    Determines which MuJoCo backend to use for physics simulation:
-    - 'classic': CPU-based single environment (backward compatible, default)
-    - 'warp': GPU-accelerated multi-environment with mujoco_warp
-
-    This setting only applies when using the MuJoCo simulator (name='mujoco').
-    For other simulators (isaacsim), this field is ignored.
-
-    Command line usage:
-        --simulator.config.mujoco-backend=warp
-        --simulator.config.mujoco-backend=classic
-
-    Or use the syntactic sugar configs:
-        simulator:mujoco   (uses classic backend)
-        simulator:mjwarp   (uses warp backend)
-    """
+    """MuJoCo physics backend: ``classic`` (CPU, single environment) or ``warp`` (GPU, multi-environment
+    via mujoco_warp). Ignored by other simulators."""
 
     bridge: BridgeConfig = field(default_factory=BridgeConfig)
     """Robot SDK bridge configuration."""

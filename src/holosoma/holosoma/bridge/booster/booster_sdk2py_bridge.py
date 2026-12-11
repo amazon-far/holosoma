@@ -34,7 +34,6 @@ class BoosterSdk2Bridge(BasicSdk2Bridge):
 
         from booster_robotics_sdk import ChannelFactory
 
-        # Use bridge config for domain_id and interface
         domain_id = self.bridge_config.domain_id
 
         # Note: holosoma_inference/booster is not using interface
@@ -45,9 +44,7 @@ class BoosterSdk2Bridge(BasicSdk2Bridge):
         robot_type = self.sdk_robot_type
         if robot_type in self.SUPPORTED_ROBOT_TYPES:
             self.LowCmd = LowCmd
-            self.LowState = LowState
             self.LowCmdType = LowCmdType
-            self.MotorCmd = MotorCmd
             self.low_cmd = self.LowCmd()
             if self.motor_type == "serial":
                 self.low_cmd.cmd_type = self.LowCmdType.SERIAL
@@ -57,21 +54,17 @@ class BoosterSdk2Bridge(BasicSdk2Bridge):
             self.low_cmd.motor_cmd = self.motor_cmds
             self._pending_low_cmd = self.low_cmd
         else:
-            # Raise an error if robot_type is not valid
             raise ValueError(f"Invalid robot type '{robot_type}'. Booster SDK supports: {self.SUPPORTED_ROBOT_TYPES}")
 
-        # Booster sdk message
         self.low_state = LowState()
         self.low_state.motor_state_serial = [MotorState() for _ in range(self.num_motor)]
         self.low_state.motor_state_parallel = [MotorState() for _ in range(self.num_motor)]
 
-        # Initialize Booster SDK components (factory should be initialized by SimulatorBridge)
         self.low_state_puber = B1LowStatePublisher()
         self.low_cmd_suber = B1LowCmdSubscriber(self._on_low_cmd)
         self.low_state_puber.InitChannel()
         self.low_cmd_suber.InitChannel()
         logger.info("Booster SDK components initialized successfully")
-        # TODO: wireless controller for booster
 
     def _on_low_cmd(self, msg: Any) -> None:
         """Receive the latest complete command from the SDK callback."""
@@ -85,9 +78,6 @@ class BoosterSdk2Bridge(BasicSdk2Bridge):
 
     def publish_low_state(self) -> None:
         """Publish Booster low-level state using simulator-agnostic interface."""
-        if self.low_state_puber is None:
-            return
-
         num_motors = self.num_motor
         imu = self.low_state.imu_state
 
@@ -122,16 +112,10 @@ class BoosterSdk2Bridge(BasicSdk2Bridge):
         if low_cmd is None:
             return self.torques
 
-        try:
-            motor_cmds = list(low_cmd.motor_cmd)
-            tau_ff = np.array([motor_cmds[i].tau for i in range(self.num_motor)])
-            kp = np.array([motor_cmds[i].kp for i in range(self.num_motor)])
-            kd = np.array([motor_cmds[i].kd for i in range(self.num_motor)])
-            q_target = np.array([motor_cmds[i].q for i in range(self.num_motor)])
-            dq_target = np.array([motor_cmds[i].dq for i in range(self.num_motor)])
-
-            # Use shared PD computation
-            return self._compute_pd_torques(tau_ff, kp, kd, q_target, dq_target)
-        except Exception as e:
-            logger.error(f"Error computing torques: {e}")
-            raise
+        motor_cmds = list(low_cmd.motor_cmd)
+        tau_ff = np.array([motor_cmds[i].tau for i in range(self.num_motor)])
+        kp = np.array([motor_cmds[i].kp for i in range(self.num_motor)])
+        kd = np.array([motor_cmds[i].kd for i in range(self.num_motor)])
+        q_target = np.array([motor_cmds[i].q for i in range(self.num_motor)])
+        dq_target = np.array([motor_cmds[i].dq for i in range(self.num_motor)])
+        return self._compute_pd_torques(tau_ff, kp, kd, q_target, dq_target)

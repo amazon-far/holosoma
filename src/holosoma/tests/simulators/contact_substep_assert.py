@@ -22,9 +22,7 @@ forces: a slot is legitimately zero whenever the body is airborne at that subste
 The robot is unactuated, so it settles into a resting sprawl — sustained ground contact, with
 enough solver jitter for consecutive substeps to differ.
 
-Teardown on some backends can kill the process before stdout flushes and can corrupt the exit
-code, so success is reported via an ``OK`` sentinel in ``--result-file`` followed by ``os._exit``
-(the _run_harness.py contract, as in behavior_assert.py).
+Success is reported via an ``OK`` sentinel in ``--result-file`` (see ``run_and_hard_exit``).
 
 Usage:
   python contact_substep_assert.py --simulator mujoco                 # ClassicBackend, 1 env, cpu
@@ -40,7 +38,7 @@ import pathlib
 import sys
 
 # tests/simulators/ has an isaacsim/ subpackage that would shadow the real IsaacSim package if it
-# lands on sys.path[0] when run as a script — drop it (mirrors static_move_assert.py).
+# lands on sys.path[0] when run as a script — drop it (mirrors the sibling harnesses).
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
@@ -89,13 +87,10 @@ def _check(sim, num_envs: int) -> tuple[list[str], list[str]]:
     failures = []
 
     # The recorder records on POST_STEP, which simulate_at_each_physics_step emits after the step.
-    def physics_step():
-        sim.simulate_at_each_physics_step()
-
     def control_step():
         sim.hooks.emit(Phase.FRAME_BEGIN)
         for _ in range(decimation):
-            physics_step()
+            sim.simulate_at_each_physics_step()
 
     want = (num_envs, decimation, sim.num_bodies, 3)
     if tuple(buffer.shape) != want:
@@ -116,7 +111,7 @@ def _check(sim, num_envs: int) -> tuple[list[str], list[str]]:
     sim.hooks.emit(Phase.FRAME_BEGIN)
     snapshots = []
     for _ in range(decimation):
-        physics_step()
+        sim.simulate_at_each_physics_step()
         snapshots.append(buffer.clone())
 
     for i in range(decimation):
@@ -152,10 +147,10 @@ def _check(sim, num_envs: int) -> tuple[list[str], list[str]]:
     # because the decimation divides evenly, so a dead frame-begin hook would go unnoticed.
     if decimation > 1:
         for _ in range(decimation - 1):
-            physics_step()
+            sim.simulate_at_each_physics_step()
         buffer.fill_(float("nan"))
         sim.hooks.emit(Phase.FRAME_BEGIN)
-        physics_step()
+        sim.simulate_at_each_physics_step()
         if bool(buffer[:, 0].isnan().any()):
             failures.append("RESTARTS: FRAME_BEGIN did not re-anchor the next substep to slot 0")
         for i in range(1, decimation):

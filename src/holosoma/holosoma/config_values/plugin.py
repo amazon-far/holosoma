@@ -27,7 +27,7 @@ from holosoma.config_types.plugin import (
     ROS2PointCloudPluginConfig,
     ROS2PointCloudRoute,
 )
-from holosoma.config_values.robot import yam
+from holosoma.config_values.robot import _YAM_GRIPPER_CLOSED, _YAM_GRIPPER_OPEN, yam
 from holosoma.utils.config_registry import ConfigRegistry, deprecated_defaults_alias
 
 PLUGIN_REGISTRY = ConfigRegistry(PluginConfig, group="holosoma.config.plugin")
@@ -38,11 +38,11 @@ yam_trajectory = JointTrajectoryPluginConfig(
     waypoints=[
         JointWaypoint(time=2.0, targets={"joint2": 0.8, "joint3": 0.6, "joint4": 0.3}),
         JointWaypoint(time=2.75),
-        JointWaypoint(time=3.25, targets={"#gripper": -0.04}),
+        JointWaypoint(time=3.25, targets={"#gripper": _YAM_GRIPPER_CLOSED}),
         JointWaypoint(time=4.0),
         JointWaypoint(time=6.0, targets={"joint1": 0.8, "joint2": 1.2, "joint6": 0.6}),
         JointWaypoint(time=6.75),
-        JointWaypoint(time=7.25, targets={"#gripper": -0.003}),
+        JointWaypoint(time=7.25, targets={"#gripper": _YAM_GRIPPER_OPEN}),
         JointWaypoint(time=8.0),
         JointWaypoint(time=10.0, targets=yam.default_dof_positions()),
         JointWaypoint(time=10.75),
@@ -56,9 +56,7 @@ yam_trajectory = JointTrajectoryPluginConfig(
 )
 PLUGIN_REGISTRY.add("yam-trajectory", yam_trajectory)
 
-# `none` disables a slot (plugin.<key>:none), mirroring every other config family's `none`
-# preset. Unlike the scalar families (which register a literal None), this dict field
-# registers a real no-op config so the field type stays uniform.
+# `plugin.<key>:none` disables a slot.
 none = PLUGIN_REGISTRY.add("none", NoOpPluginConfig())
 
 # ROS2 example presets. Their impls import rclpy (optional dep: holosoma[ros2]); the
@@ -66,8 +64,8 @@ none = PLUGIN_REGISTRY.add("none", NoOpPluginConfig())
 clock_publish = PLUGIN_REGISTRY.add("clock_publish", ClockPublishPluginConfig())
 gantry_control = PLUGIN_REGISTRY.add("gantry_control", GantryControlPluginConfig())
 
-# Robot-attached frame pose/velocity as nav_msgs/Odometry. Defaults to the robot root for backward
-# compatibility; body_name + position/orientation can select an offset frame on any robot body.
+# Robot-attached frame pose/velocity as nav_msgs/Odometry. Defaults to the robot root; body_name +
+# position/orientation can select an offset frame on any robot body.
 odometry = PLUGIN_REGISTRY.add("odometry", ROS2OdometryPluginConfig())
 
 # Co-simulation head: share state with a renderer process and take remote cameras' images from it, e.g.
@@ -167,11 +165,8 @@ ros2_waist_depth_color = PLUGIN_REGISTRY.add(
     ),
 )
 
-# Both at once from ONE node: each waist camera published as raw metric depth (32FC1) AND colorized
-# RGB (jpeg) — the machine-readable stream for perception plus the human-viewable stream for
-# rviz/teleop. The raw and colorized routes for a camera share the same (camera, depth) stream key,
-# so the consumer does ONE cached device->host copy per camera and each route encodes it its own way
-# (no extra render/copy cost). Pair with a waist rig.
+# Each waist camera as raw metric depth (32FC1) and colorized jpeg from one node, sharing one host copy per camera.
+# Pair with a waist rig.
 ros2_waist_depth_raw_and_color = PLUGIN_REGISTRY.add(
     "ros2-waist-depth-raw+color",
     ROS2ImagePluginConfig(

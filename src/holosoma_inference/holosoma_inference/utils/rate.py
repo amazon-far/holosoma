@@ -3,14 +3,10 @@ import time
 
 
 class PreciseRateLimiter:
-    """
-    High-precision rate limiter using time.perf_counter() for nanosecond accuracy
+    """Thread-safe rate limiter that sleeps until period-spaced deadlines on ``time.perf_counter()``.
 
-    Features:
-    - Uses time.perf_counter() for highest precision time measurement
-    - Automatic drift compensation
-    - Thread-safe
-    - Supports dynamic frequency adjustment
+    Deadlines advance by one period per cycle, so sleep overshoot does not accumulate. A cycle that
+    overruns its deadline returns immediately and restarts the schedule from the current time.
     """
 
     def __init__(self, frequency: float, max_sleep_time: float = 0.1):
@@ -28,7 +24,6 @@ class PreciseRateLimiter:
         # Time control variables
         self._next_time = None
         self._last_sleep_time = 0.0
-        self._drift_compensation = 0.0
         self._lock = threading.Lock()
 
         # Statistics
@@ -46,11 +41,9 @@ class PreciseRateLimiter:
         with self._lock:
             current_time = time.perf_counter()
 
-            # Initialize next target time
             if self._next_time is None:
                 self._next_time = current_time + self.period
 
-            # Calculate required sleep time
             sleep_time = self._next_time - current_time
 
             # If already timed out, record drift and return immediately
@@ -64,25 +57,17 @@ class PreciseRateLimiter:
             # Segmented sleep for higher precision
             actual_sleep_time = 0.0
             while sleep_time > 0:
-                # Calculate this sleep time
                 this_sleep = min(sleep_time, self.max_sleep_time)
-
-                # Sleep
                 time.sleep(this_sleep)
-
-                # Update actual sleep time
                 actual_sleep_time += this_sleep
                 sleep_time -= this_sleep
 
-                # Check if interrupted
                 if sleep_time > 0:
                     current_time = time.perf_counter()
                     sleep_time = self._next_time - current_time
 
-            # Update next target time
             self._next_time += self.period
 
-            # Record statistics
             self._total_sleeps += 1
             self._last_sleep_time = actual_sleep_time
 
@@ -126,5 +111,4 @@ class PreciseRateLimiter:
             self._max_drift = 0.0
 
 
-# For backward compatibility, provide RateLimiter alias
 RateLimiter = PreciseRateLimiter

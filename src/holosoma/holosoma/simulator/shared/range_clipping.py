@@ -35,9 +35,7 @@ def clip_sensor_ranges(
     interval test relies on it to reject non-finite distances, so an infinite ``far`` would report a
     ``+inf`` miss as a hit.
     """
-    # The interval test alone rejects every non-finite value, because the sensor configs validate
-    # near and far as finite with near >= 0: NaN fails both comparisons, +inf fails ``<= far`` and
-    # -inf fails ``>= near``. A separate isfinite pass would re-read the whole frame to agree.
+    # NaN fails both comparisons, +inf fails ``<= far`` and -inf fails ``>= near``.
     hit_mask = (distances >= near) & (distances <= far)
     clip_values = {
         "none": float("inf"),

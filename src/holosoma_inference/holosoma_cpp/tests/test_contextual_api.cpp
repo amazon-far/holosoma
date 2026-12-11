@@ -48,7 +48,6 @@ TEST(ContextualApi, DepthFrameSizingDoesNotOverflowSignedInt) {
   EXPECT_EQ(spec.depth_frame_size(), 5046u);
   // Exercise the overflow boundary without allocating a multi-gigabyte ONNX tensor.
   spec.height = spec.width = 50000;
-  ASSERT_GT(2500000000ull, std::numeric_limits<int>::max());
   EXPECT_EQ(spec.depth_frame_size(), 2500000000ull);
 }
 

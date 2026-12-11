@@ -42,7 +42,6 @@ if TYPE_CHECKING:
     from holosoma.config_types.sensor import CameraSensorConfig
     from holosoma.utils.simulator_config import SimulatorType
 
-SKIP_EXIT_CODE = 77
 _ROLLED_CAM = "front_cam_rolled"
 
 
@@ -52,6 +51,23 @@ def _red_mask(env_img):
     g = env_img[..., 1].to(int)
     b = env_img[..., 2].to(int)
     return (r > g + 40) & (r > b + 40)
+
+
+def _make_dof_hold(sim, simulator: str, env_ids):
+    """Return a callable that restores the current joint pose with zero velocity on IsaacSim.
+
+    The robot is un-actuated, so its joints sag over settle steps and tilt the pelvis-mounted camera;
+    holding them keeps the body rigid. The callable is a no-op on MuJoCo, which does not show the drift.
+    """
+    spawn_dof_pos = sim.dof_pos.clone()
+
+    def hold() -> None:
+        if simulator == "isaacsim":
+            sim.dof_pos[env_ids] = spawn_dof_pos
+            sim.dof_vel[env_ids] = 0.0
+            sim.forward_kinematics()
+
+    return hold
 
 
 def _measure(mask):
@@ -195,21 +211,8 @@ def main() -> int:
     # Use the origins the simulator ACTUALLY placed the envs at (IsaacSim clones onto its own grid and
     # ignores the requested env_origins; sim.env_origins is reconciled to the real placement).
     env_origins = sim.env_origins
-    import torch as _torch
-
-    _all_ids = _torch.arange(n, device=device)
-    # Capture the spawn joint pose once so the pin can restore it: the robot is un-actuated, so
-    # holding only the ROOT still lets the JOINTS sag over the settle steps, tilting the pelvis a
-    # few degrees and shifting the pelvis-mounted camera a few px off-axis (a rare multi-env L/R
-    # asymmetry flake). Holding the joints rigid too removes the settle at its source.
-    _spawn_dof_pos = sim.dof_pos.clone()
-
-    def _hold_dof() -> None:
-        # Restore joints to the spawn pose with zero velocity. MuJoCo is unaffected by this flake.
-        if args.simulator == "isaacsim":
-            sim.dof_pos[_all_ids] = _spawn_dof_pos
-            sim.dof_vel[_all_ids] = 0.0
-            sim.forward_kinematics()
+    _all_ids = torch.arange(n, device=device)
+    _hold_dof = _make_dof_hold(sim, args.simulator, _all_ids)
 
     def _pin_robot() -> None:
         # Set the target root pose AND zero all velocities, hold the joints rigid, then read back to
@@ -217,8 +220,8 @@ def main() -> int:
         # dropped write lets the pelvis drift and drags its mounted camera off the panel (the
         # multi-env flake where a random env's panel leaves frame / lands off-center). Retry until it
         # sticks.
-        target_pos = env_origins + _torch.tensor(list(init.position), device=device)
-        target_rot = _torch.tensor(list(init.orientation_xyzw), device=device)
+        target_pos = env_origins + torch.tensor(list(init.position), device=device)
+        target_rot = torch.tensor(list(init.orientation_xyzw), device=device)
         for _ in range(3):
             robot_states = sim.get_actor_states(["robot"], _all_ids).clone()
             robot_states[:, :3] = target_pos
@@ -227,7 +230,7 @@ def main() -> int:
             sim.set_actor_states(["robot"], _all_ids, robot_states)
             _hold_dof()
             back = sim.get_actor_states(["robot"], _all_ids)
-            if _torch.allclose(back[:, :3], target_pos, atol=1e-3) and back[:, 7:].abs().max() < 1e-3:
+            if torch.allclose(back[:, :3], target_pos, atol=1e-3) and back[:, 7:].abs().max() < 1e-3:
                 break
 
     _pin_robot()
@@ -243,7 +246,7 @@ def main() -> int:
     # above let the pelvis drift and drag its mounted camera off the panel. Re-pinning restores the
     # exact pose, but on IsaacSim a root/joint write does NOT reach the render until physics has
     # stepped a few times to propagate it (an immediate render_sensors() after the write still shows
-    # the pre-pin drifted pose — measured ~4px off, tripping the margin-symmetry check). Stepping ~4
+    # the pre-pin drifted pose, which can trip the margin-symmetry check). Stepping ~4
     # frames with the joints held rigid (see _pin_robot) lands the corrected, centered pose in the
     # render on every backend without letting the robot drift again.
     _pin_robot()

@@ -52,7 +52,6 @@ def default_logger_config() -> LoggerConfig:
     return DisabledLoggerConfig(video=VideoConfig(enabled=False), base_dir="logs")
 
 
-# Use sim2sim-optimized configs from config_values.run_sim
 SIMULATOR_DEFAULTS = holosoma.config_values.run_sim.RUN_SIM_REGISTRY
 
 
@@ -66,7 +65,6 @@ class RunSimConfig:
         python -m holosoma.run_sim simulator:isaacsim robot:g1 terrain:terrain-locomotion-mix
     """
 
-    # Core components for simulation - using Annotated subcommands like ExperimentConfig
     simulator: Annotated[SimulatorConfig, UseRegistry(SIMULATOR_DEFAULTS)] = holosoma.config_values.run_sim.mujoco
 
     robot: Annotated[RobotConfig, UseRegistry(holosoma.config_values.robot.ROBOT_REGISTRY)] = (
@@ -106,14 +104,12 @@ class RunSimConfig:
         default_factory=dict
     )
 
-    # Minimal configs needed for FullSimConfig
     training: TrainingConfig = field(default_factory=default_training_config)
     logger: LoggerConfig = field(default_factory=default_logger_config)
 
     env_class: str = "holosoma.envs.simulation_task.SimulationTask"
     """Task class to construct. Must be a ``SimulationTask`` subclass."""
 
-    # Direct simulation timing control
     viewer_update_decimation: DecimationLike = "<60Hz"
     """Viewer render rate: a physics-step decimation, or a frequency string resolved against the
     physics rate."""

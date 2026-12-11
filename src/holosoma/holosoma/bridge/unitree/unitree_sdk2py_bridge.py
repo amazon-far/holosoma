@@ -4,7 +4,6 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
-from loguru import logger
 
 from holosoma.bridge.base.basic_sdk2py_bridge import BasicSdk2Bridge
 
@@ -25,6 +24,13 @@ class UnitreeSdk2Bridge(BasicSdk2Bridge):
     # Message type (HG for humanoid robots with 35 motors, GO2 for others).
     _MESSAGE_TYPE_NAMES = {"g1_29dof": "HG", "h1": "GO2", "h1-2": "HG", "go2_12dof": "GO2"}
 
+    def _robot_type_and_interface(self) -> tuple[str, str]:
+        """Return the validated SDK robot type and the network interface name (default ``eth0``)."""
+        robot_type = self.sdk_robot_type
+        if robot_type not in self.SUPPORTED_ROBOT_TYPES:
+            raise ValueError(f"Invalid robot type '{robot_type}'. Unitree SDK supports: {self.SUPPORTED_ROBOT_TYPES}")
+        return robot_type, self.bridge_config.interface or "eth0"
+
     def _init_sdk_components(self) -> None:
         """Initialize Unitree SDK-specific components."""
         # Imported here (not at module top level) so importing this module never loads the C++
@@ -39,44 +45,31 @@ class UnitreeSdk2Bridge(BasicSdk2Bridge):
             WirelessController,
         )
 
-        robot_type = self.sdk_robot_type
-
-        # Validate robot type first
-        if robot_type not in self.SUPPORTED_ROBOT_TYPES:
-            raise ValueError(f"Invalid robot type '{robot_type}'. Unitree SDK supports: {self.SUPPORTED_ROBOT_TYPES}")
-
+        robot_type, interface_name = self._robot_type_and_interface()
         sdk_robot_type = getattr(RobotType, self._ROBOT_TYPE_NAMES[robot_type])
         sdk_message_type = getattr(MessageType, self._MESSAGE_TYPE_NAMES[robot_type])
 
-        # Get network interface from config
-        interface_name = self.bridge_config.interface or "eth0"
-
-        # Create interface (handles DDS initialization internally)
+        # Handles DDS initialization internally.
         self.interface = UnitreeInterface(interface_name, sdk_robot_type, sdk_message_type)
         # SIM ONLY: this bridge is always the sim fake robot (never real hardware). Answer the
         # Unitree MotionSwitcher RPC so the operator driver's startup motion-release succeeds.
         self.interface.enable_motion_switcher_responder()
 
-        # Initialize data structures
         self.low_state = LowState(self.num_motor)
         self.low_cmd = MotorCommand(self.num_motor)
         self.wireless_controller = WirelessController()
         self.odom_state = OdomState()
 
     def low_cmd_handler(self, msg: Any = None) -> None:
-        """Handle Unitree low-level command messages."""
-        # Poll for incoming commands from DDS
+        """Poll DDS for the latest Unitree low-level command."""
         self.low_cmd = self.interface.read_incoming_command()
 
     def publish_low_state(self) -> None:
         """Publish Unitree low-level state using simulator-agnostic interface."""
-
-        # Get simulator data
         positions, velocities, accelerations = self._get_dof_states()
         actuator_forces = self._get_actuator_forces()
         quaternion, gyro, acceleration = self._get_base_imu_data()
 
-        # Populate motor state
         self.low_state.motor.q = positions.tolist()
         self.low_state.motor.dq = velocities.tolist()
         self.low_state.motor.ddq = accelerations.tolist()
@@ -87,18 +80,14 @@ class UnitreeSdk2Bridge(BasicSdk2Bridge):
         self.low_state.imu.omega = gyro.tolist()
         self.low_state.imu.accel = acceleration.tolist()
 
-        # Set timestamp (milliseconds)
-        self.low_state.tick = int(self.sim_time * 1e3)
+        self.low_state.tick = int(self.sim_time * 1e3)  # milliseconds
 
         # Publish (CRC calculated automatically in C++)
         self.interface.publish_low_state(self.low_state)
 
     def publish_wireless_controller(self) -> None:
         """Publish wireless controller data using unitree_interface."""
-        # Call base class to populate wireless_controller from joystick
         super().publish_wireless_controller()
-
-        # Publish using C++ interface
         if self.joystick is not None:
             self.interface.publish_wireless_controller(self.wireless_controller)
 
@@ -122,17 +111,13 @@ class UnitreeSdk2Bridge(BasicSdk2Bridge):
         if low_cmd is None:
             return self.torques
 
-        try:
-            # Snapshot the cached command reference so an SDK callback/poll cannot mix fields from
-            # two commands during one PD computation. Reusing this object between transport polls is
-            # intentional; _compute_pd_torques reads fresh q/dq from the simulator on every call.
-            return self._compute_pd_torques(
-                tau_ff=low_cmd.tau_ff,
-                kp=low_cmd.kp,
-                kd=low_cmd.kd,
-                q_target=low_cmd.q_target,
-                dq_target=low_cmd.dq_target,
-            )
-        except Exception as e:
-            logger.error(f"Error computing torques: {e}")
-            raise
+        # Snapshot the cached command reference so an SDK callback/poll cannot mix fields from
+        # two commands during one PD computation. Reusing this object between transport polls is
+        # intentional; _compute_pd_torques reads fresh q/dq from the simulator on every call.
+        return self._compute_pd_torques(
+            tau_ff=low_cmd.tau_ff,
+            kp=low_cmd.kp,
+            kd=low_cmd.kd,
+            q_target=low_cmd.q_target,
+            dq_target=low_cmd.dq_target,
+        )

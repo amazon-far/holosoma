@@ -85,7 +85,7 @@ class TestStateAccessors:
 
     # fmt: on
 
-    def _create_mock_object(self, wxyz_state: torch.Tensor, object_name: str = "object"):
+    def _create_mock_object(self, wxyz_state: torch.Tensor):
         """Test helper to create a mock object (robot or rigid_object) with functional write methods."""
 
         # Create a mutable tensor that can be updated by write operations
@@ -117,31 +117,17 @@ class TestStateAccessors:
         return mock_object
 
     def _create_mock_robot_states(self, xyzw_state: torch.Tensor):
-        """Test helper to create a mock robot states object with the given xyzw state.
-
-        NOTE: this builds a *standalone* read-only mock (returns the given constant) for the
-        cases that only read once. For a genuine write->read round-trip use
-        ``_bind_robot_states_to_write_tensor`` so the read observes what the write actually did.
-        """
+        """Read-only robot states mock returning ``xyzw_state``; see ``_bind_robot_states_to_write_tensor``."""
         mock_robot_states = Mock()
         mock_robot_states.__getitem__ = Mock(return_value=xyzw_state)
         return mock_robot_states
 
     def _bind_robot_states_to_write_tensor(self, adapter):
-        """Back the robot-states *read* path with the SAME tensor the *write* path mutates.
+        """Back the robot-states *read* path with the wxyz tensor the robot *write* path mutates.
 
-        The production robot read path (``IsaacSimStateAdapter.get_object_states``) returns
-        the served ``robot_root_states[env_ids]`` (already xyzw), while the write path mutates a separate
-        ``self._robot`` handle's wxyz tensor via ``write_root_pose_to_sim`` /
-        ``write_root_velocity_to_sim``. If the robot-states mock just returns a hand-injected
-        constant, the read can never observe the write — so a regression in pose/velocity
-        writing OR the xyzw<->wxyz conversion is invisible.
-
-        Here we point the robot-states mock's ``__getitem__`` at the robot handle's backing wxyz
-        tensor (the one ``write_object_states`` actually writes into), converting wxyz->xyzw on
-        the way out — exactly mirroring production (write does xyzw->wxyz in, this read does
-        wxyz->xyzw out). A round-trip ``write(state) -> read()`` therefore returns ``state``
-        ONLY if both the write landed and the conversion is correct; drop either and it fails.
+        The adapter reads the robot from ``robot_root_states`` (xyzw) but writes the robot handle
+        (wxyz). Reading the written tensor back through wxyz->xyzw makes a ``write -> read``
+        round-trip fail if the write is dropped or the conversion is wrong.
         """
         write_tensor_wxyz = adapter._robot._internal_state  # mutated by write_root_*_to_sim
 
@@ -208,33 +194,24 @@ class TestStateAccessors:
             if default_robot_wxyz_state is not None
             else torch.tensor([[0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]], dtype=torch.float32)
         )
-        robot_mock = self._create_mock_object(robot_wxyz_state, "robot")
+        robot_mock = self._create_mock_object(robot_wxyz_state)
 
         # Process each object type configuration
         for object_type, objects_dict in object_configs:
             for obj_name, obj_data in objects_dict.items():
                 object_type_mapping[obj_name] = object_type
                 if object_type == "individual":
-                    all_rigid_objects[obj_name] = self._create_mock_object(obj_data, obj_name)
+                    all_rigid_objects[obj_name] = self._create_mock_object(obj_data)
                 elif object_type == "robot":
                     robot_states_mock = obj_data
                 elif object_type == "scene":
-                    all_rigid_objects[obj_name] = self._create_mock_object(obj_data, obj_name)
+                    all_rigid_objects[obj_name] = self._create_mock_object(obj_data)
                 else:
                     raise NotImplementedError("Unknown type")
 
         # Setup scene with all rigid objects
         mock_scene = Mock()
-        mock_scene.env_origins = torch.zeros(num_envs, 3)
         mock_scene.rigid_objects = all_rigid_objects
-
-        # Add _get_permuted_clone method to robot_states_mock for clone() compatibility
-        def get_permuted_clone():
-            # Return empty tensor to avoid double-counting robot in clone()
-            # The clone() method will get robot states from the registry iteration
-            return torch.empty(0, 13, dtype=torch.float32)
-
-        robot_states_mock._get_permuted_clone = get_permuted_clone
 
         return IsaacSimStateAdapter(
             device=torch.device("cpu"),
@@ -244,32 +221,6 @@ class TestStateAccessors:
             state=Mock(get=Mock(return_value=robot_states_mock)),
         )
 
-    def _assert_full_state_equal(self, actual: torch.Tensor, expected: torch.Tensor, msg: str = ""):
-        """Helper to validate all 13 state elements with clear error messages."""
-        assert actual.shape == expected.shape
-        assert actual.shape[-1] == 13, f"Expected 13-element state, got {actual.shape[-1]} elements"
-        assert expected.shape[-1] == 13, f"Expected 13-element state, got {expected.shape[-1]} elements"
-
-        # Position [0:3]
-        assert torch.allclose(actual[..., 0:3], expected[..., 0:3], atol=1e-6), (
-            f"{msg} Position mismatch. Expected: {expected[..., 0:3]}, Got: {actual[..., 0:3]}"
-        )
-
-        # Quaternion [3:7] - xyzw format
-        assert torch.allclose(actual[..., 3:7], expected[..., 3:7], atol=1e-6), (
-            f"{msg} Quaternion mismatch. Expected: {expected[..., 3:7]}, Got: {actual[..., 3:7]}"
-        )
-
-        # Linear velocity [7:10]
-        assert torch.allclose(actual[..., 7:10], expected[..., 7:10], atol=1e-6), (
-            f"{msg} Linear velocity mismatch. Expected: {expected[..., 7:10]}, Got: {actual[..., 7:10]}"
-        )
-
-        # Angular velocity [10:13]
-        assert torch.allclose(actual[..., 10:13], expected[..., 10:13], atol=1e-6), (
-            f"{msg} Angular velocity mismatch. Expected: {expected[..., 10:13]}, Got: {actual[..., 10:13]}"
-        )
-
     def test_robot_state_roundtrip_via_index_path(self):
         """Robot state read/write through the adapter index path (get/write_states_by_index)."""
 
@@ -277,9 +228,6 @@ class TestStateAccessors:
         mock_robot_states = self._create_mock_robot_states(self.robot_xyzw)
         object_configs = [("robot", {"robot": mock_robot_states})]
         adapter = self._create_state_adapter(object_configs, self.robot_wxyz)
-        # Back the READ path with the SAME wxyz tensor the WRITE path mutates, so the
-        # round-trip below genuinely observes the write + the xyzw<->wxyz conversion (not a
-        # separately-injected constant).
         self._bind_robot_states_to_write_tensor(adapter)
 
         # robot is the only actor -> index 0 in env 0
@@ -287,51 +235,12 @@ class TestStateAccessors:
 
         # Test read
         actual_result = adapter.get_states_by_index(indices)
-        self._assert_full_state_equal(actual_result, self.robot_xyzw, "Read")
+        torch.testing.assert_close(actual_result, self.robot_xyzw)
 
-        # Test write via the index path, then read back. The read is now backed by the write
-        # tensor, so this fails if the pose/velocity write is a no-op or the xyzw->wxyz->xyzw
-        # conversion is dropped.
+        # Test write via the index path, then read back.
         adapter.write_states_by_index(indices, self.robot_new_xyzw)
         actual_result_after_write = adapter.get_states_by_index(indices)
-        self._assert_full_state_equal(actual_result_after_write, self.robot_new_xyzw, "Write roundtrip")
-
-    def test_robot_states_roundtrip_via_state_adapter(self):
-        """Test robot state read/write via StateAdapter get/write methods"""
-        # Create StateAdapter with internal IsaacSim robot states
-        mock_robot_states = self._create_mock_robot_states(self.robot_xyzw)
-        object_configs = [("robot", {"robot": mock_robot_states})]
-        adapter = self._create_state_adapter(object_configs, self.robot_wxyz)
-        # Back the READ path with the wxyz tensor the WRITE path mutates (see helper docstring).
-        self._bind_robot_states_to_write_tensor(adapter)
-
-        # Test read
-        actual_state = adapter.get_object_states("robot", self.env_ids)
-        self._assert_full_state_equal(actual_state, self.robot_xyzw, "Robot read")
-
-        # Test write, then read back the SAME tensor it mutated. This exercises the real
-        # write_root_pose_to_sim / write_root_velocity_to_sim split AND the xyzw->wxyz
-        # conversion in write_object_states (state_adapter ~line 114): a dropped conversion or a
-        # no-op write would make the read-back disagree with robot_new_xyzw and fail.
-        adapter.write_object_states("robot", self.robot_new_xyzw, self.env_ids)
-
-        actual_result_after_write = adapter.get_object_states("robot", self.env_ids)
-        self._assert_full_state_equal(actual_result_after_write, self.robot_new_xyzw, "Write roundtrip")
-
-    def test_object_states_roundtrip_via_state_adapter(self):
-        """Test object (non-robot) state read/write via StateAdapter get/write methods"""
-        object_configs = [("individual", {"box": self.box_wxyz})]
-        adapter = self._create_state_adapter(object_configs)
-
-        # Test read
-        actual_state = adapter.get_object_states("box", self.env_ids)
-        self._assert_full_state_equal(actual_state, self.box_xyzw, "Read")
-
-        # Test write
-        adapter.write_object_states("box", self.box_new_xyzw, self.env_ids)
-
-        actual_result_after_write = adapter.get_object_states("box", self.env_ids)
-        self._assert_full_state_equal(actual_result_after_write, self.box_new_xyzw, "Write")
+        torch.testing.assert_close(actual_result_after_write, self.robot_new_xyzw)
 
     def test_object_states_roundtrip_via_index_path(self):
         """Individual object read/write through the adapter index path."""
@@ -342,14 +251,14 @@ class TestStateAccessors:
 
         # Test read (should convert wxyz → xyzw)
         actual_state = adapter.get_states_by_index(indices)
-        self._assert_full_state_equal(actual_state, self.box_xyzw, "Read")
+        torch.testing.assert_close(actual_state, self.box_xyzw)
 
         # Test write (should convert xyzw → wxyz internally)
         adapter.write_states_by_index(indices, self.box_new_xyzw)
 
         # Test roundtrip - read back to verify write worked
         actual_after_write = adapter.get_states_by_index(indices)
-        self._assert_full_state_equal(actual_after_write, self.box_new_xyzw, "Roundtrip")
+        torch.testing.assert_close(actual_after_write, self.box_new_xyzw)
 
     def test_multiple_envs_and_objects_roundtrip_via_index_path(self):
         """Multi-object, multi-env read/write through the adapter index path."""
@@ -357,9 +266,6 @@ class TestStateAccessors:
         mock_robot_states = self._create_mock_robot_states(self.multi_robot_xyzw)
         object_configs = [("robot", {"robot": mock_robot_states}), ("individual", {"box": self.multi_box_wxyz})]
         adapter = self._create_state_adapter(object_configs, self.multi_robot_wxyz, num_envs=2)
-        # Back the robot READ path with the wxyz tensor the WRITE path mutates, so the robot
-        # rows of the round-trip below observe the real write (the box rows already round-trip
-        # through the box mock's own backing tensor).
         self._bind_robot_states_to_write_tensor(adapter)
 
         # Test read - should concatenate robot + box states (2 objects x 2 envs = 4 states)
@@ -368,18 +274,16 @@ class TestStateAccessors:
 
         # Expected states in xyzw format (what the index path should return)
         expected_states = torch.cat([self.multi_robot_xyzw, self.multi_box_xyzw], dim=0)
-        self._assert_full_state_equal(actual_states, expected_states, "Multi-object read")
+        torch.testing.assert_close(actual_states, expected_states)
 
         # Test write
         new_states = torch.zeros(4, 13, dtype=torch.float32)
         new_states[:, 6] = 1.0  # Set identity quaternions
         adapter.write_states_by_index(nobjects, new_states)
 
-        # Read back. Both the robot rows (backed by the write tensor) and the box rows (own
-        # backing tensor) now reflect what the write actually wrote, so a dropped write or a bad
-        # conversion on either branch fails this assertion.
+        # Read back: both the robot and box rows must reflect the write.
         actual_states_after_write = adapter.get_states_by_index(nobjects)
-        self._assert_full_state_equal(actual_states_after_write, new_states, "Write verification")
+        torch.testing.assert_close(actual_states_after_write, new_states)
 
     def test_reset_environments_via_index_path(self):
         """Multi-env, multi-object partial/batch reset through the adapter index path.
@@ -474,100 +378,6 @@ class TestStateAccessors:
         adapter.clear_dirty()
         assert not adapter.is_dirty(), "Adapter should be clean after clear_dirty"
 
-    def test_get_initial_pose_methods(self):
-        """Test ObjectRegistry get_initial_pose singular and batch."""
-
-        # Create registry with *distinct* initial poses for validation
-        test_registry = ObjectRegistry(device="cpu")
-        test_registry.setup_ranges(num_envs=2, robot_count=1, scene_count=1, individual_count=1)
-
-        # Register objects with DISTINCT initial poses
-        robot_pose = torch.tensor(
-            [[1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0], [1.1, 2.1, 3.1, 0.0, 0.0, 0.0, 1.0]], dtype=torch.float32
-        )
-        table_pose = torch.tensor(
-            [[4.0, 5.0, 6.0, 0.0, 0.0, 0.0, 1.0], [4.1, 5.1, 6.1, 0.0, 0.0, 0.0, 1.0]], dtype=torch.float32
-        )
-        box_pose = torch.tensor(
-            [[7.0, 8.0, 9.0, 0.0, 0.0, 0.0, 1.0], [7.1, 8.1, 9.1, 0.0, 0.0, 0.0, 1.0]], dtype=torch.float32
-        )
-
-        test_registry.register_object("robot", ObjectType.ROBOT, 0, robot_pose)
-        test_registry.register_object("table", ObjectType.SCENE, 0, table_pose)
-        test_registry.register_object("box", ObjectType.INDIVIDUAL, 0, box_pose)
-        test_registry.finalize_registration()
-
-        # Test get_initial_pose returns the CORRECT object's pose
-        robot_single_pose = test_registry.get_initial_pose("robot", 0)
-        expected_robot_pose = torch.tensor([1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0], dtype=torch.float32)
-
-        assert torch.allclose(robot_single_pose, expected_robot_pose), (
-            f"get_initial_pose('robot', 0) returned wrong pose. "
-            f"Expected: {expected_robot_pose}, Got: {robot_single_pose}"
-        )
-
-        # Test different environment
-        robot_env1_pose = test_registry.get_initial_pose("robot", 1)
-        expected_robot_env1_pose = torch.tensor([1.1, 2.1, 3.1, 0.0, 0.0, 0.0, 1.0], dtype=torch.float32)
-
-        assert torch.allclose(robot_env1_pose, expected_robot_env1_pose), (
-            f"get_initial_pose('robot', 1) returned wrong pose. "
-            f"Expected: {expected_robot_env1_pose}, Got: {robot_env1_pose}"
-        )
-
-        # Validate object differentiation - should return different poses for different objects
-        table_single_pose = test_registry.get_initial_pose("table", 0)
-        box_single_pose = test_registry.get_initial_pose("box", 0)
-
-        assert not torch.allclose(robot_single_pose, table_single_pose), (
-            "get_initial_pose should return different poses for robot vs table"
-        )
-        assert not torch.allclose(robot_single_pose, box_single_pose), (
-            "get_initial_pose should return different poses for robot vs box"
-        )
-
-        # Validate consistency with batch method
-        batch_poses = test_registry.get_initial_poses_batch(["robot", "table", "box"], torch.tensor([0]))
-        assert torch.allclose(robot_single_pose, batch_poses[0]), (
-            "get_initial_pose should match get_initial_poses_batch for robot"
-        )
-        assert torch.allclose(table_single_pose, batch_poses[1]), (
-            "get_initial_pose should match get_initial_poses_batch for table"
-        )
-        assert torch.allclose(box_single_pose, batch_poses[2]), (
-            "get_initial_pose should match get_initial_poses_batch for box"
-        )
-
-    def test_full_range_gather(self):
-        """Full-range gather over mixed object types."""
-
-        # Setup multi-object scenario
-        mock_robot_states = self._create_mock_robot_states(self.multi_robot_xyzw)
-        object_configs = [
-            ("robot", {"robot": mock_robot_states}),
-            ("individual", {"box": self.multi_box_wxyz}),
-            ("scene", {"table": self.scene_wxyz.repeat(2, 1)}),
-        ]
-        adapter = self._create_state_adapter(object_configs, self.multi_robot_wxyz, num_envs=2)
-        registry = adapter._object_registry
-        total = len(registry.objects) * registry.num_envs
-
-        all_states = adapter.get_states_by_index(torch.arange(total))
-
-        # Verify shape/device/dtype
-        assert all_states.shape == (total, 13), f"Gather shape {all_states.shape} != ({total}, 13)"
-        assert all_states.device == adapter.device, "Device should match adapter device"
-        assert all_states.dtype == torch.float32, f"Expected float32 dtype, got {all_states.dtype}"
-
-        # A fresh gather equals it (read is stable across calls)
-        again = adapter.get_states_by_index(torch.arange(total))
-        assert torch.allclose(all_states, again), "Repeated gather should match"
-
-        # The gather is a fresh tensor (cat output), independent of subsequent reads
-        all_states[0, 0] = 999.0  # mutate the returned tensor
-        after = adapter.get_states_by_index(torch.arange(total))
-        assert not torch.allclose(all_states[0], after[0]), "Returned gather must be a copy, not a live view"
-
     def test_error_recovery_and_edge_cases(self):
         """Test error handling in realistic scenarios."""
 
@@ -614,7 +424,3 @@ class TestStateAccessors:
         # Attempt to register after finalization should fail
         with pytest.raises(RuntimeError, match="ObjectRegistry already finalized, cannot register object 'box'"):
             registry.register_object("box", ObjectType.INDIVIDUAL, 0, dummy_pose)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])

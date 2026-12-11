@@ -21,15 +21,7 @@ from tests.simulators._sim_harness import (
     step,
     steps_for_seconds,
 )
-
-SKIP_EXIT_CODE = 77
-
-
-def _red_fraction(env_rgb) -> float:
-    """Fraction of red-panel pixels in one env frame."""
-    r, g, b = env_rgb[..., 0].to(int), env_rgb[..., 1].to(int), env_rgb[..., 2].to(int)
-    mask = (r > g + 40) & (r > b + 40)
-    return float(mask.float().mean())
+from tests.simulators.camera_follow_assert import _red_fraction
 
 
 def main() -> int:

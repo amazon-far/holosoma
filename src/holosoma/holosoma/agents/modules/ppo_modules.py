@@ -1,15 +1,29 @@
 from __future__ import annotations
 
-from copy import deepcopy
+from collections.abc import Sequence
 from typing import Any
 
 import torch
+from loguru import logger
 from torch import nn
 from torch.distributions import Normal
 
 from holosoma.config_types.algo import ModuleConfig
 
 from .modules import BaseModule
+
+
+def _encode_input(
+    module: BaseModule, obs: torch.Tensor, encoder_input_name: str, module_input_name: Sequence[str], label: str
+) -> torch.Tensor:
+    """Concatenate the encoded ``encoder_input_name`` slice of ``obs`` with its ``module_input_name`` slices."""
+    if obs.shape[-1] != module.input_dim:
+        raise ValueError(f"{label} Obs must be {module.input_dim}, got {obs.shape[-1]}")
+    encoder_obs = obs[..., module.input_indices_dict[encoder_input_name]]
+    if module.encoder is not None:
+        encoder_obs = module.encoder(encoder_obs)
+    state_obs = torch.cat([obs[..., module.input_indices_dict[name]] for name in module_input_name], -1)
+    return torch.cat((encoder_obs, state_obs), dim=-1)
 
 
 class PPOActor(nn.Module):
@@ -33,7 +47,7 @@ class PPOActor(nn.Module):
         self.distribution: Normal | None = None
         # disable args validation for speedup
         Normal.set_default_validate_args(False)
-        print(f"Actor Module: {self.actor_module.module}")
+        logger.info(f"Actor Module: {self.actor_module.module}")
 
     def _process_module_config(self, module_config_dict: ModuleConfig, num_actions: int) -> ModuleConfig:
         for idx, output_dim in enumerate(module_config_dict.output_dim):
@@ -44,14 +58,6 @@ class PPOActor(nn.Module):
     @property
     def actor(self) -> BaseModule:
         return self.actor_module
-
-    @staticmethod
-    # not used at the moment
-    def init_weights(sequential: nn.Sequential, scales: list[float]) -> None:
-        [
-            torch.nn.init.orthogonal_(module.weight, gain=scales[idx])
-            for idx, module in enumerate(mod for mod in sequential if isinstance(mod, nn.Linear))
-        ]
 
     def reset(self, dones: torch.Tensor | None = None) -> None:
         pass
@@ -102,10 +108,6 @@ class PPOActor(nn.Module):
     def act_inference(self, policy_state_dict: dict[str, torch.Tensor]) -> torch.Tensor:
         return self.actor(policy_state_dict["actor_obs"])
 
-    def to_cpu(self) -> None:
-        self.actor = deepcopy(self.actor).to("cpu")  # type: ignore[misc]
-        self.std.to("cpu")
-
 
 class PPOCritic(nn.Module):
     def __init__(
@@ -116,7 +118,7 @@ class PPOCritic(nn.Module):
     ) -> None:
         super().__init__()
         self.critic_module = BaseModule(obs_dim_dict, module_config_dict, history_length)
-        print(f"Critic Module: {self.critic_module.module}")
+        logger.info(f"Critic Module: {self.critic_module.module}")
 
     @property
     def critic(self) -> BaseModule:
@@ -128,12 +130,6 @@ class PPOCritic(nn.Module):
     def evaluate(self, policy_state_dict: dict[str, torch.Tensor]) -> torch.Tensor:
         critic_obs = policy_state_dict["critic_obs"]
         return self.critic(critic_obs)
-
-    def get_hidden_states(self) -> None:
-        return None
-
-    def set_hidden_states(self, hidden_states: Any) -> None:
-        pass
 
 
 class PPOActorEncoder(PPOActor):
@@ -150,20 +146,7 @@ class PPOActorEncoder(PPOActor):
         self.encoder_input_name = module_config_dict.layer_config.encoder_input_name
 
     def _get_input(self, actor_obs: torch.Tensor) -> torch.Tensor:
-        if actor_obs.shape[-1] != self.actor_module.input_dim:
-            raise ValueError(f"Actor Obs must be {self.actor_module.input_dim}, got {actor_obs.shape[-1]}")
-        self.encoder_obs = actor_obs[..., self.actor_module.input_indices_dict[self.encoder_input_name]]
-        self.actor_encoder_obs = (
-            self.actor_module.encoder(self.encoder_obs) if self.actor_module.encoder is not None else self.encoder_obs
-        )
-        self.actor_state_obs = torch.cat(
-            [
-                actor_obs[..., self.actor_module.input_indices_dict[actor_input_name]]
-                for actor_input_name in self.module_input_name
-            ],
-            -1,
-        )
-        return torch.cat((self.actor_encoder_obs, self.actor_state_obs), dim=-1)
+        return _encode_input(self.actor_module, actor_obs, self.encoder_input_name, self.module_input_name, "Actor")
 
     def act(self, policy_state_dict: dict[str, torch.Tensor]) -> torch.Tensor:
         actor_obs = policy_state_dict["actor_obs"]
@@ -188,20 +171,7 @@ class PPOCriticEncoder(PPOCritic):
         self.encoder_input_name = module_config_dict.layer_config.encoder_input_name
 
     def _get_input(self, critic_obs: torch.Tensor) -> torch.Tensor:
-        if critic_obs.shape[-1] != self.critic_module.input_dim:
-            raise ValueError(f"Critic Obs must be {self.critic_module.input_dim}, got {critic_obs.shape[-1]}")
-        self.encoder_obs = critic_obs[..., self.critic_module.input_indices_dict[self.encoder_input_name]]
-        self.critic_encoder_obs = (
-            self.critic_module.encoder(self.encoder_obs) if self.critic_module.encoder is not None else self.encoder_obs
-        )
-        self.critic_state_obs = torch.cat(
-            [
-                critic_obs[..., self.critic_module.input_indices_dict[critic_input_name]]
-                for critic_input_name in self.module_input_name
-            ],
-            -1,
-        )
-        return torch.cat((self.critic_encoder_obs, self.critic_state_obs), dim=-1)
+        return _encode_input(self.critic_module, critic_obs, self.encoder_input_name, self.module_input_name, "Critic")
 
     def evaluate(self, policy_state_dict: dict[str, torch.Tensor]) -> torch.Tensor:
         critic_obs = policy_state_dict["critic_obs"]

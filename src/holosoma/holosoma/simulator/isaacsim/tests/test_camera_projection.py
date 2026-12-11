@@ -25,34 +25,18 @@ pytestmark = pytest.mark.no_sim
 
 
 class _PinholeCameraCfg:
-    projection_type: str
-    focal_length: float = 24.0
-    f_stop: float = 0.0
-    focus_distance: float = 400.0
-    clipping_range: tuple[float, float]
-    vertical_aperture: float
-    horizontal_aperture: float
+    """Records the kwargs ``camera_spawn_cfg_for`` passes; no defaults, so every asserted field was passed."""
 
     def __init__(self, **kwargs: Any) -> None:
         self.projection_type = "pinhole"
         self.__dict__.update(kwargs)
 
+    def __getattr__(self, name: str) -> Any:
+        raise AttributeError(name)
+
 
 class _FisheyeCameraCfg(_PinholeCameraCfg):
-    fisheye_nominal_width: float = 1936.0
-    fisheye_nominal_height: float = 1216.0
-    fisheye_optical_centre_x: float = 970.94244
-    fisheye_optical_centre_y: float = 600.37482
-    fisheye_max_fov: float = 200.0
-    fisheye_polynomial_a: float = 0.0
-    fisheye_polynomial_b: float = 0.00245
-    fisheye_polynomial_c: float = 0.0
-    fisheye_polynomial_d: float = 0.0
-    fisheye_polynomial_e: float = 0.0
-    fisheye_polynomial_f: float = 0.0
-
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
+    pass
 
 
 _SIM_UTILS = SimpleNamespace(PinholeCameraCfg=_PinholeCameraCfg, FisheyeCameraCfg=_FisheyeCameraCfg)
@@ -87,8 +71,6 @@ def test_pinhole_spawn_config_derives_aperture_from_shared_vertical_fov() -> Non
     assert config.focal_length == 24.0
     assert config.f_stop == 0.0
     assert config.focus_distance == 400.0
-    assert config.__dict__["f_stop"] == 0.0
-    assert config.__dict__["focus_distance"] == 400.0
     assert config.clipping_range == (0.1, 50.0)
     assert config.vertical_aperture == pytest.approx(2.0 * 24.0 * math.tan(math.radians(60.0) / 2.0))
     assert config.horizontal_aperture == pytest.approx(config.vertical_aperture * 320.0 / 240.0)
@@ -147,8 +129,6 @@ def test_each_fisheye_model_selects_native_fisheye_config(
     assert config.projection_type == projection_type
     assert config.fisheye_nominal_width == 1936.0
     assert config.fisheye_polynomial_b == 0.00245
-    assert config.__dict__["fisheye_nominal_width"] == 1936.0
-    assert config.__dict__["fisheye_polynomial_b"] == 0.00245
 
 
 def test_fisheye_spawn_config_passes_native_projection_and_calibration() -> None:

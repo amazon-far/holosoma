@@ -21,10 +21,8 @@ def convert_to_numpy(
     Returns:
         Position as numpy array with dtype float64
     """
-    if torch is not None and isinstance(pos, torch.Tensor):
+    if isinstance(pos, torch.Tensor):
         return cast("npt.NDArray[np.float64]", pos.cpu().numpy().astype(np.float64))
-    if isinstance(pos, (list, tuple)):
-        return np.array(pos, dtype=np.float64)
     return np.array(pos, dtype=np.float64)
 
 
@@ -39,12 +37,10 @@ def convert_to_list(
     Returns:
         Position as list of floats
     """
-    if torch is not None and isinstance(pos, torch.Tensor):
+    if isinstance(pos, torch.Tensor):
         return cast("list[float]", pos.cpu().numpy().astype(np.float64).tolist())
     if isinstance(pos, np.ndarray):
         return cast("list[float]", pos.astype(np.float64).tolist())
-    if isinstance(pos, (list, tuple)):
-        return list(pos)
     return list(pos)
 
 

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 import os
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
@@ -17,19 +16,13 @@ from typing import Literal
 import numpy as np
 import tyro
 
-src_root = Path(__file__).resolve().parents[2]
-if str(src_root) not in sys.path:
-    sys.path.insert(0, str(src_root))
-
-from holosoma_retargeting.config_types.data_type import DEMO_JOINTS_REGISTRY, MotionDataConfig  # noqa: E402
-from holosoma_retargeting.config_types.retargeter import RetargeterConfig  # noqa: E402
-from holosoma_retargeting.config_types.retargeting import RetargetingConfig  # noqa: E402
-from holosoma_retargeting.config_types.robot import RobotConfig  # noqa: E402
-from holosoma_retargeting.config_types.task import TaskConfig  # noqa: E402
-from holosoma_retargeting.src.interaction_mesh_retargeter import (  # noqa: E402
-    InteractionMeshRetargeter,  # type: ignore[import-not-found]
-)
-from holosoma_retargeting.src.utils import (  # noqa: E402
+from holosoma_retargeting.config_types.data_type import MotionDataConfig, _validate_data_format
+from holosoma_retargeting.config_types.retargeter import RetargeterConfig
+from holosoma_retargeting.config_types.retargeting import RetargetingConfig
+from holosoma_retargeting.config_types.robot import RobotConfig
+from holosoma_retargeting.config_types.task import TaskConfig, base_task_constants
+from holosoma_retargeting.src.interaction_mesh_retargeter import InteractionMeshRetargeter
+from holosoma_retargeting.src.utils import (
     augment_object_poses,
     calculate_scale_factor,
     create_new_scene_xml_file,
@@ -73,7 +66,6 @@ _AUGMENTATION_TRANSLATION = np.array([0.2, 0.0, 0.0])
 
 # Type aliases
 TaskType = Literal["robot_only", "object_interaction", "climbing"]
-# DataFormat is imported from config_types.data_type
 
 
 # ----------------------------- Helper Functions -----------------------------
@@ -96,16 +88,7 @@ def create_task_constants(
     Returns:
         SimpleNamespace with all task constants
     """
-    task_constants = SimpleNamespace()
-
-    # Copy all attributes from robot_config
-    for attr in dir(robot_config):
-        if attr.isupper() and not attr.startswith("_"):
-            setattr(task_constants, attr, getattr(robot_config, attr))
-
-    # Copy legacy motion data constants (upper-case for compatibility)
-    for attr, value in motion_data_config.legacy_constants().items():
-        setattr(task_constants, attr, value)
+    task_constants = base_task_constants(robot_config, motion_data_config)
 
     # Task-specific object setup
     if task_type == "robot_only":
@@ -140,14 +123,8 @@ def validate_config(cfg: RetargetingConfig) -> None:
     Raises:
         ValueError: If configuration is invalid
     """
-    # Validate that data_format exists in registry (if provided)
-    if cfg.data_format is not None and cfg.data_format not in DEMO_JOINTS_REGISTRY:
-        available = ", ".join(sorted(DEMO_JOINTS_REGISTRY.keys()))
-        raise ValueError(
-            f"Unknown data_format: '{cfg.data_format}'. "
-            f"Available formats: {available}. "
-            f"Add your format to DEMO_JOINTS_REGISTRY in config_types/data_type.py"
-        )
+    if cfg.data_format is not None:
+        _validate_data_format(cfg.data_format)
 
     # Task-specific format requirements
     if cfg.task_type == "climbing" and cfg.data_format not in (None, "mocap"):
@@ -232,16 +209,8 @@ def load_motion_data(
 
             default_human_height = motion_data_config.default_human_height or 1.78
             smpl_scale = constants.ROBOT_HEIGHT / default_human_height
-        elif data_format == "smplx":
-            npz_file = data_path / f"{task_name}.npz"
-
-            human_data = np.load(str(npz_file))
-            human_joints = human_data["global_joint_positions"]
-            human_height = human_data["height"]
-            smpl_scale = constants.ROBOT_HEIGHT / human_height
         else:
-            # For other custom data format, if it uses consistent .npz file like SMPLX,
-            # you can use the same logic as SMPLX.
+            # smplx, and any custom format stored as an .npz with the same keys
             npz_file = data_path / f"{task_name}.npz"
 
             human_data = np.load(str(npz_file))
@@ -305,9 +274,8 @@ def setup_object_data(
     Returns:
         Tuple of (object_local_pts, object_local_pts_demo, object_urdf_path)
     """
-    object_scale_normal = np.array([1.0, 1.0, 1.0])
     if object_scale_augmented is None:
-        object_scale_augmented = np.array([1.0, 1.0, 1.2])  # For climbing task augmentation
+        object_scale_augmented = _OBJECT_SCALE_AUGMENTED
     logger.info("Setting up object data for task: %s", task_type)
 
     if task_type == "robot_only":
@@ -333,11 +301,9 @@ def setup_object_data(
         box_asset_xml = object_dir / "box_assets.xml"
         scene_xml_name = Path(constants.ROBOT_URDF_FILE).name.replace(".urdf", f"_w_{constants.OBJECT_NAME}.xml")
         scene_xml_file = object_dir / scene_xml_name
-        # Set SCENE_XML_FILE in constants BEFORE creating retargeter (needed for temp_retargeter)
         constants.SCENE_XML_FILE = str(scene_xml_file)
 
         np.random.seed(0)
-        print("object mesh file: ", constants.OBJECT_MESH_FILE)
         object_local_pts, object_local_pts_demo_original = load_object_data(
             constants.OBJECT_MESH_FILE,
             smpl_scale=smpl_scale,
@@ -357,7 +323,7 @@ def setup_object_data(
             object_scale = object_scale_augmented
             object_local_pts = object_scale * object_local_pts_demo
         else:
-            object_scale = object_scale_normal
+            object_scale = _OBJECT_SCALE_NORMAL
             object_local_pts_demo = object_local_pts_demo_original
             object_local_pts = object_local_pts_demo
 
@@ -382,7 +348,6 @@ def _compute_q_init_base(
     retargeter: InteractionMeshRetargeter | None = None,
 ) -> np.ndarray:
     """Compute base robot pose initialization (q_init_base).
-    This is a shared helper function used by both single and parallel processing.
     Args:
         task_type: Type of task
         data_format: Data format
@@ -451,8 +416,6 @@ def build_retargeter_kwargs_from_config(
     task_type: str,
 ) -> dict:
     """Build kwargs for InteractionMeshRetargeter from a RetargeterConfig.
-    This is a convenience function that allows building kwargs directly from
-    a RetargeterConfig without needing a full RetargetingConfig.
     Args:
         retargeter_config: Retargeter configuration
         constants: Task constants
@@ -489,7 +452,6 @@ def initialize_robot_pose(
     object_poses: np.ndarray,
     constants: SimpleNamespace,
     retargeter: InteractionMeshRetargeter,
-    task_config: TaskConfig,
     augmentation: bool,
     save_dir: Path,
     task_name: str,
@@ -506,7 +468,6 @@ def initialize_robot_pose(
         object_poses: Object poses (assumed to be in format: [quat, pos] or [pos, quat])
         constants: Task constants
         retargeter: Retargeter instance
-        task_config: Task configuration
         augmentation: Whether augmentation is enabled
         save_dir: Save directory path
         task_name: Task name
@@ -667,7 +628,7 @@ def main(cfg: RetargetingConfig) -> None:
     if task_type == "robot_only":
         human_joints = preprocess_motion_data(human_joints, retargeter, toe_names, smpl_scale)
     elif task_type in {"object_interaction", "climbing"}:
-        human_joints, object_poses, object_moving_frame_idx = preprocess_motion_data(
+        human_joints, object_poses, _ = preprocess_motion_data(
             human_joints,
             retargeter,
             toe_names,
@@ -683,7 +644,6 @@ def main(cfg: RetargetingConfig) -> None:
         object_poses,
         constants,
         retargeter,
-        cfg.task_config,
         cfg.augmentation,
         save_dir,
         task_name,

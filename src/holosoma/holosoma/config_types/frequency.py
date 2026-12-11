@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import re
+from typing import TypeGuard
 
 from loguru import logger
 
@@ -30,18 +31,25 @@ def is_frequency_string(value: DecimationLike) -> bool:
     return isinstance(value, str)
 
 
-def validate_decimation_like(value: DecimationLike, *, field: str) -> None:
-    """Validate form only (int >= 1, or a well-formed freq string), without a base rate.
-
-    Resolution to an int happens later against the base rate. Raises ValueError on a bad form.
-    """
+def _check_int_decimation(value: DecimationLike, field: str) -> TypeGuard[int]:
+    """Reject a bool or an int < 1; return whether ``value`` is a valid int decimation."""
     if isinstance(value, bool):  # bool is an int subclass; reject explicitly
         raise ValueError(f"{field}: expected a decimation int or frequency string, got bool {value!r}.")
     if isinstance(value, int):
         if value < 1:
             raise ValueError(f"{field}: decimation must be >= 1, got {value}.")
+        return True
+    return False
+
+
+def validate_decimation_like(value: DecimationLike, *, field: str) -> None:
+    """Validate form only (int >= 1, or a well-formed freq string), without a base rate.
+
+    Resolution to an int happens later against the base rate. Raises ValueError on a bad form.
+    """
+    if _check_int_decimation(value, field):
         return
-    if not isinstance(value, str) or _FREQ_RE.match(value) is None:  # type: ignore[redundant-expr]
+    if not isinstance(value, str) or _FREQ_RE.match(value) is None:
         raise ValueError(f"{field}: invalid {value!r}; expected an int >= 1 or e.g. '20Hz', '>20Hz', '<20Hz'.")
 
 
@@ -55,11 +63,7 @@ def resolve_decimation(value: DecimationLike, base_hz: float, *, field: str, log
     1 (warned when ``log``). ``log`` is passed once at config validation; resolved-property reads stay
     silent (they re-resolve on every access, which would spam per-step logs).
     """
-    if isinstance(value, bool):  # bool is an int subclass; reject explicitly
-        raise ValueError(f"{field}: expected a decimation int or frequency string, got bool {value!r}.")
-    if isinstance(value, int):
-        if value < 1:
-            raise ValueError(f"{field}: decimation must be >= 1, got {value}.")
+    if _check_int_decimation(value, field):
         return value
     if not isinstance(value, str):
         raise ValueError(f"{field}: expected a decimation int or frequency string, got {value!r}.")

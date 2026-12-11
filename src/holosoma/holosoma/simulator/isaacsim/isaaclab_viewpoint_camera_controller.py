@@ -16,7 +16,7 @@ import omni.timeline
 import torch
 
 if TYPE_CHECKING:
-    from omni.isaac.lab.envs import ViewerCfg
+    from isaaclab.envs import ViewerCfg
 
     from holosoma.simulator.isaacsim.isaacsim import IsaacSim
 

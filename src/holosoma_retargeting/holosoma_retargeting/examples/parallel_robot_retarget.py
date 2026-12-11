@@ -9,9 +9,6 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import os
-import sys
-
-# Add src to path for direct execution
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
@@ -19,40 +16,29 @@ from pathlib import Path
 import numpy as np
 import tyro
 
-src_root = Path(__file__).resolve().parents[2]
-if str(src_root) not in sys.path:
-    sys.path.insert(0, str(src_root))
-
-from holosoma_retargeting.config_types.data_type import MotionDataConfig  # noqa: E402
-from holosoma_retargeting.config_types.retargeting import ParallelRetargetingConfig  # noqa: E402
-from holosoma_retargeting.config_types.robot import RobotConfig  # noqa: E402
-
-# Import reusable functions from robot_retarget.py
-from holosoma_retargeting.examples.robot_retarget import (  # type: ignore[import-not-found]  # noqa: E402
+from holosoma_retargeting.config_types.data_type import MotionDataConfig
+from holosoma_retargeting.config_types.retargeting import ParallelRetargetingConfig
+from holosoma_retargeting.config_types.robot import RobotConfig
+from holosoma_retargeting.examples.robot_retarget import (
     DEFAULT_DATA_FORMATS,
+    DEFAULT_SAVE_DIRS,
     build_retargeter_kwargs_from_config,
     create_task_constants,
     initialize_robot_pose,
     load_motion_data,
     setup_object_data,
 )
-
-# Import after path modification
-from holosoma_retargeting.src.interaction_mesh_retargeter import (  # noqa: E402
-    InteractionMeshRetargeter,  # type: ignore[import-not-found]
-)
-from holosoma_retargeting.src.utils import (  # type: ignore[import-not-found]  # noqa: E402
+from holosoma_retargeting.src.interaction_mesh_retargeter import InteractionMeshRetargeter
+from holosoma_retargeting.src.utils import (
     extract_foot_sticking_sequence_velocity,
     preprocess_motion_data,
 )
 
 # ----------------------------- Constants -----------------------------
 
-# Override save directories for parallel processing (use demo_results_parallel instead of demo_results)
 PARALLEL_SAVE_DIRS = {
-    "robot_only": "demo_results_parallel/{robot}/robot_only/omomo",
-    "object_interaction": "demo_results_parallel/{robot}/object_interaction/omomo",
-    "climbing": "demo_results_parallel/{robot}/climbing/mocap_climb",
+    task_type: save_dir.replace("demo_results/", "demo_results_parallel/", 1)
+    for task_type, save_dir in DEFAULT_SAVE_DIRS.items()
 }
 
 
@@ -100,7 +86,6 @@ def generate_augmentation_configs(task_type: str, augmentation: bool = True):
         return [{"name": "original"}]
 
     if task_type == "object_interaction":
-        """Generate different augmentation configurations for object interaction."""
         augmentations = []
         augmentations.append({"name": "original", "translation": np.array([0.0, 0.0, 0.0]), "rotation": 0.0})
 
@@ -128,7 +113,7 @@ def generate_augmentation_configs(task_type: str, augmentation: bool = True):
         return augmentations
 
     if task_type == "climbing":
-        """Generate augmentation configurations for climbing (object scaling)."""
+        # Object scaling
         configs = [{"name": "original", "scale": np.array([1, 1, 1])}]
         if augmentation:
             configs.extend(
@@ -137,11 +122,6 @@ def generate_augmentation_configs(task_type: str, augmentation: bool = True):
         return configs
 
     raise ValueError(f"Invalid task type: {task_type}")
-
-
-def extract_task_name(file_path):
-    """Extract task name from file path."""
-    return Path(file_path).stem
 
 
 def process_single_task(args):
@@ -165,9 +145,7 @@ def process_single_task(args):
     os.makedirs(save_dir, exist_ok=True)
     if task_type == "climbing":
         file_path = "/".join(file_path.split("/")[:-1])
-        task_name = extract_task_name(file_path)
-    else:
-        task_name = extract_task_name(file_path)
+    task_name = Path(file_path).stem
     print(f"Processing: {task_name}")
 
     # Task-specific object setup: set default object_dir for climbing if not provided
@@ -192,7 +170,6 @@ def process_single_task(args):
 
     # Process all augmentations
     augmentations = generate_augmentation_configs(task_type, augmentation)
-    print("The number of augmentations: ", len(augmentations))
 
     for k, aug_config in enumerate(augmentations):
         # Use fresh copies for each iteration
@@ -203,27 +180,19 @@ def process_single_task(args):
 
         print(f"  Processing augmentation: {aug_name}")
 
-        # Setup object data
-        if task_type == "climbing":
-            print("obejct_dir: ", task_config.object_dir)
-            object_local_pts, object_local_pts_demo, object_urdf_path = setup_object_data(
-                task_type,
-                constants,
-                task_config.object_dir,
-                smpl_scale,
-                task_config,
-                augmentation=(k > 0),
-                object_scale_augmented=aug_config["scale"],
-            )
-        else:
-            object_local_pts, object_local_pts_demo, object_urdf_path = setup_object_data(
-                task_type,
-                constants,
-                task_config.object_dir,
-                smpl_scale,
-                task_config,
-                augmentation=(k > 0),
-            )
+        # Setup object data. For climbing this writes the scaled object URDF/XML files.
+        object_local_pts, object_local_pts_demo, object_urdf_path = setup_object_data(
+            task_type,
+            constants,
+            task_config.object_dir,
+            smpl_scale,
+            task_config,
+            augmentation=(k > 0),
+            object_scale_augmented=aug_config.get("scale"),
+        )
+
+        if Path(file_name).exists():
+            continue
 
         # Create retargeter
         retargeter_kwargs = build_retargeter_kwargs_from_config(retargeter, constants, object_urdf_path, task_type)
@@ -233,7 +202,7 @@ def process_single_task(args):
         if task_type == "robot_only":
             human_joints = preprocess_motion_data(human_joints, retargeter, toe_names, smpl_scale)
         elif task_type in {"object_interaction", "climbing"}:
-            human_joints, object_poses, object_moving_frame_idx = preprocess_motion_data(
+            human_joints, object_poses, _ = preprocess_motion_data(
                 human_joints, retargeter, toe_names, scale=smpl_scale, object_poses=object_poses
             )
 
@@ -251,43 +220,21 @@ def process_single_task(args):
         # Determine if this is an augmentation run (k > 0 means we're augmenting)
         is_augmentation_run = k > 0
 
-        if task_type == "object_interaction":
-            # Initialize robot pose
-            q_init, q_nominal, object_poses_augmented, human_joints, object_poses = initialize_robot_pose(
-                task_type,
-                data_format,
-                human_joints,
-                object_poses,
-                constants,
-                retargeter,
-                task_config,
-                is_augmentation_run,
-                save_dir,
-                task_name,
-                augmentation_translation=aug_config["translation"],
-                augmentation_rotation=aug_config["rotation"],
-            )
-        else:
-            # Initialize robot pose
-            q_init, q_nominal, object_poses_augmented, human_joints, object_poses = initialize_robot_pose(
-                task_type,
-                data_format,
-                human_joints,
-                object_poses,
-                constants,
-                retargeter,
-                task_config,
-                is_augmentation_run,
-                save_dir,
-                task_name,
-            )
+        q_init, q_nominal, object_poses_augmented, human_joints, object_poses = initialize_robot_pose(
+            task_type,
+            data_format,
+            human_joints,
+            object_poses,
+            constants,
+            retargeter,
+            is_augmentation_run,
+            save_dir,
+            task_name,
+            augmentation_translation=aug_config.get("translation"),
+            augmentation_rotation=aug_config.get("rotation", 0.0),
+        )
 
-        # Check if file exists and skip retargeting if it does (after setting up conditions)
-        if Path.exists(Path(file_name)):
-            continue
-
-        # Retarget motion
-        retargeted_motions, _, _, _ = retargeter.retarget_motion(
+        retargeter.retarget_motion(
             human_joint_motions=human_joints,
             object_poses=object_poses,
             object_poses_augmented=object_poses_augmented,

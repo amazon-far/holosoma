@@ -99,12 +99,12 @@ onelink_box_articulation = dataclasses.replace(
 
 
 # --------------------------------------------------------------------------------------------
-# G1 with dof_names (and every per-DOF list) rotated, so config order differs from asset order.
+# G1 with dof_names rotated, so config order differs from asset order.
 # --------------------------------------------------------------------------------------------
 
 
 def _rotated_dof_order(robot: RobotConfig, shift: int) -> RobotConfig:
-    """Return ``robot`` with ``dof_names`` and its positional per-DOF lists rotated together by ``shift``."""
+    """Return ``robot`` with ``dof_names`` rotated by ``shift`` (per-DOF data are name-keyed dicts)."""
 
     def rotate(values: list) -> list:
         return values[shift:] + values[:shift]
@@ -134,13 +134,7 @@ TEST_ARM_YAW_QUAT_WXYZ = [0.7071068, 0.0, 0.0, 0.7071068]
 test_arm_fixed = RobotConfig(
     dof_names=["shoulder_joint", "elbow_joint", "slide_joint"],
     body_names=["base_link", "link1", "link2", "slider"],
-    dof_pos_limits=dict(
-        zip(
-            ["shoulder_joint", "elbow_joint", "slide_joint"],
-            zip([-1.5, -1.5, 0.0], [1.5, 1.5, 0.05], strict=False),
-            strict=False,
-        )
-    ),
+    dof_pos_limits={"shoulder_joint": (-1.5, 1.5), "elbow_joint": (-1.5, 1.5), "slide_joint": (0.0, 0.05)},
     dof_vel_limits={"shoulder_joint": 10.0, "elbow_joint": 10.0, "slide_joint": 1.0},
     dof_effort_limits={"shoulder_joint": 20.0, "elbow_joint": 20.0, "slide_joint": 50.0},
     dof_armature={"shoulder_joint": 0.01, "elbow_joint": 0.01, "slide_joint": 0.001},
@@ -193,11 +187,11 @@ TEST_ROBOT_PRESETS = {
 
 
 def register() -> None:
-    """Merge the test-only robot presets into ``holosoma.config_values.robot.DEFAULTS``.
+    """Merge the test-only robot presets into ``holosoma.config_values.robot.ROBOT_REGISTRY``.
 
-    Idempotent. tyro reads ``robot.DEFAULTS`` lazily at ``tyro.cli()`` time, so a key registered
+    Idempotent. tyro reads ``ROBOT_REGISTRY`` lazily at ``tyro.cli()`` time, so a key registered
     here resolves through the production tyro path.
     """
     import holosoma.config_values.robot as robot_values
 
-    robot_values.DEFAULTS.update(TEST_ROBOT_PRESETS)
+    robot_values.ROBOT_REGISTRY.update(TEST_ROBOT_PRESETS)

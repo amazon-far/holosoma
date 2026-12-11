@@ -111,9 +111,6 @@ def _worker(
                             },
                         )
                     )
-                elif method == "update_config":
-                    robot.update_config(*args, **kwargs)
-                    res_q.put(("ok", None))
                 else:
                     result = getattr(robot, method)(*args, **kwargs)
                     res_q.put(("ok", result))
@@ -167,13 +164,6 @@ class UnitreeInterfaceMP(BaseInterface):
 
     def get_joystick_msg(self):
         return self._call("get_joystick_msg")
-
-    def get_joystick_key(self, wc_msg=None):
-        if wc_msg is None:
-            wc_msg = self.get_joystick_msg()
-        if wc_msg is None:
-            return None
-        return self._wc_key_map.get(getattr(wc_msg, "keys", 0), None)
 
     def get_raw_motor_state(self) -> dict:
         """Get raw motor/IMU state as a dict (fields not in BaseInterface)."""

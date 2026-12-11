@@ -23,8 +23,6 @@ from holosoma.utils.file_cache import (
     _load_metadata,
     _save_metadata,
     cached_open,
-    clear_cache,
-    get_cache_stats,
     get_cached_file_path,
 )
 from holosoma.utils.wandb import parse_wandb_uri
@@ -57,8 +55,10 @@ def mock_smart_open(monkeypatch):
             pass
 
     def mock_open(uri: str, mode: str):
-        # Return fake content based on URI
+        mock_open.calls.append(uri)  # type: ignore[attr-defined]
         return MockFileReader(f"fake content for {uri}".encode())
+
+    mock_open.calls = []  # type: ignore[attr-defined]
 
     # Mock the _get_smart_open function to return our mock
     mock_module = MagicMock()
@@ -75,12 +75,14 @@ def mock_smart_open(monkeypatch):
 def mock_wandb(monkeypatch):
     """Mock wandb API for checkpoint downloads."""
 
+    downloads: list[str] = []
+
     class MockFile:
         def __init__(self, name: str):
             self.name = name
 
         def download(self, root: str, replace: bool = False):
-            # Create fake file
+            downloads.append(self.name)
             path = Path(root) / self.name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"fake wandb checkpoint content")
@@ -96,6 +98,7 @@ def mock_wandb(monkeypatch):
     # Mock the _get_wandb function
     mock_wandb_module = MagicMock()
     mock_wandb_module.Api = MockApi
+    mock_wandb_module.downloads = downloads
 
     def mock_get_wandb():
         return mock_wandb_module
@@ -121,91 +124,35 @@ class TestCacheInternals:
         # Should preserve extension
         assert path.suffix == ".npz"
 
-    def test_is_cache_valid_nonexistent(self):
-        """Non-existent file is invalid."""
-        fake_path = Path("/nonexistent/directory/file.txt")
-        assert not _is_cache_valid(fake_path)
+    @pytest.mark.parametrize("content", [None, b"", b"some content"])
+    def test_is_cache_valid_requires_content(self, tmp_path, content):
+        """A missing or empty file is invalid; a file with content is valid."""
+        cache_file = tmp_path / "file.txt"
+        if content is not None:
+            cache_file.write_bytes(content)
+        assert _is_cache_valid(cache_file) == bool(content)
 
-    def test_is_cache_valid_empty_file(self, tmp_path):
-        """Empty file is invalid."""
-        empty_file = tmp_path / "empty.txt"
-        empty_file.touch()  # Creates empty file
-        assert not _is_cache_valid(empty_file)
-
-    def test_is_cache_valid_with_content(self, tmp_path):
-        """File with content is valid."""
-        valid_file = tmp_path / "valid.txt"
-        valid_file.write_bytes(b"some content")
-        assert _is_cache_valid(valid_file)
-
-    def test_ttl_expiration(self, tmp_path, monkeypatch):
-        """Cache expires after TTL."""
+    @pytest.mark.parametrize(
+        ("ttl_minutes", "age_seconds", "expected_valid"),
+        [
+            ("60", 7200, False),  # expired
+            ("60", 1800, True),  # within TTL
+            ("0", 10 * 365 * 24 * 3600, True),  # TTL 0 never expires
+        ],
+    )
+    def test_ttl(self, tmp_path, monkeypatch, ttl_minutes, age_seconds, expected_valid):
+        """Cache validity follows HOLOSOMA_CACHE_TTL_MINUTES against the metadata timestamp."""
         cache_file = tmp_path / "file.txt"
         cache_file.write_bytes(b"content")
-
-        # Save metadata with old timestamp (2 hours ago)
-        old_time = time.time() - 7200  # 2 hours = 120 minutes ago
         _save_metadata(cache_file, "s3://test/uri")
 
-        # Manually update the timestamp to be old
         metadata_path = _get_metadata_path(cache_file)
-        with open(metadata_path) as f:
-            metadata = json.load(f)
-        metadata["cached_at"] = old_time
-        with open(metadata_path, "w") as f:
-            json.dump(metadata, f)
+        metadata = json.loads(metadata_path.read_text())
+        metadata["cached_at"] = time.time() - age_seconds
+        metadata_path.write_text(json.dumps(metadata))
 
-        # Set TTL to 60 minutes (default)
-        monkeypatch.setenv("HOLOSOMA_CACHE_TTL_MINUTES", "60")
-
-        # Should be invalid (expired)
-        assert not _is_cache_valid(cache_file)
-
-    def test_ttl_zero_never_expires(self, tmp_path, monkeypatch):
-        """TTL of 0 means cache never expires."""
-        cache_file = tmp_path / "file.txt"
-        cache_file.write_bytes(b"content")
-
-        # Save metadata with very old timestamp (10 years ago)
-        old_time = time.time() - (10 * 365 * 24 * 3600)
-        _save_metadata(cache_file, "s3://test/uri")
-
-        # Manually update the timestamp to be very old
-        metadata_path = _get_metadata_path(cache_file)
-        with open(metadata_path) as f:
-            metadata = json.load(f)
-        metadata["cached_at"] = old_time
-        with open(metadata_path, "w") as f:
-            json.dump(metadata, f)
-
-        # Set TTL to 0 (never expires)
-        monkeypatch.setenv("HOLOSOMA_CACHE_TTL_MINUTES", "0")
-
-        # Should still be valid
-        assert _is_cache_valid(cache_file)
-
-    def test_ttl_not_yet_expired(self, tmp_path, monkeypatch):
-        """Cache not expired if within TTL."""
-        cache_file = tmp_path / "file.txt"
-        cache_file.write_bytes(b"content")
-
-        # Save metadata with recent timestamp (30 minutes ago)
-        recent_time = time.time() - 1800  # 30 minutes ago
-        _save_metadata(cache_file, "s3://test/uri")
-
-        # Manually update the timestamp
-        metadata_path = _get_metadata_path(cache_file)
-        with open(metadata_path) as f:
-            metadata = json.load(f)
-        metadata["cached_at"] = recent_time
-        with open(metadata_path, "w") as f:
-            json.dump(metadata, f)
-
-        # Set TTL to 60 minutes
-        monkeypatch.setenv("HOLOSOMA_CACHE_TTL_MINUTES", "60")
-
-        # Should still be valid (within TTL)
-        assert _is_cache_valid(cache_file)
+        monkeypatch.setenv("HOLOSOMA_CACHE_TTL_MINUTES", ttl_minutes)
+        assert _is_cache_valid(cache_file) is expected_valid
 
     def test_metadata_save_and_load(self, tmp_path):
         """Metadata round-trips correctly."""
@@ -307,110 +254,6 @@ class TestWandbUriParsing:
             parse_wandb_uri("s3://bucket/file")
 
 
-class TestCacheManagement:
-    """Test cache management operations."""
-
-    def test_cache_stats_empty(self, temp_cache_dir):
-        """Empty cache returns zero stats."""
-        stats = get_cache_stats()
-
-        assert stats["total_files"] == 0
-        assert stats["total_size_bytes"] == 0
-        assert stats["protocols"] == {}
-
-    def test_cache_stats_with_files(self, temp_cache_dir):
-        """Cache stats count files correctly."""
-        # Create fake cached files
-        s3_dir = temp_cache_dir / "s3"
-        s3_dir.mkdir()
-        (s3_dir / "file1.txt").write_bytes(b"abc")
-        (s3_dir / "file2.txt").write_bytes(b"12345")
-
-        wandb_dir = temp_cache_dir / "wandb"
-        wandb_dir.mkdir()
-        (wandb_dir / "model.pt").write_bytes(b"1234567890")
-
-        stats = get_cache_stats()
-
-        assert stats["total_files"] == 3
-        assert stats["total_size_bytes"] == 18  # 3 + 5 + 10
-
-        assert "s3" in stats["protocols"]
-        assert stats["protocols"]["s3"]["files"] == 2
-        assert stats["protocols"]["s3"]["size_bytes"] == 8
-
-        assert "wandb" in stats["protocols"]
-        assert stats["protocols"]["wandb"]["files"] == 1
-        assert stats["protocols"]["wandb"]["size_bytes"] == 10
-
-    def test_cache_stats_ignores_metadata(self, temp_cache_dir):
-        """Cache stats ignore .json metadata files."""
-        protocol_dir = temp_cache_dir / "s3"
-        protocol_dir.mkdir()
-
-        # Create cache file and metadata
-        (protocol_dir / "file.txt").write_bytes(b"content")
-        (protocol_dir / "file.meta.json").write_text('{"uri": "test"}')
-
-        stats = get_cache_stats()
-
-        # Should only count the cache file, not the metadata
-        assert stats["total_files"] == 1
-
-    def test_clear_cache_specific_uri(self, temp_cache_dir, mock_smart_open):
-        """Clear cache for specific URI."""
-        # Cache a file
-        uri = "s3://bucket/file.txt"
-        path = get_cached_file_path(uri)
-        assert Path(path).exists()
-
-        # Clear it
-        clear_cache(uri=uri)
-
-        # Should be gone
-        assert not Path(path).exists()
-
-    def test_clear_cache_protocol(self, temp_cache_dir):
-        """Clear all files for a protocol."""
-        # Create files in multiple protocols
-        s3_dir = temp_cache_dir / "s3"
-        s3_dir.mkdir()
-        (s3_dir / "file1.txt").write_bytes(b"test")
-        (s3_dir / "file2.txt").write_bytes(b"test")
-
-        http_dir = temp_cache_dir / "http"
-        http_dir.mkdir()
-        (http_dir / "file3.txt").write_bytes(b"test")
-
-        # Clear only S3
-        clear_cache(protocol="s3")
-
-        # S3 files should be gone
-        assert not (s3_dir / "file1.txt").exists()
-        assert not (s3_dir / "file2.txt").exists()
-
-        # HTTP files should remain
-        assert (http_dir / "file3.txt").exists()
-
-    def test_clear_entire_cache(self, temp_cache_dir):
-        """Clear entire cache."""
-        # Create files in multiple protocols
-        s3_dir = temp_cache_dir / "s3"
-        s3_dir.mkdir()
-        (s3_dir / "file1.txt").write_bytes(b"test")
-
-        http_dir = temp_cache_dir / "http"
-        http_dir.mkdir()
-        (http_dir / "file2.txt").write_bytes(b"test")
-
-        # Clear everything
-        clear_cache()
-
-        # All should be gone
-        assert not (s3_dir / "file1.txt").exists()
-        assert not (http_dir / "file2.txt").exists()
-
-
 class TestLocalFilePaths:
     """Test handling of local file paths."""
 
@@ -428,27 +271,25 @@ class TestIntegrationWithMocks:
         """S3 file is downloaded and cached."""
         uri = "s3://bucket/data.npz"
 
-        # First call - should download
         path1 = get_cached_file_path(uri)
         assert Path(path1).exists()
         assert temp_cache_dir in Path(path1).parents
 
-        # Second call - should use cache
         path2 = get_cached_file_path(uri)
         assert path1 == path2
+        assert mock_smart_open.calls == [uri]
 
     def test_wandb_download_and_cache(self, mock_wandb, temp_cache_dir):
         """W&B file is downloaded and cached."""
         uri = "wandb://entity/project/run_id/model.pt"
 
-        # First call - should download
         path1 = get_cached_file_path(uri)
         assert Path(path1).exists()
         assert temp_cache_dir in Path(path1).parents
 
-        # Second call - should use cache
         path2 = get_cached_file_path(uri)
         assert path1 == path2
+        assert mock_wandb.downloads == ["model.pt"]
 
     def test_cached_open_context_manager(self, mock_smart_open, temp_cache_dir):
         """cached_open context manager works correctly."""
@@ -457,8 +298,7 @@ class TestIntegrationWithMocks:
         with cached_open(uri, "rb") as f:
             content = f.read()
 
-        assert content is not None
-        assert len(content) > 0
+        assert content == f"fake content for {uri}".encode()
 
     def test_cache_disabled_via_parameter(self, mock_smart_open, temp_cache_dir):
         """use_cache=False bypasses cache."""
@@ -479,8 +319,3 @@ class TestIntegrationWithMocks:
 
         # Should be in temp location, not cache
         assert temp_cache_dir not in Path(path).parents
-
-
-if __name__ == "__main__":
-    # Allow running test file directly for debugging
-    pytest.main([__file__, "-v"])

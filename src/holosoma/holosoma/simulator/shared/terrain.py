@@ -9,6 +9,7 @@ from typing import Any, cast
 import numpy as np
 import numpy.typing as npt
 import trimesh
+from loguru import logger
 
 from holosoma.config_types.terrain import TerrainTermCfg
 from holosoma.simulator.shared.terrain_types import TerrainInterface
@@ -34,8 +35,8 @@ class Terrain(TerrainInterface):
 
         Parameters
         ----------
-        cfg : TerrainConfig
-            Terrain configuration object. See TerrainConfig for detailed parameter documentation.
+        cfg : TerrainTermCfg
+            Terrain configuration object. See TerrainTermCfg for detailed parameter documentation.
         num_robots : int
             Number of robots that will use this terrain (affects layout planning).
         """
@@ -49,8 +50,8 @@ class Terrain(TerrainInterface):
         self._env_length: int = max(1, int(self._cfg.terrain_length * self._cfg.scale_factor))
         self._env_width: int = max(1, int(self._cfg.terrain_width * self._cfg.scale_factor))
 
-        if self._type in ["none"]:
-            # a fully-managed terrain isn't supported for these types, so just return
+        if self._type == "none":
+            # a fully-managed terrain isn't supported for this type, so just return
             return
 
         if self._type == "load_obj":
@@ -64,7 +65,7 @@ class Terrain(TerrainInterface):
         terrain_path = pathlib.Path(resolve_data_file_path(self._cfg.obj_file_path))
         if not terrain_path.exists():
             raise FileNotFoundError(f"Terrain file not found: {terrain_path}")
-        print(f"[INFO] Loading custom terrain from: {terrain_path}")
+        logger.info(f"Loading custom terrain from: {terrain_path}")
 
         # Load the mesh
         base = trimesh.load(str(terrain_path), process=False)
@@ -76,9 +77,7 @@ class Terrain(TerrainInterface):
         if not isinstance(base, trimesh.Trimesh):
             raise ValueError(f"Loaded object is not a valid Trimesh: {type(base)}")
 
-        print(
-            f"[INFO] Loaded terrain mesh from obj file with {len(base.vertices)} vertices and {len(base.faces)} faces"
-        )
+        logger.info(f"Loaded terrain mesh from obj file with {len(base.vertices)} vertices and {len(base.faces)} faces")
 
         gap = 1e-4  # keeps tiles “kissing” without intersecting
         stride = (base.bounds[1] - base.bounds[0]) + gap
@@ -104,9 +103,6 @@ class Terrain(TerrainInterface):
 
         self._terrain_types: list[str] = list(terrain_config.keys())
         self._terrain_proportions: list[float] = list(terrain_config.values())
-        self._proportions: list[float] = [
-            np.sum(self._terrain_proportions[: i + 1]) for i in range(len(self._terrain_proportions))
-        ]
         self._slope_threshold: float = self._cfg.slope_treshold * self._cfg.scale_factor
 
         self._border_size: float = self._cfg.border_size * self._cfg.scale_factor
@@ -216,7 +212,7 @@ class Terrain(TerrainInterface):
         """
         proportions = np.array(self._terrain_proportions) / np.sum(self._terrain_proportions)
         for k in range(self._num_sub_terrains):
-            print(f"generating randomized terrains {k} / {self._num_sub_terrains}     ", end="\r")
+            logger.debug(f"generating randomized terrains {k} / {self._num_sub_terrains}")
             # Env coordinates in the world
             (i, j) = np.unravel_index(k, (self._num_rows, self._num_cols))
 
@@ -226,7 +222,7 @@ class Terrain(TerrainInterface):
                 difficulty = i / self._num_rows
             terrain = self.make_terrain(terrain_type, difficulty)
             self.add_terrain_to_map(terrain, int(i), int(j))
-        print("\n generated all randomized terrains!")
+        logger.info("generated all randomized terrains!")
 
     def make_terrain(self, terrain_type: str, difficulty: float) -> Any:
         """Create a single sub-terrain of the specified type and difficulty.
@@ -267,25 +263,23 @@ class Terrain(TerrainInterface):
         col : int
             Column index in the terrain grid where to place the sub-terrain.
         """
-        i = row
-        j = col
         # map coordinate system
-        start_x = self._border + i * self._length_per_env_pixels
-        end_x = self._border + (i + 1) * self._length_per_env_pixels
-        start_y = self._border + j * self._width_per_env_pixels
-        end_y = self._border + (j + 1) * self._width_per_env_pixels
+        start_x = self._border + row * self._length_per_env_pixels
+        end_x = self._border + (row + 1) * self._length_per_env_pixels
+        start_y = self._border + col * self._width_per_env_pixels
+        end_y = self._border + (col + 1) * self._width_per_env_pixels
         self._height_field_raw[start_x:end_x, start_y:end_y] = terrain.height_field_raw
 
         # Origin is center of the tile, not the corner.
-        env_origin_x = (i + 0.5) * self._env_length
-        env_origin_y = (j + 0.5) * self._env_width
+        env_origin_x = (row + 0.5) * self._env_length
+        env_origin_y = (col + 0.5) * self._env_width
 
         x1 = int((self._env_length / 2.0 - 0.5) / terrain.horizontal_scale)
         x2 = int((self._env_length / 2.0 + 0.5) / terrain.horizontal_scale)
         y1 = int((self._env_width / 2.0 - 0.5) / terrain.horizontal_scale)
         y2 = int((self._env_width / 2.0 + 0.5) / terrain.horizontal_scale)
         env_origin_z = np.max(terrain.height_field_raw[x1:x2, y1:y2]) * terrain.vertical_scale
-        self._env_origins[i, j] = [env_origin_x, env_origin_y, env_origin_z]
+        self._env_origins[row, col] = [env_origin_x, env_origin_y, env_origin_z]
 
     def _flat_terrain_func(self, terrain: Any, difficulty: float) -> None:
         """Create a completely flat terrain with zero height everywhere.
@@ -331,10 +325,7 @@ class Terrain(TerrainInterface):
         difficulty : float
             Difficulty level in range [0, 1], controls slope steepness.
         """
-        slope = difficulty * self._max_slope
-        random_01 = np.random.randint(0, 2)
-        down = random_01 * 2 - 1
-        slope *= down
+        slope = difficulty * self._max_slope * _random_sign()
         terrain_utils.pyramid_sloped_terrain(terrain, slope=slope, platform_size=self._cfg.platform_size)
 
     def _rough_slope_terrain_func(self, terrain: Any, difficulty: float) -> None:
@@ -351,12 +342,9 @@ class Terrain(TerrainInterface):
         difficulty : float
             Difficulty level in range [0, 1], controls slope steepness.
         """
-        slope = difficulty * self._max_slope
+        # amplitude is drawn before the slope sign; the generated terrain depends on that RNG order.
         amplitude = np.random.uniform(self._cfg.amplitude_range[0], self._cfg.amplitude_range[1])
-        random_01 = np.random.randint(0, 2)
-        down = random_01 * 2 - 1
-        slope *= down
-        terrain_utils.pyramid_sloped_terrain(terrain, slope=slope, platform_size=self._cfg.platform_size)
+        self._smooth_slope_terrain_func(terrain, difficulty)
         terrain_utils.random_uniform_terrain(
             terrain, min_height=-amplitude, max_height=amplitude, step=terrain.vertical_scale, downsampled_scale=0.2
         )
@@ -377,10 +365,7 @@ class Terrain(TerrainInterface):
             Difficulty level in range [0, 1], controls step height.
         """
         step_width = np.random.uniform(self._cfg.step_width_range[0], self._cfg.step_width_range[1])
-        step_height = 0.05 + 0.18 * difficulty
-        random_01 = np.random.randint(0, 2)
-        down = random_01 * 2 - 1
-        step_height *= down
+        step_height = (0.05 + 0.18 * difficulty) * _random_sign()
         terrain_utils.pyramid_stairs_terrain(
             terrain, step_width=step_width, step_height=step_height, platform_size=self._cfg.platform_size
         )
@@ -403,9 +388,7 @@ class Terrain(TerrainInterface):
         step_width = np.random.uniform(self._cfg.step_width_range[0], self._cfg.step_width_range[1])
         step_height = 0.05 + 0.18 * difficulty
         amplitude = np.random.uniform(self._cfg.amplitude_range[0], self._cfg.amplitude_range[1])
-        random_01 = np.random.randint(0, 2)
-        down = random_01 * 2 - 1
-        step_height *= down
+        step_height *= _random_sign()
         terrain_utils.pyramid_stairs_terrain(
             terrain, step_width=step_width, step_height=step_height, platform_size=self._cfg.platform_size
         )
@@ -434,7 +417,7 @@ class Terrain(TerrainInterface):
         length = terrain.length
         x = np.arange(0, width)
         y = np.arange(0, length)
-        xx, yy = np.meshgrid(x, y, sparse=True)
+        xx, _ = np.meshgrid(x, y, sparse=True)
         xx = xx.reshape(width, 1)
         max_height = int(slope * (terrain.horizontal_scale / terrain.vertical_scale) * width)
         terrain.height_field_raw[:width, np.arange(length)] += (max_height * xx / width).astype(
@@ -584,3 +567,8 @@ class Terrain(TerrainInterface):
         y1 = max(0, cy - half)
         y2 = min(H, cy + half)
         terrain.height_field_raw[y1:y2, x1:x2] = 0
+
+
+def _random_sign() -> int:
+    """Draw +1 or -1 with equal probability from ``np.random``."""
+    return int(np.random.randint(0, 2)) * 2 - 1

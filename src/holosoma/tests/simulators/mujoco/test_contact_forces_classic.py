@@ -17,6 +17,12 @@ if TYPE_CHECKING:
     from holosoma.config_types.full_sim import FullSimConfig
 
 
+def _backend(model, data) -> ClassicBackend:
+    # compute_contact_forces reaches only model/data/device, so the stub config satisfies it.
+    config = cast("FullSimConfig", types.SimpleNamespace(training=types.SimpleNamespace(num_envs=1)))
+    return ClassicBackend(model, data, config, "cpu")
+
+
 def test_tilted_contact_force_is_reported_in_world_coordinates():
     model = mujoco.MjModel.from_xml_string(
         """
@@ -37,8 +43,7 @@ def test_tilted_contact_force_is_reported_in_world_coordinates():
     mujoco.mj_forward(model, data)
     assert data.ncon > 0
 
-    config = types.SimpleNamespace(training=types.SimpleNamespace(num_envs=1))
-    backend = ClassicBackend(model, data, config, "cpu")
+    backend = _backend(model, data)
     ball_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "ball")
     force = backend.compute_contact_forces()[0, ball_id].numpy()
 
@@ -72,15 +77,17 @@ def _settled_backend(tilt: float = 0.0):
     data = mujoco.MjData(model)
     for _ in range(SETTLE_STEPS):
         mujoco.mj_step(model, data)
-    # compute_contact_forces reaches only model/data/device, so the stub config satisfies it.
-    config = cast("FullSimConfig", types.SimpleNamespace(training=types.SimpleNamespace(num_envs=1)))
-    return model, data, ClassicBackend(model, data, config, "cpu")
+    return model, data, _backend(model, data)
 
 
-def test_resting_box_is_pushed_straight_up_by_its_weight():
-    model, data, backend = _settled_backend()
+@pytest.mark.parametrize("tilt", [0.0, 20.0], ids=["flat", "tilted"])
+def test_resting_box_is_pushed_straight_up_by_its_weight(tilt):
+    """The net contact force balances gravity; a 20-degree normal rules out a fixed axis permutation."""
+    model, data, backend = _settled_backend(tilt=tilt)
     forces = backend.compute_contact_forces()
 
+    # Past ~21 degrees the box tumbles downslope instead of settling, and the force assert
+    # alone would fail without saying that it never came to rest.
     assert data.ncon == BOX_CORNERS
     assert forces[0, model.body("box").id].tolist() == pytest.approx([0.0, 0.0, MASS * GRAVITY], abs=1e-2)
 
@@ -92,14 +99,3 @@ def test_ground_reaction_opposes_the_box():
     assert data.ncon == BOX_CORNERS
     box = forces[0, model.body("box").id]
     assert forces[0, model.body("world").id].tolist() == pytest.approx((-box).tolist(), abs=1e-4)
-
-
-def test_tilted_ground_still_balances_gravity():
-    """A 20-degree normal rules out a fixed axis permutation."""
-    model, data, backend = _settled_backend(tilt=20.0)
-    forces = backend.compute_contact_forces()
-
-    # Past ~21 degrees the box tumbles downslope instead of settling, and the force assert
-    # alone would fail without saying that it never came to rest.
-    assert data.ncon == BOX_CORNERS
-    assert forces[0, model.body("box").id].tolist() == pytest.approx([0.0, 0.0, MASS * GRAVITY], abs=1e-2)

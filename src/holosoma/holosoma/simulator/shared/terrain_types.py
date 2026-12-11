@@ -23,9 +23,8 @@ class TerrainInterface(Protocol):
 
         Returns
         -------
-        torch.Tensor
+        npt.NDArray[np.float64]
             Shape [num_envs, 3] containing [x, y, z] origins for each environment.
-            Must be float32 tensor on the same device as the simulator.
         """
         ...
 

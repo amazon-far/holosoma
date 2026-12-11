@@ -32,7 +32,7 @@ from holosoma.config_types.value_types import (
     UnitQuaternionWXYZTuple,
     UnitQuaternionXYZW,
 )
-from holosoma.utils.tyro_utils import TYRO_CONIFG
+from holosoma.utils.tyro_utils import TYRO_CONFIG
 
 pytestmark = pytest.mark.no_sim
 
@@ -137,14 +137,14 @@ def test_rotation_cli_preserves_literal_syntax(
     default = config_type(**kwargs, **{field_name: [1.0, 0.0, 0.0, 0.0]})
     value = container([1.000001, 0.0, 0.0, 0.0])
     args = [f"--{field_name.replace('_', '-')}", repr(value)]
-    parsed = tyro.cli(config_type, default=default, args=args, config=TYRO_CONIFG)
+    parsed = tyro.cli(config_type, default=default, args=args, config=TYRO_CONFIG)
     assert type(getattr(parsed, field_name)) is container
     assert tuple(getattr(parsed, field_name)) == (1.0, 0.0, 0.0, 0.0)
 
     args[-1] = repr(container([2.0, 0.0, 0.0, 0.0]))
     err = io.StringIO()
     with pytest.raises((SystemExit, ValidationError)) as exc, redirect_stdout(io.StringIO()), redirect_stderr(err):
-        tyro.cli(config_type, default=default, args=args, config=TYRO_CONIFG)
+        tyro.cli(config_type, default=default, args=args, config=TYRO_CONFIG)
     assert "Quaternion norm must be within" in " ".join((err.getvalue() + str(exc.value)).split())
 
 
@@ -172,15 +172,7 @@ def test_robot_reset_keeps_xyzw_list_layout() -> None:
 
 @pytest.mark.parametrize("alias", _ALL_TYPES)
 def test_alias_carries_exactly_one_validator(alias: Any) -> None:
-    """Every alias must expose exactly one validator, not a chain of them.
-
-    Pydantic 2.11 keeps only the last validator reachable through an ``Annotated`` alias when
-    that alias annotates a dataclass field, so an alias carrying several chained validators
-    enforces only its final step there while still behaving correctly through ``TypeAdapter``.
-    A multi-step contract must therefore be sequenced inside a single validator function, as
-    ``value_types._validated_unit_quaternion`` does. This asserts that shape directly, because
-    the behavioral tests only expose a violation on an affected pydantic version.
-    """
+    """Every alias must expose exactly one validator; see ``value_types._validated_unit_quaternion``."""
     validators = [
         metadata
         for metadata in getattr(alias, "__metadata__", ())

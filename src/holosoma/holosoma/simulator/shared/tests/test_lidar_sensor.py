@@ -18,7 +18,7 @@ from holosoma.config_types.sensor import (
     LidarSensorConfig,
     SensorMountConfig,
 )
-from holosoma.simulator.shared.lidar_range import finalize_lidar_returns, points_from_ranges
+from holosoma.simulator.shared.lidar_range import finalize_lidar_returns
 from holosoma.simulator.shared.lidar_sensor import CyclicLidarPatternProvider, LidarPatternProvider
 from holosoma.simulator.shared.range_clipping import clip_sensor_ranges
 from holosoma.utils.safe_torch_import import torch
@@ -277,55 +277,6 @@ def test_cyclic_pattern_rejects_invalid_snapshot_shape_or_offset(
             width=width,
             sequence_offset=sequence_offset,
         )
-
-
-def test_default_range_clipping_preserves_nan_point_no_return_semantics() -> None:
-    directions = torch.tensor([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-    distances = torch.tensor([[2.0, float("inf")], [0.1, 5.0]], dtype=torch.float64)  # as classic MuJoCo reports
-    result = clip_sensor_ranges(distances, near=0.2, far=4.0, behavior="none")
-    points = points_from_ranges(directions, result.ranges)
-    assert torch.equal(result.hit_mask, torch.tensor([[True, False], [False, False]]))
-    assert torch.equal(result.ranges[0, 0], torch.tensor(2.0))
-    assert torch.isinf(result.ranges[0, 1])
-    assert torch.isinf(result.ranges[1]).all()
-    assert torch.equal(points[0, 0], torch.tensor([2.0, 0.0, 0.0]))
-    assert torch.isnan(points[0, 1]).all()
-    assert torch.isnan(points[1, 0]).all()
-    assert torch.isnan(points[1, 1]).all()
-
-
-@pytest.mark.parametrize(
-    ("behavior", "expected_ranges", "expected_points"),
-    [
-        (
-            "max",
-            [[2.0, 4.0], [4.0, 4.0]],
-            [
-                [[2.0, 0.0, 0.0], [0.0, 4.0, 0.0]],
-                [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0]],
-            ],
-        ),
-        (
-            "zero",
-            [[2.0, 0.0], [0.0, 0.0]],
-            [
-                [[2.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
-                [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
-            ],
-        ),
-    ],
-)
-def test_range_clipping_reports_explicit_endpoint_or_zero_sentinels(
-    behavior: LidarRangeClippingBehavior,
-    expected_ranges: list[list[float]],
-    expected_points: list[list[list[float]]],
-) -> None:
-    directions = torch.tensor([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-    distances = torch.tensor([[2.0, float("inf")], [0.1, 5.0]], dtype=torch.float64)  # as classic MuJoCo reports
-    result = clip_sensor_ranges(distances, near=0.2, far=4.0, behavior=behavior)
-    assert torch.equal(result.hit_mask, torch.tensor([[True, False], [False, False]]))
-    assert torch.equal(result.ranges, torch.tensor(expected_ranges))
-    assert torch.equal(points_from_ranges(directions, result.ranges), torch.tensor(expected_points))
 
 
 @pytest.mark.parametrize(

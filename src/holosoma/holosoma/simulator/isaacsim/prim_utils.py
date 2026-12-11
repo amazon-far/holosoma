@@ -27,6 +27,12 @@ def is_rigid_body_enabled(prim: Usd.Prim) -> bool:
     return not (attr and attr.HasAuthoredValue()) or bool(attr.Get())
 
 
+def authored_kinematic_enabled(prim: Usd.Prim) -> bool | None:
+    """The authored ``kinematicEnabled`` of a prim's ``RigidBodyAPI``, or None when unauthored."""
+    attr = UsdPhysics.RigidBodyAPI(prim).GetKinematicEnabledAttr()
+    return bool(attr.Get()) if attr and attr.HasAuthoredValue() else None
+
+
 def resolve_robot_root_prim_expression(stage: Usd.Stage | None = None) -> str:
     """Find the asset's articulation root independently of the observation body order."""
     stage = stage or get_current_stage()
@@ -134,66 +140,6 @@ def resolve_robot_link_rigid_body_prim_expression(link_name: str, stage: Usd.Sta
     raise ValueError(f"Robot link '{link_name}' is not owned by a rigid body below '{robot_root_path}'.")
 
 
-def print_prim_tree(
-    prim_path: str, max_depth: int | None = None, indent: int = 0, stage: Usd.Stage | None = None
-) -> None:
-    """Print a tree visualization of a prim and its descendants.
-
-    Args:
-        prim_path: Path to the root prim to start printing from
-        max_depth: Maximum depth to traverse (None for unlimited)
-        indent: Current indentation level (used recursively)
-        stage: Optional USD stage to use (defaults to current stage)
-
-    Example:
-        ```python
-        print_prim_tree("/World/envs/env_0/robot")
-
-        # Output:
-        /World/envs/env_0/robot
-        ├── base
-        │   ├── link_base
-        │   │   └── collision_base
-        ├── right_arm
-        │   ├── link_arm_0
-        │   │   └── collision_arm_0
-        │   ├── link_arm_1
-        │   │   └── collision_arm_1
-        └── camera
-            ├── ZED_X
-            │   ├── base_link
-            │   └── CameraLeft
-        ```
-    """
-    # Get stage if not provided
-    if stage is None:
-        stage = omni.usd.get_context().get_stage()
-
-    # Get prim at path
-    prim = stage.GetPrimAtPath(prim_path)
-    if not prim.IsValid():
-        print(f"Invalid prim path: {prim_path}")
-        return
-
-    # Check max depth
-    if max_depth is not None and indent > max_depth:
-        return
-
-    # Print current prim with indentation
-    prefix = "│   " * (indent - 1) + "├── " if indent > 0 else ""
-    print(f"{prefix}{prim.GetPath()}")
-
-    # Recursively print children
-    children = prim.GetChildren()
-    for i, child in enumerate(children):
-        is_last = i == len(children) - 1
-        # Change prefix for last child
-        if is_last and indent > 0:
-            print("│   " * (indent - 1) + "└── " + str(child.GetPath()))
-        else:
-            print_prim_tree(str(child.GetPath()), max_depth, indent + 1, stage)
-
-
 def find_matching_prims(
     root_path: str, pattern: str = "*", include_root: bool = False, stage: Usd.Stage | None = None
 ) -> list[Usd.Prim]:
@@ -264,7 +210,7 @@ def log_robot_properties(robot_path: str, pattern: str = "*", stage: Usd.Stage |
     """
 
     from prettytable import PrettyTable
-    from pxr import PhysxSchema, UsdPhysics
+    from pxr import PhysxSchema
 
     # Default to current stage
     stage = stage or get_current_stage()
@@ -292,34 +238,18 @@ def log_robot_properties(robot_path: str, pattern: str = "*", stage: Usd.Stage |
         if prim.HasAPI(UsdPhysics.MassAPI):
             mass_api = UsdPhysics.MassAPI(prim)
 
-            # Get mass value - convert to float
-            mass: Any = mass_api.GetMassAttr().Get() if mass_api.GetMassAttr() else "-"
-            if mass != "-":
-                mass = float(mass)
-
-            # Get center of mass - convert Gf.Vec3f to list of floats
-            com: Any = mass_api.GetCenterOfMassAttr().Get() if mass_api.GetCenterOfMassAttr() else "-"
-            if com != "-":
-                com = [float(x) for x in com]
-
-            # Get diagonal inertia - convert Gf.Vec3f to list of floats
-            inertia: Any = mass_api.GetDiagonalInertiaAttr().Get() if mass_api.GetDiagonalInertiaAttr() else "-"
-            if inertia != "-":
-                inertia = [float(x) for x in inertia]
-
-            # Get principal axes - convert Gf.Quatf to list of floats
-            axes: Any = mass_api.GetPrincipalAxesAttr().Get() if mass_api.GetPrincipalAxesAttr() else "-"
-            if axes != "-":
-                # Convert quaternion to list of floats
-                axes = [float(axes.GetReal())] + [float(x) for x in axes.GetImaginary()]
-
+            mass_attr = mass_api.GetMassAttr()
+            com_attr = mass_api.GetCenterOfMassAttr()
+            inertia_attr = mass_api.GetDiagonalInertiaAttr()
+            axes_attr = mass_api.GetPrincipalAxesAttr()
+            axes = axes_attr.Get() if axes_attr else None
             mass_table.add_row(
                 [
                     name,
-                    f"{mass}" if isinstance(mass, float) else mass,
-                    f"[{com[0]}, {com[1]}, {com[2]}]" if isinstance(com, list) else com,
-                    f"[{inertia[0]}, {inertia[1]}, {inertia[2]}]" if isinstance(inertia, list) else inertia,
-                    f"[{axes[0]}, {axes[1]}, {axes[2]}, {axes[3]}]" if isinstance(axes, list) else axes,
+                    f"{float(mass_attr.Get())}" if mass_attr else "-",
+                    str([float(x) for x in com_attr.Get()]) if com_attr else "-",
+                    str([float(x) for x in inertia_attr.Get()]) if inertia_attr else "-",
+                    "-" if axes is None else str([float(axes.GetReal()), *(float(x) for x in axes.GetImaginary())]),
                 ]
             )
 
@@ -366,48 +296,6 @@ def log_robot_properties(robot_path: str, pattern: str = "*", stage: Usd.Stage |
         omni.log.info("\n" + velocity_table.get_string())
     else:
         omni.log.info(f"No prims with velocity limits found matching pattern: {pattern}")
-
-
-def list_prims(usd_path: str, path: str = "/", recurse: bool = True) -> list[str]:
-    """List prims in a USD file at the specified path.
-
-    Args:
-        usd_path: Path to the USD file
-        path: Root path to start listing from
-        recurse: Whether to recursively list children
-
-    Returns:
-        List of prim paths as strings
-    """
-    stage = Usd.Stage.Open(usd_path)
-    return list_prims_in_stage(stage, path, recurse)
-
-
-def list_prims_in_stage(stage: Usd.Stage, path: str = "/", recurse: bool = True) -> list[str]:
-    """List prims in a USD stage at the specified path.
-
-    Args:
-        stage: USD stage
-        path: Root path to start listing from
-        recurse: Whether to recursively list children
-
-    Returns:
-        List of prim paths as strings
-    """
-    root_prim = stage.GetPrimAtPath(path)
-
-    if not root_prim.IsValid():
-        omni.log.warn(f"Path {path} not found")
-        return []
-
-    # List direct children
-    children = []
-    for child in root_prim.GetChildren():
-        children.append(str(child.GetPath()))
-        if recurse:
-            children.extend(list_prims_in_stage(stage, str(child.GetPath()), recurse))
-
-    return children
 
 
 def compute_world_transform(stage: Usd.Stage, prim_path: str) -> Gf.Matrix4d:

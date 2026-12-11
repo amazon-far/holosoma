@@ -7,7 +7,7 @@ ordered by whatever the subclass passes as ``close_before``.
 
 from __future__ import annotations
 
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -40,7 +40,7 @@ class PointCloudPacket:
         return self.lidar, self.env_id
 
 
-class LidarConsumerPlugin:
+class LidarConsumerPlugin(ABC):
     """Base plugin for consumers of fresh sensor-local LiDAR point clouds."""
 
     def __init__(

@@ -34,7 +34,6 @@ class BasicSdk2Bridge(ABC):
         self.lcm = lcm
         self.robot = robot_config
         self.bridge_config = bridge_config
-        self.sdk_type = robot_config.bridge.sdk_type
         self.motor_type = robot_config.bridge.motor_type
 
         # Store simulator reference for generic access
@@ -351,8 +350,6 @@ class BasicSdk2Bridge(ABC):
                     "DXL": 13,
                     "DXR": 14,
                 }
-            else:
-                print("Unsupported OS. ")
 
         elif js_type == "switch":
             # may differ for different OS, need to be checked
@@ -378,7 +375,7 @@ class BasicSdk2Bridge(ABC):
                 "START": 11,
             }
         else:
-            print("Unsupported gamepad. ")
+            logger.warning(f"Unsupported gamepad type '{js_type}'")
 
     def _get_dof_states(
         self,
@@ -465,10 +462,8 @@ class BasicSdk2Bridge(ABC):
     def publish_odom(self) -> None:  # noqa: B027 -- deliberate concrete no-op default; SDKs without an odometry channel (e.g. booster) inherit it
         """Publish base odometry over the SDK. Default no-op.
 
-        SDKs with a base-state channel (Unitree's ``rt/odommodestate`` / ``SportModeState``)
-        override this. Only invoked by ``SimulatorBridge.transport_step`` when
-        ``BridgeConfig.publish_odom`` is set, so bridges without such a channel (e.g. booster)
-        simply do nothing.
+        SDKs with a base-state channel (Unitree's ``rt/odommodestate`` / ``SportModeState``) override
+        this. :meth:`transport_exchange` calls it when ``BridgeConfig.publish_odom`` is set.
         """
 
     def _get_sensor_data(self) -> npt.NDArray[np.floating[Any]]:

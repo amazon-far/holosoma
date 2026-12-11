@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import dataclasses
-import datetime
 import json
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Protocol, cast, runtime_checkable
@@ -47,10 +46,6 @@ if TYPE_CHECKING:
 
 CONFIG_CLASS_KEY = "__config_class__"
 """Saved-config key holding the experiment config's class path, so reloading restores subclasses."""
-
-
-def now_timestamp() -> str:
-    return datetime.datetime.now(tz=datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
 
 
 @runtime_checkable
@@ -251,7 +246,6 @@ class ExperimentConfig:
         )
 
     def get_eval_config(self) -> ExperimentConfig:
-        # Create eval spawn config with overrides
         eval_spawn_cfg = dataclasses.replace(
             self.terrain.terrain_term.spawn,
             randomize_tiles=self.eval_overrides.randomize_tiles,

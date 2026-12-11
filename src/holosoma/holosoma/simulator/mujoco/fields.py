@@ -19,28 +19,17 @@ if TYPE_CHECKING:
 
 
 def collect_required_fields(*managers: Any) -> list[str]:
-    """Scan managers for functions decorated with @required_field and collect field names.
-
-    This utility scans manager setup terms to find functions with mujoco_field metadata
-    attached by the @required_field decorator. Only fields from configured functions
-    are collected, avoiding preparation of unused fields.
+    """Collect the MuJoCo field names required by the managers' configured setup terms.
 
     Parameters
     ----------
     *managers : Any
-        Manager instances to scan (e.g., RandomizationManager, ObservationManager, etc.).
-        Managers must have a _setup_funcs attribute containing resolved functions.
+        Manager instances to scan; each needs a ``_setup_funcs`` mapping. ``None`` is skipped.
 
     Returns
     -------
     list[str]
-        List of unique MuJoCo field names required by the configured functions.
-
-    Examples
-    --------
-    >>> from holosoma.simulator.mujoco.fields import collect_required_fields
-    >>> fields = collect_required_fields(randomization_manager, observation_manager)
-    >>> # fields might be ["body_mass", "geom_friction", "body_ipos"]
+        Unique field names from functions decorated with ``@mujoco_required_field``.
     """
     fields = set()
 
@@ -48,7 +37,6 @@ def collect_required_fields(*managers: Any) -> list[str]:
         if manager is None:
             continue
 
-        # Check if manager has setup functions (manager-based pattern)
         if hasattr(manager, "_setup_funcs"):
             for func in manager._setup_funcs.values():
                 if hasattr(func, MUJOCO_FIELD_ATTR):
@@ -58,35 +46,14 @@ def collect_required_fields(*managers: Any) -> list[str]:
 
 
 def prepare_manager_fields(simulator: MuJoCo, **managers: Any) -> None:
-    """Scan managers for field requirements and prepare them.
-
-    This function collects MuJoCo field requirements from all configured manager
-    functions decorated with @mujoco.required_field, then prepares those fields
-    for per-environment operations.
+    """Prepare every field the given managers' configured terms require.
 
     Parameters
     ----------
     simulator : MuJoCo
         The MuJoCo simulator instance.
     **managers : Any
-        Keyword arguments of manager instances to scan (e.g.,
-        randomization_manager=..., observation_manager=..., reward_manager=...).
-        Managers must have a _setup_funcs attribute for field discovery.
-
-    Notes
-    -----
-    - Automatically discovers fields from @mujoco.required_field decorators
-    - Only prepares fields from configured/active manager functions
-    - Delegates actual field preparation to prepare_fields()
-
-    Examples
-    --------
-    >>> prepare_manager_fields(
-    ...     simulator,
-    ...     randomization_manager=rand_mgr,
-    ...     observation_manager=obs_mgr,
-    ...     reward_manager=rew_mgr,
-    ... )
+        Manager instances to scan, e.g. ``randomization_manager=...``.
     """
     fields = collect_required_fields(*managers.values())
     if fields:
@@ -97,42 +64,30 @@ def prepare_manager_fields(simulator: MuJoCo, **managers: Any) -> None:
 
 
 def prepare_fields(simulator: MuJoCo, field_names: list[str]) -> None:
-    """Prepare MuJoCo model fields for per-environment operations.
+    """Expand MuJoCo model fields per environment on the Warp backend.
 
-    This function expands MuJoCo model fields to support per-environment physics
-    parameters when using the Warp backend. It handles all backend-specific
-    setup including cache invalidation.
+    No-op on ClassicBackend or for an empty list.
 
     Parameters
     ----------
     simulator : MuJoCo
         The MuJoCo simulator instance.
     field_names : list[str]
-        List of MuJoCo field names to expand for per-environment use.
-        Examples: 'body_mass', 'body_ipos', 'geom_friction', etc.
-
-    Notes
-    -----
-    - No-op for ClassicBackend (single environment)
-    - For WarpBackend: expands fields and clears bridge cache
-    - Safe to call with empty list (no-op)
+        MuJoCo model field names, e.g. ``body_mass`` or ``geom_friction``.
     """
     if not field_names:
         return
 
-    # Only needed for WarpBackend with multiple environments
     if simulator.simulator_config.mujoco_backend != MujocoBackend.WARP:
         return
 
+    backend = cast("WarpBackend", simulator.backend)
+
     logger.info(f"Preparing {len(field_names)} fields for per-environment operations")
 
-    # Expand model fields (internal implementation detail)
     from holosoma.simulator.mujoco.backends.randomization import expand_model_fields
 
-    backend = cast("WarpBackend", simulator.backend)
     expand_model_fields(backend.mjw_model, nworld=simulator.num_envs, fields_to_expand=field_names)
-
-    # Clear bridge cache to reflect expanded arrays (internal implementation detail)
     backend.warp_model_bridge.clear_cache()
 
     logger.info("Field expansion complete")

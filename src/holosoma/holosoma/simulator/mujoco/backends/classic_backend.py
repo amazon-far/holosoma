@@ -1,8 +1,7 @@
 """CPU-based single-environment MuJoCo backend implementation.
 
 This backend wraps the standard MuJoCo CPU simulation with manual contact
-force extraction. It maintains backward compatibility with existing single-
-environment simulation code.
+force extraction.
 """
 
 from __future__ import annotations
@@ -55,8 +54,7 @@ class ClassicBackend(IMujocoBackend):
     """CPU-based single-environment MuJoCo backend.
 
     This backend wraps the standard MuJoCo CPU simulation with manual contact
-    force extraction. It maintains backward compatibility with existing single-
-    environment simulation code.
+    force extraction.
 
     Key characteristics:
     - Single environment only (num_envs must be 1)
@@ -91,7 +89,7 @@ class ClassicBackend(IMujocoBackend):
         if self.num_envs > 1:
             raise ValueError(
                 f"ClassicBackend only supports single environment, got {self.num_envs}. "
-                f"Use WarpBackend (use_warp=True) for multi-environment simulation."
+                f"Use --simulator.config.mujoco-backend=warp for multi-environment simulation."
             )
 
         # Contact extraction storage is model-owned and survives every physics step.
@@ -217,11 +215,8 @@ class ClassicBackend(IMujocoBackend):
         mujoco.mj_camlight(self.model, self.data)
 
     def create_renderers(self, cameras: list[CameraRecord]) -> None:
-        # Per-camera renderer (classic only), keyed by camera NAME:
-        # mujoco.Renderer is RGB XOR depth, so depth cameras get a SEPARATE depth-enabled renderer
-        # (per size); MuJoCo 3.x depth is already metric meters (image-plane), so no unit scaling.
-        # Resolve each compiled <camera> id here (this backend's own name->id map); the shared
-        # CameraRecord holds no handle.
+        # One renderer per camera per data type, keyed by camera name: mujoco.Renderer is RGB xor
+        # depth. MuJoCo depth is already metric (image-plane), so no unit scaling.
         if self._closed:
             raise RuntimeError("Cannot create renderers on a closed ClassicBackend")
         if self._mj_renderers:
@@ -264,10 +259,8 @@ class ClassicBackend(IMujocoBackend):
             raise RuntimeError(f"Failed to close MuJoCo renderer(s): {'; '.join(failures)}")
 
     def render_cameras(self, cameras: list[CameraRecord], env_ids: torch.Tensor | None = None) -> None:
-        # per-world render via the size-shared mujoco.Renderer (num_envs==1).
-        # No-hit reads the global far-clip plane (vis.map.zfar * extent, set across all cameras in
-        # the simulator's _create_sensors); remap it to +inf. The far value comes back ~0.1% under
-        # nominal (limited depth precision), so threshold at 0.99*far.
+        # No-hit reads the global far-clip plane (vis.map.zfar * extent); depth precision returns it
+        # slightly under nominal, so remap anything at or past 0.99*far to +inf.
         far_clip = float(self.model.vis.map.zfar) * float(self.model.stat.extent)
         for sensor_record in cameras:
             name = sensor_record.name
@@ -357,7 +350,7 @@ class ClassicBackend(IMujocoBackend):
         return self._force_tensor
 
     def contact_pairs(self) -> ContactPairForces:
-        """Read the same native extraction used by the legacy body-force tensor."""
+        """Read the same native extraction used by the body-force tensor."""
         self.compute_contact_forces()
         assert self._contact_pairs is not None
         return self._contact_pairs
@@ -374,15 +367,6 @@ class ClassicBackend(IMujocoBackend):
             Writable numpy array view [num_bodies, 6]
         """
         return cast("npt.NDArray[Any]", self.data.xfrc_applied)
-
-    def set_root_state(self, env_ids: torch.Tensor, root_states: torch.Tensor, root_addrs: dict[str, Any]) -> None:
-        """Set robot root states. The robot root is an actor freejoint, so this
-        delegates to set_actor_state at the robot's qpos/qvel addresses.
-
-        root_states is [num_selected_envs, 13] in holosoma format; root_addrs carries
-        'robot_qpos_addr' and 'robot_qvel_addr'.
-        """
-        self.set_actor_state(env_ids, root_states, root_addrs["robot_qpos_addr"], root_addrs["robot_qvel_addr"])
 
     def get_actor_state(self, env_ids: torch.Tensor, qpos_addr: int, qvel_addr: int) -> torch.Tensor:
         """Read an actor's freejoint state from CPU qpos/qvel (single environment)."""
@@ -456,8 +440,7 @@ class ClassicBackend(IMujocoBackend):
         for i, body_id in enumerate(body_ids):
             self.model.body_pos[body_id] = pos[i]
         if quats is not None:
-            # quats is a torch.Tensor here, but holosoma_to_mj_quat's return widens to the np|torch
-            # union (only mypy sees the union; when torch is unstubbed it is Any and this is a no-op).
+            # holosoma_to_mj_quat's return type is the np|torch union.
             quat_mj = holosoma_to_mj_quat(quats[0]).detach().cpu().numpy()  # type: ignore[union-attr]  # [len(body_ids), 4] wxyz
             for i, body_id in enumerate(body_ids):
                 self.model.body_quat[body_id] = quat_mj[i]

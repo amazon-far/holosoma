@@ -20,7 +20,7 @@ classifiers = [
     "Intended Audience :: Science/Research",
 ]
 dependencies = [
-    # Needs to ping numpy to 2.3.5;
+    # Needs to pin numpy to 2.3.5;
     # reason: later numpy version such as 2.4 will trigger
     # "TypeError: only 0-dimensional arrays can be converted to Python scalars"
     # in yourdf/urdf.py::1078 when converting float(q)
@@ -30,8 +30,6 @@ dependencies = [
     "scipy",
     "matplotlib",
     "trimesh",
-    "smplx",
-    "jinja2",
     "mujoco",
     "viser",
     "robot_descriptions",
@@ -45,17 +43,13 @@ dependencies = [
 dev = ["mypy", "ruff", "pytest"]
 
 # uv_build packaging. FLAT layout (the holosoma_retargeting/ module lives at the
-# project root, not under src/), so module-root = "". README.md now sits at the
-# project root (moved up from holosoma_retargeting/README.md) so the readme
-# reference resolves and the long description is packaged.
+# project root, not under src/), so module-root = "".
 [tool.uv.build-backend]
 module-name = "holosoma_retargeting"
 module-root = ""
-# Ship the bundled robot descriptions, meshes, motion data, and templates that
-# live inside the module (the old setuptools build shipped none of these — it
-# had no MANIFEST.in or package_data). Covers robot descriptions + meshes
-# (urdf/xml/STL/obj/dae/mtl), motion/weight data (npy/pt/pkl), the urdf jinja
-# template, and the in-module how-to docs.
+# Ship the bundled robot descriptions and meshes (urdf/xml/STL/obj/dae/mtl),
+# motion/weight data (npy/pt/pkl), the urdf jinja template, and the in-module
+# how-to docs.
 source-include = [
     "holosoma_retargeting/**/*.STL",
     "holosoma_retargeting/**/*.obj",

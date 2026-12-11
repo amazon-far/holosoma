@@ -237,6 +237,15 @@ def _assert_stage(
             assert (present > 1).all(), f"Environment {env}, {stage}, {mode}: missing expected contact."
 
 
+def _stable_window(mask: Any, radius: int = 5) -> Any:
+    """``mask`` [T] narrowed to the samples where it also holds for ``radius`` samples on both sides."""
+    stable = mask.clone()
+    for offset in range(1, radius + 1):
+        stable[offset:] &= mask[:-offset]
+        stable[:-offset] &= mask[offset:]
+    return stable
+
+
 def _assert_trace(trace: dict[str, Any]) -> list[dict[str, float]]:
     import torch
 
@@ -333,10 +342,7 @@ def _assert_trace(trace: dict[str, Any]) -> list[dict[str, float]]:
             & (tangential_speed > 0.2)
         )
         # Require a stable geometry window to exclude the apex of a small bounce.
-        on_incline = rolling_geometry.clone()
-        for offset in range(1, 6):
-            on_incline[offset:] &= rolling_geometry[:-offset]
-            on_incline[:-offset] &= rolling_geometry[offset:]
+        on_incline = _stable_window(rolling_geometry)
         assert on_incline.sum() >= 5, f"Environment {env}: the ball did not travel across the incline."
         incline_time = time[on_incline][0].item()
         assert incline_time > hit_time
@@ -361,10 +367,7 @@ def _assert_trace(trace: dict[str, Any]) -> list[dict[str, float]]:
             & ((position[:, 2] - _BALL_RADIUS).abs() < 0.0002)
             & (velocity[:, 2].abs() < 0.02)
         )
-        ground_stable = ground_geometry.clone()
-        for offset in range(1, 6):
-            ground_stable[offset:] &= ground_geometry[:-offset]
-            ground_stable[:-offset] &= ground_geometry[offset:]
+        ground_stable = _stable_window(ground_geometry)
         assert ground_stable.sum() >= 20
         ground_force = normal[ground_stable, env, 2]
         assert ground_force[:, 2].min() > 0

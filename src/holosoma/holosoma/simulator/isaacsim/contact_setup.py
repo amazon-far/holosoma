@@ -18,6 +18,7 @@ from holosoma.simulator.isaacsim.prim_utils import (
     resolve_robot_link_rigid_body_prim_expression,
     set_instanceable,
 )
+from holosoma.simulator.isaacsim.raycast_targets import TERRAIN_PRIM_PATH
 from holosoma.utils.safe_torch_import import torch
 
 if TYPE_CHECKING:
@@ -33,7 +34,7 @@ def _root(sim: IsaacSim, target: ContactTargetConfig) -> str:
     if target.target_kind == "robot_link":
         return resolve_robot_link_rigid_body_prim_expression(target.target).replace(_ENV_EXPRESSION, _ENV_PATH)
     if target.target_kind == "terrain":
-        return "/World/ground"
+        return TERRAIN_PRIM_PATH
     if target.target not in sim.scene.rigid_objects:
         raise ValueError(
             f"Contact actor '{target.target}' is not registered. Known actors: {list(sim.scene.rigid_objects)}."

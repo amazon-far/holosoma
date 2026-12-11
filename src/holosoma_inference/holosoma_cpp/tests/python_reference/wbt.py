@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 import numpy as np
 import onnx
@@ -11,7 +11,7 @@ from loguru import logger
 from termcolor import colored
 
 from holosoma_inference.config.config_types.inference import InferenceConfig
-from holosoma_inference.policies.wbt_utils import MotionClockUtil, PinocchioRobot, TimestepUtil
+from holosoma_inference.policies.wbt_utils import PinocchioRobot
 from holosoma_inference.utils.clock import ClockSub
 from holosoma_inference.utils.math.quat import (
     matrix_from_quat,
@@ -24,6 +24,83 @@ from holosoma_inference.utils.math.quat import (
 )
 
 from .base import BasePolicy
+
+if TYPE_CHECKING:
+    from loguru import Logger
+
+
+class MotionClockUtil:
+    """Tracks elapsed milliseconds from an external clock source, handling backward clock jumps."""
+
+    __slots__ = ("_anchor", "_clock_sub", "_elapsed_ms_at_anchor", "_last")
+
+    def __init__(self, clock_sub: ClockSub):
+        self._clock_sub = clock_sub
+        self._anchor: int | None = None
+        self._last: int | None = None
+        self._elapsed_ms_at_anchor: int = 0
+
+    def reset(self):
+        """Reset clock state and underlying clock source."""
+        self._anchor = self._last = None
+        self._elapsed_ms_at_anchor = 0
+        self._clock_sub.reset_origin()
+
+    def elapsed_ms(self, log: Logger | None = None) -> int:
+        """Return elapsed milliseconds since reset, handling backward clock jumps."""
+        now = self._clock_sub.get_clock()
+
+        if self._anchor is None:
+            self._anchor = now
+
+        if self._last is not None and now < self._last:
+            # Clock jumped backwards (e.g., sim reset) - re-anchor preserving progress
+            self._elapsed_ms_at_anchor += self._last - self._anchor
+            self._anchor = now
+            if log:
+                log.warning("Clock jumped back; re-anchoring.")
+
+        self._last = now
+        return self._elapsed_ms_at_anchor + (now - self._anchor)
+
+
+class TimestepUtil:
+    """Converts elapsed time to timesteps, handling forward jump at start."""
+
+    __slots__ = ("_clock", "_interval_ms", "_start_timestep", "_timestep")
+
+    def __init__(self, clock: MotionClockUtil, interval_ms: float, start_timestep: int = 0):
+        self._clock = clock
+        self._interval_ms = interval_ms
+        self._start_timestep = start_timestep
+        self._timestep = start_timestep
+
+    def reset(self, start_timestep: int | None = None):
+        """Reset timestep state and underlying clock."""
+        if start_timestep is not None:
+            self._start_timestep = start_timestep
+        self._timestep = self._start_timestep
+        self._clock.reset()
+
+    def get_timestep(self, log: Logger | None = None) -> int:
+        """Return current timestep based on elapsed time, handling forward jump at start."""
+        elapsed = self._clock.elapsed_ms(log)
+        elapsed_steps = int(elapsed // self._interval_ms)
+
+        # Handle clock jump ahead at start - re-anchor if we're at start but clock jumped
+        if self._timestep == self._start_timestep and elapsed_steps > 1:
+            if log:
+                log.warning("Clock jumped ahead at start; re-anchoring.")
+            self._clock.reset()
+            return self._timestep
+
+        self._timestep = elapsed_steps + self._start_timestep
+        return self._timestep
+
+    @property
+    def timestep(self) -> int:
+        """Current timestep (read-only access without clock update)."""
+        return self._timestep
 
 
 @runtime_checkable

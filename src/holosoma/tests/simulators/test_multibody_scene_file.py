@@ -138,7 +138,7 @@ def test_should_include_exclude_wins_over_include():
 
 def test_should_include_empty_include_means_no_filter():
     # An explicit empty include list is treated as "no include filter" (load everything not
-    # excluded), matching the pre-refactor loader semantics.
+    # excluded).
     sf = SceneFileConfig(xml_path="a.xml", include_patterns=[], exclude_patterns=["drop_*"])
     assert sf.should_include("keep") is True
     assert sf.should_include("drop_this") is False
@@ -153,7 +153,7 @@ def test_should_include_strips_leading_glob_like_resolve_fixed():
 
 def test_object_configs_does_not_filter():
     # object_configs is OVERRIDE-ONLY: a body matching no object_configs pattern still loads
-    # (should_include is the only filter). This pins the Fix-2 documented contract.
+    # (should_include is the only filter).
     sf = SceneFileConfig(xml_path="a.xml", object_configs={"only_this": ObjectPatternConfig(fixed=True)})
     assert sf.should_include("unmatched_body") is True
 
@@ -164,14 +164,14 @@ def test_object_configs_does_not_filter():
 # silently no-op at spawn.
 
 
-def test_fixed_object_with_linear_velocity_rejected():
+@pytest.mark.parametrize(
+    "velocity",
+    [{"linear_velocity": [1.0, 0.0, 0.0]}, {"angular_velocity": [0.0, 0.0, 1.0]}],
+    ids=["linear", "angular"],
+)
+def test_fixed_object_with_velocity_rejected(velocity):
     with pytest.raises(ValueError, match="(?i)fixed=True.*velocity|velocity.*fixed"):
-        RigidObjectConfig(urdf_file="b.urdf", fixed=True, linear_velocity=[1.0, 0.0, 0.0])
-
-
-def test_fixed_object_with_angular_velocity_rejected():
-    with pytest.raises(ValueError, match="(?i)fixed=True.*velocity|velocity.*fixed"):
-        RigidObjectConfig(urdf_file="b.urdf", fixed=True, angular_velocity=[0.0, 0.0, 1.0])
+        RigidObjectConfig(urdf_file="b.urdf", fixed=True, **velocity)
 
 
 def test_fixed_object_with_zero_velocity_ok():

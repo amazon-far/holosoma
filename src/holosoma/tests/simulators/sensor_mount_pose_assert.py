@@ -47,6 +47,11 @@ def _rotate(quat, vector):
     return vector + quat[:, 3:] * twice_cross + torch.cross(xyz, twice_cross, dim=-1)
 
 
+def _output(sim, name: str):
+    """Camera depth or LiDAR ranges for sensor ``name``."""
+    return sim.get_camera_data(name, "depth") if name.endswith("camera") else sim.get_lidar_data(name, "ranges")
+
+
 def _check(sim, offsets, label: str) -> None:
     import torch
 
@@ -172,36 +177,21 @@ def main() -> int:
 
     try:
         capture("initial")
-        initial_outputs = {
-            name: (
-                sim.get_camera_data(name, "depth") if name.endswith("camera") else sim.get_lidar_data(name, "ranges")
-            ).clone()
-            for name in initial
-        }
+        initial_outputs = {name: _output(sim, name).clone() for name in initial}
         for name, pose in initial.items():
             sim.sensor_manager.set_mount_pose(name, pose)
         capture("unchanged offsets")
         for name, output in initial_outputs.items():
             if name.startswith("world_"):
-                actual = (
-                    sim.get_camera_data(name, "depth")
-                    if name.endswith("camera")
-                    else sim.get_lidar_data(name, "ranges")
-                )
-                torch.testing.assert_close(actual, output)
+                torch.testing.assert_close(_output(sim, name), output)
         for name, pose in offsets.items():
-            old_output = (
-                sim.get_camera_data(name, "depth") if name.endswith("camera") else sim.get_lidar_data(name, "ranges")
-            ).clone()
+            old_output = _output(sim, name).clone()
             selected = ids[:1]
             pose[selected, 2] += 0.4
             clock_before = sim.time()
             sim.sensor_manager.set_mount_pose(name, pose[selected], selected)
             assert sim.time() == clock_before, "mount updates advanced simulation time"
-            cached = (
-                sim.get_camera_data(name, "depth") if name.endswith("camera") else sim.get_lidar_data(name, "ranges")
-            )
-            torch.testing.assert_close(cached, old_output)
+            torch.testing.assert_close(_output(sim, name), old_output)
         capture("translated subset")
         # Orientation updates on a different subset catch quaternion-order and shared-array bugs.
         selected = ids[-1:]

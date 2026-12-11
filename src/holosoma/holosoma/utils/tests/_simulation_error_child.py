@@ -22,8 +22,8 @@ with contextlib.redirect_stdout(sys.stderr):
     from holosoma.utils.simulator_config import SimulatorType
 
 
-def configure_logging(monkeypatch: pytest.MonkeyPatch, sink_kind: str, diagnostic: str) -> int | None:
-    """Configure a child sink or inject a fault; return any added fault sink."""
+def configure_logging(monkeypatch: pytest.MonkeyPatch, sink_kind: str) -> None:
+    """Configure the child's logging sink."""
     logger = sim_utils.logger
     if sink_kind == "queued":
         sink_started = Event()
@@ -51,21 +51,6 @@ def configure_logging(monkeypatch: pytest.MonkeyPatch, sink_kind: str, diagnosti
         monkeypatch.setattr(logger, "complete", release_before_drain(logger.complete))
         monkeypatch.setattr(logger, "remove", release_before_drain(logger.remove))
 
-    def diagnostic_failure(*_args: Any, **_kwargs: Any) -> None:
-        print(f"DIAGNOSTIC_FAILURE {diagnostic}", file=sys.__stderr__, flush=True)
-        raise OSError("Diagnostic delivery failed")
-
-    if diagnostic in {"sink_error", "sink_all"}:
-        return logger.add(diagnostic_failure, level="ERROR" if diagnostic == "sink_error" else "DEBUG", catch=False)
-    if diagnostic == "drain":
-        monkeypatch.setattr(logger, "complete", diagnostic_failure)
-    elif diagnostic == "flush":
-        # Keep writes working so this isolates the explicit stderr flush.
-        monkeypatch.setattr(
-            sys, "stderr", SimpleNamespace(write=sys.stderr.write, flush=diagnostic_failure, isatty=lambda: False)
-        )
-    return None
-
 
 class UsdContext:
     def close_stage(self) -> bool:
@@ -73,8 +58,7 @@ class UsdContext:
 
 
 class NativeApp:
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, quit_kind: str) -> None:
-        self.quit_kind = quit_kind
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.quit_requests: list[int] = []
         self.usd_context = UsdContext()
         self.sim_context = SimpleNamespace(_disable_app_control_on_stop_handle=False)
@@ -93,13 +77,9 @@ class NativeApp:
 
     @property
     def app(self) -> NativeApp:
-        if self.quit_kind == "missing_app":
-            raise AttributeError("Kit app is unavailable")
         return self
 
     def post_uncancellable_quit(self, return_code: int) -> None:
-        if self.quit_kind == "binding_error":
-            raise TypeError("Unsupported Kit binding")
         self.quit_requests.append(return_code)
 
     def close(self, **_kwargs: Any) -> None:
@@ -220,8 +200,6 @@ def main() -> None:
     parser.add_argument("entrypoint")
     parser.add_argument("error")
     parser.add_argument("--sink", default="direct")
-    parser.add_argument("--quit", default="normal")
-    parser.add_argument("--diagnostic", default="normal")
     parser.add_argument("--ready-file", type=Path)
     args = parser.parse_args()
 
@@ -242,12 +220,9 @@ def main() -> None:
     monkeypatch = pytest.MonkeyPatch()
 
     def configure() -> None:
-        if args.diagnostic in {"sink_error", "sink_all"}:
-            # A healthy default sink would hide a missing fallback.
-            sim_utils.logger.remove()
-        configure_logging(monkeypatch, args.sink, args.diagnostic)
+        configure_logging(monkeypatch, args.sink)
 
-    app = NativeApp(monkeypatch, args.quit)
+    app = NativeApp(monkeypatch)
     env = Environment(args.ready_file)
     monkeypatch.setattr(sim_utils, "get_simulator_type", lambda: SimulatorType.ISAACSIM)
     with sim_utils.exit_on_sigterm():

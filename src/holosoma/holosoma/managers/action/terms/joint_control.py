@@ -43,22 +43,19 @@ class JointPositionActionTermBase(ActionTermBase):
         # Initialize torque buffer
         self.torques = torch.zeros(env.num_envs, self._action_dim, device=env.device)
 
-        # Sub-step torque history: [num_envs, decimation, num_dof], allocated in setup().
         self._substep_idx: int = 0
 
         # PD gains and action scales
         self.p_gains = torch.zeros(self._action_dim, dtype=torch.float, device=env.device)
         self.d_gains = torch.zeros_like(self.p_gains)
-        self.i_gains = torch.zeros_like(self.p_gains)
         self.action_scales = torch.zeros_like(self.p_gains)
 
         self._configure_pd_gains(env)
         self._configure_action_scales(env)
 
-        # Expose references on the environment for backward compatibility
+        # Policy export reads these from the environment.
         env.p_gains = self.p_gains
         env.d_gains = self.d_gains
-        env.i_gains = self.i_gains
         env.action_scales = self.action_scales
 
         # Action delay queue will be initialized in setup() after randomization manager is ready
@@ -81,7 +78,7 @@ class JointPositionActionTermBase(ActionTermBase):
             max_delay = self.env._ctrl_delay_step_range[1]
             self.action_queue = torch.zeros(self.env.num_envs, max_delay + 1, self._action_dim, device=self.env.device)
 
-        # Allocate sub-step torque history buffer
+        # Sub-step histories: [num_envs, decimation, num_dof]
         decimation = self.env.simulator.simulator_config.sim.control_decimation_steps
         self.torques_substep = torch.zeros(self.env.num_envs, decimation, self._action_dim, device=self.env.device)
         self.dof_pos_substep = torch.zeros(self.env.num_envs, decimation, self._action_dim, device=self.env.device)
@@ -182,7 +179,6 @@ class JointPositionActionTermBase(ActionTermBase):
                 raise ValueError(f"Simulator DOF '{name}' is not in robot_config.dof_names.")
             self.p_gains[i] = p_by_name[name]
             self.d_gains[i] = d_by_name[name]
-            self.i_gains[i] = 0.0
 
     def _configure_action_scales(self, env: Any) -> None:
         configured = self.cfg.scale
@@ -388,10 +384,6 @@ class JointPositionActionTerm(JointPositionActionTermBase):
     def get_rfi_scale_tensor(self) -> torch.Tensor:
         """Return reference to the RFI limit scale buffer."""
         return self._rfi_lim_scale
-
-    def get_prev_dof_vel(self) -> torch.Tensor:
-        """Return cached previous DOF velocities."""
-        return self._prev_dof_vel
 
     # ------------------------------------------------------------------
     # Internal helpers

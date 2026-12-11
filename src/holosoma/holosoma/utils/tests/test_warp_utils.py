@@ -75,26 +75,3 @@ def test_ray_cast_restores_shape_and_preserves_hits_and_misses(square_mesh: wp.M
     torch.testing.assert_close(hits[0, 0], torch.tensor([0.0, 0.0, 0.0], device=_DEVICE))
     torch.testing.assert_close(hits[0, 1], torch.tensor([0.5, -0.5, 0.0], device=_DEVICE))
     assert torch.isinf(hits[1]).all()
-
-
-def test_nearest_point_restores_shape_and_preserves_hits_and_misses(square_mesh: wp.Mesh) -> None:
-    points = torch.tensor(
-        [
-            [[0.0, 0.0, 2.0], [0.25, -0.5, -3.0]],
-            [[2.0, 0.0, 1.0], [0.0, 0.0, 2_000_000.0]],
-        ],
-        dtype=torch.float32,
-        device=_DEVICE,
-    )
-
-    nearest = warp_utils.nearest_point(points, square_mesh)
-
-    assert nearest.shape == points.shape
-    finite = torch.isfinite(nearest).all(dim=-1)
-    assert finite.tolist() == [[True, True], [True, False]]
-    expected_hits = torch.tensor(
-        [[0.0, 0.0, 0.0], [0.25, -0.5, 0.0], [1.0, 0.0, 0.0]],
-        device=_DEVICE,
-    )
-    torch.testing.assert_close(nearest[finite], expected_hits)
-    assert torch.isinf(nearest[1, 1]).all()

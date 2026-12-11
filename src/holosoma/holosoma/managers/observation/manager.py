@@ -9,7 +9,7 @@ from typing import Any
 import torch
 
 from holosoma.config_types.observation import ObservationManagerCfg, ObsGroupCfg
-from holosoma.managers.utils import resolve_callable
+from holosoma.managers.utils import ensure_env_ids_tensor, resolve_callable
 
 from .base import FunctionTerm, ObservationTermBase
 
@@ -35,7 +35,6 @@ class ObservationManager:
         self.cfg = cfg
         self.env = env
         self.device = device
-        self.logger = getattr(env, "logger", None)
 
         # Term objects: group_name -> term_name -> term (plain functions wrapped in FunctionTerm)
         self._terms: dict[str, dict[str, ObservationTermBase]] = {}
@@ -220,13 +219,11 @@ class ObservationManager:
         if pending is not None and env_ids is None:
             pending.zero_()
         elif pending is not None and reset_rows:
-            assert env_ids is not None
             pending[env_ids] = False
 
         # Concatenate or return dict
         if group_cfg.concatenate:
-            # Concatenate in alphabetically sorted order (to match direct system behavior)
-            # Direct system does: sorted(obs_config) before concatenation
+            # Terms concatenate in name order.
             sorted_keys = sorted(obs_tensors.keys())
             for key in sorted_keys:
                 if obs_tensors[key].ndim != 2:
@@ -282,7 +279,6 @@ class ObservationManager:
             buffer.append(obs)
             history = list(buffer)
         elif reset_rows:
-            assert env_ids is not None
             if not buffer:
                 buffer.append(torch.zeros(self.env.num_envs, obs.shape[1], device=obs.device, dtype=obs.dtype))
             buffer[-1][env_ids] = obs
@@ -294,7 +290,7 @@ class ObservationManager:
             if len(history) > group_cfg.history_length:
                 history = history[-group_cfg.history_length :]
 
-        # If buffer not full yet, pad with zeros (same as direct behavior)
+        # Zero-pad missing frames.
         num_rows, obs_dim = obs.shape[0], obs.shape[1]
         if len(history) < group_cfg.history_length:
             num_missing = group_cfg.history_length - len(history)
@@ -345,13 +341,7 @@ class ObservationManager:
             Environment IDs to reset. If ``None``, reset all environments.
         """
         # Normalize environment ids
-        env_ids_tensor: torch.Tensor | None
-        if env_ids is None:
-            env_ids_tensor = None
-        elif isinstance(env_ids, torch.Tensor):
-            env_ids_tensor = env_ids.to(device=self.device, dtype=torch.long)
-        else:
-            env_ids_tensor = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
+        env_ids_tensor = None if env_ids is None else ensure_env_ids_tensor(env_ids, self.env.num_envs, self.device)
 
         if env_ids_tensor is None:
             self._terminal_rows[:] = False

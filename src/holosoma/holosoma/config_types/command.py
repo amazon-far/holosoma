@@ -1,4 +1,4 @@
-"""Configuration types for the command & curriculum manager."""
+"""Configuration types for the command manager."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pydantic.dataclasses import dataclass
 
 @dataclass(frozen=True)
 class CommandTermCfg:
-    """Configuration for a single command or curriculum hook."""
+    """Configuration for a single command hook."""
 
     func: str
     """Import path for the command hook (function or callable class)."""
@@ -33,6 +33,7 @@ class CommandManagerCfg:
     """Hooks invoked on environment reset."""
 
     step_terms: dict[str, CommandTermCfg] = field(default_factory=dict)
+    """Hooks invoked on every environment step."""
 
 
 ########################################################################################################################
@@ -40,7 +41,7 @@ class CommandManagerCfg:
 ########################################################################################################################
 @dataclass(frozen=True)
 class NoiseToInitialPoseConfig:
-    """Initial pose of the robot and object to those in the motion file."""
+    """Noise added to the robot and object initial pose taken from the motion file."""
 
     overall_noise_scale: float = 0.0
     """Overall noise scale for the initial pose."""
@@ -78,17 +79,18 @@ class MotionConfig:
       - joint_vel: (T, J)
 
       - body_pos_w: (T, B, 3)
-      - body_quat_w: (T, B, 4) # wxyz -> xyzw
+      - body_quat_w: (T, B, 4), wxyz
       - body_lin_vel_w: (T, B, 3)
       - body_ang_vel_w: (T, B, 3)
 
       If object is present in the motion file, it is assumed to be in the format of:
       - object_pos_w: (T, 3)
-      - object_quat_w: (T, 4)
+      - object_quat_w: (T, 4), wxyz
       - object_lin_vel_w: (T, 3)
       - object_ang_vel_w: (T, 3)
 
-      If the motion clip assumes a terrain, the terrain has to be specified in holosoma/config/terrain/terrain_wbt.yaml
+      If the motion clip assumes a terrain, the experiment's terrain config has to match it
+      (e.g. ``terrain:terrain-load-obj``).
     """
 
     motion_file: str

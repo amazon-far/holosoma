@@ -1,9 +1,8 @@
 """Tests for the DOF-subset control surface of ``BasicSdk2Bridge`` — pure, no simulator, no DDS.
 
-The base bridge historically assumed it owned every simulator DOF (``num_motor = simulator.num_dof``,
-full-width torque writes). These tests cover the subset support that lets an SDK drive only a NAMED
-subset of DOFs (``RobotBridgeConfig.controlled_dof_names`` / ``excluded_dof_names``), presenting a
-possibly-different ``robot_type`` to the SDK (``sdk_robot_type``), so a co-controller can own the rest.
+These tests cover the subset support that lets an SDK drive only a NAMED subset of DOFs
+(``RobotBridgeConfig.controlled_dof_names`` / ``excluded_dof_names``), presenting a possibly-different
+``robot_type`` to the SDK (``sdk_robot_type``), so a co-controller can own the rest.
 """
 
 from __future__ import annotations
@@ -20,12 +19,12 @@ from holosoma.bridge.base.basic_sdk2py_bridge import BasicSdk2Bridge
 from holosoma.bridge.unitree.unitree_sdk2py_bridge import UnitreeSdk2Bridge
 from holosoma.bridge.unitree.unitree_sdk2py_bridge_mp import UnitreeMpSdk2Bridge
 from holosoma.config_types.robot import RobotBridgeConfig
-from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
 from holosoma.utils.safe_torch_import import torch
 
 if TYPE_CHECKING:
     from holosoma.config_types.robot import RobotConfig
     from holosoma.config_types.simulator import BridgeConfig
+    from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
 
 pytestmark = pytest.mark.no_sim
 
@@ -49,10 +48,9 @@ class _StubBridge(BasicSdk2Bridge):
 class _FakeSim:
     """Exposes exactly the DOF surface the base bridge reads at construction / PD time."""
 
-    def __init__(self, dof_names: Sequence[str], device: str = "cpu") -> None:
+    def __init__(self, dof_names: Sequence[str]) -> None:
         self.dof_names = list(dof_names)
         self.num_dof = len(self.dof_names)
-        self.device = device
         n = self.num_dof
         self.dof_pos = torch.arange(n, dtype=torch.float32).reshape(1, n) * 0.1
         self.dof_vel = torch.zeros(1, n)
@@ -64,7 +62,6 @@ class _FakeSim:
 
 
 def _robot_config(
-    dof_names: Sequence[str],
     *,
     controlled: tuple[str, ...] = (),
     excluded: tuple[str, ...] = (),
@@ -86,7 +83,7 @@ _DOFS = ["a", "b", "c", "d", "e", "f"]
 
 def _build(**cfg_kwargs: Any) -> tuple[_StubBridge, _FakeSim]:
     sim = _FakeSim(_DOFS)
-    robot = _robot_config(_DOFS, **cfg_kwargs)
+    robot = _robot_config(**cfg_kwargs)
     bridge = _StubBridge(
         cast("BaseSimulator", sim),
         cast("RobotConfig", robot),
@@ -122,9 +119,17 @@ def test_controlled_dofs_wins_over_excluded_and_preserves_order() -> None:
     np.testing.assert_array_equal(bridge.torque_limit, [60, 10, 30])
 
 
-def test_unknown_controlled_name_raises() -> None:
-    with pytest.raises(ValueError, match="controlled_dof_names"):
-        _build(controlled=("a", "nope"))
+@pytest.mark.parametrize(
+    ("cfg_kwargs", "match"),
+    [
+        pytest.param({"controlled": ("a", "nope")}, "controlled_dof_names", id="unknown-controlled"),
+        pytest.param({"excluded": ("ghost",)}, "excluded_dof_names", id="unknown-excluded"),
+        pytest.param({"excluded": tuple(_DOFS)}, "empty", id="exclude-every-dof"),
+    ],
+)
+def test_invalid_dof_subset_raises(cfg_kwargs: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        _build(**cfg_kwargs)
 
 
 @pytest.mark.parametrize("bridge_cls", [UnitreeSdk2Bridge, UnitreeMpSdk2Bridge])
@@ -139,29 +144,15 @@ def test_fixed_sdk_requires_order_before_transport_starts(
     with pytest.raises(ValueError, match="requires bridge.controlled_dof_names in SDK motor order"):
         bridge_cls(
             cast("BaseSimulator", _FakeSim(_DOFS)),
-            cast("RobotConfig", _robot_config(_DOFS, excluded=excluded)),
+            cast("RobotConfig", _robot_config(excluded=excluded)),
             cast("BridgeConfig", SimpleNamespace(interface="lo")),
         )
 
 
-def test_unknown_excluded_name_raises() -> None:
-    with pytest.raises(ValueError, match="excluded_dof_names"):
-        _build(excluded=("ghost",))
-
-
-def test_excluding_every_dof_raises() -> None:
-    with pytest.raises(ValueError, match="empty"):
-        _build(excluded=tuple(_DOFS))
-
-
-def test_sdk_robot_type_overrides_asset_type() -> None:
-    bridge, _ = _build(sdk_robot_type="g1_29dof", robot_type="my_robot")
-    assert bridge.sdk_robot_type == "g1_29dof"
-
-
-def test_sdk_robot_type_defaults_to_asset_type() -> None:
-    bridge, _ = _build(robot_type="my_robot")
-    assert bridge.sdk_robot_type == "my_robot"
+@pytest.mark.parametrize(("sdk_robot_type", "expected"), [("g1_29dof", "g1_29dof"), (None, "my_robot")])
+def test_sdk_robot_type_defaults_to_asset_type(sdk_robot_type: str | None, expected: str) -> None:
+    bridge, _ = _build(sdk_robot_type=sdk_robot_type, robot_type="my_robot")
+    assert bridge.sdk_robot_type == expected
 
 
 def test_compute_pd_torques_broadcasts_against_the_subset() -> None:

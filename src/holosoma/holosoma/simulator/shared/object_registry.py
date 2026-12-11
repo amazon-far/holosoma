@@ -17,29 +17,21 @@ class RegisteredObject(NamedTuple):
     ----------
     name : str
         Actor name (e.g. ``"box"``, ``"scene_free_box"``).
-    type : str
-        ObjectType value (``"robot"``/``"scene"``/``"individual"``); stored as the str
-        value for backward compatibility.
+    type : ObjectType
+        The actor's type band.
     position_in_type : int
         Position within its type band, used for index calculation.
-    indices : torch.Tensor
-        Per-env flat indices into the interleaved address space.
     initial_poses : torch.Tensor
         Initial poses [num_envs, 7] in world coordinates, [x,y,z,qx,qy,qz,qw].
     initial_velocities : torch.Tensor
         Initial world-frame velocities [num_envs, 6], [vx,vy,vz,wx,wy,wz].
-    is_static : bool
-        Welded to the world (no root freejoint): every SCENE body, and the robot when its base is
-        fixed. Static actors are placed/moved by kinematic pose writes; their velocity is zero.
     """
 
     name: str
-    type: str
+    type: ObjectType
     position_in_type: int
-    indices: torch.Tensor
     initial_poses: torch.Tensor
     initial_velocities: torch.Tensor
-    is_static: bool
 
 
 class ObjectType(Enum):
@@ -61,16 +53,6 @@ class ObjectType(Enum):
     ROBOT = "robot"
     SCENE = "scene"
     INDIVIDUAL = "individual"
-
-    def __str__(self) -> str:
-        """Return the string value for backward compatibility.
-
-        Returns
-        -------
-        str
-            The string value of the enum member.
-        """
-        return self.value
 
 
 class ObjectRegistry:
@@ -101,9 +83,10 @@ class ObjectRegistry:
 
     Object Resolution
     -----------------
-    resolve_indices() converts flat indices back to (object_name, env_ids) pairs:
+    resolve_indices() converts flat indices back to (object_name, env_ids) pairs, one per
+    object in first-occurrence order:
     - Input:  [0, 1, 4, 5]
-    - Output: [("robot", [0]), ("table", [0]), ("robot", [1]), ("table", [1])]
+    - Output: [("robot", [0, 1]), ("table", [0, 1])]
 
     This enables efficient batch operations on mixed object types while maintaining
     consistent ordering across different simulator backends.
@@ -143,7 +126,6 @@ class ObjectRegistry:
         # Interleaved layout parameters
         self.num_envs = 0
         self.objects_per_env = 0
-        self.individual_count = 0
 
         # Offsets within each environment block
         self.robot_offset_in_env = 0
@@ -164,7 +146,6 @@ class ObjectRegistry:
         position_in_type: int,
         initial_poses: torch.Tensor,
         initial_velocities: torch.Tensor | None = None,
-        is_static: bool | None = None,
     ) -> None:
         """Register object with pre-calculated initial poses (and velocities) for all environments.
 
@@ -188,9 +169,6 @@ class ObjectRegistry:
             Initial world-frame velocities for ALL environments [num_envs, 6], format
             [vx, vy, vz, wx, wy, wz] per environment. ``None`` (the common case — static
             bodies and most free bodies) stores zeros.
-        is_static : bool | None, default=None
-            Welded to the world (no root freejoint). ``None`` derives it from the band: SCENE
-            bodies are static, ROBOT/INDIVIDUAL are free. Pass ``True`` for a fixed-base robot.
 
         Raises
         ------
@@ -212,18 +190,7 @@ class ObjectRegistry:
         elif self.num_envs > 0 and initial_velocities.shape != (self.num_envs, 6):
             raise ValueError(f"initial_velocities must have shape [{self.num_envs}, 6], got {initial_velocities.shape}")
 
-        if is_static is None:
-            is_static = object_type == ObjectType.SCENE
-
-        # Create placeholder indices (will be updated during finalization)
-        indices = torch.arange(self.num_envs or 1, device=self.device)
-
-        # Store type as its string value for backward compatibility with existing consumers.
-        self.objects.append(
-            RegisteredObject(
-                name, object_type.value, position_in_type, indices, initial_poses, initial_velocities, is_static
-            )
-        )
+        self.objects.append(RegisteredObject(name, object_type, position_in_type, initial_poses, initial_velocities))
         self.name_to_index[name] = len(self.objects) - 1
 
     def setup_ranges(self, num_envs: int, robot_count: int, scene_count: int, individual_count: int) -> None:
@@ -254,16 +221,7 @@ class ObjectRegistry:
         self.individual_offset_in_env = robot_count + scene_count
 
     def finalize_registration(self) -> None:
-        """Finalize registration and build lookup structures.
-
-        Updates the indices for all registered objects and builds the direct
-        position-to-name lookup array for O(1) reverse lookups.
-        """
-        # Update indices for all registered objects
-        for i, obj in enumerate(self.objects):
-            indices = torch.arange(self.num_envs, device=self.device)
-            self.objects[i] = obj._replace(indices=indices)
-
+        """Finalize registration and build the position-to-name lookup array for O(1) reverse lookups."""
         self._build_position_lookup()
         self._finalized = True
 
@@ -273,14 +231,7 @@ class ObjectRegistry:
         self._position_to_name = [""] * self.objects_per_env
 
         for obj in self.objects:
-            if obj.type == ObjectType.ROBOT.value:
-                array_pos = self.robot_offset_in_env + obj.position_in_type
-            elif obj.type == ObjectType.SCENE.value:
-                array_pos = self.scene_offset_in_env + obj.position_in_type
-            elif obj.type == ObjectType.INDIVIDUAL.value:
-                array_pos = self.individual_offset_in_env + obj.position_in_type
-            else:
-                raise ValueError(f"Unknown object type '{obj.type}'")
+            array_pos = self._type_offset(obj) + obj.position_in_type
 
             if array_pos >= self.objects_per_env:
                 raise ValueError(f"Position {array_pos} exceeds objects_per_env {self.objects_per_env}")
@@ -314,42 +265,10 @@ class ObjectRegistry:
         all_indices = []
 
         for name in names:
-            if name not in self.name_to_index:
-                available = list(self.name_to_index.keys())
-                raise KeyError(f"Object '{name}' not found. Available: {available}")
-
-            obj = self.objects[self.name_to_index[name]]
-
-            # Direct calculation using interleaved layout
-            if obj.type == ObjectType.ROBOT.value:
-                indices = env_ids * self.objects_per_env + self.robot_offset_in_env + obj.position_in_type
-            elif obj.type == ObjectType.SCENE.value:
-                indices = env_ids * self.objects_per_env + self.scene_offset_in_env + obj.position_in_type
-            elif obj.type == ObjectType.INDIVIDUAL.value:
-                indices = env_ids * self.objects_per_env + self.individual_offset_in_env + obj.position_in_type
-            else:
-                raise ValueError(f"Unknown object type '{obj.type}' for object '{name}'")
-
-            all_indices.append(indices)
+            obj = self._get(name)
+            all_indices.append(env_ids * self.objects_per_env + self._type_offset(obj) + obj.position_in_type)
 
         return torch.cat(all_indices) if len(all_indices) > 1 else all_indices[0]
-
-    def get_initial_pose(self, name: str, env_id: int = 0) -> torch.Tensor:
-        """Get initial pose for object by name for a specific environment
-
-        Args:
-            name: Object name
-            env_id: Environment ID (default: 0)
-
-        Returns:
-            torch.Tensor: Initial pose [7] in format [x, y, z, qx, qy, qz, qw]
-        """
-        if name not in self.name_to_index:
-            available = list(self.name_to_index.keys())
-            raise KeyError(f"Object '{name}' not found. Available: {available}")
-
-        initial_poses = self.objects[self.name_to_index[name]].initial_poses  # [num_envs, 7]
-        return initial_poses[env_id]  # [7]
 
     def get_initial_poses_batch(self, names: list[str], env_ids: torch.Tensor | None = None) -> torch.Tensor:
         """Get initial poses for multiple objects across environments
@@ -375,25 +294,6 @@ class ObjectRegistry:
 
         # Flatten to match expected format [num_objects * num_envs, 7]
         return torch.cat(all_poses, dim=0)
-
-    def get_initial_velocity(self, name: str, env_id: int = 0) -> torch.Tensor:
-        """Get initial velocity for object by name for a specific environment.
-
-        The velocity sibling of get_initial_pose.
-
-        Args:
-            name: Object name
-            env_id: Environment ID (default: 0)
-
-        Returns:
-            torch.Tensor: Initial velocity [6] in format [vx, vy, vz, wx, wy, wz]
-        """
-        if name not in self.name_to_index:
-            available = list(self.name_to_index.keys())
-            raise KeyError(f"Object '{name}' not found. Available: {available}")
-
-        initial_velocities = self.objects[self.name_to_index[name]].initial_velocities  # [num_envs, 6]
-        return initial_velocities[env_id]  # [6]
 
     def get_initial_velocities_batch(self, names: list[str], env_ids: torch.Tensor | None = None) -> torch.Tensor:
         """Get initial velocities for multiple objects across environments.
@@ -431,24 +331,20 @@ class ObjectRegistry:
         Parameters
         ----------
         indices : torch.Tensor
-            Flat indices to resolve, e.g., [0, 2, 3, 6, 7]
+            Flat indices to resolve.
 
         Returns
         -------
         List[Tuple[str, torch.Tensor]]
-            List of (object_name, env_ids) pairs, e.g.:
-            [("robot", tensor([0])),
-             ("table", tensor([0, 1])),
-             ("box", tensor([0, 1]))]
+            One (object_name, env_ids) pair per object, in first-occurrence order of the
+            object in ``indices``; env order within a pair follows ``indices``.
 
         Example
         -------
         >>> # Setup: 2 envs, robot + table + box (interleaved layout)
         >>> registry.resolve_indices(torch.tensor([0, 1, 3, 4]))
-        [("robot", tensor([0])),      # Index 0 -> robot in env 0
-         ("table", tensor([0])),      # Index 1 -> table in env 0
-         ("robot", tensor([1])),      # Index 3 -> robot in env 1
-         ("table", tensor([1]))]      # Index 4 -> table in env 1
+        [("robot", tensor([0, 1])),   # Indices 0, 3 -> robot in envs 0, 1
+         ("table", tensor([0, 1]))]   # Indices 1, 4 -> table in envs 0, 1
         """
         if not self._finalized:
             raise RuntimeError("ObjectRegistry must be finalized before resolving indices")
@@ -464,14 +360,8 @@ class ObjectRegistry:
         if env_ids.max() >= self.num_envs or env_ids.min() < 0:
             raise ValueError(f"Environment IDs {env_ids} out of range [0, {self.num_envs})")
 
-        # Group by position (which maps directly to object name), preserving the
-        # FIRST-OCCURRENCE order of positions in `indices` rather than sorted order.
-        # get_object_indices / get_initial_poses_batch emit indices in request
-        # (name-list) order; callers that pair a get_actor_initial_poses result with
-        # set_actor_states walk both sequentially, so this must group in the same
-        # order or poses get applied to the wrong actor. (torch.unique would return
-        # sorted positions, swapping poses when request order != position order.)
-        # dict.fromkeys keeps first-occurrence order while de-duplicating.
+        # Group by position in first-occurrence order, not sorted order: callers pair this with
+        # get_initial_poses_batch rows, which follow request (name-list) order.
         ordered_positions = list(dict.fromkeys(pos_in_env.tolist()))
 
         results = []
@@ -497,13 +387,6 @@ class ObjectRegistry:
         Returns the same result as resolve_indices(torch.arange(total_objects)) but
         cached for performance, for callers that need every object in every environment
         (e.g. a full-state clone/gather).
-
-        Note:
-        ------------------------------
-        This method MUST return objects in the EXACT same order that resolve_indices()
-        produces when given torch.arange(total_objects), so a cached full gather matches a
-        direct resolve_indices(arange(total)) gather. Any deviation in ordering causes the two
-        to disagree.
 
         The ordering is determined by the interleaved layout where objects are organized
         by environment: [env0_objects][env1_objects][env2_objects]... with consistent
@@ -538,27 +421,22 @@ class ObjectRegistry:
 
         return self._resolved_objects_cache
 
-    def _find_object_by_type_and_position(self, obj_type: str, position: int) -> str:
-        """Find object name by type and position"""
-        for obj in self.objects:
-            if obj.type == obj_type and obj.position_in_type == position:
-                return obj.name
-        raise KeyError(f"No {obj_type} object found at position {position}")
+    def _get(self, name: str) -> RegisteredObject:
+        if name not in self.name_to_index:
+            raise KeyError(f"Object '{name}' not found. Available: {list(self.name_to_index)}")
+        return self.objects[self.name_to_index[name]]
 
-    def get_object_type(self, name: str) -> str:
+    def _type_offset(self, obj: RegisteredObject) -> int:
+        offsets = {
+            ObjectType.ROBOT: self.robot_offset_in_env,
+            ObjectType.SCENE: self.scene_offset_in_env,
+            ObjectType.INDIVIDUAL: self.individual_offset_in_env,
+        }
+        return offsets[obj.type]
+
+    def get_object_type(self, name: str) -> ObjectType:
         """Get object type by name"""
-        if name not in self.name_to_index:
-            raise KeyError(f"Object '{name}' not found")
-        return self.objects[self.name_to_index[name]].type
-
-    def get_scene_position(self, name: str) -> int:
-        """Get scene object position by name"""
-        if name not in self.name_to_index:
-            raise KeyError(f"Object '{name}' not found")
-        obj = self.objects[self.name_to_index[name]]
-        if obj.type != ObjectType.SCENE.value:
-            raise ValueError(f"Object '{name}' is not a scene object")
-        return obj.position_in_type
+        return self._get(name).type
 
     def list_all_objects(self) -> list[str]:
         """List all registered object names"""
@@ -571,13 +449,4 @@ class ObjectRegistry:
         type each is, so callers needing e.g. the rigid (INDIVIDUAL) objects or the
         scene elements query here rather than reaching into per-backend config.
         """
-        return [obj.name for obj in self.objects if obj.type == object_type.value]
-
-    def static_names(self) -> list[str]:
-        """Registered actor names that are welded to the world, in registration order.
-
-        Every SCENE body plus a fixed-base robot. This is the set the kinematic placement
-        paths (spawn spread, ``set_static_body_pose``) operate on; ``get_names_by_type(SCENE)``
-        is the band view and excludes the robot.
-        """
-        return [obj.name for obj in self.objects if obj.is_static]
+        return [obj.name for obj in self.objects if obj.type == object_type]

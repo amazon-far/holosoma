@@ -70,7 +70,6 @@ def test_solve_and_fk_wait_for_delayed_nondefault_torch_inputs() -> None:
         backend.step()
         torch.cuda.synchronize(backend.device)
         with torch.cuda.stream(consumer), wp.ScopedStream(other_warp_stream):
-            # The old solve launched before this delayed control write on an independent stream.
             torch.cuda._sleep(20_000_000)
             backend.ctrl_t.fill_(4)
             backend.step()
@@ -136,9 +135,6 @@ def test_simulator_close_releases_queries_with_readers_and_samples_retained() ->
         assert wp.get_mempool_used_mem_current(backend.mjw_device) == live_after
         torch.testing.assert_close(sample[:, :, 0], expected)
         torch.testing.assert_close(sim.get_contact_data("robot_ground"), expected)
-        print(f"Contact query bytes: {query_bytes}; Warp live pool bytes: {live_before} -> {live_after}")
-        # CUDA allocators can retain free blocks. Reserved memory is not a count of live allocations.
-        print(f"Torch allocated/reserved bytes: {torch.cuda.memory_allocated()} / {torch.cuda.memory_reserved()}")
     finally:
         sim.hooks.emit(Phase.CLOSE)
 

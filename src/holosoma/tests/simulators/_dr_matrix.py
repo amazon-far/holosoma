@@ -4,14 +4,8 @@ The DR terms themselves are backend-agnostic: every term is called identically o
 backend (the per-backend dispatch lives inside the term). Only *reading back* the mutated
 physics-model field differs — MuJoCo classic exposes float64 numpy on ``backend.model``,
 MuJoCo Warp a per-world ``warp_model_bridge`` view, IsaacSim per-actor property
-structs. So these helpers take a small ``ModelReader`` that abstracts the four read-backs and
-run the FULL matrix of DR terms against ONE already-built real environment.
-
-This is deliberately "one sim, many asserts": building a full env (real action_manager +
-randomization_manager, no shims) is the expensive step, so each backend's thin test file builds
-the env once and calls ``run_robot_dr`` + ``run_object_dr`` here. Manager/action-state and
-actor-state read-backs (PD/RFI scales, push velocity, object pose) are backend-agnostic and read
-directly off the live env, so they live here too.
+structs. So these helpers take a small ``ModelReader`` that abstracts the three read-backs and
+run the FULL matrix of DR terms against ONE already-built real environment, built once per backend.
 
 All ranges below are deliberately exaggerated and disjoint from the defaults so a no-op or a
 wrong-backend write is unambiguous.
@@ -99,13 +93,10 @@ class ModelReader(Protocol):
     multi-env backends, read env 0 (the terms are applied to all env_ids passed in).
 
     Capability flags tell the matrix which fields a backend can honestly read back from the
-    LIVE solver state (vs a field the backend's API does not reflect or does not model). When a
-    flag is False the corresponding band assertion is SKIPPED (not faked-green) and the success
-    banner does not claim that field for the backend.
+    LIVE solver state. When a flag is False the corresponding band assertion is SKIPPED (not
+    faked-green) and the success banner does not claim that field for the backend.
     """
 
-    # Whether ``body_com`` returns the live integrated CoM after a CoM write.
-    COM_READBACK_TRUSTED: bool = True
     # Whether the backend models restitution and exposes it (only IsaacSim, see _IsaacSimReader).
     RESTITUTION_READBACK_TRUSTED: bool = False
 
@@ -121,11 +112,7 @@ class ModelReader(Protocol):
 # --- exaggerated, disjoint-from-default ranges so any change is unambiguous -------------------
 ROBOT_BASE_MASS_ADD = (2.0, 3.0)
 ROBOT_FRICTION = (0.5, 0.7)
-# Distinct band for the distribution-DR friction re-draw: run_robot_dr already sets friction in
-# ROBOT_FRICTION, and the keyed sampler draws the SAME underlying uniform for an identical (term,
-# stage, band), so a uniform and a gaussian over the SAME band would land ~1e-3 apart and the
-# "changed" assertion would flake. A disjoint band makes the change unambiguous regardless of
-# sampler correlation (the point of that check is "gaussian friction lands in band and took effect").
+# Disjoint from ROBOT_FRICTION: the keyed sampler reuses the same uniform for an identical band.
 GAUSS_FRICTION = (0.85, 0.95)
 # Distinct band again for the IsaacSim robot-MATERIAL term (separate from randomize_friction_startup,
 # which already set GAUSS_FRICTION) so its "landed in band" check is unambiguous.
@@ -166,9 +153,8 @@ def run_robot_dr(env, reader: ModelReader) -> list[str]:
     Covers: link/base mass, friction, base CoM (physics-model fields via ``reader``); PD-gain,
     RFI-limit, action-delay, DOF-state randomizers (manager/action state, read directly).
 
-    Returns the list of check labels that were SKIPPED because the backend cannot honestly read
-    the live field back (e.g. ``["base CoM"]``). The caller uses this to scope the
-    success banner so it never claims a field it did not actually verify.
+    Returns the list of check labels SKIPPED on this backend, so the caller's success banner
+    never claims a field it did not verify.
     """
     skipped: list[str] = []
     idx = _env_ids(env)
@@ -221,31 +207,20 @@ def run_robot_dr(env, reader: ModelReader) -> list[str]:
     # call composes: MuJoCo ADDs to body_ipos (accumulate).
     # A zero-range call first neutralizes any prior bias to a clean baseline so the before/after
     # delta equals exactly this call's offset on either semantics.
-    #
-    # The band assertion reads the LIVE CoM via reader.body_com and is gated by the reader's
-    # COM_READBACK_TRUSTED flag. A backend sets it False when its property read-back
-    # does not reliably reflect a CoM write back (undocumented/version-fragile) and the state tensor
-    # carries no body-frame CoM, so there is NO trustworthy live read-back in this harness. We still
-    # RUN the term (so a hard write-path failure raises) but SKIP the band assertion and record it,
-    # rather than re-adding the term's own recorded bias (which would be a green tautology).
     L.randomize_base_com_startup(
         env, idx, sampler=_sampler(env), base_com_range={"x": [0.0, 0.0], "y": [0.0, 0.0], "z": [0.0, 0.0]}
     )
-    com_trusted = getattr(reader, "COM_READBACK_TRUSTED", True)
-    com_before: tuple[float, float, float] | None = reader.body_com(torso) if com_trusted else None
+    com_before = reader.body_com(torso)
     L.randomize_base_com_startup(
         env, idx, sampler=_sampler(env), base_com_range={"x": list(ROBOT_BASE_COM_X), "y": [0.0, 0.0], "z": [0.0, 0.0]}
     )
-    if com_before is not None:
-        com_after = reader.body_com(torso)
-        assert ROBOT_BASE_COM_X[0] - 1e-3 <= com_after[0] - com_before[0] <= ROBOT_BASE_COM_X[1] + 1e-3, (
-            f"robot base CoM x offset out of band: {com_after[0] - com_before[0]}"
-        )
-        assert abs(com_after[1] - com_before[1]) < 1e-3 and abs(com_after[2] - com_before[2]) < 1e-3, (
-            "CoM y/z wrongly shifted"
-        )
-    else:
-        skipped.append("base CoM (no trustworthy live read-back on this backend)")
+    com_after = reader.body_com(torso)
+    assert ROBOT_BASE_COM_X[0] - 1e-3 <= com_after[0] - com_before[0] <= ROBOT_BASE_COM_X[1] + 1e-3, (
+        f"robot base CoM x offset out of band: {com_after[0] - com_before[0]}"
+    )
+    assert abs(com_after[1] - com_before[1]) < 1e-3 and abs(com_after[2] - com_before[2]) < 1e-3, (
+        "CoM y/z wrongly shifted"
+    )
 
     # --- PD gains (actuator-state randomizer; read via the joint action term) -------------------
     jt = env.action_manager.get_term("joint_control")
@@ -266,8 +241,6 @@ def run_robot_dr(env, reader: ModelReader) -> list[str]:
     )
 
     # --- action delay (integer index in [lo, hi]) -----------------------------------------------
-    env._ctrl_delay_step_range = [ACTION_DELAY, ACTION_DELAY]
-    env._randomize_ctrl_delay = True
     L.randomize_action_delay(
         env, idx, sampler=_sampler(env), ctrl_delay_step_range=[ACTION_DELAY, ACTION_DELAY], enabled=True
     )
@@ -443,14 +416,23 @@ GAUSS_OBJ_MASS_ADD = {"kind": "gaussian", "low": 5.0, "high": 6.0}
 EXPLICIT_GAUSS_BASE_MASS = {"kind": "gaussian", "low": 2.0, "high": 3.0, "mean": 2.5, "std": 0.1}
 
 
+def _expect_value_error(what: str, call) -> None:
+    """Raise AssertionError unless ``call()`` raises ValueError."""
+    try:
+        call()
+    except ValueError:
+        return
+    raise AssertionError(f"{what} should raise ValueError, but did not")
+
+
 def run_distribution_dr(env, reader: ModelReader) -> list[str]:
     """Assert a non-uniform distribution leaf lands in the same band/marginal on every backend.
 
     Covers, on the robot torso/link masses (always readable) and — where the scene has a free body —
     object mass: (1) gaussian lands in-band on EVERY backend, including IsaacSim; (2) explicit (mean,
     std) gaussian lands in-band; (3) log_uniform on a positive scale range works; (4) log_uniform on a
-    SIGNED range RAISES (a clean ValueError, not a silent NaN) on every backend; (5) material/friction
-    RAISES on any non-uniform distribution.
+    SIGNED range RAISES (a clean ValueError, not a silent NaN) on every backend; (5) gaussian friction
+    lands in-band, while log_uniform friction on a signed range and an unknown distribution kind raise.
 
     Returns the list of check labels SKIPPED on this backend (e.g. object checks on a robot-only
     scene) so the caller's banner never claims an unverified field.
@@ -484,7 +466,8 @@ def run_distribution_dr(env, reader: ModelReader) -> list[str]:
         added_mass_range=EXPLICIT_GAUSS_BASE_MASS,
     )
     after = reader.body_mass(torso)
-    assert 2.0 - 1e-2 <= after - before <= 3.0 + 1e-2, (
+    lo, hi = cast("float", EXPLICIT_GAUSS_BASE_MASS["low"]), cast("float", EXPLICIT_GAUSS_BASE_MASS["high"])
+    assert lo - 1e-2 <= after - before <= hi + 1e-2, (
         f"explicit-(mean,std) gaussian base mass out of band: {before} -> {after}"
     )
 
@@ -507,19 +490,17 @@ def run_distribution_dr(env, reader: ModelReader) -> list[str]:
     assert lo - 1e-3 <= after / before <= hi + 1e-3, f"log_uniform link mass scale out of band: {after / before}"
 
     # (4) log_uniform on a SIGNED range must RAISE (clean ValueError) on every backend — no NaN.
-    try:
-        L.randomize_mass_startup(
+    _expect_value_error(
+        "log_uniform on a signed range",
+        lambda: L.randomize_mass_startup(
             env,
             idx,
             sampler=_sampler(env),
             enable_link_mass=False,
             enable_base_mass=True,
             added_mass_range=SIGNED_LOGU_MASS_ADD,
-        )
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("log_uniform on a signed range should raise ValueError, but did not")
+        ),
+    )
 
     # (5) gaussian FRICTION lands in-band on every backend (continuous on MuJoCo;
     #     64-bucket quantile staircase on IsaacSim — both marginal-matched to the same band). Uses
@@ -533,24 +514,20 @@ def run_distribution_dr(env, reader: ModelReader) -> list[str]:
     assert abs(after - before) > 1e-3, "gaussian friction unchanged"
 
     # log_uniform friction on a SIGNED range must still RAISE (positivity guard) on every backend.
-    try:
-        L.randomize_friction_startup(
+    _expect_value_error(
+        "log_uniform friction on a signed range",
+        lambda: L.randomize_friction_startup(
             env, idx, sampler=_sampler(env), friction_range={"kind": "log_uniform", "low": -0.5, "high": 0.5}
-        )
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("log_uniform friction on a signed range should raise ValueError, but did not")
+        ),
+    )
 
     # A typo'd distribution kind must still raise (fail-fast) at spec construction.
-    try:
-        L.randomize_friction_startup(
+    _expect_value_error(
+        "unknown distribution on friction",
+        lambda: L.randomize_friction_startup(
             env, idx, sampler=_sampler(env), friction_range={"kind": "gaussain", "low": 0.5, "high": 0.7}
-        )
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("unknown distribution on friction should raise ValueError, but did not")
+        ),
+    )
 
     # Object-mass gaussian (only if the scene has a free body) — proves the object path honors it too.
     free = env.simulator.object_registry.get_names_by_type(ObjectType.INDIVIDUAL)

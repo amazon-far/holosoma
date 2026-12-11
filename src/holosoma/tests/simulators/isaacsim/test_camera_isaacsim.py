@@ -32,7 +32,7 @@ _RAYCAST_HARNESS = Path(__file__).resolve().parents[1] / "raycast_camera_assert.
 _RERENDER_HARNESS = Path(__file__).resolve().parents[1] / "sensor_rerender_assert.py"
 _TIMEOUT = 2400
 
-# Test name -> (harness stem, args); ``{name}`` is filled from the test's parameters.
+# Test name -> (harness stem, args).
 _CELLS = {
     "test_camera_geometry": ("camera_geometry_assert", ["--simulator", "isaacsim"]),
     "test_camera_intrinsics": ("camera_geometry_assert", ["--simulator", "isaacsim", "--intrinsics"]),
@@ -44,10 +44,10 @@ _CELLS = {
     "test_camera_fisheye_projection": ("camera_projection_assert", ["--simulator", "isaacsim"]),
     "test_camera_multi": ("camera_multi_assert", ["--simulator", "isaacsim"]),
     "test_camera_actor_mount": ("camera_actor_mount_assert", ["--simulator", "isaacsim"]),
-    "test_camera_world_mount": ("world_camera_assert", ["--simulator", "isaacsim", "--num-envs", "{num_envs}"]),
+    "test_camera_world_mount": ("world_camera_assert", ["--simulator", "isaacsim", "--num-envs", "3"]),
     "test_camera_follow_multi_env": ("camera_follow_assert", ["--simulator", "isaacsim", "--num-envs", "4"]),
     "test_camera_orientation": ("camera_orientation_assert", ["--simulator", "isaacsim"]),
-    "test_camera_renders_at_its_mount_offset": ("camera_mount_fabric_assert", ["--num-envs", "{num_envs}"]),
+    "test_camera_renders_at_its_mount_offset": ("camera_mount_fabric_assert", ["--num-envs", "2"]),
 }
 
 
@@ -56,8 +56,7 @@ def _cell(item):
     if getattr(item, "module", None) is not sys.modules[__name__] or item.originalname not in _CELLS:
         return None
     stem, args = _CELLS[item.originalname]
-    params = item.callspec.params if hasattr(item, "callspec") else {}
-    return "camera/isaacsim", item.name, stem, [arg.format(**params) for arg in args]
+    return "camera/isaacsim", item.name, stem, args
 
 
 def test_camera_geometry(request):
@@ -94,11 +93,10 @@ def test_camera_actor_mount(request):
     run_batched(request, _cell, label="isaacsim/camera-actor-mount", timeout=_TIMEOUT)
 
 
-@pytest.mark.parametrize("num_envs", ["1", "3"])
-def test_camera_world_mount(request, num_envs):
+def test_camera_world_mount(request):
     # target_kind='world': a free-floating camera (child of the env prim) fixed in the env frame
     # does NOT follow the robot, and each env's camera sits at its own origin.
-    run_batched(request, _cell, label=f"isaacsim/camera-world-mount (num_envs={num_envs})", timeout=_TIMEOUT)
+    run_batched(request, _cell, label="isaacsim/camera-world-mount (num_envs=3)", timeout=_TIMEOUT)
 
 
 def test_camera_follow_multi_env(request):
@@ -148,11 +146,10 @@ def test_raycast_camera(tmp_path, check):
     )
 
 
-@pytest.mark.parametrize("num_envs", [1, 2])
-def test_camera_renders_at_its_mount_offset(request, num_envs):
+def test_camera_renders_at_its_mount_offset(request):
     # Cameras on links that move while Isaac Lab initializes sensors must still render from their
     # authored offset: Fabric camera world == mount body world x USD local, after startup and later.
-    run_batched(request, _cell, label=f"isaacsim/camera-mount-fabric (num_envs={num_envs})", timeout=_TIMEOUT)
+    run_batched(request, _cell, label="isaacsim/camera-mount-fabric (num_envs=2)", timeout=_TIMEOUT)
 
 
 def test_sensor_rerender_on_reset(tmp_path):

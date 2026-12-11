@@ -28,12 +28,8 @@ import sys
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
-import tyro
-
-from holosoma.config_types.run_sim import RunSimConfig
-from holosoma.config_types.simulator import BridgeConfig, VirtualGantryCfg
 from tests.simulators import _robot_presets
-from tests.simulators._sim_harness import launch_simulator, run_and_hard_exit, step
+from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit, step
 
 ROBOT = "g1-29dof-reordered"
 
@@ -52,17 +48,9 @@ TORQUE_STEPS = 5
 
 def _build(simulator: str, num_envs: int):
     _robot_presets.register()
-    argv = [f"simulator:{simulator}", f"robot:{ROBOT}", "terrain:terrain_locomotion_plane", "scene:empty"]
-    config = tyro.cli(RunSimConfig, args=argv)
-    sim_cfg = dataclasses.replace(
-        config.simulator,
-        config=dataclasses.replace(
-            config.simulator.config, bridge=BridgeConfig(enabled=False), virtual_gantry=VirtualGantryCfg(enabled=False)
-        ),
-    )
+    config = build_run_sim_config(simulator, "empty", ROBOT, "terrain_locomotion_plane")
     config = dataclasses.replace(
         config,
-        simulator=sim_cfg,
         device=("cpu" if simulator == "mujoco" else "cuda:0"),
         training=dataclasses.replace(config.training, num_envs=num_envs),
     )

@@ -1,12 +1,10 @@
-// Primitive-command contextual policy, replayed against a trace recorded by the
-// shared pipeline before it took a second command interface. Every tick's
-// observation, depth stack, action, joint command and climb/command state must
-// be bit-identical, so any change the generalisation made to the existing
-// family shows up here by step and field.
+// Primitive-command contextual policy, replayed against the frozen golden trace in
+// golden/contextual_primitive_trace.json. Every tick's observation, depth stack,
+// action, joint command and climb/command state must be bit-identical, so any
+// change to the family shows up here by step and field.
 //
-// The trace in golden/contextual_primitive_trace.json was recorded by building
-// this file against the pre-generalisation pipeline and running it with
-// HOLOSOMA_RECORD_CONTEXTUAL_TRACE=<path>.
+// With HOLOSOMA_RECORD_CONTEXTUAL_TRACE=<path> set, the test writes the current trace to <path>
+// and skips the comparison.
 
 #include <gtest/gtest.h>
 
@@ -117,7 +115,7 @@ Json Trace(const std::string& discretizer) {
   return steps;
 }
 
-TEST(ContextualPrimitiveTrace, MatchesThePreGeneralisationPipelineBitForBit) {
+TEST(ContextualPrimitiveTrace, MatchesTheGoldenTraceBitForBit) {
   Json actual = Json::object();
   for (const char* discretizer : {"simple", "nearest_primitive"}) actual[discretizer] = Trace(discretizer);
   if (const char* record = std::getenv("HOLOSOMA_RECORD_CONTEXTUAL_TRACE")) {

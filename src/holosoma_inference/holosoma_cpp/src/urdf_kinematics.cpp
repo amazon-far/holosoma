@@ -175,12 +175,4 @@ math::Quat UrdfChain::orientation(const math::Quat& base_quat_wxyz, const std::v
   return math::matrix_to_quat(rot);
 }
 
-math::Vec3 UrdfChain::position(const math::Vec3& base_pos, const math::Quat& base_quat_wxyz,
-                               const std::vector<double>& dof_pos) const {
-  math::Mat3 rot{};
-  math::Vec3 pos = base_pos;
-  pose(base_quat_wxyz, dof_pos, rot, pos);
-  return pos;
-}
-
 }  // namespace holosoma

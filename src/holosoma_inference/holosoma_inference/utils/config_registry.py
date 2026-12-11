@@ -155,11 +155,11 @@ def _import_module_from_path(path: str):
     if not abspath.is_file():
         raise FileNotFoundError(f"--import-file path does not exist: {path}")
     key = str(abspath)
-    if key in _loaded_files:
-        return sys.modules.get(f"_holosoma_config_file_{abs(hash(abspath))}")
-
     # Unique synthetic name so same-basename files don't collide in sys.modules.
     mod_name = f"_holosoma_config_file_{abs(hash(abspath))}"
+    if key in _loaded_files:
+        return sys.modules.get(mod_name)
+
     spec = importlib.util.spec_from_file_location(mod_name, key)
     if spec is None or spec.loader is None:
         raise ImportError(f"Could not load config file as a module: {path}")
@@ -239,7 +239,7 @@ def parse_config(
         The parsed config instance.
     """
     from holosoma_inference.config.tyro_utils import (
-        TYRO_CONIFG,
+        TYRO_CONFIG,
         dynamic_dict_decl_pattern,
         find_dynamic_dict_fields,
         pop_dynamic_dict_args,
@@ -266,7 +266,7 @@ def parse_config(
         if built:
             dynamic_defaults[field_name] = built
 
-    kwargs: dict[str, Any] = {"config": TYRO_CONIFG, "args": argv, **tyro_kwargs}
+    kwargs: dict[str, Any] = {"config": TYRO_CONFIG, "args": argv, **tyro_kwargs}
     merged_default = _merge_dynamic_default(config_type, default, dynamic_defaults, argv)
     if merged_default is not None:
         kwargs["default"] = merged_default

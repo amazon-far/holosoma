@@ -65,9 +65,6 @@ def _reordered_g1() -> RobotConfig:
     # A three-cycle also distinguishes a permutation from its inverse.
     order[0], order[14], order[28] = order[28], order[0], order[14]
 
-    def reorder(values: list[float] | None) -> list[float] | None:
-        return None if values is None else [values[i] for i in order]
-
     # Inherit bridge.controlled_dof_names unchanged from the shipped preset.
     return replace(
         g1_29dof,

@@ -78,7 +78,6 @@ def run_smplx_model(
         smpl_pose_hand,
     ]
     # batch may be a mix of genders, so need to carefully use the corresponding SMPL body model
-    # gender_names = ["male", "female", "neutral"]
     gender_names = ["neutral"]  # We use neutral gender for all the data in G1 setting
     pred_joints = []
     pred_verts = []
@@ -180,10 +179,10 @@ def compute_height(bm_dict, betas, gender):
     Args:
         bm_dict: Dictionary of BodyModel instances
         betas: Shape parameters (1, 16) or (16,)
-        gender: Gender string ('male' or 'female')
+        gender: List of gender strings selecting the body model in bm_dict
 
     Returns:
-        float: Height in meters (max_z - min_z of vertices)
+        float: Height in meters (max_y - min_y of rest-pose vertices)
     """
     rest_root_trans = torch.zeros(1, 1, 3)
     rest_poses = torch.zeros(1, 1, 52, 3)
@@ -196,10 +195,10 @@ def compute_height(bm_dict, betas, gender):
 
     # Compute height as max_y - min_y
     # (Use y because it seems when root orientation is 0, the SMPL model is not standing along z axis)
-    min_z = np.min(rest_verts[:, 1])
-    max_z = np.max(rest_verts[:, 1])
+    min_y = np.min(rest_verts[:, 1])
+    max_y = np.max(rest_verts[:, 1])
 
-    return max_z - min_z
+    return max_y - min_y
 
 
 def get_npz_files(amass_root_folder, subdataset_folder=None):
@@ -275,9 +274,9 @@ def main(cfg: Config):
 
         global_joint_positions = (
             global_joint_positions.squeeze(0).detach().cpu().numpy()[:, :num_body_joints, :]
-        )  # T X 55 X 3
+        )  # T X 22 X 3
 
-        # Compute height based on min_z and max_z value of all the vertices
+        # Compute height from the rest-pose vertices
         height = compute_height(bm_dict, betas, gender=[gender])
         print(f"Height: {height}")
 
@@ -289,36 +288,9 @@ def main(cfg: Config):
         np.savez(output_file_path, global_joint_positions=global_joint_positions, height=height)
         print(f"Saved processed data to {output_file_path}")
 
-        # break
-
     print("All data processed successfully")
 
 
 if __name__ == "__main__":
     cfg = tyro.cli(Config)
     main(cfg)
-
-"""
-    "pelvis",
-    "left_hip",
-    "right_hip",
-    "spine1",
-    "left_knee",
-    "right_knee",
-    "spine2",
-    "left_ankle",
-    "right_ankle",
-    "spine3",
-    "left_foot",
-    "right_foot",
-    "neck",
-    "left_collar",
-    "right_collar",
-    "head",
-    "left_shoulder",
-    "right_shoulder",
-    "left_elbow",
-    "right_elbow",
-    "left_wrist",
-    "right_wrist",
-"""

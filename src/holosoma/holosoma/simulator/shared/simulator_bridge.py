@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
@@ -29,8 +29,6 @@ class SimulatorBridge:
     This class is intended to provide an interface between robot SDK bridges and simulators,
     allowing robot control to be added to any simulator without breaking existing
     functionality.
-
-    Currently it is tested with MuJoCo-only via the base bridge interface.
     """
 
     def __init__(self, simulator: BaseSimulator, bridge_config: BridgeConfig):
@@ -105,21 +103,14 @@ class SimulatorBridge:
         logger.info("Clock publisher initialized for motion synchronization")
 
     def _init_robot_bridge(self) -> None:
-        """Initialize the robot bridge using the copied factory function."""
-        try:
-            # Create robot bridge using the factory function from holosoma.bridge
-            self.robot_bridge = create_sdk2py_bridge(self.simulator, self.simulator.robot_config, self.bridge_config)
-            logger.info(
-                f"Robot bridge initialized successfully with SDK type: {self.simulator.robot_config.bridge.sdk_type}"
-            )
+        """Initialize the robot bridge and, if enabled, its joystick."""
+        self.robot_bridge = create_sdk2py_bridge(self.simulator, self.simulator.robot_config, self.bridge_config)
+        logger.info(
+            f"Robot bridge initialized successfully with SDK type: {self.simulator.robot_config.bridge.sdk_type}"
+        )
 
-            # Setup joystick if enabled
-            if self.bridge_config.use_joystick:
-                self._setup_joystick()
-
-        except Exception as e:
-            logger.error(f"Failed to initialize robot bridge: {e}")
-            raise
+        if self.bridge_config.use_joystick:
+            self._setup_joystick()
 
     def _setup_joystick(self) -> None:
         """Setup joystick/gamepad for robot control."""
@@ -136,9 +127,7 @@ class SimulatorBridge:
             raise RuntimeError(f"Failed to initialize joystick: {e}") from e
 
     def _auto_detect_interface(self) -> str:
-        # Auto-detect interface based on platform (like holosoma_inference). A dict lookup
-        # instead of an if-chain: mypy runs with a fixed platform and warn_unreachable, so a
-        # literal `sys.platform == "darwin"` branch is "unreachable" on the linux CI checker.
+        # A dict lookup: mypy's fixed platform and warn_unreachable flag a `sys.platform` branch as unreachable.
         loopback_by_platform = {"linux": "lo", "darwin": "lo0"}
         interface = loopback_by_platform.get(sys.platform)
         if interface is None:
@@ -165,40 +154,13 @@ class SimulatorBridge:
 
         self.robot_bridge.compute_torques()
 
-        # Apply torques to simulator
-        # (for now: convert to/from tensor for unified interface, which is unnecessary for mujoco...)
         torques_tensor = torch.from_numpy(self.robot_bridge.torques).to(
-            device=self.simulator.device,  # type: ignore[attr-defined]
+            device=self.simulator.device,
             dtype=torch.float32,
         )
         # None when the bridge controls every DOF (fast full-width write); a list when it controls a
         # subset (scatter into only those DOFs, leaving a co-controller's slots untouched).
         self.simulator.apply_torques_at_dof(torques_tensor, dof_indices=self.robot_bridge._apply_indices)
-
-    def is_enabled(self) -> bool:
-        """Check if the bridge is enabled and functional.
-
-        Returns
-        -------
-        bool
-            True if bridge is enabled and robot_bridge is initialized
-        """
-        return self.bridge_config.enabled and self.robot_bridge is not None
-
-    def get_bridge_info(self) -> dict[str, Any]:
-        """Get information about the current bridge configuration.
-
-        Returns
-        -------
-        dict
-            Dictionary containing bridge status and configuration info
-        """
-        return {
-            "enabled": self.bridge_config.enabled,
-            "sdk_type": self.simulator.robot_config.bridge.sdk_type if self.bridge_config.enabled else None,
-            "robot_bridge_initialized": self.robot_bridge is not None,
-            "has_joystick": self.robot_bridge is not None and self.robot_bridge.joystick is not None,
-        }
 
     def close(self) -> None:
         """Tear down the bridge and its resources.
@@ -213,7 +175,7 @@ class SimulatorBridge:
         failures: list[Exception] = []
         robot_bridge = self.robot_bridge
         self.robot_bridge = None
-        if robot_bridge is not None and hasattr(robot_bridge, "close"):
+        if robot_bridge is not None:
             try:
                 robot_bridge.close()
             except Exception as exc:

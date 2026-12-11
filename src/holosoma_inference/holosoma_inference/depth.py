@@ -5,10 +5,6 @@
 own, so both reach the policy through :class:`DepthConsumer`. Producers that preprocess frames
 themselves (holosoma's ``DepthShmPlugin``, an on-robot depth server) write them to a shared-memory
 block instead, read by :class:`DepthShmConsumer`.
-
-Nothing here delays depth. A real pipeline is already about as stale as training modelled it, so
-added delay would double the staleness; a simulator's depth is instantaneous, so it emulates that
-latency by delaying what it publishes.
 """
 
 from __future__ import annotations
@@ -19,6 +15,8 @@ from dataclasses import dataclass
 import numpy as np
 from loguru import logger
 from scipy import ndimage
+
+from holosoma_inference.sensors.depth_heartbeat import STATE_FAILED
 
 HEIGHT, WIDTH = 58, 87
 # The range the policy was trained against; outside it the encoder has seen nothing.
@@ -139,12 +137,8 @@ def preprocess(
             f"{raw_shape_hw[0]}x{raw_shape_hw[1]}; publish depth at that resolution"
         )
     frame = frame.astype(np.float32, copy=True)
-    # The ZED reports a pixel with no reading as NaN *and* as zero or negative, and clipping a
-    # zero would read as an obstacle at the near plane whatever the model was trained on, so both
-    # take the fill. For the primitive models that is far: a missed ray was written as 1000 m in
-    # training and clamps to far. A continuous-velocity export declares its fill, and holosoma
-    # applies whatever it declares rather than choosing one: the fill is part of the model's
-    # contract with its depth source, so its export is where to change it.
+    # The ZED reports a pixel with no reading as NaN or as zero or negative; both take the fill,
+    # which comes from the model's contract.
     fill = far_m if invalid_fill == "far" else near_m
     frame[np.isneginf(frame)] = near_m
     frame[np.isposinf(frame)] = far_m
@@ -204,14 +198,14 @@ class DepthConsumer:
         return settings_for(getattr(self._policy, "depth_contract", None), self._default)
 
     def _attach(self, topic: str) -> None:
-        import rclpy
         from rclpy.executors import SingleThreadedExecutor
         from rclpy.node import Node
         from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
         from sensor_msgs.msg import Image
 
-        if not rclpy.ok():
-            rclpy.init()
+        from holosoma_inference.inputs.impl.ros2 import _ensure_ros2_init
+
+        _ensure_ros2_init()
         self._node = Node("contextual_depth_consumer")
         # Matches far_zed_driver's publisher, so the subscription is compatible as published.
         qos = QoSProfile(
@@ -320,7 +314,7 @@ class DepthShmConsumer:
             return False
         liveness = self._sensor.liveness()
         if liveness is not None and liveness.checked:
-            if liveness.state == "FAILED":
+            if liveness.state == STATE_FAILED:
                 return False  # the producer gave up; its block no longer receives frames
             if liveness.restarted:
                 self._last_seq = None

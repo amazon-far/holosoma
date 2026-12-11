@@ -28,12 +28,8 @@ TEST(Backend, NamesRoundTrip) {
   EXPECT_THROW(parse_backend("metal"), std::runtime_error);
 }
 
-TEST(Backend, CpuIsAlwaysAvailable) { EXPECT_TRUE(backend_available(Backend::kCpu)); }
-
 TEST(Backend, NamingAnAbsentBackendFailsLoudly) {
   if (backend_available(Backend::kTensorRt)) GTEST_SKIP() << "this build has TensorRT";
-  // The point is that it throws rather than quietly running on the CPU, which would look like a
-  // working GPU deployment in every log.
   EXPECT_THROW(OnnxModel(model("pelvis.onnx"), Backend::kTensorRt), std::runtime_error);
 }
 

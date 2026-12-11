@@ -47,7 +47,7 @@ def create_motion_control_sliders(
         loop: whether to wrap around at the end.
 
     Returns:
-        (controls, initial_values) — currently returns the [frame_slider] and [0.0]
+        ([frame_slider], [0.0])
     """
     qpos = motion_sequence
     n_frames = int(qpos.shape[0])
@@ -231,5 +231,4 @@ def create_motion_control_sliders(
     # initial draw
     _apply_discrete_frame(0)
 
-    # keep consistent with your previous return convention
     return [frame_slider], [0.0]

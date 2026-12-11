@@ -3,9 +3,7 @@
 Used by the viz egress to show several mounted-camera views in one window/frame. It tiles whatever
 flat list it is handed, in order; the caller decides which cameras and in what order. RGB in, RGB
 out (the display/encode boundary converts to BGR). Lives under the viz package since that is its
-only consumer. Depth colorization is shared with the ROS2 egress in
-``holosoma.simulator.plugins.depth_color``; :func:`colorize_depth` is re-exported here for callers that
-still import it from this module.
+only consumer.
 """
 
 from __future__ import annotations
@@ -18,9 +16,7 @@ import cv2
 import numpy as np
 import numpy.typing as npt
 
-from holosoma.simulator.plugins.depth_color import colorize_depth
-
-__all__ = ["colorize_depth", "tile_images"]
+__all__ = ["tile_images"]
 
 _BORDER = 2  # white gutter (px) added around every cell, so adjacent views are visibly separated
 _BORDER_COLOR = (255, 255, 255)  # white; symmetric in RGB/BGR so the display boundary needn't care

@@ -1,16 +1,12 @@
 from __future__ import annotations
 
-import inspect
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import torch
 from torch import nn
 
 from holosoma.config_types.algo import LayerConfig, ModuleConfig
-
-if TYPE_CHECKING:
-    from types import FrameType
 
 
 class ImgChLayerNorm(nn.Module):
@@ -335,27 +331,18 @@ class BaseModule(nn.Module):
         self.input_indices_dict: dict[str | int | float, slice] = {}
 
         current_index = 0
-        for each_input in cast("list[str | int | float]", self.module_config_dict.input_dim):
+        for each_input in self.module_config_dict.input_dim:
             if each_input in self.obs_dim_dict:
                 # atomic observation type
                 # Note: obs_dim_dict already includes history, so we don't multiply by history_length
-                input_dim = self.obs_dim_dict[cast("str", each_input)]
-                self.input_dim += input_dim
-                self.input_dim_dict[each_input] = input_dim
-                self.input_indices_dict[each_input] = slice(current_index, current_index + input_dim)
-                current_index += input_dim
-
-            elif isinstance(each_input, (int, float)):
-                # direct numeric input
-                input_dim = int(each_input)
+                input_dim = self.obs_dim_dict[each_input]
                 self.input_dim += input_dim
                 self.input_dim_dict[each_input] = input_dim
                 self.input_indices_dict[each_input] = slice(current_index, current_index + input_dim)
                 current_index += input_dim
 
             else:
-                current_function_name = cast("FrameType", inspect.currentframe()).f_code.co_name
-                raise ValueError(f"{current_function_name} - Unknown input type: {each_input}")
+                raise ValueError(f"_calculate_input_dim - Unknown input type: {each_input}")
 
     def _calculate_output_dim(self) -> None:
         # calculate output dimension based on the output specifications
@@ -364,8 +351,7 @@ class BaseModule(nn.Module):
             if isinstance(each_output, (int, float)):
                 self.output_dim += each_output
             else:
-                current_function_name = cast("FrameType", inspect.currentframe()).f_code.co_name
-                raise ValueError(f"{current_function_name} - Unknown output type: {each_output}")
+                raise ValueError(f"_calculate_output_dim - Unknown output type: {each_output}")
 
     def _build_network_layer(self, module_config: ModuleConfig) -> None:
         layer_type = module_config.type
@@ -423,5 +409,4 @@ class BaseModule(nn.Module):
             raise NotImplementedError(f"Unsupported layer type: {layer_type}")
 
     def forward(self, policy_input: torch.Tensor) -> torch.Tensor:
-        # Only forward the MLP layer
         return cast("nn.Sequential", self.module)(policy_input)

@@ -84,9 +84,13 @@ class BaseInterface(ABC):
     def get_joystick_msg(self):
         raise NotImplementedError
 
-    @abstractmethod
     def get_joystick_key(self, wc_msg=None):
-        raise NotImplementedError
+        """Get current key from joystick message."""
+        if wc_msg is None:
+            wc_msg = self.get_joystick_msg()
+        if wc_msg is None:
+            return None
+        return self._wc_key_map.get(getattr(wc_msg, "keys", 0), None)
 
     def process_joystick_input(self, lin_vel_command, ang_vel_command, stand_command, upper_body_motion_active):
         """

@@ -32,18 +32,13 @@ from tests.simulators._sim_harness import (
     step,
     steps_for_seconds,
 )
+from tests.simulators.camera_geometry_assert import _red_mask
 
 if TYPE_CHECKING:
     from holosoma.config_types.sensor import CameraSensorConfig
 
 
-def _red_mask(env_rgb):
-    """Boolean [H,W] mask of red-panel pixels (R clearly dominant), same rule as the RGB test."""
-    r, g, b = env_rgb[..., 0].to(int), env_rgb[..., 1].to(int), env_rgb[..., 2].to(int)
-    return (r > g + 40) & (r > b + 40)
-
-
-def _check_depth(rgb, depth, cam_to_panel, panel_half, fov_deg, label, *, expect_infinite_no_hit: bool):
+def _check_depth(rgb, depth, cam_to_panel, label, *, expect_infinite_no_hit: bool):
     """Depth shape/dtype + metric assertions on one env's frame. Returns failure strings."""
     import torch
 
@@ -186,8 +181,6 @@ def main() -> int:
                 rgb_all[e],
                 depth_all[e],
                 cam_to_panel,
-                _camera_presets._PANEL_HALF_SIZE,
-                cam.vertical_fov,
                 f"{args.simulator}/{cam_name}/env{e}",
                 expect_infinite_no_hit=cam_name == "none",
             )

@@ -83,16 +83,7 @@ robot_filtered_lidar = LidarSensorConfig(
 )
 # MuJoCo-only filter oracle: disabling every geom group must make every native ray miss. The
 # live classic and Warp harnesses add this scanner, so both adapters prove they honor the config.
-downward_filtered_lidar = LidarSensorConfig(
-    mount=_ACTOR_MOUNT,
-    pattern=CustomLidarRayPatternConfig(
-        ray_directions=DOWNWARD_DIRECTIONS,
-        organized_shape=[1, len(DOWNWARD_DIRECTIONS)],
-    ),
-    near=0.1,
-    far=10.0,
-    mujoco=MujocoLidarConfig(geom_groups=[False] * 6),
-)
+downward_filtered_lidar = replace(downward_lidar, mujoco=MujocoLidarConfig(geom_groups=[False] * 6))
 
 
 @dataclass(frozen=True)
@@ -136,10 +127,8 @@ class _CyclicTestPatternProvider(CyclicLidarPatternProvider):
 
 # The generic cyclic fixture exercises runtime direction replacement while every sequence ray
 # continues to face the same analytic plane as the static oracle.
-CYCLIC_PLANE_NORMAL_SENSOR = PLANE_NORMAL_SENSOR
-_CYCLIC_ACTOR_MOUNT = _ACTOR_MOUNT
 cyclic_lidar = LidarSensorConfig(
-    mount=_CYCLIC_ACTOR_MOUNT,
+    mount=_ACTOR_MOUNT,
     pattern=_CyclicTestPatternConfig(rays_per_snapshot=64),
     near=0.1,
     far=10.0,

@@ -7,6 +7,7 @@ from typing import Any
 
 import torch
 import torch.distributed as dist
+from loguru import logger
 from tensordict import TensorDict
 from torch import nn
 from torch.amp import GradScaler
@@ -370,16 +371,12 @@ def save_params(
         "qnet_state_dict": cpu_state(qnet.state_dict()),
         "qnet_target_state_dict": cpu_state(qnet_target.state_dict()),
         "log_alpha": log_alpha.detach().cpu(),
-        "obs_normalizer_state": (
-            cpu_state(obs_normalizer.state_dict()) if hasattr(obs_normalizer, "state_dict") else None
-        ),
-        "critic_obs_normalizer_state": (
-            cpu_state(critic_obs_normalizer.state_dict()) if hasattr(critic_obs_normalizer, "state_dict") else None
-        ),
+        "obs_normalizer_state": cpu_state(obs_normalizer.state_dict()),
+        "critic_obs_normalizer_state": cpu_state(critic_obs_normalizer.state_dict()),
         "actor_optimizer_state_dict": actor_optimizer.state_dict(),
         "q_optimizer_state_dict": q_optimizer.state_dict(),
         "alpha_optimizer_state_dict": alpha_optimizer.state_dict(),
-        "grad_scaler_state_dict": scaler.state_dict() if scaler is not None else None,
+        "grad_scaler_state_dict": scaler.state_dict(),
         # Primitives only: nested configs (e.g. ``symmetry``) must not be pickled as objects, or a
         # ``torch.load(weights_only=True)`` reader (eval_utils on torch >= 2.6) rejects the checkpoint.
         "args": dataclasses.asdict(args),
@@ -391,4 +388,4 @@ def save_params(
         raise ValueError("Checkpoint metadata is required when saving FastSAC parameters.")
     save_dict.update(metadata)
     save_fn(save_dict, save_path)
-    print(f"Saved parameters and configuration to {save_path}")
+    logger.info(f"Saved parameters and configuration to {save_path}")

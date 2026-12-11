@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <set>
@@ -14,6 +13,7 @@
 #include <stdexcept>
 
 #include "holosoma_cpp/holosoma_inference_core.hpp"
+#include "holosoma_cpp/logging.hpp"
 #include "holosoma_cpp/math.hpp"
 #include "live_metadata.hpp"
 
@@ -391,12 +391,12 @@ bool WbtPolicy::ParseTrackerContract(const std::unordered_map<std::string, std::
   }
   // The declared history initialization is part of how the checkpoint was trained: it replaces the runtime's.
   if (*declared_history_ != history_initialization_)
-    std::cout << "[WbtPolicy] " << session_->path() << ": the tracker contract's " << ToString(*declared_history_)
-              << " history initialization replaces the runtime's " << ToString(history_initialization_) << std::endl;
+    log::info(log::cat("[WbtPolicy] ", session_->path(), ": the tracker contract's ", ToString(*declared_history_),
+                       " history initialization replaces the runtime's ", ToString(history_initialization_)));
   history_initialization_ = *declared_history_;
   obs_input_.assign(static_cast<std::size_t>(expected_obs_dim), 0.0f);
   has_tracker_contract_ = true;
-  std::cout << "[WbtPolicy] " << session_->path() << ": " << kind << " tracker contract v1" << std::endl;
+  log::info(log::cat("[WbtPolicy] ", session_->path(), ": ", kind, " tracker contract v1"));
   return true;
 }
 

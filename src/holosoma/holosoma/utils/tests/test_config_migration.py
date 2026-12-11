@@ -37,6 +37,15 @@ def _legacy(name: str) -> dict[str, Any]:
     return yaml.safe_load((_DATA / f"{name}_isaacsim.yaml").read_text())  # type: ignore[no-any-return]
 
 
+def _migrate(raw: dict[str, Any]) -> dict[str, Any]:
+    """Migrate ``raw``, asserting the input is not mutated and the migration is idempotent."""
+    snapshot = copy.deepcopy(raw)
+    migrated = migrate_legacy_experiment_config(raw)
+    assert raw == snapshot
+    assert migrate_legacy_experiment_config(migrated) == migrated
+    return migrated
+
+
 def _preset_gains(name: str) -> tuple[dict[str, float], dict[str, float]]:
     """The shipped preset's per-DOF ``(kp, kd)`` keyed by DOF name: the pre-refactor values ``test_robot_config``
     pins, so the expected migration output is not a re-implementation of the substring rule."""
@@ -163,9 +172,8 @@ def test_legacy_default_positions_keep_tags_and_do_not_add_a_legacy_dataclass_fi
     init_state = raw["robot"]["init_state"]
     init_state.pop("default_joint_positions")
     init_state["default_joint_angles"] = defaults
-    snapshot = copy.deepcopy(raw)
 
-    migrated = migrate_legacy_experiment_config(raw)
+    migrated = _migrate(raw)
     cfg = ExperimentConfig(**migrated)
     saved = cfg.to_serializable_dict()
     assert saved["robot"]["init_state"]["default_joint_positions"] == defaults
@@ -174,8 +182,6 @@ def test_legacy_default_positions_keep_tags_and_do_not_add_a_legacy_dataclass_fi
     assert cfg.robot.default_dof_positions()["left_knee_joint"] == 0.1
     assert cfg.robot.default_dof_positions()["waist_yaw_joint"] == -0.2
     assert cfg.robot.default_dof_positions()["left_elbow_joint"] == 0.3
-    assert raw == snapshot
-    assert migrate_legacy_experiment_config(migrated) == migrated
     assert any("init_state.default_joint_angles -> init_state.default_joint_positions" in msg for msg in warnings)
 
 
@@ -320,15 +326,12 @@ def test_legacy_complete_name_overlaps_keep_substring_gains(legacy_fields: dict[
             },
         },
     }
-    before = copy.deepcopy(raw)
-    migrated = migrate_legacy_experiment_config(raw)
+    migrated = _migrate(raw)
     # The base controller's last matching key was "j" for both DOFs, despite both keys being full names.
     controller = _joint_controller_dict(migrated)
     assert controller["stiffness"] == {"j": 10.0, "j2": 10.0}
     assert controller["damping"] == {"j": 1.0, "j2": 1.0}
     assert "control" not in migrated["robot"]
-    assert migrate_legacy_experiment_config(migrated) == migrated
-    assert raw == before
 
 
 def test_unmatched_dof_raises_for_pd_control() -> None:
@@ -387,23 +390,12 @@ def test_exact_and_tag_gain_keys_are_left_alone() -> None:
     assert "control" not in migrated["robot"]
 
 
-def test_migration_is_idempotent() -> None:
-    once = migrate_legacy_experiment_config(_legacy("g1_29dof"))
-    assert migrate_legacy_experiment_config(once) == once
-
-
-def test_current_dump_and_foreign_dicts_pass_through_unchanged() -> None:
+def test_current_dump_and_foreign_dicts_pass_through_unchanged(warnings: list[str]) -> None:
     current = EXPERIMENT_REGISTRY["g1_29dof"].to_serializable_dict()
     assert migrate_legacy_experiment_config(current) == current
     foreign = {"base_field": 1, "robot": "not-a-dict", "nested": {"a": [1, 2]}}
     assert migrate_legacy_experiment_config(foreign) == foreign
-
-
-def test_input_is_not_mutated() -> None:
-    raw = _legacy("g1_29dof")
-    snapshot = copy.deepcopy(raw)
-    migrate_legacy_experiment_config(raw)
-    assert raw == snapshot
+    assert warnings == []
 
 
 def test_non_default_contact_indices_attr_cannot_migrate() -> None:
@@ -649,15 +641,12 @@ def test_legacy_property_lists_migrate_by_saved_joint_order(reverse: bool) -> No
     robot.pop("dof_pos_limits")
     robot["dof_pos_lower_limit_list"] = [-v for v in values]
     robot["dof_pos_upper_limit_list"] = list(values)
-    original = copy.deepcopy(raw)
-    migrated = migrate_legacy_experiment_config(raw)
+    migrated = _migrate(raw)
     config = ExperimentConfig(**migrated)
     for old, new in fields.items():
         assert old not in migrated["robot"]
         assert getattr(config.robot, new) == dict(zip(names, values, strict=False))
     assert config.robot.dof_pos_limits == {name: (-v, v) for name, v in zip(names, values, strict=False)}
-    assert raw == original
-    assert migrate_legacy_experiment_config(migrated) == migrated
 
 
 @pytest.mark.parametrize("error", ["length", "conflict", "half-range"])

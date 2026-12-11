@@ -1,18 +1,8 @@
 """GPU (WarpBackend, multi-env) actor-state tests.
 
-Cover behaviors the CPU/MjSpec unit tests cannot reach because they require live
-per-environment GPU state. Skipped automatically when no CUDA device or the
-MuJoCo-Warp stack is available.
-
-Erroneous behaviors guarded against (all silent — wrong values, not exceptions):
-- set_actor_states writing only a CPU snapshot is a no-op on the WarpBackend, whose
-  live state is the GPU qpos/qvel: the write must reach the GPU state.
-- get_actor_states reading one CPU value and broadcasting it returns the same value
-  for every environment: it must return each environment's own GPU state.
-- A get/set angular-velocity frame mismatch fails to round-trip at non-identity
-  orientation: set and get must use the same (body-local) frame.
-- An object initialized only on the CPU and tiled to the GPU spawns at the same world
-  point in every environment: each env's object must sit at its own env_origin.
+Guards per-env static-body collision: a static body must block dynamics in every
+environment, not only env 0. Skipped when no CUDA device or the MuJoCo-Warp stack is
+available.
 """
 
 from __future__ import annotations
@@ -32,20 +22,8 @@ if not torch.cuda.is_available():
 from holosoma.config_types.scene import RigidObjectConfig, SceneConfig  # noqa: E402
 from tests.simulators.mujoco._build import build_warp_sim  # noqa: E402
 
-BOX_URDF = "holosoma/data/scene_objects/boxes/large_box.urdf"
 SMALL_BOX = "holosoma/data/scene_objects/boxes/small_box.urdf"
-MULTIBODY_XML = "holosoma/data/scene_objects/multibody/multibody.xml"
 NUM_ENVS = 4
-BOX_POS = (0.4, 0.0, 0.5)
-
-
-def _default_scene():
-    return SceneConfig(rigid_objects={"box": RigidObjectConfig(urdf_file=BOX_URDF, position=list(BOX_POS))})
-
-
-@pytest.fixture(scope="module")
-def sim():
-    return build_warp_sim(_default_scene(), seed=42)
 
 
 def _z_all(s, name):
@@ -54,18 +32,11 @@ def _z_all(s, name):
 
 
 def test_static_body_collides_per_env():
-    """A static (fixed=True) body must BLOCK dynamics in EVERY env, not just env 0.
+    """A static (fixed=True) body must block dynamics in every env, not just env 0.
 
-    Regression guard: a body welded to the worldbody is "world-static" in mujoco_warp, whose
-    per-step kinematics SKIP recomputing such a geom's collision pose (geom_xpos) — it's baked
-    once at make_data from the compiled (env-0) pose. So placing the static per-env via body_pos
-    alone left its COLLISION geom frozen at env 0 in every other env: the obstacle blocked the
-    box only in env 0 while its reported pose looked correct everywhere (a silent, env-dependent
-    wrong-physics trap). The fix syncs per-env geom_xpos/geom_xquat; this test drops a free box
-    onto a static pillar and asserts it rests ON the pillar (not on the floor) in all envs.
-
-    test_static_body_holds_pose_multi_env only checks the static HOLDS its pose (no dynamics
-    touch it), so it passed throughout the bug — this is the missing collision assertion.
+    mujoco_warp skips recomputing a world-static geom's collision pose each step, so the
+    per-env geom_xpos/geom_xquat must be synced; a free box dropped on a static pillar must
+    rest on the pillar in all envs.
     """
     box_half, pillar_z = 0.05, 0.30
     rest_z = pillar_z + 2 * box_half  # box center resting on the pillar top

@@ -1,11 +1,12 @@
 """Tests for the multiprocess Unitree bridge (``UnitreeMpSdk2Bridge``) — pure, no simulator, no DDS.
 
-Two concerns:
+Three concerns:
   1. Import isolation — importing the bridge modules must NOT pull in the ``unitree_interface`` C++
      binding (that is the whole point: keep CycloneDDS out of the rclpy process).
   2. End-to-end plumbing — with an on-disk fake ``unitree_interface`` injected, spawn the real child,
-     round-trip publish_low_state / read_incoming_command / publish_wireless_controller, and confirm
-     the inherited torque computation runs against the proxied command.
+     round-trip publish_low_state / read_incoming_command, and confirm the inherited torque
+     computation runs against the proxied command.
+  3. Batching — one transport update costs one round trip to the child.
 """
 
 from __future__ import annotations
@@ -77,24 +78,21 @@ class _ImportGuard:
             raise AssertionError("unitree_interface must only be imported in the SDK child")
 
 
-# ───────────────────────── 3. end-to-end via spawned child ──────────────
+# ───────────────────────── 2. end-to-end via spawned child ──────────────
 
 
 class _FakeSim:
     """Minimal simulator exposing exactly what the bridge reads off ``self.simulator``."""
 
-    def __init__(self, num_motor: int, device: str = "cpu") -> None:
+    def __init__(self, num_motor: int) -> None:
         self.num_dof = num_motor
         self.dof_names = [f"joint_{i}" for i in range(num_motor)]
-        self.device = device
         self._n = num_motor
         self.dof_pos = torch.arange(num_motor, dtype=torch.float32).reshape(1, num_motor) * 0.1
         self.dof_vel = torch.zeros(1, num_motor)
         self.dof_acc = torch.zeros(1, num_motor)
         self.torque_limits = torch.full((num_motor,), 100.0)
         # root state: pos(3) quat(3:7 = x,y,z,w = identity) lin(7:10) ang(10:13)
-        # Distinct, non-trivial pos/vel so publish_odom's world->body rotation and xyzw->wxyz
-        # conversion are actually exercised (identity quat => body == world, so values pass through).
         root = torch.zeros(1, 13)
         root[0, 0:3] = torch.tensor([1.0, 2.0, 3.0])  # position
         root[0, 6] = 1.0  # w = 1 (identity quat)
@@ -117,7 +115,6 @@ def _robot_full_config(num_motor: int, robot_type: str = "g1_29dof", sdk_type: s
     from holosoma.config_types.robot import RobotBridgeConfig
 
     return SimpleNamespace(
-        dof_gains=lambda: ([0.0] * num_motor, [0.0] * num_motor),
         asset=SimpleNamespace(robot_type=robot_type),
         bridge=RobotBridgeConfig(sdk_type=sdk_type, controlled_dof_names=tuple(f"joint_{i}" for i in range(num_motor))),
     )
@@ -293,7 +290,7 @@ def test_explicit_config_stays_exact_and_child_only(
 
 
 @pytest.mark.parametrize("interface", ["lo", None])
-def test_no_config_keeps_old_signature_marker_and_environment(
+def test_no_config_keeps_default_signature_marker_and_environment(
     fake_binding_on_path: Path, monkeypatch: pytest.MonkeyPatch, interface: str | None
 ) -> None:
     ros_uri = "file:///inherited-ros.xml"
@@ -500,7 +497,7 @@ def test_safe_startup_reason_recognizes_released_native_initialization_wrapper()
     assert _safe_startup_reason(error) == "Failed to create domain explicitly."
 
 
-# ───────────── 4. one batched round trip per transport update ───────────
+# ───────────── 3. one batched round trip per transport update ───────────
 
 
 def _counting_call(bridge: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -547,7 +544,7 @@ def test_transport_update_sends_one_batched_round_trip_in_queue_order(
 def test_update_that_raises_still_flushes_what_it_had_already_queued(
     fake_binding_on_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Matches the unbatched behaviour, where an earlier publish had already been sent."""
+    """A publish queued before the failure still reaches the child."""
     num_motor = 2
     monkeypatch.setenv("FAKE_UNITREE_NUM_MOTOR", str(num_motor))
     record = fake_binding_on_path
@@ -571,7 +568,7 @@ def test_update_that_raises_still_flushes_what_it_had_already_queued(
 def test_publishes_outside_a_transport_update_go_out_immediately(
     fake_binding_on_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A caller driving the publishes directly keeps the old un-batched behaviour.
+    """A publish called on its own is sent at once.
 
     There is no update to batch with and nothing that would flush it, so a deferred write would
     never reach DDS. Extension code and tests do call these methods on their own.
@@ -597,5 +594,5 @@ def test_publishes_outside_a_transport_update_go_out_immediately(
     finally:
         bridge.close()
 
-    # One round trip per call, exactly as before batching existed.
+    # One round trip per call.
     assert round_trips == ["publish_low_state", "publish_odom_state", "read_incoming_command"]

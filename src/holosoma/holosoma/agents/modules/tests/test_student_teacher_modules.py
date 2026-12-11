@@ -93,26 +93,21 @@ def test_a_single_teacher_labels_every_row() -> None:
     assert valid.tolist() == [True, True, True]
 
 
-def test_multiple_teachers_require_explicit_routing() -> None:
-    module = _module(num_teachers=2)
-    _load_constant_teachers(module)
-
-    with pytest.raises(ValueError, match="teacher_idx is required"):
-        module.teacher_act(torch.zeros(2, 3))
-
-
 @pytest.mark.parametrize(
-    ("teacher_idx", "error", "message"),
+    ("teacher_obs_width", "teacher_idx", "error", "message"),
     [
-        (torch.tensor([[0], [1]]), ValueError, "must have shape"),
-        (torch.tensor([True, False]), TypeError, "integer-valued"),
-        (torch.tensor([0.0, 0.5]), ValueError, "finite integer-valued"),
-        (torch.tensor([0, 2]), IndexError, "invalid values"),
-        (torch.tensor([-2, 0]), IndexError, "invalid values"),
+        (4, torch.tensor([0, 1]), ValueError, r"shape \[N, 3\]"),
+        (3, None, ValueError, "teacher_idx is required"),
+        (3, torch.tensor([[0], [1]]), ValueError, "must have shape"),
+        (3, torch.tensor([True, False]), TypeError, "integer-valued"),
+        (3, torch.tensor([0.0, 0.5]), ValueError, "finite integer-valued"),
+        (3, torch.tensor([0, 2]), IndexError, "invalid values"),
+        (3, torch.tensor([-2, 0]), IndexError, "invalid values"),
     ],
 )
 def test_invalid_teacher_routing_fails_loudly(
-    teacher_idx: torch.Tensor,
+    teacher_obs_width: int,
+    teacher_idx: torch.Tensor | None,
     error: type[Exception],
     message: str,
 ) -> None:
@@ -120,15 +115,7 @@ def test_invalid_teacher_routing_fails_loudly(
     _load_constant_teachers(module)
 
     with pytest.raises(error, match=message):
-        module.teacher_act(torch.zeros(2, 3), teacher_idx)
-
-
-def test_teacher_observation_shape_is_exact() -> None:
-    module = _module()
-    _load_constant_teachers(module)
-
-    with pytest.raises(ValueError, match=r"shape \[N, 3\]"):
-        module.teacher_act(torch.zeros(2, 4))
+        module.teacher_act(torch.zeros(2, teacher_obs_width), teacher_idx)
 
 
 def test_action_std_is_projected_positive() -> None:

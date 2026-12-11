@@ -63,18 +63,12 @@ class RolloutStorageDistillation(RolloutStorage):
     ):
         super().__init__(num_envs=num_envs, num_transitions_per_env=num_transitions_per_env, device=device)
 
-        self.actor_obs_dim = actor_obs_dim
-        self.teacher_obs_dim = teacher_obs_dim
-        self.critic_obs_dim = critic_obs_dim
-        self.depth_shape = tuple(depth_shape) if depth_shape is not None else None
-        self.num_actions = num_actions
-
         # Register all per-step buffers the DistillationPPO update() loop reads.
         self.register("actor_obs", shape=(actor_obs_dim,), dtype=torch.float)
         self.register("teacher_obs", shape=(teacher_obs_dim,), dtype=torch.float)
         self.register("critic_obs", shape=(critic_obs_dim,), dtype=torch.float)
-        if self.depth_shape is not None:
-            self.register("depth_obs", shape=self.depth_shape, dtype=torch.float)
+        if depth_shape is not None:
+            self.register("depth_obs", shape=tuple(depth_shape), dtype=torch.float)
 
         self.register("actions", shape=(num_actions,), dtype=torch.float)
         self.register("teacher_actions", shape=(num_actions,), dtype=torch.float)

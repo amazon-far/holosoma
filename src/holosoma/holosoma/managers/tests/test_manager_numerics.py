@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -37,11 +38,15 @@ class _ClippingActionTerm(ActionTermBase):
 def _action_manager(
     monkeypatch: pytest.MonkeyPatch, term_type: type[ActionTermBase], *, record: bool = True
 ) -> ActionManager:
-    monkeypatch.setattr(ActionManager, "_resolve_class", lambda _self, _path: term_type)
+    module = ModuleType("_numerics_action_terms")
+    vars(module).update(ActionTerm=term_type)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
     env = SimpleNamespace(
         num_envs=2, device="cpu", dof_names=["j0", "j1"], robot_config=SimpleNamespace(dof_names=["j0", "j1"])
     )
-    cfg = ActionManagerCfg(terms={"joint": ActionTermCfg(func="test:ActionTerm")}, record_processed_actions=record)
+    cfg = ActionManagerCfg(
+        terms={"joint": ActionTermCfg(func=f"{module.__name__}:ActionTerm")}, record_processed_actions=record
+    )
     return ActionManager(cfg, env, "cpu")
 
 

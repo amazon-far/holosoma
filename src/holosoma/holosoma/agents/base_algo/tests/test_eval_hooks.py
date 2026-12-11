@@ -152,12 +152,3 @@ def test_pre_evaluate_policy_switches_mode_and_flags_the_env() -> None:
 
     assert algo.eval_mode_calls == 1
     assert env.evaluating is True
-
-
-def test_env_step_folds_the_environment_result_into_actor_state() -> None:
-    algo = _FakeAlgo(_FakeEnv(), None)
-
-    actor_state = algo.env_step({"actions": 0})
-
-    assert actor_state["obs"] == {"actor_obs": 1}
-    assert set(actor_state) == {"actions", "obs", "rewards", "dones", "extras"}

@@ -199,10 +199,7 @@ class DistillationPPO(DistillationBase):
                 # Read the gate before ``env.step``: it describes the state the
                 # action was taken in, and stepping advances the motion phase.
                 ppo_gate = self._get_ppo_gate().detach()
-                # Let an application accumulate per-motion-frame statistics while
-                # the frame index is still live. Done here rather than in the
-                # update loop because the rollout storage carries no frame index,
-                # and a one-step lag is irrelevant against the EMA's time constant.
+                # Before ``env.step``, while the env still reports the frame the action was taken in.
                 self._update_ppo_gate_stats(action_mean, teacher_actions, teacher.valid)
 
                 # During warmup the teacher drives the environment. Student
@@ -279,11 +276,8 @@ class DistillationPPO(DistillationBase):
         reproduces the scalar behaviour exactly and a gate of 0 makes the
         transition pure DAgger.
 
-        Defaults to all-ones, i.e. inert. Override to concentrate the reward
-        pressure on the part of a clip that needs it — reward and imitation do
-        not cost the same everywhere, so a skill that only imitation can't hold
-        (a climb, say) can keep its PPO term while phases that imitation handles
-        better (flat locomotion) run pure DAgger.
+        Defaults to all-ones, i.e. inert. Read once per rollout step, before
+        ``env.step``, and stored with the transition.
         """
         return torch.ones(self.env.num_envs, 1, device=self.device)
 
@@ -294,9 +288,8 @@ class DistillationPPO(DistillationBase):
 
         ``teacher_valid`` (``[N]`` bool) marks the envs a teacher produced a label for.
 
-        No-op by default. Override alongside :meth:`_get_ppo_gate` to make the
-        gate adapt to where imitation is actually falling short, rather than to a
-        hand-specified window.
+        Called once per rollout step, before ``env.step``. No-op by default;
+        override alongside :meth:`_get_ppo_gate`.
         """
         return
 

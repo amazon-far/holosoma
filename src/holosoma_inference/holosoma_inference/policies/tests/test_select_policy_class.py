@@ -1,12 +1,10 @@
 """Unit tests for ``dual_mode._select_policy_class``.
 
-Covers the resolution order added for the unified service node:
+Covers the resolution order:
 
-1. ``config.task.policy_type`` → ``holosoma.policies.by_type`` entry-point group
-   (the mechanism extension WBT presets use, so the service node resolves them
-   identically to the standalone ``run_policy`` path).
-2. The ``robot_type``-keyed groups + ``motion_command`` observation heuristic
-   (unchanged core behaviour: WBT vs locomotion).
+1. A ``contextual`` section selects the contextual runner.
+2. ``config.task.policy_type`` → ``holosoma.policies.by_type`` entry-point group.
+3. The ``robot_type``-keyed groups + ``motion_command`` observation heuristic (WBT vs locomotion).
 
 All lookups are by string against entry-point groups, so these tests stub the
 ``entry_points`` factory rather than installing any package.

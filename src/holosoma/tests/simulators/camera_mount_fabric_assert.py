@@ -106,8 +106,9 @@ def main() -> int:
                 fails.append(
                     f"{when}: {path} renders {pos_err * 100:.2f} cm / {rot_err:.2f} deg off its authored mount"
                 )
-    if not fails and len(_mount_errors(sim)) != len(_LINKS) * args.num_envs:
-        fails.append(f"expected {len(_LINKS) * args.num_envs} camera prims, found {len(_mount_errors(sim))}")
+    found = len(_mount_errors(sim))
+    if not fails and found != len(_LINKS) * args.num_envs:
+        fails.append(f"expected {len(_LINKS) * args.num_envs} camera prims, found {found}")
 
     if args.result_file:
         with open(args.result_file, "w") as fh:

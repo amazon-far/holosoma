@@ -5,19 +5,12 @@ interface/input doubles the other runner tests use, so the assertions are on eng
 than on recorded calls.
 """
 
-import runpy
-from dataclasses import replace
-from pathlib import Path
-
 import numpy as np
 import pytest
 
-import holosoma_inference as inference
-from holosoma_inference.config.config_types.contextual import ContextualConfig
-from holosoma_inference.config.config_types.observation import ObservationConfig
-from holosoma_inference.config.config_types.robot import RobotConfig
 from holosoma_inference.inputs.api.commands import StateCommand
 from holosoma_inference.policies.native_runner import NativeContextualRunner
+from holosoma_inference.policies.tests.helpers import three_joint_contextual_config
 
 # The generated graph takes depth_image [-1, 2, 2, 3]: history 2, then 2x3 frames.
 SHAPE = (2, 3)
@@ -51,36 +44,6 @@ class _Input:
         self.zeroed += 1
 
 
-def _config(tmp_path):
-    generator = Path(__file__).parents[3] / "holosoma_cpp/tests/gen_contextual_models.py"
-    path = tmp_path / "contextual.onnx"
-    runpy.run_path(str(generator))["write_model"](path)
-    base = inference.get_config("g1-29dof-loco")
-    robot = RobotConfig(
-        robot_type="test",
-        robot="test",
-        num_joints=3,
-        num_motors=3,
-        dof_names=("hip", "knee", "ankle"),
-        dof_names_upper_body=(),
-        dof_names_lower_body=("hip", "knee", "ankle"),
-        default_dof_angles=(0.1, 0.2, 0.3),
-        default_motor_angles=(0.1, 0.2, 0.3),
-        motor2joint=(0, 1, 2),
-        joint2motor=(0, 1, 2),
-    )
-    return replace(
-        base,
-        robot=robot,
-        observation=ObservationConfig({"actor_obs": []}, {}, {}, {}),
-        task=replace(base.task, model_path=str(path), use_phase=False),
-        contextual=ContextualConfig(
-            discretizer="simple", depth_height=SHAPE[0], depth_width=SHAPE[1], imu_to_obs_joint_chain=()
-        ),
-        secondary=None,
-    )
-
-
 class _Clock:
     def __init__(self):
         self.now = 100.0
@@ -92,7 +55,7 @@ class _Clock:
 def _runner(tmp_path):
     inputs = _Input()
     runner = NativeContextualRunner(
-        _config(tmp_path), interface=_Interface(), velocity_input=inputs, command_provider=inputs
+        three_joint_contextual_config(tmp_path), interface=_Interface(), velocity_input=inputs, command_provider=inputs
     )
     runner._monotonic = _Clock()
     runner._monotonic_base = runner._monotonic()

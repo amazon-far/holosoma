@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from holosoma_inference import run_policy as run_policy_module
 from holosoma_inference.config.config_values.inference import get_annotated_inference_config
 from holosoma_inference.policies.locomotion import LocomotionPolicy
@@ -54,9 +56,8 @@ def _record_parse_config_calls(monkeypatch, *, argv, secondary=None):
     monkeypatch.setattr(run_policy_module.sys, "argv", ["run_policy.py", *argv])
     monkeypatch.setattr(run_policy_module, "parse_config", fake_parse_config)
     monkeypatch.setattr(run_policy_module, "run_policy", fake_run_policy)
-    # dataclasses.replace is called on the SimpleNamespace stand-in; stub it to a no-op merge.
-    import dataclasses
 
+    # replace() is called on the SimpleNamespace stand-in; stub it to a merge.
     def fake_replace(obj, **changes):
         import types
 
@@ -64,7 +65,7 @@ def _record_parse_config_calls(monkeypatch, *, argv, secondary=None):
         merged.update(changes)
         return types.SimpleNamespace(**merged)
 
-    monkeypatch.setattr(dataclasses, "replace", fake_replace)
+    monkeypatch.setattr(run_policy_module, "replace", fake_replace)
 
     run_policy_module.main()
     return calls
@@ -72,7 +73,7 @@ def _record_parse_config_calls(monkeypatch, *, argv, secondary=None):
 
 def test_main_secondary_preset_path_does_not_pass_config_kwarg(monkeypatch):
     # --secondary-preset selects a registry preset, and a --secondary.* override forces the
-    # secondary parse_config call (run_policy.py:207).
+    # secondary parse_config call.
     calls = _record_parse_config_calls(
         monkeypatch,
         argv=["--secondary-preset", "g1-29dof-loco", "--secondary.control_dt", "0.02"],
@@ -87,7 +88,7 @@ def test_main_secondary_preset_path_does_not_pass_config_kwarg(monkeypatch):
 
 def test_main_secondary_override_on_default_secondary(monkeypatch):
     # No preset, but the primary config has a non-None secondary and a --secondary.* override
-    # is present, so the config.secondary parse_config call fires (run_policy.py:214).
+    # is present, so the config.secondary parse_config call fires.
     import types
 
     default_secondary = types.SimpleNamespace(name="default_secondary")
@@ -103,7 +104,7 @@ def test_main_secondary_override_on_default_secondary(monkeypatch):
     assert parse_calls[1]["default"] is default_secondary
 
 
-def _captured_control_guide(monkeypatch, policy_class):
+def _captured_control_guide(monkeypatch, policy_class, **kwargs):
     lines = []
 
     class _Logger:
@@ -111,7 +112,7 @@ def _captured_control_guide(monkeypatch, policy_class):
             lines.append(str(message))
 
     monkeypatch.setattr(run_policy_module, "logger", _Logger())
-    run_policy_module._print_control_guide(policy_class, use_joystick=False)
+    run_policy_module._print_control_guide(policy_class, use_joystick=False, **kwargs)
     return lines
 
 
@@ -130,6 +131,13 @@ def test_control_guide_keeps_locomotion_controls(monkeypatch):
 
     assert any("Switch walking/standing mode" in line for line in lines)
     assert not any("Start motion clip" in line for line in lines)
+
+
+@pytest.mark.parametrize("simulator", [True, False])
+def test_control_guide_lists_simulator_controls_only_in_sim(monkeypatch, simulator):
+    lines = _captured_control_guide(monkeypatch, LocomotionPolicy, simulator=simulator)
+
+    assert any("MuJoCo Simulator Controls" in line for line in lines) is simulator
 
 
 def test_main_passes_depth_options_only_when_given(monkeypatch):

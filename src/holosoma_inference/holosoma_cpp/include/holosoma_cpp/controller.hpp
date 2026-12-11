@@ -24,7 +24,6 @@ class PolicyController {
   BasePolicy& active() { return *active_; }
   const BasePolicy& active() const { return *active_; }
   BasePolicy& primary() { return *primary_; }
-  BasePolicy* secondary() { return secondary_.get(); }
   bool dual_mode() const { return secondary_ != nullptr; }
   bool active_is_primary() const { return active_ == primary_.get(); }
 
@@ -58,7 +57,6 @@ class Runner {
 
   bool faulted() const { return faulted_; }
   const std::string& fault_reason() const { return fault_reason_; }
-  uint64_t iteration() const { return iteration_; }
 
   // Damping command: kp = 0, kd = runtime.damping_kd, current position target.
   void send_damping();

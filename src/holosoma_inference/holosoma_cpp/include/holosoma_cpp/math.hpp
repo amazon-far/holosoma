@@ -16,15 +16,11 @@ using Mat3 = std::array<double, 9>;  // row-major
 
 inline constexpr double kPi = 3.14159265358979323846;
 
-inline Quat identity_quat() { return {1.0, 0.0, 0.0, 0.0}; }
-
 inline Vec3 cross(const Vec3& a, const Vec3& b) {
   return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
 }
 
 inline Quat xyzw_to_wxyz(const std::array<double, 4>& xyzw) { return {xyzw[3], xyzw[0], xyzw[1], xyzw[2]}; }
-
-inline std::array<double, 4> wxyz_to_xyzw(const Quat& q) { return {q[1], q[2], q[3], q[0]}; }
 
 // Rotate v by the inverse of q (quat_rotate_inverse).
 inline Vec3 quat_rotate_inverse(const Quat& q, const Vec3& v) {

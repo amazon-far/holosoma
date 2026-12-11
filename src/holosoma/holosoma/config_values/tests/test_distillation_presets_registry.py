@@ -16,6 +16,7 @@ import pytest
 
 import holosoma.config_values
 import holosoma.config_values.algo as algo_values
+import holosoma.config_values.robot as robot_values
 import holosoma.config_values.terrain as terrain_values
 from holosoma.config_types.algo import AlgoConfig, DistillationAlgoConfig, DistillationPPOAlgoConfig
 from holosoma.config_values.experiment import get_annotated_experiment_config
@@ -49,7 +50,7 @@ def test_algo_registry_accepts_every_algo_config_type() -> None:
 
 @pytest.mark.parametrize(
     ("module", "registry_name"),
-    [(algo_values, "ALGO_REGISTRY"), (terrain_values, "TERRAIN_REGISTRY")],
+    [(algo_values, "ALGO_REGISTRY"), (robot_values, "ROBOT_REGISTRY"), (terrain_values, "TERRAIN_REGISTRY")],
 )
 def test_deprecated_defaults_alias_returns_the_registry(module: object, registry_name: str) -> None:
     with pytest.warns(DeprecationWarning, match="DEFAULTS is deprecated"):

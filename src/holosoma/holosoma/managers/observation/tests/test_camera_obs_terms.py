@@ -49,14 +49,17 @@ def _make_env(num_envs: int = 2, h: int = 4, w: int = 6) -> tuple[_Env, torch.Te
     return _Env(sim, num_envs), rgb, depth
 
 
-def test_rgb_term_flows_through_dict_group_unaltered() -> None:
-    env, rgb, _ = _make_env()
+@pytest.mark.parametrize(("modality", "dtype"), [("rgb", torch.uint8), ("depth", torch.float32)])
+def test_image_term_flows_through_dict_group_unaltered(modality: str, dtype: torch.dtype) -> None:
+    env, rgb, depth = _make_env()
+    frame = {"rgb": rgb, "depth": depth}[modality]
+    term = f"head_{modality}"
     cfg = ObservationManagerCfg(
         groups={
             "image": ObsGroupCfg(
                 concatenate=False,
                 terms={
-                    "head_rgb": ObsTermCfg(func=f"{_TERMS}:camera_rgb", params={"sensor": "head"}, global_clip=False)
+                    term: ObsTermCfg(func=f"{_TERMS}:camera_{modality}", params={"sensor": "head"}, global_clip=False)
                 },
             )
         }
@@ -64,31 +67,10 @@ def test_rgb_term_flows_through_dict_group_unaltered() -> None:
     mgr = ObservationManager(cfg, env, device="cpu")
     mgr.new_frame()
     obs = mgr.step()["image"]
-    assert isinstance(obs, dict) and set(obs) == {"head_rgb"}
+    assert isinstance(obs, dict) and set(obs) == {term}
     # uint8 preserved (scale=1.0 must not promote to float) and values unchanged.
-    assert obs["head_rgb"].dtype == torch.uint8
-    assert torch.equal(obs["head_rgb"], rgb)
-
-
-def test_depth_term_dict_group_shape_and_dtype() -> None:
-    env, _, depth = _make_env()
-    cfg = ObservationManagerCfg(
-        groups={
-            "image": ObsGroupCfg(
-                concatenate=False,
-                terms={
-                    "head_depth": ObsTermCfg(
-                        func=f"{_TERMS}:camera_depth", params={"sensor": "head"}, global_clip=False
-                    )
-                },
-            )
-        }
-    )
-    mgr = ObservationManager(cfg, env, device="cpu")
-    mgr.new_frame()
-    obs = mgr.step()["image"]
-    assert obs["head_depth"].dtype == torch.float32
-    assert tuple(obs["head_depth"].shape) == tuple(depth.shape)
+    assert obs[term].dtype == dtype
+    assert torch.equal(obs[term], frame)
 
 
 def test_get_obs_dims_reports_image_shape_for_dict_group() -> None:

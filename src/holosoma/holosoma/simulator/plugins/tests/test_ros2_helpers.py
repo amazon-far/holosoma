@@ -1,8 +1,7 @@
 """Unit tests for the ROS-free ROS2-egress helpers (encode / camera_info / worker).
 
-These cover the parts of the ROS2 image egress that carry real logic but need no ROS environment:
-wire encoding + format rules, pinhole-K math, and the drop-oldest backpressure worker. The thin
-``ros2_image_egress.py`` rclpy shell is exercised on the cluster (Phase 4), not here.
+Wire encoding and format rules, pinhole-K math, PointCloud2 layout, and the drop-oldest backpressure
+worker. The rclpy shell in ``ros2_image_plugin.py`` is covered by ``test_ros2_image_plugin.py``.
 """
 
 from __future__ import annotations
@@ -91,12 +90,7 @@ def test_depth_16uc1_millimeters_and_nohit_zero() -> None:
 
 
 def test_depth_16uc1_nan_and_negative_also_read_as_no_measurement() -> None:
-    # What this pins is the lower clamp: without it a negative range wraps to a large positive
-    # millimetre count (-1 m -> 64536). The NaN and -inf columns document the REP-118 "no
-    # measurement" convention; they do not constrain it, because with the non-finite mask removed a
-    # clamp-then-cast still lands on 0 for both on this platform -- and for NaN only because a
-    # float-to-unsigned cast of NaN is implementation-defined, not because anything guarantees 0.
-    # Only +inf needs the explicit mask, and test_depth_16uc1_millimeters_and_nohit_zero covers it.
+    # Pins the lower clamp (-1 m would otherwise wrap to 64536); NaN/-inf record the REP-118 convention.
     depth: npt.NDArray[np.float32] = np.array([[np.nan, -np.inf], [-1.0, 2.0]], dtype=np.float32)
     out: npt.NDArray[np.uint16] = np.frombuffer(encode_frame(depth, "16UC1").data, dtype=np.uint16).reshape(2, 2)
     assert out[0, 0] == 0 and out[0, 1] == 0 and out[1, 0] == 0
@@ -105,10 +99,7 @@ def test_depth_16uc1_nan_and_negative_also_read_as_no_measurement() -> None:
 
 @pytest.mark.parametrize("channel_axis", [False, True], ids=["hw", "hw1"])
 def test_depth_encoding_does_not_mutate_the_caller_array(channel_axis: bool) -> None:
-    # The frame array is the shared per-step host snapshot; 16UC1 scales on its own buffer. The
-    # [H,W,1] case is the one production actually passes (get_camera_data's shape) and it reaches the
-    # squeeze path; [H,W] aliases the caller just as directly, so either shape catches an in-place
-    # scale.
+    # The frame array is the shared per-step host snapshot; 16UC1 scales on its own buffer.
     depth: npt.NDArray[np.float32] = np.array([[1.5, np.inf], [np.nan, 3.0]], dtype=np.float32)
     if channel_axis:
         depth = depth[..., None]
@@ -313,12 +304,13 @@ def test_worker_publish_failure_does_not_block_later_item() -> None:
     assert w.published == 1
 
 
-def test_pointcloud2_xyz_layout_and_nan_density() -> None:
+@pytest.mark.parametrize("non_finite", [float("nan"), float("inf")], ids=["nan", "inf"])
+def test_pointcloud2_xyz_layout_and_non_finite_density(non_finite: float) -> None:
     points = np.array(
         [
             [1.0, 2.0, 3.0],
             [4.0, 5.0, 6.0],
-            [float("nan"), float("nan"), float("nan")],
+            [non_finite, non_finite, non_finite],
             [7.0, 8.0, 9.0],
         ],
         dtype=np.float64,
@@ -331,18 +323,8 @@ def test_pointcloud2_xyz_layout_and_nan_density() -> None:
     decoded = np.frombuffer(encoded.data, dtype="<f4").reshape(4, 3)
     assert decoded.dtype == np.dtype("<f4")
     assert np.array_equal(decoded[:2], points[:2].astype(np.float32))
-    assert np.isnan(decoded[2]).all()
+    assert np.array_equal(decoded[2], points[2].astype(np.float32), equal_nan=True)
     assert np.array_equal(decoded[3], points[3].astype(np.float32))
-
-
-def test_pointcloud2_infinity_is_not_dense() -> None:
-    encoded = encode_xyz_points(
-        np.array([[1.0, float("inf"), 3.0]], dtype=np.float32),
-        height=1,
-        width=1,
-    )
-    assert not encoded.is_dense
-    assert np.isinf(np.frombuffer(encoded.data, dtype="<f4")[1])
 
 
 def test_pointcloud2_rejects_inconsistent_shape() -> None:

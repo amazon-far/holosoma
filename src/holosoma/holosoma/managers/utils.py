@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import importlib
+from collections.abc import Sequence
 from typing import Any
+
+import torch
 
 
 def resolve_callable(path: Any | str, context: str = "term") -> Any:
@@ -34,7 +37,7 @@ def resolve_callable(path: Any | str, context: str = "term") -> Any:
     >>> func = resolve_callable("holosoma.managers.reward.terms.locomotion:tracking_lin_vel")
 
     >>> # Resolve a class
-    >>> cls = resolve_callable("holosoma.managers.action.terms.joint_control:JointPositionAction")
+    >>> cls = resolve_callable("holosoma.managers.action.terms.joint_control:JointPositionActionTerm")
 
     >>> # Pass through an already-resolved callable
     >>> func = resolve_callable(my_function)  # Returns my_function as-is
@@ -54,3 +57,14 @@ def resolve_callable(path: Any | str, context: str = "term") -> Any:
         return getattr(module, callable_name)
     except (ImportError, AttributeError) as exc:
         raise ValueError(f"Failed to import {context} '{path}': {exc}") from exc
+
+
+def ensure_env_ids_tensor(
+    env_ids: torch.Tensor | Sequence[int] | None, num_envs: int, device: str | torch.device
+) -> torch.Tensor:
+    """Return ``env_ids`` as a long tensor on ``device``; ``None`` selects all ``num_envs`` environments."""
+    if env_ids is None:
+        return torch.arange(num_envs, device=device, dtype=torch.long)
+    if isinstance(env_ids, torch.Tensor):
+        return env_ids.to(device=device, dtype=torch.long)
+    return torch.as_tensor(env_ids, device=device, dtype=torch.long)

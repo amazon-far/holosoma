@@ -105,7 +105,6 @@ class CameraController:
         self.config = config
         self.simulator = simulator
 
-        # State
         self.robot_body_id: int | None = None
         self.smoothed_cam_pos: tuple[float, float, float] | None = None
         self.smoothed_cam_target: tuple[float, float, float] | None = None
@@ -133,7 +132,6 @@ class CameraController:
         config: CameraConfig = self.config
 
         if isinstance(config, FixedCameraConfig):
-            # Fixed camera position - no robot tracking
             position: tuple[float, float, float] = (
                 float(config.position[0]),
                 float(config.position[1]),
@@ -158,28 +156,17 @@ class CameraController:
             self._resolve_tracking_body()
 
         if isinstance(config, SphericalCameraConfig):
-            # Spherical camera positioning relative to robot
             if self.robot_body_id is None:
                 raise RuntimeError("Robot body not resolved for spherical camera mode")
 
-            # Get robot position
             if robot_pos is None:
                 robot_pos = self._get_robot_position()
-
-            # Apply smoothing to target using camera's smoothing parameter
-            # Note: SphericalCameraConfig will need smoothing field added
-            smoothing = getattr(config, "smoothing", 0.95)  # Default for backward compatibility
 
             if self.smoothed_cam_target is None:
                 self.smoothed_cam_target = robot_pos
             else:
-                self.smoothed_cam_target = (
-                    smoothing * self.smoothed_cam_target[0] + (1 - smoothing) * robot_pos[0],
-                    smoothing * self.smoothed_cam_target[1] + (1 - smoothing) * robot_pos[1],
-                    smoothing * self.smoothed_cam_target[2] + (1 - smoothing) * robot_pos[2],
-                )
+                self.smoothed_cam_target = self._ema(self.smoothed_cam_target, robot_pos, config.smoothing)
 
-            # Calculate position from spherical coordinates
             position = self._spherical_to_cartesian(
                 config.distance, config.azimuth, config.elevation, self.smoothed_cam_target
             )
@@ -193,15 +180,12 @@ class CameraController:
             )
 
         if isinstance(config, CartesianCameraConfig):
-            # Cartesian offset positioning relative to robot
             if self.robot_body_id is None:
                 raise RuntimeError("Robot body not resolved for cartesian camera mode")
 
-            # Get robot position
             if robot_pos is None:
                 robot_pos = self._get_robot_position()
 
-            # Calculate desired camera positions
             target_cam_pos: tuple[float, float, float] = (
                 robot_pos[0] + config.offset[0],
                 robot_pos[1] + config.offset[1],
@@ -213,10 +197,8 @@ class CameraController:
                 robot_pos[2] + config.target_offset[2],
             )
 
-            # Apply smoothing
-            smoothing = getattr(config, "smoothing", 0.95)  # Default for backward compatibility
             smoothed_cam_pos, smoothed_cam_target = self._apply_camera_smoothing(
-                target_cam_pos, target_cam_target, smoothing
+                target_cam_pos, target_cam_target, config.smoothing
             )
 
             # Convert to spherical for simulators that need it
@@ -252,8 +234,7 @@ class CameraController:
         ValueError
             If no suitable tracking body is found.
         """
-        # Get tracking_body_name from config (with fallback for configs without this field)
-        tracking_body_name = getattr(self.config, "tracking_body_name", "auto")
+        tracking_body_name = getattr(self.config, "tracking_body_name", "auto")  # FixedCameraConfig has none
 
         # Build selectors to try: explicit name/tag first (if set), then the semantic default.
         if tracking_body_name and tracking_body_name != "auto":
@@ -280,20 +261,14 @@ class CameraController:
             "Set tracking_body_name to an exact body name or a tag that resolves to one body."
         )
 
-    def _get_robot_position(self) -> tuple[float, float, float]:
-        """Get current robot position from simulator.
-
-        Uses the unified BaseSimulator interface to get robot position.
-        For video recording, uses the record_env_id. For viewer, typically uses env 0.
+    def _get_robot_position(self, env_id: int = 0) -> tuple[float, float, float]:
+        """Get the robot root position of ``env_id`` from the simulator.
 
         Returns
         -------
         tuple[float, float, float]
             Robot position (x, y, z) in world coordinates.
         """
-        # For now, default to env 0 (viewer case)
-        # Video recorder will need to pass record_env_id if different
-        env_id = 0
         robot_pos = self.simulator.robot_root_states[env_id, :3]  # [x, y, z]
         return float(robot_pos[0]), float(robot_pos[1]), float(robot_pos[2])
 
@@ -319,27 +294,25 @@ class CameraController:
         tuple[tuple[float, float, float], tuple[float, float, float]]
             Tuple of (smoothed_camera_position, smoothed_camera_target).
         """
-        # Apply smoothing to reduce camera shaking
         if self.smoothed_cam_pos is None or self.smoothed_cam_target is None:
-            # Initialize smoothed positions on first update
             self.smoothed_cam_pos = target_cam_pos
             self.smoothed_cam_target = target_cam_target
         else:
-            # Smooth camera position using exponential moving average
-            self.smoothed_cam_pos = (
-                smoothing * self.smoothed_cam_pos[0] + (1 - smoothing) * target_cam_pos[0],
-                smoothing * self.smoothed_cam_pos[1] + (1 - smoothing) * target_cam_pos[1],
-                smoothing * self.smoothed_cam_pos[2] + (1 - smoothing) * target_cam_pos[2],
-            )
-
-            # Smooth camera target
-            self.smoothed_cam_target = (
-                smoothing * self.smoothed_cam_target[0] + (1 - smoothing) * target_cam_target[0],
-                smoothing * self.smoothed_cam_target[1] + (1 - smoothing) * target_cam_target[1],
-                smoothing * self.smoothed_cam_target[2] + (1 - smoothing) * target_cam_target[2],
-            )
+            self.smoothed_cam_pos = self._ema(self.smoothed_cam_pos, target_cam_pos, smoothing)
+            self.smoothed_cam_target = self._ema(self.smoothed_cam_target, target_cam_target, smoothing)
 
         return self.smoothed_cam_pos, self.smoothed_cam_target
+
+    @staticmethod
+    def _ema(
+        prev: tuple[float, float, float], new: tuple[float, float, float], smoothing: float
+    ) -> tuple[float, float, float]:
+        """Component-wise exponential moving average ``smoothing * prev + (1 - smoothing) * new``."""
+        return (
+            smoothing * prev[0] + (1 - smoothing) * new[0],
+            smoothing * prev[1] + (1 - smoothing) * new[1],
+            smoothing * prev[2] + (1 - smoothing) * new[2],
+        )
 
     @staticmethod
     def _cartesian_to_spherical(

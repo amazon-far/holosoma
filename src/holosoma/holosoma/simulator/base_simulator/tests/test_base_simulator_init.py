@@ -106,7 +106,7 @@ def test_a_frame_with_capture_disabled_leaves_no_sensor_due() -> None:
 
 def test_empty_sensor_registry_is_available_from_real_base_initialization() -> None:
     sim = _InitializedFakeSim()
-    assert sim.get_sensor_names() == []
+    assert sim.sensor_manager.names == []
     assert sim.sensor_manager.num_envs == sim.training_config.num_envs
     with pytest.raises(KeyError, match="No sensor named 'missing'"):
         sim.sensor_manager.get_mount_pose("missing")

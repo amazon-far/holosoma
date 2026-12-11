@@ -71,7 +71,6 @@ class _StubBridge(BasicSdk2Bridge):
 
     imu: tuple[npt.NDArray[Any], npt.NDArray[Any], npt.NDArray[Any]] | None = None
     odom: tuple[list[float], list[float], list[float], float] | None = None
-    fail_on_publish_odom = False
 
     def _init_sdk_components(self) -> None:
         # Called from BasicSdk2Bridge.__init__, so this is the stub's own setup hook.
@@ -85,8 +84,6 @@ class _StubBridge(BasicSdk2Bridge):
         self.imu = self._get_base_imu_data()
 
     def publish_odom(self) -> None:
-        if self.fail_on_publish_odom:
-            raise RuntimeError("publish failed")
         self.calls.append("odom")
         self.odom = self._get_base_odometry()
 
@@ -98,7 +95,7 @@ class _StubBridge(BasicSdk2Bridge):
         return self.torques
 
 
-def _bridge(sim: _FakeSim) -> _StubBridge:
+def _bridge(sim: _FakeSim, bridge_config: BridgeConfig | None = None) -> _StubBridge:
     robot_config = SimpleNamespace(
         asset=SimpleNamespace(robot_type="g1_29dof"),
         bridge=RobotBridgeConfig(),
@@ -106,7 +103,7 @@ def _bridge(sim: _FakeSim) -> _StubBridge:
     return _StubBridge(
         cast("BaseSimulator", sim),
         cast("RobotConfig", robot_config),
-        BridgeConfig(interface="lo"),
+        bridge_config or BridgeConfig(interface="lo"),
     )
 
 
@@ -131,7 +128,7 @@ def test_a_publish_outside_an_exchange_reads_the_proxy_itself() -> None:
     bridge.publish_low_state()
     bridge.publish_odom()
 
-    # Unchanged from before the exchange existed: one read per reader call.
+    # One read per reader call.
     assert sim.robot_root_states.reads == 2
 
 
@@ -169,7 +166,7 @@ def test_each_exchange_re_reads_rather_than_serving_the_last_one() -> None:
 
 
 def test_an_exchange_publishes_in_order_and_reads_the_command_last() -> None:
-    """The order is the bridge's contract now, so pin it here rather than at the caller."""
+    """The bridge owns the publish order, so it is pinned here rather than at the caller."""
     sim = _FakeSim()
     bridge = _bridge(sim)
     bridge.joystick = object()
@@ -180,16 +177,7 @@ def test_an_exchange_publishes_in_order_and_reads_the_command_last() -> None:
 
 
 def test_an_exchange_skips_odometry_and_the_joystick_when_not_configured() -> None:
-    sim = _FakeSim()
-    robot_config = SimpleNamespace(
-        asset=SimpleNamespace(robot_type="g1_29dof"),
-        bridge=RobotBridgeConfig(),
-    )
-    bridge = _StubBridge(
-        cast("BaseSimulator", sim),
-        cast("RobotConfig", robot_config),
-        BridgeConfig(interface="lo", publish_odom=False),
-    )
+    bridge = _bridge(_FakeSim(), BridgeConfig(interface="lo", publish_odom=False))
     bridge.transport_exchange()
 
     # No joystick and publish_odom off, so only the state publish and the command read run.

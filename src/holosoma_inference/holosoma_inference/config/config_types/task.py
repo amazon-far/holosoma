@@ -30,8 +30,7 @@ class DebugConfig:
     """Record a per-session rosbag for the lifetime of this run_policy process.
     Spawns ``ros2 bag record --all`` in the background when the policy starts and
     stops it on exit (Ctrl-C, normal completion, or error), then prints the bag's
-    absolute path. Each run gets its own short, self-contained bag — no hunting
-    for a timestamp inside a long fleet-telemetry recording."""
+    absolute path."""
 
     rosbag_dir: str = "~/run_policy_sessions"
     """Directory for per-session rosbags recorded via ``record_rosbag``."""

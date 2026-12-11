@@ -62,8 +62,8 @@ class VideoRecorderInterface(ABC):
         ----------
         config : VideoConfig
             Video recording configuration settings.
-        simulator : object
-            The simulator instance (typed as object to avoid circular imports).
+        simulator : BaseSimulator
+            The simulator instance.
         """
         self.config = config
         self.simulator = simulator
@@ -83,7 +83,9 @@ class VideoRecorderInterface(ABC):
 
         # Threading components (shared across all simulators)
         self.recording_thread: Thread | None = None
+        self.render_signal_event: threading.Event | None = None
         self.stop_recording_event: threading.Event | None = None
+        self.episode_complete_event: threading.Event | None = None
         self.thread_active = False
 
         if config.use_recording_thread:
@@ -112,19 +114,14 @@ class VideoRecorderInterface(ABC):
         Raises
         ------
         RuntimeError
-            If video recording setup fails due to MuJoCo initialization issues.
-        ValueError
-            If tracking body cannot be resolved for tracking modes.
+            If ``record_env_id`` is out of range or the recording thread fails to start.
         """
         try:
-            # Only create camera for the recording environment (typically env 0)
             if self.config.record_env_id >= self.simulator.num_envs:
                 raise RuntimeError(
                     f"Record environment ID {self.config.record_env_id} exceeds available environments "
                     f"({self.simulator.num_envs})"
                 )
-
-            # Camera controller already resolved tracking body in __init__
 
             # Start persistent thread for threaded mode
             if self.config.use_recording_thread:
@@ -167,7 +164,6 @@ class VideoRecorderInterface(ABC):
         RuntimeError
             If recording cannot be started due to system issues.
         """
-        # Set recording state - this method now owns the recording flag
         self._is_recording = True
         self._start_recording(episode_id)
 
@@ -188,7 +184,7 @@ class VideoRecorderInterface(ABC):
 
         if self.config.use_recording_thread:
             # Signal the recording thread to capture a frame
-            if hasattr(self, "render_signal_event"):
+            if self.render_signal_event is not None:
                 self.render_signal_event.set()
         else:
             # Capture frame directly on main thread with timing
@@ -219,15 +215,16 @@ class VideoRecorderInterface(ABC):
     def _recording_thread_worker(self) -> None:
         try:
             assert self.stop_recording_event is not None
+            assert self.render_signal_event is not None
             while not self.stop_recording_event.is_set():
                 # Check if we should stop recording this episode (moved outside render signal check)
-                if not self._is_recording and hasattr(self, "episode_complete_event"):
+                if not self._is_recording and self.episode_complete_event is not None:
                     # Episode ended, signal completion and continue waiting for next episode
-                    logger.warning("Signalling: episode_complete_event")
+                    logger.debug("Signalling: episode_complete_event")
                     self.episode_complete_event.set()
 
                 # Wait for signal to capture a frame. One second ought to be sufficient (1 FPS),
-                # otherwise misses frames. Ideally we increase robustness...
+                # otherwise misses frames.
                 logger.debug("Waiting: render_signal_event")
                 if self.render_signal_event.wait(timeout=1.0):
                     self.render_signal_event.clear()
@@ -263,7 +260,6 @@ class VideoRecorderInterface(ABC):
         if not self._is_recording:
             return
 
-        # Clear recording state - this method now owns the recording flag
         self._is_recording = False
         self._stop_recording()
 
@@ -401,16 +397,6 @@ class VideoRecorderInterface(ABC):
         """
         self.video_frames.append(frame)
 
-    def _get_frame_count(self) -> int:
-        """Get the number of frames in the buffer.
-
-        Returns
-        -------
-        int
-            Number of frames currently in the buffer.
-        """
-        return len(self.video_frames)
-
     # ===== Shared Video Encoding and Saving =====
 
     def _encode_and_save_video(self) -> None:
@@ -428,9 +414,7 @@ class VideoRecorderInterface(ABC):
             return
 
         try:
-            # Convert frames to numpy array
-            video_array = np.array(self.video_frames)
-            video_array_uint8: npt.NDArray[np.uint8] = video_array.astype(np.uint8)
+            video_array_uint8: npt.NDArray[np.uint8] = np.array(self.video_frames, dtype=np.uint8)
 
             # Calculate actual video FPS based on control frequency and playback rate
             # Frames are captured at control_frequency = sim_fps / control_decimation
@@ -439,11 +423,9 @@ class VideoRecorderInterface(ABC):
             control_frequency = sim_config.fps / sim_config.control_decimation_steps
             display_fps = control_frequency * self.config.playback_rate
 
-            # Get save directory
             save_dir = self._get_save_directory()
             save_dir.mkdir(parents=True, exist_ok=True)
 
-            # Create and save video
             create_video(
                 video_frames=video_array_uint8,
                 fps=display_fps,  # type: ignore[arg-type]
@@ -456,7 +438,6 @@ class VideoRecorderInterface(ABC):
         except Exception as e:
             raise RuntimeError(f"Video encoding failed: {e}") from e
         finally:
-            # Clear frame buffer
             self._clear_frame_buffer()
 
     # ===== Camera Helper Methods =====
@@ -477,11 +458,8 @@ class VideoRecorderInterface(ABC):
         CameraParameters
             Camera parameters for simulator API.
         """
-        # For video recording, we want to use the record_env_id
         if robot_pos is None:
-            record_env_id = self.config.record_env_id
-            robot_pos_array = self.simulator.robot_root_states[record_env_id, :3]
-            robot_pos = (float(robot_pos_array[0]), float(robot_pos_array[1]), float(robot_pos_array[2]))
+            robot_pos = self.camera_controller._get_robot_position(self.config.record_env_id)
 
         return self.camera_controller.update(robot_pos=robot_pos)
 
@@ -520,22 +498,15 @@ class VideoRecorderInterface(ABC):
         episode_id : int
             The ID of the episode being recorded.
         """
-        # Initialize frame buffer for new episode
         self._clear_frame_buffer()
-
-        # Reset camera controller to start from current robot position
         self.camera_controller.reset()
-
-        # Reset frame timing statistics
         self._frame_times.clear()
 
     def _stop_recording(self) -> None:
         """Shared logic for stopping recording."""
         if self.config.use_recording_thread:
-            # Wait for thread to finish processing current frames
             self._wait_for_recording_thread_idle()
 
-        # Print frame capture statistics if we captured any frames
         if self._frame_times:
             frame_times_array = np.array(self._frame_times)
             logger.debug(
@@ -546,19 +517,16 @@ class VideoRecorderInterface(ABC):
                 f"max={frame_times_array.max():.2f}ms"
             )
 
-        # Use shared encoding logic
         self._encode_and_save_video()
 
     def _wait_for_recording_thread_idle(self) -> None:
         """Wait for recording thread to finish processing current episode frames."""
-        if not hasattr(self, "episode_complete_event"):
+        if self.episode_complete_event is None:
             return
 
         # Wait for thread to signal episode completion, needs to write and encode files...
-        logger.warning("Waiting: episode_complete_event")
+        logger.debug("Waiting: episode_complete_event")
         if not self.episode_complete_event.wait(timeout=30.0):
-            # ideally we make this async with a buffer and not wait at all, just keeping it the same as
-            # holosoma for now...
             logger.warning("Recording thread did not complete writing within timeout, likely incomplete video!")
 
         # Reset event for next episode

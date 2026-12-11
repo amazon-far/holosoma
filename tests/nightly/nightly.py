@@ -6,6 +6,7 @@ import datetime
 import itertools
 import math
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -23,8 +24,6 @@ from holosoma.utils.config_registry import parse_config
 REPO_ROOT = Path(__file__).parent.parent.parent.absolute()
 
 # Github assigned variables
-GITHUB_SERVER_URL = getenv("GITHUB_SERVER_URL")
-GITHUB_REPOSITORY = getenv("GITHUB_REPOSITORY")
 GITHUB_RUN_ID = getenv("GITHUB_RUN_ID")
 
 # Number of GPUs used for a multi-GPU nightly run (matches the distributed
@@ -246,8 +245,6 @@ def main():
     if config.training.multigpu and "RANK" not in os.environ:
         # The Isaac Sim environment does not install the torchrun console script,
         # but its bundled PyTorch still provides the equivalent module entry point.
-        env = os.environ.copy()
-
         result = subprocess.run(
             [
                 sys.executable,
@@ -257,19 +254,15 @@ def main():
                 __file__,
                 *original_args,  # Pass all original arguments
             ],
-            env=env,
             check=False,
         )
 
         sys.exit(result.returncode)
 
     config = dataclasses.replace(config, training=dataclasses.replace(config.training, seed=42))
-    # Get experiment name from config instead of hydra runtime choices
     exp = config.training.name or config.logger.name
     # Sanitize experiment name for wandb project name (cannot contain /,\,#,?,%,:)
-    sanitized_exp = (
-        exp.replace("/", "-").replace("\\", "-").replace("#", "-").replace("?", "-").replace("%", "-").replace(":", "-")
-    )
+    sanitized_exp = re.sub(r"[/\\#?%:]", "-", exp)
 
     # Add multigpu suffix if enabled
     multigpu_suffix = "-multigpu" if config.training.multigpu else ""
@@ -286,20 +279,13 @@ def main():
     if GITHUB_RUN_ID:
         run_tags.append(f"gha-run-id-{GITHUB_RUN_ID}")
 
-    if config.training.multigpu:
-        run_tags.append("multigpu")
-        run_tags.append(f"gpus-{MULTIGPU_NUM_GPUS}")
-    else:
-        run_tags.append("singlegpu")
-        run_tags.append("gpus-1")
+    gpus_tag = f"gpus-{MULTIGPU_NUM_GPUS}" if config.training.multigpu else "gpus-1"
+    run_tags.append("multigpu" if config.training.multigpu else "singlegpu")
+    run_tags.append(gpus_tag)
 
     # Tags identifying this matrix cell (experiment, simulator, GPU count). Throughput
     # is only comparable within a cell, so the regression baseline is limited to these.
-    cell_tags = [
-        sanitized_exp,
-        simulator,
-        f"gpus-{MULTIGPU_NUM_GPUS}" if config.training.multigpu else "gpus-1",
-    ]
+    cell_tags = [sanitized_exp, simulator, gpus_tag]
 
     # Also the wandb run id, so it has to identify the matrix cell: one experiment runs on
     # several simulators at the same GPU count, and cells start within a second of each other.
@@ -321,13 +307,13 @@ def main():
         # 1. Train
         train_on_task(config, env)
 
-        # 2. Validate metrics (explicit, linear flow) - only on rank 0
+        # 2. Validate metrics, on rank 0 only
         if os.environ.get("RANK", "0") == "0":
             # Warn-only, and ahead of validation so it still reports on a failing night.
             check_throughput_regression(cell_tags)
             validate_wandb_metrics(config)
 
-    # 4. simulation_app automatically closed when exiting context
+    # 3. simulation_app is closed when the context exits
 
 
 if __name__ == "__main__":

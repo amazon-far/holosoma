@@ -1,10 +1,39 @@
 from __future__ import annotations
 
-from typing import Any
-
 import torch
 import torch.nn.functional as F
 from torch import nn
+
+
+def _concat_obs(obs: torch.Tensor, obs_indices: dict[str, dict[str, int]], obs_keys: list[str]) -> torch.Tensor:
+    """Concatenate the ``obs_keys`` slices of ``obs``."""
+    return torch.cat([obs[..., obs_indices[key]["start"] : obs_indices[key]["end"]] for key in obs_keys], -1)
+
+
+def _build_cnn_encoder(in_channels: int, device: torch.device | str | None) -> nn.Sequential:
+    """The fixed two-layer conv encoder whose output width :func:`calculate_cnn_output_dim` computes."""
+    return nn.Sequential(
+        nn.Conv2d(in_channels, 16, kernel_size=4, stride=2, padding=1, device=device),
+        nn.ReLU(),
+        nn.Conv2d(16, 16, kernel_size=4, stride=2, padding=1, device=device),
+        nn.ReLU(),
+        nn.Flatten(),
+    )
+
+
+def _encode_and_concat(
+    obs: torch.Tensor,
+    obs_indices: dict[str, dict[str, int]],
+    obs_keys: list[str],
+    encoder: nn.Module,
+    encoder_obs_key: str,
+    encoder_obs_shape: tuple[int, int, int],
+) -> torch.Tensor:
+    """Concatenate the encoded ``encoder_obs_key`` image with the ``obs_keys`` slices of ``obs``."""
+    indices = obs_indices[encoder_obs_key]
+    encoder_obs = obs[..., indices["start"] : indices["end"]]
+    encoder_x = encoder(encoder_obs.view(encoder_obs.shape[0], *encoder_obs_shape))
+    return torch.cat([encoder_x, _concat_obs(obs, obs_indices, obs_keys)], -1)
 
 
 class Actor(nn.Module):
@@ -39,7 +68,6 @@ class Actor(nn.Module):
         self.encoder_obs_key = encoder_obs_key
         self.encoder_obs_shape = encoder_obs_shape
 
-        # Setup the network - this will be overridden in subclasses if needed
         self.setup_network()
 
         # Register action scaling parameters as buffers
@@ -149,34 +177,16 @@ class Actor(nn.Module):
         return action
 
     def process_obs(self, obs: torch.Tensor) -> torch.Tensor:
-        return torch.cat(
-            [
-                obs[..., self.obs_indices[obs_key]["start"] : self.obs_indices[obs_key]["end"]]
-                for obs_key in self.obs_keys
-            ],
-            -1,
-        )
+        return _concat_obs(obs, self.obs_indices, self.obs_keys)
 
 
 class CNNActor(Actor):
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-
     def setup_network(self) -> None:
         """Setup CNN encoder and network with correct input dimensions."""
         if self.encoder_obs_shape is None:
             raise ValueError("encoder_obs_shape must be provided for CNNActor")
 
-        # Create the CNN encoder
-        self.encoder = nn.Sequential(
-            nn.Conv2d(self.encoder_obs_shape[0], 16, kernel_size=4, stride=2, padding=1, device=self.device),
-            nn.ReLU(),
-            nn.Conv2d(16, 16, kernel_size=4, stride=2, padding=1, device=self.device),
-            nn.ReLU(),
-            nn.Flatten(),
-        )
-
-        # Calculate CNN output dimension using mathematical calculation
+        self.encoder = _build_cnn_encoder(self.encoder_obs_shape[0], self.device)
         cnn_output_dim = calculate_cnn_output_dim(self.encoder_obs_shape)
 
         # Calculate total input dimension: CNN features + state observations
@@ -189,26 +199,9 @@ class CNNActor(Actor):
     def process_obs(self, obs: torch.Tensor) -> torch.Tensor:
         if self.encoder_obs_key is None or self.encoder_obs_shape is None:
             raise ValueError("encoder_obs_key and encoder_obs_shape must be provided for CNNActor")
-
-        # Handle encoder observation
-        encoder_obs = torch.cat(
-            [obs[..., self.obs_indices[self.encoder_obs_key]["start"] : self.obs_indices[self.encoder_obs_key]["end"]]],
-            -1,
+        return _encode_and_concat(
+            obs, self.obs_indices, self.obs_keys, self.encoder, self.encoder_obs_key, self.encoder_obs_shape
         )
-        encoder_obs = encoder_obs.view(encoder_obs.shape[0], *self.encoder_obs_shape)
-        encoder_x = self.encoder(encoder_obs)
-
-        # Handle state observations. This could include encoder obs if the user wants
-        state_x = torch.cat(
-            [
-                obs[..., self.obs_indices[obs_key]["start"] : self.obs_indices[obs_key]["end"]]
-                for obs_key in self.obs_keys
-            ],
-            -1,
-        )
-
-        # Concatenate CNN features with state observations
-        return torch.cat([encoder_x, state_x], -1)
 
 
 @torch.compiler.disable
@@ -272,7 +265,6 @@ class DistributionalQNetwork(nn.Module):
         bootstrap: torch.Tensor,
         discount: torch.Tensor,
         q_support: torch.Tensor,
-        device: torch.device,
     ) -> torch.Tensor:
         delta_z = (self.v_max - self.v_min) / (self.num_atoms - 1)
         batch_size = rewards.shape[0]
@@ -292,7 +284,7 @@ class DistributionalQNetwork(nn.Module):
 
         next_dist = F.softmax(self(obs, actions), dim=1)
         offset = (
-            torch.linspace(0, (batch_size - 1) * self.num_atoms, batch_size, device=device)
+            torch.linspace(0, (batch_size - 1) * self.num_atoms, batch_size, device=q_support.device)
             .unsqueeze(1)
             .expand(batch_size, self.num_atoms)
             .long()
@@ -347,7 +339,6 @@ class Critic(nn.Module):
         self.encoder_obs_shape = encoder_obs_shape
         self.device = device
 
-        # Setup Q-networks - this will be overridden in subclasses if needed
         self.setup_qnetworks()
 
         self.register_buffer("q_support", torch.linspace(v_min, v_max, num_atoms, device=device))
@@ -398,7 +389,6 @@ class Critic(nn.Module):
                 bootstrap,
                 discount,
                 self.q_support,
-                self.q_support.device,
             )
             for qnet in self.qnets
         ]
@@ -409,34 +399,16 @@ class Critic(nn.Module):
         return torch.sum(probs * self.q_support, dim=-1)
 
     def process_obs(self, obs: torch.Tensor) -> torch.Tensor:
-        return torch.cat(
-            [
-                obs[..., self.obs_indices[obs_key]["start"] : self.obs_indices[obs_key]["end"]]
-                for obs_key in self.obs_keys
-            ],
-            -1,
-        )
+        return _concat_obs(obs, self.obs_indices, self.obs_keys)
 
 
 class CNNCritic(Critic):
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-
     def setup_qnetworks(self) -> None:
         """Setup CNN encoder and Q-networks with correct input dimensions."""
         if self.encoder_obs_shape is None:
             raise ValueError("encoder_obs_shape must be provided for CNNCritic")
 
-        # Create the CNN encoder
-        self.encoder = nn.Sequential(
-            nn.Conv2d(self.encoder_obs_shape[0], 16, kernel_size=4, stride=2, padding=1, device=self.device),
-            nn.ReLU(),
-            nn.Conv2d(16, 16, kernel_size=4, stride=2, padding=1, device=self.device),
-            nn.ReLU(),
-            nn.Flatten(),
-        )
-
-        # Calculate CNN output dimension using mathematical calculation
+        self.encoder = _build_cnn_encoder(self.encoder_obs_shape[0], self.device)
         cnn_output_dim = calculate_cnn_output_dim(self.encoder_obs_shape)
 
         # Calculate total input dimension: CNN features + state observations
@@ -449,25 +421,9 @@ class CNNCritic(Critic):
     def process_obs(self, obs: torch.Tensor) -> torch.Tensor:
         if self.encoder_obs_key is None or self.encoder_obs_shape is None:
             raise ValueError("encoder_obs_key and encoder_obs_shape must be provided for CNNCritic")
-
-        encoder_obs = torch.cat(
-            [obs[..., self.obs_indices[self.encoder_obs_key]["start"] : self.obs_indices[self.encoder_obs_key]["end"]]],
-            -1,
+        return _encode_and_concat(
+            obs, self.obs_indices, self.obs_keys, self.encoder, self.encoder_obs_key, self.encoder_obs_shape
         )
-        encoder_obs = encoder_obs.view(encoder_obs.shape[0], *self.encoder_obs_shape)
-        encoder_x = self.encoder(encoder_obs)
-
-        # Handle state observations. This could include encoder obs if the user wants
-        state_x = torch.cat(
-            [
-                obs[..., self.obs_indices[obs_key]["start"] : self.obs_indices[obs_key]["end"]]
-                for obs_key in self.obs_keys
-            ],
-            -1,
-        )
-
-        # Concatenate CNN features with state observations
-        return torch.cat([encoder_x, state_x], -1)
 
 
 def calculate_cnn_output_dim(input_shape: tuple[int, int, int]) -> int:

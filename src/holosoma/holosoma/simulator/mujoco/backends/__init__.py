@@ -2,17 +2,7 @@
 
 This module provides two backends for MuJoCo simulation:
 - ClassicBackend: CPU-based single-environment simulation (always available)
-- WarpBackend: GPU-accelerated multi-environment simulation (optional)
-
-WarpBackend requires additional dependencies:
-- warp-lang: GPU kernel compilation framework
-- mujoco-warp: MuJoCo integration with Warp
-
-To install with GPU support:
-    bash scripts/setup_mujoco.sh
-
-Or install dependencies manually:
-    pip install warp-lang mujoco-warp
+- WarpBackend: GPU-accelerated multi-environment simulation (optional; needs warp-lang and mujoco-warp)
 """
 
 from __future__ import annotations

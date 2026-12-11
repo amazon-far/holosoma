@@ -217,7 +217,7 @@ class PPO(BaseAlgo):
     def _init_config(self) -> None:
         self.algo_obs_dim_dict = self.env.observation_manager.get_obs_dims()
 
-        # Observation manager system - history is defined per-module in module_dict
+        # History length per observation group.
         assert self.env.observation_manager is not None
         self.algo_history_length_dict = {
             "actor_obs": self.env.observation_manager.cfg.groups["actor_obs"].history_length,
@@ -242,7 +242,7 @@ class PPO(BaseAlgo):
         self.actor_obs_keys = self.config.module_dict.actor.input_dim
         self.critic_obs_keys = self.config.module_dict.critic.input_dim
 
-    def setup(self) -> None:  # type: ignore[override]
+    def setup(self) -> None:
         logger.info("Setting up PPO")
         self._setup_models_and_optimizer()
         logger.info("Setting up Storage")
@@ -298,11 +298,7 @@ class PPO(BaseAlgo):
         return obs_dim
 
     def _get_zero_input(self) -> torch.Tensor:
-        """
-        Create a dummy (all-zero) input for the actor.
-
-        During training, we cannot use the logic in `self.get_example_obs()`, since it resets environments mid-rollout.
-        """
+        """Return an all-zero actor input for export; it does not reset the environments."""
         actor_obs_dim = self._get_obs_dim(self.actor_obs_keys)
         return torch.zeros(1, actor_obs_dim, device=self.device)
 
@@ -319,11 +315,11 @@ class PPO(BaseAlgo):
     def _setup_storage(self) -> None:
         self.storage = RolloutStorage(self.env.num_envs, self.config.num_steps_per_env, device=self.device)
         actor_obs_dim = self._get_obs_dim(self.actor_obs_keys)
-        print(f"Registering key: actor_obs with shape: {actor_obs_dim}")
+        logger.debug(f"Registering key: actor_obs with shape: {actor_obs_dim}")
         self.storage.register("actor_obs", shape=(actor_obs_dim,), dtype=torch.float)
 
         critic_obs_dim = self._get_obs_dim(self.critic_obs_keys)
-        print(f"Registering key: critic_obs with shape: {critic_obs_dim}")
+        logger.debug(f"Registering key: critic_obs with shape: {critic_obs_dim}")
         self.storage.register("critic_obs", shape=(critic_obs_dim,), dtype=torch.float)
 
         # Register others based on Minibatch structure
@@ -353,7 +349,7 @@ class PPO(BaseAlgo):
         self.actor_obs_normalizer.train()
         self.critic_obs_normalizer.train()
 
-    def learn(self) -> None:  # type: ignore[override]
+    def learn(self) -> None:
         self._train_mode()
 
         self.env.reset_envs_idx()
@@ -660,7 +656,7 @@ class PPO(BaseAlgo):
         for param_group in self.critic_optimizer.param_groups:
             param_group["lr"] = self.critic_learning_rate
 
-    def load(self, ckpt_path: str | None) -> dict[str, Any] | None:  # type: ignore[override]
+    def load(self, ckpt_path: str | None) -> dict[str, Any] | None:
         if ckpt_path is not None:
             logger.info(f"Loading checkpoint from {ckpt_path}")
             loaded_dict = torch.load(ckpt_path, map_location=self.device)
@@ -828,16 +824,6 @@ class PPO(BaseAlgo):
                 return self.actor.act_inference({"actor_obs": actor_obs})
 
         return ActorWrapper(self.actor, self.actor_obs_normalizer, self.empirical_normalization)
-
-    @torch.no_grad()
-    def get_example_obs(self) -> dict[str, torch.Tensor]:
-        """Used for exporting policy as onnx."""
-        self.env.reset_envs_idx()
-        obs_dict = self.env.compute_reset_observations()
-        return {
-            "actor_obs": torch.cat([obs_dict[k] for k in self.actor_obs_keys], dim=1),
-            "critic_obs": torch.cat([obs_dict[k] for k in self.critic_obs_keys], dim=1),
-        }
 
     @torch.no_grad()
     def evaluate_policy(self, max_eval_steps: int | None = None) -> None:

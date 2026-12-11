@@ -1,4 +1,4 @@
-"""IsaacSim drawing adapter - moved from simulator class."""
+"""IsaacSim drawing adapter."""
 
 from __future__ import annotations
 
@@ -52,16 +52,3 @@ def draw_line(
     color_list = [convert_to_list(color) + [1.0]]
     sizes = [1]
     simulator.draw.draw_lines(start_point_list, end_point_list, color_list, sizes)
-
-
-# Set the rest to no-op since we only need these 3
-def draw_points(*args: Any, **kwargs: Any) -> None:
-    """No-op implementation for draw_points."""
-
-
-def draw_height_points(*args: Any, **kwargs: Any) -> None:
-    """No-op implementation for draw_height_points."""
-
-
-def draw_foot_height_points(*args: Any, **kwargs: Any) -> None:
-    """No-op implementation for draw_foot_height_points."""

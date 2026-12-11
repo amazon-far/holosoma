@@ -55,6 +55,17 @@ def _clone_outputs(fn: Callable[..., Any]) -> Callable[..., Any]:
     return wrapped
 
 
+def _concat_obs_indices(obs_keys: Sequence[str], obs_dims: dict[str, int]) -> tuple[dict[str, dict[str, int]], int]:
+    """Return each key's ``start``/``end``/``size`` in the concatenation of ``obs_keys``, and the total width."""
+    indices: dict[str, dict[str, int]] = {}
+    total = 0
+    for obs_key in obs_keys:
+        size = obs_dims[obs_key]
+        indices[obs_key] = {"start": total, "end": total + size, "size": size}
+        total += size
+    return indices, total
+
+
 class FastSACEnv:
     def __init__(
         self,
@@ -74,9 +85,7 @@ class FastSACEnv:
         return getattr(self._env, name)
 
     def reset(self) -> torch.Tensor:
-        self._env.reset_envs_idx()
-        obs_dict = self._env.compute_reset_observations()
-        return torch.cat([obs_dict[k] for k in self._actor_obs_keys], dim=1)
+        return self.reset_with_critic_obs()[0]
 
     def reset_with_critic_obs(self) -> tuple[torch.Tensor, torch.Tensor]:
         self._env.reset_envs_idx()
@@ -86,7 +95,7 @@ class FastSACEnv:
         return actor_obs, critic_obs
 
     def step(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, dict[str, Any]]:
-        # Actions are now already scaled by the actor, so pass them directly to the environment
+        # The actor's outputs are already scaled to the environment's action range.
         obs_dict, rew_buf, reset_buf, info_dict = self._env.step({"actions": actions})
         actor_obs = torch.cat([obs_dict[k] for k in self._actor_obs_keys], dim=1)
         critic_obs = torch.cat([obs_dict[k] for k in self._critic_obs_keys], dim=1)
@@ -173,7 +182,6 @@ class FastSACAgent(BaseAlgo):
     FastSAC is an efficient variant of Soft Actor-Critic (SAC) tuned for
     large-scale training with massively parallel simulation.
     See https://arxiv.org/abs/2505.22642 for more details about FastTD3.
-    Detailed technical report for FastSAC will be available soon.
     """
 
     config: FastSACConfig
@@ -210,58 +218,24 @@ class FastSACAgent(BaseAlgo):
 
         self.training_metrics = TensorAverageMeterDict()
 
-    def setup(self) -> None:  # type: ignore[override]
+    def setup(self) -> None:
         logger.info("Setting up FastSAC")
 
         args = self.config
         device = self.device
         env = self.env
 
+        # Group dims include history.
         algo_obs_dim_dict = self.env.observation_manager.get_obs_dims()
-
-        algo_history_length_dict: dict[str, int] = {}
-
-        for group_cfg in self.env.observation_manager.cfg.groups.values():
-            history_len = getattr(group_cfg, "history_length", 1)
-            for term_name in group_cfg.terms:
-                algo_history_length_dict[term_name] = history_len
 
         actor_obs_keys = self.config.actor_obs_keys
         critic_obs_keys = self.config.critic_obs_keys
 
         n_act = self.env.dim_actions
 
-        # Compute actor observation dimensions and store indices
-        actor_obs_dim = 0
-        self.actor_obs_indices = {}
-        for obs_key in actor_obs_keys:
-            history_len = algo_history_length_dict.get(obs_key, 1)
-            obs_size = algo_obs_dim_dict[obs_key] * history_len
-
-            # Store start and end indices for this observation key
-            self.actor_obs_indices[obs_key] = {
-                "start": actor_obs_dim,
-                "end": actor_obs_dim + obs_size,
-                "size": obs_size,
-            }
-            actor_obs_dim += obs_size
-
+        self.actor_obs_indices, actor_obs_dim = _concat_obs_indices(actor_obs_keys, algo_obs_dim_dict)
         self.actor_obs_dim = actor_obs_dim
-
-        # Compute critic observation dimensions and store indices
-        critic_obs_dim = 0
-        self.critic_obs_indices = {}
-        for obs_key in critic_obs_keys:
-            history_len = algo_history_length_dict.get(obs_key, 1)
-            obs_size = algo_obs_dim_dict[obs_key] * history_len
-
-            # Store start and end indices for this observation key
-            self.critic_obs_indices[obs_key] = {
-                "start": critic_obs_dim,
-                "end": critic_obs_dim + obs_size,
-                "size": obs_size,
-            }
-            critic_obs_dim += obs_size
+        self.critic_obs_indices, critic_obs_dim = _concat_obs_indices(critic_obs_keys, algo_obs_dim_dict)
 
         self.scaler = GradScaler(enabled=args.amp)
 
@@ -275,7 +249,7 @@ class FastSACAgent(BaseAlgo):
 
         # Get action scaling parameters from the environment
         action_scale = env._action_boundaries if args.use_tanh else torch.ones(n_act, device=device)
-        action_bias = torch.zeros(n_act, device=device)  # Assuming zero bias for now
+        action_bias = torch.zeros(n_act, device=device)
 
         # Handle CNN actor/critic
         if args.use_cnn_encoder:
@@ -303,41 +277,29 @@ class FastSACAgent(BaseAlgo):
             encoder_obs_key=args.encoder_obs_key,
             encoder_obs_shape=args.encoder_obs_shape,
         )
-        self.qnet = critic_cls(
-            obs_indices=self.critic_obs_indices,
-            obs_keys=critic_mlp_obs_keys,
-            n_act=n_act,
-            num_atoms=args.num_atoms,
-            v_min=args.v_min,
-            v_max=args.v_max,
-            hidden_dim=args.critic_hidden_dim,
-            device=device,
-            use_layer_norm=args.use_layer_norm,
-            num_q_networks=args.num_q_networks,
-            encoder_obs_key=args.encoder_obs_key,
-            encoder_obs_shape=args.encoder_obs_shape,
-        )
+        critic_kwargs: dict[str, Any] = {
+            "obs_indices": self.critic_obs_indices,
+            "obs_keys": critic_mlp_obs_keys,
+            "n_act": n_act,
+            "num_atoms": args.num_atoms,
+            "v_min": args.v_min,
+            "v_max": args.v_max,
+            "hidden_dim": args.critic_hidden_dim,
+            "device": device,
+            "use_layer_norm": args.use_layer_norm,
+            "num_q_networks": args.num_q_networks,
+            "encoder_obs_key": args.encoder_obs_key,
+            "encoder_obs_shape": args.encoder_obs_shape,
+        }
+        self.qnet = critic_cls(**critic_kwargs)
 
-        print(self.actor)
-        print(self.qnet)
+        logger.info(self.actor)
+        logger.info(self.qnet)
 
         self.log_alpha = torch.tensor([math.log(args.alpha_init)], requires_grad=True, device=device)
         self.policy = self.actor.explore
 
-        self.qnet_target = critic_cls(
-            obs_indices=self.critic_obs_indices,
-            obs_keys=critic_mlp_obs_keys,
-            n_act=n_act,
-            num_atoms=args.num_atoms,
-            v_min=args.v_min,
-            v_max=args.v_max,
-            hidden_dim=args.critic_hidden_dim,
-            device=device,
-            use_layer_norm=args.use_layer_norm,
-            num_q_networks=args.num_q_networks,
-            encoder_obs_key=args.encoder_obs_key,
-            encoder_obs_shape=args.encoder_obs_shape,
-        )
+        self.qnet_target = critic_cls(**critic_kwargs)
         self.qnet_target.load_state_dict(self.qnet.state_dict())
 
         self.q_optimizer = optim.AdamW(
@@ -372,7 +334,6 @@ class FastSACAgent(BaseAlgo):
         )
 
         if args.use_symmetry:
-            # using env._env is not really ideal..
             self.symmetry_utils = SymmetryUtils(env._env, args.symmetry)
 
         # Synchronize model parameters across GPUs for consistent initialization
@@ -477,7 +438,7 @@ class FastSACAgent(BaseAlgo):
         if args.max_grad_norm > 0:
             critic_grad_norm = torch.nn.utils.clip_grad_norm_(
                 qnet.parameters(),
-                max_norm=args.max_grad_norm if args.max_grad_norm > 0 else float("inf"),
+                max_norm=args.max_grad_norm,
             )
         else:
             critic_grad_norm = torch.tensor(0.0, device=self.device)
@@ -545,7 +506,7 @@ class FastSACAgent(BaseAlgo):
         if args.max_grad_norm > 0:
             actor_grad_norm = torch.nn.utils.clip_grad_norm_(
                 actor.parameters(),
-                max_norm=args.max_grad_norm if args.max_grad_norm > 0 else float("inf"),
+                max_norm=args.max_grad_norm,
             )
         else:
             actor_grad_norm = torch.tensor(0.0, device=self.device)
@@ -651,13 +612,11 @@ class FastSACAgent(BaseAlgo):
 
         return prepared_batches
 
-    def load(self, ckpt_path: str | None) -> None:  # type: ignore[override]
+    def load(self, ckpt_path: str | None) -> None:
         if not ckpt_path:
             return
-        # Load checkpoint if specified
         torch_checkpoint = torch.load(ckpt_path, map_location=self.device, weights_only=False)
 
-        # Handle DDP-wrapped models
         actor_state_dict = torch_checkpoint["actor_state_dict"]
         qnet_state_dict = torch_checkpoint["qnet_state_dict"]
 
@@ -675,7 +634,7 @@ class FastSACAgent(BaseAlgo):
         self.global_step = torch_checkpoint["global_step"]
         self._restore_env_state(torch_checkpoint.get("env_state"))
 
-    def learn(self) -> None:  # type: ignore[override]
+    def learn(self) -> None:
         args = self.config
         device = self.device
         uses_cudagraphs = False
@@ -891,18 +850,6 @@ class FastSACAgent(BaseAlgo):
             metadata=self._checkpoint_metadata(iteration=self.global_step),
         )
 
-    @torch.no_grad()
-    def get_example_obs(self) -> dict[str, torch.Tensor]:
-        """Used for exporting policy as onnx."""
-        self.unwrapped_env.reset_envs_idx()
-        obs_dict = self.unwrapped_env.compute_reset_observations()
-        for k in obs_dict:
-            obs_dict[k] = obs_dict[k].cpu()
-        return {
-            "actor_obs": torch.cat([obs_dict[k] for k in self.config.actor_obs_keys], dim=1),
-            "critic_obs": torch.cat([obs_dict[k] for k in self.config.critic_obs_keys], dim=1),
-        }
-
     def get_inference_policy(self, device: str | None = None) -> Callable[[dict[str, torch.Tensor]], torch.Tensor]:
         device = device or self.device
         # Use the underlying module for inference
@@ -942,64 +889,6 @@ class FastSACAgent(BaseAlgo):
                 return self.actor(normalized_obs)[0]
 
         return ActorWrapper(actor, obs_normalizer if self.obs_normalization else None)
-
-    def extract_actor_obs(self, obs: torch.Tensor, obs_key: str) -> torch.Tensor:
-        """
-        Extract a specific observation component from the flattened actor observation tensor.
-
-        Args:
-            obs: Flattened actor observation tensor of shape [batch_size, actor_obs_dim]
-            obs_key: The observation key to extract (e.g., 'perception_obs', 'actor_state_obs')
-
-        Returns:
-            Extracted observation tensor of shape [batch_size, obs_size]
-        """
-        if obs_key not in self.actor_obs_indices:
-            raise ValueError(
-                f"Observation key '{obs_key}' not found in actor observations. "
-                f"Available keys: {list(self.actor_obs_indices.keys())}"
-            )
-
-        indices = self.actor_obs_indices[obs_key]
-        return obs[..., indices["start"] : indices["end"]]
-
-    def extract_critic_obs(self, obs: torch.Tensor, obs_key: str) -> torch.Tensor:
-        """
-        Extract a specific observation component from the flattened critic observation tensor.
-
-        Args:
-            obs: Flattened critic observation tensor of shape [batch_size, critic_obs_dim]
-            obs_key: The observation key to extract (e.g., 'perception_obs', 'critic_state_obs')
-
-        Returns:
-            Extracted observation tensor of shape [batch_size, obs_size]
-        """
-        if obs_key not in self.critic_obs_indices:
-            raise ValueError(
-                f"Observation key '{obs_key}' not found in critic observations. "
-                f"Available keys: {list(self.critic_obs_indices.keys())}"
-            )
-
-        indices = self.critic_obs_indices[obs_key]
-        return obs[..., indices["start"] : indices["end"]]
-
-    def get_actor_obs_info(self) -> dict[str, dict[str, int]]:
-        """
-        Get information about actor observation indices.
-
-        Returns:
-            Dictionary with obs_key -> {'start': int, 'end': int, 'size': int}
-        """
-        return self.actor_obs_indices.copy()
-
-    def get_critic_obs_info(self) -> dict[str, dict[str, int]]:
-        """
-        Get information about critic observation indices.
-
-        Returns:
-            Dictionary with obs_key -> {'start': int, 'end': int, 'size': int}
-        """
-        return self.critic_obs_indices.copy()
 
     def export(self, onnx_file_path: str) -> None:
         """Export the `.onnx` of the policy to & save it to `path`.

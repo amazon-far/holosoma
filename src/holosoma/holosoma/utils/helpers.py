@@ -3,8 +3,6 @@ from __future__ import annotations
 import importlib
 from typing import Any, cast
 
-from holosoma.utils.safe_torch_import import torch
-
 
 def get_class(path: str) -> type[Any]:
     """Dynamically import and return a class from a module path.
@@ -78,44 +76,3 @@ def instantiate(config: Any, **kwargs: Any) -> Any:
     merged_kwargs = {**config_dict, **kwargs}
 
     return target_class(**merged_kwargs)
-
-
-def class_to_dict(obj: Any) -> Any:
-    if not hasattr(obj, "__dict__"):
-        return obj
-    result = {}
-    for key in dir(obj):
-        if key.startswith("_"):
-            continue
-        element: list[Any] | dict[str, Any]
-        val = getattr(obj, key)
-        if isinstance(val, list):
-            element = []
-            element.extend(class_to_dict(item) for item in val)
-        else:
-            element = class_to_dict(val)
-        result[key] = element
-    return result
-
-
-def parse_observation(
-    cls: Any,
-    obs_key: str,
-    key_list: list[str],
-    buf_dict: dict[str, torch.Tensor],
-    obs_scales: dict[str, float],
-    noise_scales: dict[str, float],
-    noise_levels: dict[str, float],
-    current_noise_curriculum_value: Any = 1.0,
-) -> None:
-    """Parse observations for the legged_robot_base class"""
-    noise_level = noise_levels[obs_key]
-    # print(f"current_noise_curriculum_value: {current_noise_curriculum_value}")
-    # print(f"noise_level: {noise_level}")
-    for key in key_list:
-        obs_noise = noise_scales[key] * current_noise_curriculum_value * noise_level
-        actor_obs = getattr(cls, f"_get_obs_{key}")().clone()
-        obs_scale = obs_scales[key]
-        # use rand_like (uniform 0-1) instead of randn_like (N~[0,1])
-        # buf_dict[key] = actor_obs * obs_scale + (torch.randn_like(actor_obs)* 2. - 1.) * obs_noise
-        buf_dict[key] = (actor_obs + (torch.rand_like(actor_obs) * 2.0 - 1.0) * obs_noise) * obs_scale

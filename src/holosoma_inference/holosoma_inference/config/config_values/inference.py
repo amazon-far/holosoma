@@ -42,13 +42,7 @@ t1_29dof_loco = InferenceConfig(
 # fmt: off
 _g1_29dof_wbt_robot = replace(
     robot.g1_29dof,
-    stiff_startup_pos=(
-        -0.312, 0.0, 0.0, 0.669, -0.363, 0.0,   # left leg
-        -0.312, 0.0, 0.0, 0.669, -0.363, 0.0,   # right leg
-        0.0, 0.0, 0.0,                          # waist
-        0.2, 0.2, 0.0, 0.6, 0.0, 0.0, 0.0,      # left arm
-        0.2, -0.2, 0.0, 0.6, 0.0, 0.0, 0.0,     # right arm
-    ),
+    stiff_startup_pos=robot.g1_29dof.default_dof_angles,
     stiff_startup_kp=(
         350.0, 200.0, 200.0, 300.0, 300.0, 150.0,
         350.0, 200.0, 200.0, 300.0, 300.0, 150.0,
@@ -64,10 +58,10 @@ _g1_29dof_wbt_robot = replace(
         3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0,
     ),
 )
+# fmt: on
 
 g1_29dof_wbt = InferenceConfig(
     robot=_g1_29dof_wbt_robot,
-# fmt: on
     observation=observation.wbt,
     task=task.wbt,
     secondary=_g1_safety_secondary,

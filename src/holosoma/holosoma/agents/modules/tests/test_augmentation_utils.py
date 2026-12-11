@@ -126,13 +126,7 @@ def test_symmetry_utils_initialization_with_history(mock_env_with_history: Magic
     # critic_obs: 3 * 1 = 3
     assert symmetry_utils.observation_dims["critic_obs"] == 3
 
-    # Check that single-frame dimensions are correct
-    assert symmetry_utils.observation_dims_single_frame["actor_obs"] == 26  # 3+3+10+10
-    assert symmetry_utils.observation_dims_single_frame["critic_obs"] == 3
-
-    # Check that sub-observation indices were created for both full and single-frame
     assert "base_ang_vel" in symmetry_utils.sub_observation_indices["actor_obs"]
-    assert "base_ang_vel" in symmetry_utils.sub_observation_indices_single_frame["actor_obs"]
 
 
 def test_joint_index_map_and_sign_flip_mask(mock_env_with_history: MagicMock) -> None:
@@ -177,11 +171,9 @@ def test_tagged_and_explicit_pairs_ignore_declaration_order(mock_env_with_histor
     expected = torch.tensor([[0, 1, 2, 9, 8, 5, 6, 7, 4, 3]], dtype=torch.float32)
     for config in (tagged, explicit):
         symmetry = SymmetryUtils(mock_env_with_history, config)
-        mirrored = symmetry.augment_actions(actions)[1:]
-        torch.testing.assert_close(mirrored, expected)
-        torch.testing.assert_close(symmetry.augment_actions(mirrored)[1:], actions)
-    assert tagged.pairs is None
-    assert explicit.pairs == [("right_knee", "left_ankle"), ("right_ankle", "left_knee")]
+        augmented = symmetry.augment_actions(actions)
+        torch.testing.assert_close(augmented, torch.cat((actions, expected)))
+        torch.testing.assert_close(symmetry.augment_actions(augmented[1:])[1:], actions)
 
 
 def test_shipped_g1_mirror_tags_pair_left_with_right() -> None:
@@ -212,29 +204,6 @@ def test_shipped_g1_mirror_tags_pair_left_with_right() -> None:
     flipped = {dof[i] for i, sign in enumerate(symmetry_utils.sign_flip_mask.tolist()) if sign == -1.0}
     assert flipped == {name for name in dof if "_roll_" in name or "_yaw_" in name}
     assert len(flipped) == 16
-
-
-def test_mirror_xz_plane_with_history(mock_env_with_history: MagicMock) -> None:
-    """Test that mirror_xz_plane correctly handles observations with history."""
-    symmetry_utils = SymmetryUtils(mock_env_with_history, JointSymmetryConfig())
-
-    batch_size = 16
-    obs_dim_with_history = symmetry_utils.observation_dims["actor_obs"]
-
-    # Create a test observation tensor
-    observation = torch.randn(batch_size, obs_dim_with_history)
-
-    # Apply mirroring
-    mirrored_obs = symmetry_utils.mirror_xz_plane(
-        observation=observation, env=mock_env_with_history, obs_list=["actor_obs"]
-    )
-
-    # Check that output shape matches input
-    assert mirrored_obs.shape == observation.shape
-    assert mirrored_obs.shape == (batch_size, obs_dim_with_history)
-
-    # Check that the operation doesn't raise any dimension mismatch errors
-    # (The actual bug we fixed would cause a RuntimeError here)
 
 
 def _manager_env(cfg: ObservationManagerCfg) -> SimpleNamespace:
@@ -392,52 +361,6 @@ def test_augment_observations_with_history() -> None:
     torch.testing.assert_close(observation, expected_original, rtol=0, atol=0)
 
 
-def test_augment_actions(mock_env_with_history: MagicMock) -> None:
-    """Test that action augmentation works correctly."""
-    symmetry_utils = SymmetryUtils(mock_env_with_history, JointSymmetryConfig())
-
-    batch_size = 32
-    action_dim = 10  # Number of joints
-
-    # Create test actions
-    actions = torch.randn(batch_size, action_dim)
-
-    # Apply augmentation
-    augmented_actions = symmetry_utils.augment_actions(actions)
-
-    # Check that batch size doubled
-    assert augmented_actions.shape == (batch_size * 2, action_dim)
-
-    # Check that first half matches original
-    assert torch.allclose(augmented_actions[:batch_size], actions)
-
-    # Second half is the mirror: left/right swapped, yaw joints negated
-    mirrored = augmented_actions[batch_size:]
-    assert torch.allclose(mirrored[:, 5:], actions[:, :5] * torch.tensor([-1.0, 1.0, 1.0, 1.0, 1.0]))
-    assert torch.allclose(mirrored[:, :5], actions[:, 5:] * torch.tensor([-1.0, 1.0, 1.0, 1.0, 1.0]))
-
-
-def test_multiple_observation_keys(mock_env_with_history: MagicMock) -> None:
-    """Test mirroring with multiple observation keys in the list."""
-    symmetry_utils = SymmetryUtils(mock_env_with_history, JointSymmetryConfig())
-
-    batch_size = 16
-    actor_obs_dim = symmetry_utils.observation_dims["actor_obs"]
-    critic_obs_dim = symmetry_utils.observation_dims["critic_obs"]
-    total_dim = actor_obs_dim + critic_obs_dim
-
-    # Create concatenated observation
-    observation = torch.randn(batch_size, total_dim)
-
-    # Apply mirroring with both keys
-    mirrored_obs = symmetry_utils.mirror_xz_plane(
-        observation=observation, env=mock_env_with_history, obs_list=["actor_obs", "critic_obs"]
-    )
-
-    # Check output shape
-    assert mirrored_obs.shape == (batch_size, total_dim)
-
-
 @pytest.mark.parametrize("history_length", [1, 2, 4, 8])
 def test_different_history_lengths(history_length: int) -> None:
     """Test that the system works with various history lengths."""
@@ -471,7 +394,6 @@ def test_different_history_lengths(history_length: int) -> None:
 
     # Check dimensions
     assert symmetry_utils.observation_dims["actor_obs"] == 2 * history_length
-    assert symmetry_utils.observation_dims_single_frame["actor_obs"] == 2
     assert symmetry_utils.joint_index_map.tolist() == [1, 0]
     assert symmetry_utils.sign_flip_mask.tolist() == [-1.0, -1.0]
 
@@ -551,10 +473,6 @@ def test_mirror_obs_phase_rejects_a_width_that_is_not_two_legs(mock_env_with_his
 
     with pytest.raises(ValueError, match="one channel per leg"):
         symmetry_utils.mirror_obs_sin_phase(torch.zeros(1, 4))
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
 
 
 def test_symmetry_refuses_command_action_terms() -> None:

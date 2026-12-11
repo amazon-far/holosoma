@@ -10,9 +10,6 @@ clipped and normalized — this sensor performs no preprocessing, it only reads.
 Reading is a plain memory copy, so it adds no measurable latency to the control
 loop.
 
-Implements :class:`~holosoma_inference.sensors.base.Sensor`, so a policy polls
-it through the same ``get_latest()`` seam as any other injected sensor.
-
 The block itself cannot say whether the producer is still writing, so the sensor
 can also follow the producer's heartbeat (see
 :mod:`~holosoma_inference.sensors.depth_heartbeat`) and report how stale the

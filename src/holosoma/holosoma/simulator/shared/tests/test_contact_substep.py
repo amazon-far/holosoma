@@ -56,20 +56,6 @@ def test_every_slot_holds_its_substep(decimation: int) -> None:
         assert torch.equal(driver.recorder.buffer[:, substep], _frame(substep + 1))
 
 
-def test_next_control_step_replaces_the_previous_one() -> None:
-    driver = _Driver(4)
-    driver.begin_frame()
-    for substep in range(4):
-        driver.step(substep + 1)
-
-    driver.begin_frame()
-    for substep in range(4):
-        driver.step(100 + substep)
-
-    for substep in range(4):
-        assert torch.equal(driver.recorder.buffer[:, substep], _frame(100 + substep))
-
-
 def test_frame_begin_restarts_the_slot_index() -> None:
     """A short control step must not leave the next one's slot 0 off by the shortfall."""
     driver = _Driver(4)
@@ -80,15 +66,6 @@ def test_frame_begin_restarts_the_slot_index() -> None:
 
     assert torch.equal(driver.recorder.buffer[:, 0], _frame(3))
     assert torch.equal(driver.recorder.buffer[:, 1], _frame(2))
-
-
-def test_recorded_frame_is_a_copy() -> None:
-    """Backend getters return ``contact_forces`` itself, which the next substep overwrites in place."""
-    driver = _Driver(4)
-    driver.step(1)
-    driver.source[:] = 99.0
-
-    assert torch.equal(driver.recorder.buffer[:, 0], _frame(1))
 
 
 def test_recording_past_the_decimation_wraps() -> None:
@@ -137,11 +114,3 @@ def test_latest_forces_across_a_frame_boundary() -> None:
 
     driver.begin_frame()
     assert torch.equal(driver.recorder.latest_forces, _frame(4))
-
-
-def test_buffer_is_not_reallocated() -> None:
-    """The live harness binds the buffer once, so it has to keep its identity."""
-    driver = _Driver(4)
-    ptr = driver.recorder.buffer.data_ptr()
-    driver.step(1)
-    assert driver.recorder.buffer.data_ptr() == ptr

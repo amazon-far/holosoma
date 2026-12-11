@@ -52,28 +52,11 @@ def test_resolve_body_indices_use_canonical_observation_order() -> None:
     assert idx.tolist() == [BODY_NAMES.index(n) for n in ("pelvis", "left_foot", "right_foot")]
 
 
-def test_resolve_body_indices_cache_hit_returns_same_tensor() -> None:
-    resolver = _resolver()
-
-    first = resolver.resolve_body_indices(["#feet"])
-    second = resolver.resolve_body_indices(("#feet",))
-
-    assert second is first
-
-
-def test_resolve_body_names_composes_tags_and_dedupes() -> None:
-    resolver = _resolver()
-
-    names = resolver.resolve_body_names(["#legs", "left_foot", "pelvis"])
-
-    assert names == ["pelvis", "left_hip_link", "right_hip_link", "left_foot", "right_foot"]
-
-
-def test_reordered_and_repeated_selections_share_canonical_indices() -> None:
+def test_equivalent_selections_share_cached_canonical_indices() -> None:
     resolver = _resolver()
     first = resolver.resolve_body_indices(["#feet", "pelvis"])
-    second = resolver.resolve_body_indices(["pelvis", "#feet", "pelvis"])
-    assert second is first
+    assert resolver.resolve_body_indices(("#feet", "pelvis")) is first
+    assert resolver.resolve_body_indices(["pelvis", "#feet", "pelvis"]) is first
     assert first.tolist() == [0, 3, 4]
 
 

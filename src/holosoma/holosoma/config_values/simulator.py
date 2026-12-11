@@ -52,7 +52,7 @@ mujoco = SIMULATOR_REGISTRY.add(
                 ),
                 render_mode="fake",
             ),
-            mujoco_backend=MujocoBackend.CLASSIC,  # Explicit for clarity
+            mujoco_backend=MujocoBackend.CLASSIC,
         ),
     ),
 )

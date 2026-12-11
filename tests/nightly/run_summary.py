@@ -49,14 +49,8 @@ TREND_METRICS = (
 )
 # Unit of the tracked metrics, appended to every figure. Change alongside the metric keys.
 TREND_UNIT = "s"
-# Each cell's heading links to a saved workspace view of that cell.
-# A view URL carries nothing but the view's identifier -- the cell filter lives in the
-# saved view rather than in the URL, so one view per cell is needed and no single base URL
-# can be narrowed to a cell. That identifier also only exists on the instance the view was
-# created on, so each one is named from the environment rather than here, in
-# `PERF_TREND_VIEW_URL_<cell>` (see `_trend_view_url`). Left unset, the link falls back to
-# the project the runs were read from, derived from a run's own URL and so correct on any
-# instance.
+# Each cell's heading links to the saved workspace view named by `PERF_TREND_VIEW_URL_<cell>`,
+# else to the runs' project (see `_trend_view_url` and the README).
 TREND_VIEW_URL_ENV_PREFIX = "PERF_TREND_VIEW_URL"
 TREND_VIEW_LABEL = "Performance trends"
 # Enough history to cover the longest comparison window and its predecessor.
@@ -71,10 +65,7 @@ TREND_DAILY_BASELINE_RUNS = 14
 # Whether a falling value is an improvement. True for a timing metric, false if the
 # tracked metrics are changed to something like throughput, where higher is better.
 TREND_LOWER_IS_BETTER = True
-# Verdict markers. Colour rather than direction: the figures either side of the arrow
-# already show which way the metric moved, so what the marker adds is whether that is
-# good or bad. Deliberately circles, not the squares the run-status legend uses, so the
-# two sets don't read as the same thing in one message.
+# Verdict markers: better / worse / flat (see the README).
 TREND_BETTER = "🟢"
 TREND_WORSE = "🔴"
 TREND_FLAT = "⚪"
@@ -199,8 +190,8 @@ def _run_exp_name(run: wandb.Run) -> str:
         return tag
     # Fallback for untagged runs: URL ends in nightly-<exp>-<simulator>[-multigpu]-<timestamp>.
     try:
-        if not run.url or run.url is None:
-            return "unknwon"
+        if not run.url:
+            return "unknown"
         return run.url.split("/")[6].split("-")[1]
     except (IndexError, AttributeError):
         return "unknown"
@@ -549,7 +540,7 @@ def post_summary_to_slack():
         summary_message += f"📊 [Wandb Report]({report_url})\n"
 
     run_url = f"{GITHUB_SERVER_URL}/{GITHUB_REPOSITORY}/actions/runs/{GITHUB_RUN_ID}"
-    summary_message += f"Build Link: [Githun Run {GITHUB_RUN_ID}]({run_url})"
+    summary_message += f"Build Link: [GitHub Run {GITHUB_RUN_ID}]({run_url})"
 
     trend_report = format_trend_report()
     if trend_report:
@@ -557,9 +548,6 @@ def post_summary_to_slack():
 
     nightly_runs = get_last_nightly_runs()
 
-    # Each failed run is labelled with its simulator + GPU count so the same
-    # experiment failing on different matrix dimensions (single- vs multi-GPU,
-    # mujoco vs isaacsim) shows up as distinct entries instead of duplicates.
     problem_runs = [run.failed_run_label() for run in nightly_runs if run.status not in HEALTHY_STATUSES]
 
     if problem_runs:

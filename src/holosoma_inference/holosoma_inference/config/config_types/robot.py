@@ -125,10 +125,9 @@ class RobotConfig:
     (goto-start) phase only, i.e. while ramping to the policy's start pose.
 
     >1.0 stiffens the hold during the ramp (a firmer move to the start pose)
-    while the policy phase keeps its own (ONNX/config) gains unchanged. 1.0
-    (default) preserves current behaviour exactly. Applied on top of the policy
-    gains, and composes with the runtime ``kp_level`` operator knob.
-    See ``BasePolicy.policy_action`` (get_ready branch).
+    while the policy phase keeps its own (ONNX/config) gains unchanged. Applied
+    on top of the policy gains, and composes with the runtime ``kp_level``
+    operator knob.
     """
 
     # =========================================================================
@@ -222,7 +221,6 @@ class RobotConfig:
 
     # =========================================================================
     # Deprecation candidates
-    # (I'm moving for parity with hydra, but I'd like to remove in the future)
     # =========================================================================
 
     dof_names_parallel_mech: tuple[str, ...] = ()

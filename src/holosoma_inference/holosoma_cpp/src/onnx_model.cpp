@@ -28,6 +28,11 @@ std::vector<int64_t> tensor_shape(const Ort::TypeInfo& info, const std::string& 
   return tensor.GetShape();
 }
 
+bool cuda_provider_available() {
+  const auto providers = Ort::GetAvailableProviders();
+  return std::find(providers.begin(), providers.end(), "CUDAExecutionProvider") != providers.end();
+}
+
 ModelSignature describe(Ort::Session& session, const std::string& path) {
   ModelSignature signature;
   Ort::AllocatorWithDefaultOptions allocator;
@@ -59,7 +64,7 @@ class OrtBackend final : public ModelBackend {
       : path_(path), backend_(backend), profiling_(!profile_prefix.empty()) {
     Ort::SessionOptions options;
     if (profiling_) options.EnableProfiling(profile_prefix.c_str());
-    // A single thread: these MLPs are tiny and a pool only adds wake-up jitter.
+    // Default to one intra-op thread: these MLPs are tiny and a pool only adds wake-up jitter.
     options.SetIntraOpNumThreads(intra_op_threads > 0 ? intra_op_threads : 1);
     options.SetInterOpNumThreads(1);
     options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
@@ -96,14 +101,10 @@ class OrtBackend final : public ModelBackend {
     }
   }
 
-  // What the session actually chose, not what was asked for: a CUDA request that silently lands
-  // on the CPU is exactly the failure this is here to make visible.
+  // The provider the session actually runs on, which can be the CPU for a CUDA request.
   const char* provider() const override {
     if (backend_ != Backend::kCuda) return "CPUExecutionProvider";
-    static const bool cuda = [] {
-      const auto providers = Ort::GetAvailableProviders();
-      return std::find(providers.begin(), providers.end(), "CUDAExecutionProvider") != providers.end();
-    }();
+    static const bool cuda = cuda_provider_available();
     return cuda ? "CUDAExecutionProvider" : "CPUExecutionProvider";
   }
 
@@ -144,10 +145,8 @@ bool backend_available(Backend backend) {
 #else
       return false;
 #endif
-    case Backend::kCuda: {
-      const auto providers = Ort::GetAvailableProviders();
-      return std::find(providers.begin(), providers.end(), "CUDAExecutionProvider") != providers.end();
-    }
+    case Backend::kCuda:
+      return cuda_provider_available();
     default:
       return true;
   }
@@ -209,7 +208,6 @@ std::string OnnxModel::finish_profile() {
 const char* OnnxModel::provider() const { return backend_->provider(); }
 
 std::string onnx_runtime_version() { return Ort::GetVersionString(); }
-std::vector<std::string> onnx_available_providers() { return Ort::GetAvailableProviders(); }
 
 const TensorInfo* OnnxModel::find_input(const std::string& name) const {
   for (const auto& info : inputs_) {

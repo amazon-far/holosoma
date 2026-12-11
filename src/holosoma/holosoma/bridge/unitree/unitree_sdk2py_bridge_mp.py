@@ -3,29 +3,9 @@
 Runs the CycloneDDS-touching half of :class:`UnitreeSdk2Bridge` in a spawned child process so the
 ``unitree_interface`` C++ binding never shares an address space with the simulator's in-process
 ``rclpy`` (ROS2 sensor egress). Both bundle CycloneDDS; loading them into one process heap-corrupts
-at SDK init ("free(): invalid pointer"). This mirrors the inference side's
-``holosoma_inference.sdk.unitree.unitree_interface_mp`` — same spawn/RPC/teardown pattern.
+at SDK init ("free(): invalid pointer"). PD torques stay in the parent, against live simulator state.
 
-Unlike the inference proxy (which runs its *entire* self-contained interface in the child), this
-bridge is coupled to live simulator torch/GPU state and writes PD torques back into the sim, so that
-half MUST stay in the parent. Only the four DDS operations move to the child:
-
-    * constructing ``UnitreeInterface`` (opens CycloneDDS),
-    * ``publish_low_state``       (parent computes the fields from sim state, ships plain lists),
-    * ``publish_odom_state``      (parent computes base odom from sim state, ships plain lists),
-    * ``read_incoming_command``   (child polls DDS, ships a picklable command back),
-    * ``publish_wireless_controller`` (parent reads the joystick, ships the axes/keys).
-
-Each round trip blocks the simulator's step thread while the child is scheduled, so the publishes
-are queued and sent together with the command read as a single batched request per transport update
-(see ``transport_exchange``); the child still runs them one at a time, in the order they were
-queued.
-
-``compute_torques`` and every ``_get_*`` simulator read stay inherited from :class:`UnitreeSdk2Bridge`
-unchanged: the parent-side ``self.low_cmd`` is a picklable :class:`LowCommand` carrying exactly the
-attributes ``compute_torques`` reads (``tau_ff``/``kp``/``kd``/``q_target``/``dq_target``). The
-command object remains cached between child-process polls while inherited PD feedback recomputes
-against fresh simulator state on every physics step.
+The publishes of one transport update are batched with the command read into a single round trip.
 """
 
 from __future__ import annotations
@@ -61,11 +41,7 @@ class UnitreeMpSdk2Bridge(UnitreeSdk2Bridge):
 
     def _init_sdk_components(self) -> None:
         """Spawn the DDS child; keep only picklable, binding-free stand-ins in the parent."""
-        robot_type = self.sdk_robot_type
-        if robot_type not in self.SUPPORTED_ROBOT_TYPES:
-            raise ValueError(f"Invalid robot type '{robot_type}'. Unitree SDK supports: {self.SUPPORTED_ROBOT_TYPES}")
-
-        interface_name = self.bridge_config.interface or "eth0"
+        robot_type, interface_name = self._robot_type_and_interface()
         dds_config = self.bridge_config.dds_config
 
         ctx = mp.get_context("spawn")

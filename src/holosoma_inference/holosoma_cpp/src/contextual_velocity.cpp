@@ -98,7 +98,7 @@ class VelocityFamily final : public Family {
   // Clears the action feedback, the command and both memories (proprio
   // history reads zero, the depth memory refills from the next frame), as an
   // episode start in training. The fixed-arm side is a held operator mode and
-  // survives a reset, as in the reviewed kernel.
+  // survives a reset.
   void Reset() override {
     std::fill(last_action_.begin(), last_action_.end(), 0.f);
     command_ = {};
@@ -234,7 +234,7 @@ VelocityFamily::VelocityFamily(std::shared_ptr<OnnxModel> model, const Spec &spe
   if (spec_.kp || spec_.kd)
     throw std::invalid_argument(
         "a continuous velocity policy runs on the gains its model was trained with; remove the configured gains");
-  // The contract was reviewed with IMU-frame gravity; an explicit chain overrides it.
+  // Gravity defaults to the IMU frame; an explicit chain overrides it.
   chain_ = ResolveChain(options.imu_to_obs_joint_chain.value_or(decltype(options.imu_to_obs_joint_chain)::value_type{}),
                         spec_.joints);
 
@@ -318,7 +318,6 @@ VelocityFamily::VelocityFamily(std::shared_ptr<OnnxModel> model, const Spec &spe
     // family assembles for it.
     const auto &terms = c.Required("actor_observation_terms");
     const auto &dims = c.Object("actor_observation_term_dims", c.Required("actor_observation_term_dims"));
-    const Json no_scales = Json::object();
     const auto *scales = c.Optional("actor_observation_scales");
     if (scales) c.Object("actor_observation_scales", *scales);
     if (!terms.is_array() || terms.empty()) c.Fail("actor_observation_terms", "must be a nonempty list of term names");

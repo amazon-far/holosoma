@@ -37,53 +37,8 @@ def logging_helper(mock_writer: MagicMock) -> LoggingHelper:
     )
 
 
-@pytest.fixture
-def prefixed_logging_helper(mock_writer: MagicMock) -> LoggingHelper:
-    """Fixture providing a LoggingHelper instance with a prefix."""
-    return LoggingHelper(
-        writer=mock_writer,
-        log_dir="/tmp/test_logs",
-        num_envs=2,
-        num_steps_per_env=10,
-        num_learning_iterations=100,
-        device="cpu",
-        prefix="test_prefix/",
-    )
-
-
-def test_prefix_in_logging(
-    prefixed_logging_helper: LoggingHelper, mock_writer: MagicMock, mock_wandb: MagicMock
-) -> None:
-    """Test that the prefix is properly added to all logged metrics."""
-    # Add episode info
-    prefixed_logging_helper.ep_infos = [{"test_metric": torch.tensor([1.0], device=prefixed_logging_helper.device)}]
-
-    # Call post_epoch_logging with some test data
-    prefixed_logging_helper.post_epoch_logging(
-        it=0,
-        loss_dict={"test_loss": 0.5},
-        extra_log_dicts={"test_section": {"test_metric": 1.0}},
-    )
-
-    # Check that the prefix was added to all logged metrics
-    expected_calls = [
-        "test_prefix/Loss/test_loss",
-        "test_prefix/Perf/total_fps",
-        "test_prefix/Perf/collection_time",
-        "test_prefix/Perf/learning_time",
-        "test_prefix/Train/num_samples",
-        "test_prefix/test_section/test_metric",
-        "test_prefix/Episode/test_metric",
-    ]
-
-    # Verify all expected calls were made to writer.add_scalar
-    actual_calls = [call[0][0] for call in mock_writer.add_scalar.call_args_list]
-    for expected in expected_calls:
-        assert expected in actual_calls
-
-
-def test_no_prefix_logging(logging_helper: LoggingHelper, mock_writer: MagicMock, mock_wandb: MagicMock) -> None:
-    """Test that logging works correctly without a prefix."""
+def test_logged_scalar_keys(logging_helper: LoggingHelper, mock_writer: MagicMock, mock_wandb: MagicMock) -> None:
+    """Test that the loss, perf, train, extra and episode metrics reach the writer under their section keys."""
     # Add episode info
     logging_helper.ep_infos = [{"test_metric": torch.tensor([1.0], device=logging_helper.device)}]
 
@@ -94,7 +49,6 @@ def test_no_prefix_logging(logging_helper: LoggingHelper, mock_writer: MagicMock
         extra_log_dicts={"test_section": {"test_metric": 1.0}},
     )
 
-    # Check that metrics were logged without prefix
     expected_calls = [
         "Loss/test_loss",
         "Perf/total_fps",
@@ -148,16 +102,14 @@ def test_episode_stats_update(logging_helper: LoggingHelper) -> None:
     assert logging_helper.raw_ep_infos[0]["raw_test_metric"].item() == 2.0
 
 
-def test_wandb_logging(prefixed_logging_helper: LoggingHelper, mock_wandb: MagicMock) -> None:
+def test_wandb_logging(logging_helper: LoggingHelper, mock_wandb: MagicMock) -> None:
     """Test that metrics are properly logged to wandb when available."""
     # Add some episode info to avoid empty list error
-    prefixed_logging_helper.ep_infos = [{"test_metric": torch.tensor([1.0], device=prefixed_logging_helper.device)}]
-    prefixed_logging_helper.raw_ep_infos = [
-        {"raw_test_metric": torch.tensor([2.0], device=prefixed_logging_helper.device)}
-    ]
+    logging_helper.ep_infos = [{"test_metric": torch.tensor([1.0], device=logging_helper.device)}]
+    logging_helper.raw_ep_infos = [{"raw_test_metric": torch.tensor([2.0], device=logging_helper.device)}]
 
     # Call post_epoch_logging with some test data
-    prefixed_logging_helper.post_epoch_logging(
+    logging_helper.post_epoch_logging(
         it=0,
         loss_dict={"test_loss": 0.5},
         extra_log_dicts={"test_section": {"test_metric": 1.0}},
@@ -166,28 +118,26 @@ def test_wandb_logging(prefixed_logging_helper: LoggingHelper, mock_wandb: Magic
     # Verify wandb.log was called with the correct data
     mock_wandb.log.assert_called_once()
     logged_data = mock_wandb.log.call_args[0][0]
-    assert "test_prefix/Loss/test_loss" in logged_data
-    assert "test_prefix/test_section/test_metric" in logged_data
-    assert "test_prefix/Episode/test_metric" in logged_data
-    assert "test_prefix/RawEpisode/raw_test_metric" in logged_data
+    assert "Loss/test_loss" in logged_data
+    assert "test_section/test_metric" in logged_data
+    assert "Episode/test_metric" in logged_data
+    assert "RawEpisode/raw_test_metric" in logged_data
     assert logged_data["global_step"] == 0
 
 
-def test_save_checkpoint_artifact(
-    prefixed_logging_helper: LoggingHelper, mock_wandb: MagicMock, tmp_path: Path
-) -> None:
+def test_save_checkpoint_artifact(logging_helper: LoggingHelper, mock_wandb: MagicMock, tmp_path: Path) -> None:
     """Test that checkpoints are properly saved and logged to wandb."""
     # Create a temporary directory for the test
     log_dir = tmp_path / "test_logs"
     log_dir.mkdir()
-    prefixed_logging_helper.log_dir = str(log_dir)
+    logging_helper.log_dir = str(log_dir)
 
     # Create test state dict
     state_dict = {"test_param": torch.tensor([1.0])}
     checkpoint_path = log_dir / "checkpoint.pt"
 
     # Save checkpoint
-    prefixed_logging_helper.save_checkpoint_artifact(state_dict, str(checkpoint_path))
+    logging_helper.save_checkpoint_artifact(state_dict, str(checkpoint_path))
 
     # Verify wandb.save was called with correct path
     mock_wandb.save.assert_called_once()

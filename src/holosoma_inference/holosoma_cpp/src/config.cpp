@@ -303,7 +303,7 @@ RuntimeConfig parse_runtime(const YAML::Node& node, const std::string& path) {
   if (!backend.empty()) {
     runtime.backend = parse_backend(backend);
     if (use_gpu && runtime.backend == Backend::kCpu)
-      throw std::runtime_error(path + ": use_gpu is true but backend is cpu; name one or the other");
+      throw ConfigError(path + ": use_gpu is true but backend is cpu; name one or the other");
   } else if (use_gpu) {
     runtime.backend = Backend::kCuda;
   }
@@ -472,7 +472,7 @@ Backend parse_backend(const std::string& name) {
   if (name == "cpu") return Backend::kCpu;
   if (name == "cuda") return Backend::kCuda;
   if (name == "tensorrt" || name == "trt") return Backend::kTensorRt;
-  throw std::runtime_error("unknown inference backend '" + name + "'; expected cpu, cuda or tensorrt");
+  throw ConfigError("unknown inference backend '" + name + "'; expected cpu, cuda or tensorrt");
 }
 
 bool InferenceConfig::is_wbt() const {

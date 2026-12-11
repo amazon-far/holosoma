@@ -97,14 +97,9 @@ def fake_ros2(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         created_nodes.append(node)
         return node
 
-    def _spin_once(*_args: Any, **_kwargs: Any) -> None:
-        return None
-
     rclpy.init = _init  # type: ignore[attr-defined]
     rclpy.create_node = _create_node  # type: ignore[attr-defined]
-    rclpy.spin_once = _spin_once  # type: ignore[attr-defined]
 
-    # Plugins now own a private SingleThreadedExecutor per spin thread.
     class _FakeExecutor:
         def __init__(self, *, context: Any = None) -> None:
             self.node: Any = None
@@ -291,7 +286,7 @@ class _Msg:
 
 def test_clock_publish_plugin_publishes_sim_time_on_physics_phase(fake_ros2: dict[str, Any]) -> None:
     sim = _FakeSim(sim_time=2.5)
-    plugin = _build_plugin(sim, ClockPublishPluginConfig(topic="/clock"))
+    _build_plugin(sim, ClockPublishPluginConfig(topic="/clock"))
     node = fake_ros2["nodes"][0]
 
     # It fires on POST_STEP (freshest sim time), not the control phase.
@@ -306,7 +301,6 @@ def test_clock_publish_plugin_publishes_sim_time_on_physics_phase(fake_ros2: dic
     # CLOSE tears the node down.
     sim.hooks.emit(Phase.CLOSE)
     assert node.destroyed
-    assert plugin is not None
 
 
 def test_gantry_control_applies_each_topic_independently(fake_ros2: dict[str, Any]) -> None:
@@ -367,16 +361,6 @@ def test_gantry_control_applies_each_topic_independently(fake_ros2: dict[str, An
 
     sim.hooks.emit(Phase.CLOSE)
     assert node.destroyed
-
-
-_GANTRY_TOPIC_CASES = [
-    ("position_topic", "subscription", "Point"),
-    ("length_topic", "subscription", "Float64"),
-    ("enabled_topic", "subscription", "Bool"),
-    ("position_readback_topic", "publisher", "Point"),
-    ("length_readback_topic", "publisher", "Float64"),
-    ("enabled_readback_topic", "publisher", "Bool"),
-]
 
 
 def test_gantry_control_does_not_publish_without_virtual_gantry(fake_ros2: dict[str, Any]) -> None:

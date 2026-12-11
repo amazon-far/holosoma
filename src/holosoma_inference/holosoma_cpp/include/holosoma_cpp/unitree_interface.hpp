@@ -21,6 +21,4 @@ std::string detect_robot_interface();
 std::unique_ptr<RobotInterface> make_unitree_interface(const RobotConfig& robot, int domain_id,
                                                        const std::string& network_interface);
 
-bool unitree_sdk_available();
-
 }  // namespace holosoma

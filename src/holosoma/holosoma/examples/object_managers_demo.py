@@ -1,62 +1,28 @@
 """End-to-end example: the object-aware managers on a scene of free + static + scene-file bodies.
 
-This is a runnable, self-documenting tour of the scene-asset + object-manager features. It
-builds a REAL, fully-managed locomotion environment (the same production path training uses —
-``cfg.create_task()``, NO shims) on a scene that mixes every asset kind, then drives each
-manager-layer feature in turn and narrates what happened. Reading the printed output (or this
-source) shows how the pieces compose in a real setup. It is backend-switchable: sections 1-4 are
-identical code on all four backends (only ``--backend`` changes); section 5 (physics DR)
-dispatches per backend and reads the result back on MuJoCo.
+Builds a fully managed locomotion environment through ``cfg.create_task()`` on a scene that mixes every
+asset kind, then drives each manager-layer feature in turn and prints what happened. Sections 1-4 are the
+same code on all three backends; section 5 dispatches per backend and reads the result back on MuJoCo.
 
-What it demonstrates, in order:
-
-  1. SCENE SPAWN — a declarative ``SceneConfig`` (sibling of robot/terrain) spawns standalone
-     rigid bodies (a free box, a free box with a configured initial velocity, a static pillar)
-     AND a 1->N scene FILE that expands into a free + a static body. Every body is addressed by
-     its ObjectRegistry name through the unified actor API ``get_actor_states(names, env_ids)``.
-
-  2. OBJECT OBSERVATIONS — the task-independent base-frame observation terms
-     (``object_pos_b`` / ``object_quat_b`` / ``object_lin_vel_b`` / ``object_ang_vel_b``) are
-     wired into the env's REAL ``ObservationManager`` as an ``object_obs`` group and computed via
-     ``env.observation_manager.step()``. The group's dimension (k * N for N free bodies) is
-     MEASURED by the manager, not declared — so the same term config works for any object count.
-
-  3. EPISODE RESET — ``env.reset_envs_idx(env_ids)`` runs the real per-env reset chain;
-     ``BaseTask._reset_objects_callback`` restores every free body to its configured initial pose
-     AND initial velocity (so a body set to start moving re-starts moving). Static bodies untouched.
-
-  4. POSE JITTER ON RESET — ``jitter_object_pose_on_reset`` is wired into the env's REAL
-     ``RandomizationManager`` as a *reset* term, so step 3's reset already ran it: each free body's
-     XY/yaw is perturbed per env (around the baseline reset pose) while its velocity is preserved.
-     Omitting the term gives a clean deterministic reset; eval disables the manager, so eval is clean.
-
-  5. PHYSICS DR — the object mass / material(friction) / inertia randomizers are wired as the
-     RandomizationManager's *setup* terms, so the manager APPLIES them once at env build (the demo
-     never calls a term directly — it sets config and reads the result back). Each term dispatches
-     per backend: on MuJoCo (Warp GPU + Classic CPU) every property routes through the shared
-     ``randomize_field`` chokepoint, while IsaacSim uses isaaclab event helpers against the live
-     USD stage. Mass, friction, and inertia are ALL cross-backend.
-     The demo reads mass + friction back from the live model on MuJoCo (verifying they landed in
-     the configured bands); on IsaacSim it reports which setup terms the manager ran (the
-     per-backend physics effect is asserted in the dedicated DR tests).
+  1. Scene spawn: a ``SceneConfig`` spawns standalone rigid bodies (free, free with an initial velocity,
+     static) and a scene file that expands into a free and a static body, all addressed by registry name.
+  2. Object observations: the base-frame object terms run as an ``object_obs`` group in the env's
+     ``ObservationManager``, which measures the group's k * N dimension.
+  3. Episode reset: ``env.reset_envs_idx(env_ids)`` restores every free body's initial pose and velocity
+     and leaves static bodies alone.
+  4. Pose jitter on reset: ``jitter_object_pose_on_reset`` is a ``RandomizationManager`` reset term, so
+     step 3 already perturbed each free body's XY/yaw per env while keeping its velocity.
+  5. Physics DR: the object mass / material / inertia randomizers are setup terms applied at env build.
+     MuJoCo reads mass and friction back from the live model; IsaacSim reports which setup terms ran.
 
 Run it (MuJoCo CPU needs no GPU; the others need their SDK + a CUDA device):
 
-    # MuJoCo, single env, CPU classic backend:
     python -m holosoma.examples.object_managers_demo --backend mujoco
-
-    # MuJoCo Warp, 4 envs, GPU (per-env randomization is visible with >1 env):
     python -m holosoma.examples.object_managers_demo --backend mjwarp --num-envs 4
-
-    # Isaac backends (need the respective SDK):
     python -m holosoma.examples.object_managers_demo --backend isaacsim --num-envs 4
-    python -m holosoma.examples.object_managers_demo --backend isaacsim
 
-The scene is the ``object-managers-demo`` preset (``config_values/scene.py``); it is also
-selectable from the normal CLI, e.g. ``run_sim.py simulator:mujoco scene:object-managers-demo``.
-
-Exits 0 on success, non-zero on failure, so it doubles as a smoke test (see
-``tests/simulators/mujoco/test_object_managers_demo.py``).
+The scene is the ``object-managers-demo`` preset (``config_values/scene.py``); it is also selectable from
+the normal CLI, e.g. ``run_sim.py simulator:mujoco scene:object-managers-demo``. Exits 0 on success.
 """
 
 from __future__ import annotations
@@ -80,27 +46,17 @@ _BACKENDS = {
     "isaacsim": ("isaacsim", "cuda:0"),
 }
 
-# The four base-frame object observation terms, as a reusable group config. Each defaults to
-# "all registered free bodies", so the group is object-count- and scene-agnostic; the manager
-# measures the resulting k*N dimension at init.
+# Each object observation term defaults to every registered free body, so the group fits any scene.
 _OBJ_OBS_TERMS = "holosoma.managers.observation.terms.objects"
 # The pose-jitter randomization reset term.
 _OBJ_RAND = "holosoma.managers.randomization.terms.objects"
 
 
 def _experiment_config(backend: str, num_envs: int, headless: bool) -> ExperimentConfig:
-    """Build the ExperimentConfig for the demo: the g1_29dof locomotion preset, retargeted to the
-    chosen backend + the object-managers demo scene, with the object managers wired in PURELY via
-    config — the env then runs them through its real manager stack, exactly as training does:
+    """Return the g1_29dof locomotion preset on ``backend`` and the demo scene, with the object managers wired in.
 
-    - object observation terms -> a new ``object_obs`` group on the ObservationManager (its OWN
-      group, not actor/critic, so it doesn't perturb the policy's fixed obs dimension);
-    - object physics-DR terms (mass / material / inertia) -> the RandomizationManager's
-      ``setup_terms`` (the manager applies them once at env build, like any startup randomizer);
-    - the pose-jitter term -> the RandomizationManager's ``reset_terms`` (runs on every reset).
-
-    The demo never calls a randomization term directly — it sets config knobs and lets the
-    managers drive, then reads the results back.
+    The object observation terms get their own ``object_obs`` group, so the policy's actor/critic dimensions
+    are unchanged.
     """
     from holosoma.config_types.observation import ObsGroupCfg, ObsTermCfg
     from holosoma.config_types.randomization import RandomizationTermCfg
@@ -169,9 +125,7 @@ def _experiment_config(backend: str, num_envs: int, headless: bool) -> Experimen
         func=f"{_OBJ_RAND}:jitter_object_pose_on_reset",
         params={"xy_range": 0.1, "yaw_range": 0.3, "enabled": True},
     )
-    # ignore_unsupported=True: a backend that can't do a given randomizer is skipped (and listed
-    # in the manager's _failed_randomizers) rather than crashing the build. The object DR terms
-    # are cross-backend, so nothing is skipped here today — this just keeps the demo robust.
+    # A randomizer the backend can't apply is skipped and listed in _failed_randomizers.
     randomization = dataclasses.replace(
         base.randomization, setup_terms=setup_terms, reset_terms=reset_terms, ignore_unsupported=True
     )
@@ -252,7 +206,7 @@ def run_demo(backend: str, num_envs: int, headless: bool = True) -> int:
         # (our jitter term perturbs the pose). We snapshot before/after one reset and check both.
         _section("3. EPISODE RESET — reset_envs_idx restores pose + configured velocity (real chain)")
         moving = "moving_box"
-        want_vel = sim.get_actor_initial_velocities([moving], env_ids)[0]  # type: ignore[attr-defined]  # [6], configured
+        want_vel = sim.get_actor_initial_velocities([moving], env_ids)[0]  # [6], configured
         before_reset = {nm: sim.get_actor_states([nm], env_ids).clone() for nm in free_names}
         static_before = sim.get_actor_states([static_names[0]], env_ids)[:, :2].clone()
 

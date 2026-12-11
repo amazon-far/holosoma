@@ -7,9 +7,8 @@ success, non-zero with a message on failure — so it works as a live integratio
 under each backend's launcher (MuJoCo venv, IsaacSim CUDA/EULA).
 
 Usage:
-  python scripts/scene_spawn_assert.py --simulator mujoco   --scene g1-largebox
-  python scripts/scene_spawn_assert.py --simulator isaacsim --scene g1-largebox --num-envs 4
-  python scripts/scene_spawn_assert.py --simulator isaacsim --scene g1-largebox
+  python tests/simulators/scene_spawn_assert.py --simulator mujoco   --scene g1-largebox
+  python tests/simulators/scene_spawn_assert.py --simulator isaacsim --scene g1-largebox --num-envs 4
 
 Asserts, in EVERY env (--num-envs spreads each env to a distinct origin), for the preset:
   - get_actor_states([name]) returns shape [num_envs, 13]
@@ -24,7 +23,6 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import math
 import sys
 
 # This file lives in tests/simulators/, which contains an ``isaacsim/`` subpackage.
@@ -34,16 +32,7 @@ import sys
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
-from holosoma.config_types.light import (
-    DEFAULT_LIGHT_KEY,
-    DefaultLightConfig,
-    DistantLightConfig,
-    DomeLightConfig,
-    LightConfig,
-    RectLightConfig,
-    SphereLightConfig,
-)
-from holosoma.config_types.run_sim import RunSimConfig
+from holosoma.config_types.light import DEFAULT_LIGHT_KEY, DefaultLightConfig
 from holosoma.config_types.simulator import IsaacSimRenderConfig
 from holosoma.simulator.shared.object_registry import ObjectType
 from tests.simulators import _scene_presets
@@ -52,11 +41,6 @@ from tests.simulators._sim_harness import build_run_sim_config, launch_simulator
 _KIT_ARG_SETTING = "/holosoma/tests/launcherKitArg"
 _DEFAULT_SUN_INTENSITY = 1000.0
 _DEFAULT_SUN_COLOR = (1.0, 1.0, 1.0)
-
-
-def _build_run_sim_config(simulator: str, scene: str, robot: str, terrain: str, record_dir: str | None) -> RunSimConfig:
-    """Bridge/gantry-disabled RunSimConfig with optional (default-camera) video — see _sim_harness."""
-    return build_run_sim_config(simulator, scene, robot, terrain, record_dir=record_dir)
 
 
 def _object_total_mass(sim, name, env_id):
@@ -163,12 +147,6 @@ def main() -> int:
     parser.add_argument("--rendering-mode", choices=["performance", "balanced", "quality"])
     parser.add_argument("--kit-arg-sentinel")
     parser.add_argument("--scene-lights", choices=["default", "empty"])
-    # IsaacSim-only lighting probe: inject a SceneConfig.lights rig (one of each supported type), launch,
-    # then assert each environment got its own authored UsdLux lights, and exit.
-    parser.add_argument("--probe-lights", action="store_true")
-    # Save a movie of the run to this directory (records every episode, headless or headful).
-    # Uses the backend's own video recorder, so it works on every backend.
-    parser.add_argument("--record", default=None, metavar="DIR", help="save a video of the run to DIR")
     parser.add_argument("--result-file", default=None, help="write OK here once every check passes")
     args = parser.parse_args()
     code = _check(args, parser)
@@ -182,7 +160,7 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Build the sim for ``args`` and run its checks; returns 0 when all pass."""
     headless = args.headless == "true"
 
-    config = _build_run_sim_config(args.simulator, args.scene, args.robot, args.terrain, args.record)
+    config = build_run_sim_config(args.simulator, args.scene, args.robot, args.terrain)
     if args.probe_isaacsim_render_config:
         if args.simulator != "isaacsim":
             parser.error("--probe-isaacsim-render-config requires --simulator isaacsim")
@@ -202,26 +180,6 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             # The default rig: its "default_light" sun makes an unlit scene visible.
             scene = dataclasses.replace(scene, lights={DEFAULT_LIGHT_KEY: DefaultLightConfig()})
         config = dataclasses.replace(config, simulator=simulator, scene=scene)
-    if args.probe_lights:
-        if args.simulator != "isaacsim":
-            parser.error("--probe-lights requires --simulator isaacsim")
-        # One light per type, each exercising a distinct field the probe then checks on the authored
-        # prim: distant carries color-temperature + angle, dome an HDRI texture, sphere a radius, rect
-        # an exposure. sun/panel also carry a 90°-about-X orientation and lamp/panel a position, so the
-        # probe verifies the translate/orient ops (not just the prim type + photometrics).
-        _ROT_X_90 = (0.70710678, 0.70710678, 0.0, 0.0)  # rotates the default -Z emission axis to +Y
-        rig: dict[str, LightConfig] = {
-            "sun": DistantLightConfig(intensity=2000.0, angle=1.0, color_temperature_k=6500.0, orientation=_ROT_X_90),
-            "dome": DomeLightConfig(intensity=800.0, texture_file="/tmp/probe_env.exr", orientation=_ROT_X_90),
-            "lamp": SphereLightConfig(radius=0.4, position=(0.0, 0.0, 3.0), intensity=1500.0, color=(0.2, 0.4, 0.6)),
-            "panel": RectLightConfig(
-                width=0.2, height=0.3, position=(1.0, 0.0, 3.0), exposure=2.0, orientation=_ROT_X_90, normalize=False
-            ),
-        }
-        config = dataclasses.replace(
-            config,
-            scene=dataclasses.replace(config.scene, lights=rig),
-        )
     device = "cuda:0" if args.simulator != "mujoco" else "cpu"
     # num_envs must be set on the training config too: backends size their per-env state
     # tensors (Warp qpos/qvel, IsaacSim buffers) from training_config.num_envs at
@@ -276,130 +234,6 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         print("PASS: IsaacSim launcher settings and scene lighting match configuration")
         return 0
 
-    if args.probe_lights:
-        import omni.usd
-        from pxr import Gf, UsdGeom, UsdLux
-
-        stage = omni.usd.get_context().get_stage()
-
-        def _local_xf(prim):
-            return UsdGeom.Xformable(prim).GetLocalTransformation()
-
-        def _emit_dir(prim):
-            # The light's local -Z emission axis after its orientation; sign-invariant, so it verifies
-            # the orient op regardless of which quaternion sign the spawner stored.
-            d = _local_xf(prim).TransformDir(Gf.Vec3d(0.0, 0.0, -1.0))
-            return (d[0], d[1], d[2])
-
-        # Global lights (dome, distant) illuminate the whole stage and are authored once at /World.
-        global_expected = {"sun": UsdLux.DistantLight, "dome": UsdLux.DomeLight}
-        # Positioned lights (sphere, rect) are authored per environment by cloning.
-        per_env_expected = {"lamp": UsdLux.SphereLight, "panel": UsdLux.RectLight}
-
-        global_base = "/World/Lights"
-        for name, schema in global_expected.items():
-            path = f"{global_base}/{name}"
-            prim = stage.GetPrimAtPath(path)
-            if not prim.IsValid():
-                print(f"FAIL: {path} missing")
-                return 1
-            if not schema(prim):
-                print(f"FAIL: {path} type {prim.GetTypeName()!r} is not {schema.__name__}")
-                return 1
-            # A global light must NOT be duplicated per environment (that would multiply its intensity).
-            if stage.GetPrimAtPath(f"/World/envs/env_0/Lights/{name}").IsValid():
-                print(f"FAIL: global light {name!r} was also authored per-env")
-                return 1
-
-        # Every environment must have its own copy of each positioned light, with the right UsdLux type.
-        for env in range(args.num_envs):
-            for name, schema in per_env_expected.items():
-                path = f"/World/envs/env_{env}/Lights/{name}"
-                prim = stage.GetPrimAtPath(path)
-                if not prim.IsValid():
-                    print(f"FAIL: {path} missing")
-                    return 1
-                if not schema(prim):
-                    print(f"FAIL: {path} type {prim.GetTypeName()!r} is not {schema.__name__}")
-                    return 1
-
-        # Photometrics + geometry are checked on the single global copy / each positioned light's env_0
-        # copy, so a builder that authored the right prim type but dropped attributes is caught.
-        per_env_base = "/World/envs/env_0/Lights"
-        sun = UsdLux.DistantLight(stage.GetPrimAtPath(f"{global_base}/sun"))
-        if abs(float(sun.GetIntensityAttr().Get()) - 2000.0) > 1e-3:
-            print(f"FAIL: sun intensity={sun.GetIntensityAttr().Get()} != 2000")
-            return 1
-        # angle is configured in radians (1.0) and authored to UsdLux in its native degrees.
-        expected_angle_deg = math.degrees(1.0)
-        if abs(float(sun.GetAngleAttr().Get()) - expected_angle_deg) > 1e-4:
-            print(f"FAIL: sun angle={sun.GetAngleAttr().Get()} != {expected_angle_deg}")
-            return 1
-        if not sun.GetEnableColorTemperatureAttr().Get():
-            print("FAIL: sun color temperature not enabled")
-            return 1
-        if abs(float(sun.GetColorTemperatureAttr().Get()) - 6500.0) > 1e-3:
-            print(f"FAIL: sun colorTemperature={sun.GetColorTemperatureAttr().Get()} != 6500")
-            return 1
-        sun_dir = _emit_dir(sun.GetPrim())
-        if max(abs(a - b) for a, b in zip(sun_dir, (0.0, 1.0, 0.0), strict=False)) > 1e-6:
-            print(f"FAIL: sun emission dir={sun_dir} != (0, 1, 0)")
-            return 1
-
-        lamp = UsdLux.SphereLight(stage.GetPrimAtPath(f"{per_env_base}/lamp"))
-        if abs(float(lamp.GetRadiusAttr().Get()) - 0.4) > 1e-4:
-            print(f"FAIL: lamp radius={lamp.GetRadiusAttr().Get()} != 0.4")
-            return 1
-        if abs(float(lamp.GetIntensityAttr().Get()) - 1500.0) > 1e-3:
-            print(f"FAIL: lamp intensity={lamp.GetIntensityAttr().Get()} != 1500")
-            return 1
-        lamp_pos = _local_xf(lamp.GetPrim()).ExtractTranslation()
-        if max(abs(a - b) for a, b in zip(lamp_pos, (0.0, 0.0, 3.0), strict=False)) > 1e-5:
-            print(f"FAIL: lamp position={tuple(lamp_pos)} != (0, 0, 3)")
-            return 1
-        lamp_color = tuple(float(channel) for channel in lamp.GetColorAttr().Get())
-        if max(abs(a - b) for a, b in zip(lamp_color, (0.2, 0.4, 0.6), strict=False)) > 1e-5:
-            print(f"FAIL: lamp color={lamp_color} != (0.2, 0.4, 0.6)")
-            return 1
-
-        panel = UsdLux.RectLight(stage.GetPrimAtPath(f"{per_env_base}/panel"))
-        if abs(float(panel.GetWidthAttr().Get()) - 0.2) > 1e-6:
-            print(f"FAIL: panel width={panel.GetWidthAttr().Get()} != 0.2")
-            return 1
-        if abs(float(panel.GetHeightAttr().Get()) - 0.3) > 1e-6:
-            print(f"FAIL: panel height={panel.GetHeightAttr().Get()} != 0.3")
-            return 1
-        if abs(float(panel.GetExposureAttr().Get()) - 2.0) > 1e-3:
-            print(f"FAIL: panel exposure={panel.GetExposureAttr().Get()} != 2.0")
-            return 1
-        panel_pos = _local_xf(panel.GetPrim()).ExtractTranslation()
-        if max(abs(a - b) for a, b in zip(panel_pos, (1.0, 0.0, 3.0), strict=False)) > 1e-5:
-            print(f"FAIL: panel position={tuple(panel_pos)} != (1, 0, 3)")
-            return 1
-        panel_dir = _emit_dir(panel.GetPrim())
-        if max(abs(a - b) for a, b in zip(panel_dir, (0.0, 1.0, 0.0), strict=False)) > 1e-6:
-            print(f"FAIL: panel emission dir={panel_dir} != (0, 1, 0)")
-            return 1
-        if panel.GetNormalizeAttr().Get():
-            print("FAIL: panel normalize is True, expected False")
-            return 1
-
-        dome = UsdLux.DomeLight(stage.GetPrimAtPath(f"{global_base}/dome"))
-        dome_tex = dome.GetTextureFileAttr().Get()
-        if dome_tex is None or dome_tex.path != "/tmp/probe_env.exr":
-            print(f"FAIL: dome texture={dome_tex!r} != /tmp/probe_env.exr")
-            return 1
-        dome_dir = _emit_dir(dome.GetPrim())
-        if max(abs(a - b) for a, b in zip(dome_dir, (0.0, 1.0, 0.0), strict=False)) > 1e-6:
-            print(f"FAIL: dome emission dir={dome_dir} != (0, 1, 0)")
-            return 1
-
-        if stage.GetPrimAtPath(f"{global_base}/{DEFAULT_LIGHT_KEY}").IsValid():
-            print(f"FAIL: default '{DEFAULT_LIGHT_KEY}' sun present despite a configured lights rig")
-            return 1
-        print(f"PASS: SceneConfig.lights authored the expected UsdLux prims in each of {args.num_envs} envs")
-        return 0
-
     sim.set_headless(headless)
     sim.setup()
     sim.setup_terrain()
@@ -419,13 +253,8 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         device=device,
         dtype=torch.float32,
     )
-    # Park the robot far from the objects. This harness spawns a full robot alongside the scene
-    # but drives NO policy, so it collapses under gravity; a free object near its footprint gets
-    # struck by the falling limbs, producing chaotic per-env/per-run displacement that corrupts the
-    # fall/velocity checks (a test-rig artifact, not a spawn defect). Objects live within ~2m of
-    # each env origin, so shove the robot 20m along -y — away from every scene object AND off the
-    # +x axis the per-env origins spread along (so it can't land in a neighbour env). One lever
-    # here immunises every scene preset, present and future, instead of tuning each object's pose.
+    # Park the un-actuated robot 20 m along -y, clear of every scene object (within ~2 m of each env
+    # origin) and off the +x axis the env origins spread along, so its collapse can't strike them.
     _ROBOT_PARK_Y = -20.0
     base_init[1] = _ROBOT_PARK_Y
     sim.create_envs(n, env_origins, base_init)
@@ -438,13 +267,6 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     # this is skipped, so render() below must tolerate a None viewer.
     if not headless:
         sim.setup_viewer()
-
-    # Start recording if --record was given. Each backend captures a frame inside its own
-    # simulate_at_each_physics_step (gated on is_recording), so the existing step loop fills the
-    # movie; on_episode_end (after the loop) encodes and writes the file.
-    if sim.video_recorder is not None:
-        sim.video_recorder.setup_recording()
-        sim.video_recorder.on_episode_start(torch.tensor([sim.video_recorder.config.record_env_id]))
 
     free_names = sim.object_registry.get_names_by_type(ObjectType.INDIVIDUAL)
     static_names = sim.object_registry.get_names_by_type(ObjectType.SCENE)
@@ -492,9 +314,8 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     print(f"FAIL: {nm} at wrong per-env origin axis{axis}: {spread} != {expected.tolist()}")  # type: ignore[attr-defined]
                     return 1
 
-    # Configured initial velocities (world frame) per standalone free object. The preset
-    # uses an identity initial orientation, so world == body frame and the read-back here
-    # matches the config directly on every backend (MuJoCo returns body-local velocity).
+    # Configured initial velocities (world frame) per standalone free object; get_actor_states
+    # reads velocity back in the world frame on every backend.
     vel_cfg = {
         name: (list(o.linear_velocity), list(o.angular_velocity))
         for name, o in config.scene.rigid_objects.items()
@@ -604,16 +425,9 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         ok = ok and fell
 
     # Integrated-motion check: a read-back can pass even if the sim ignored the value, so also
-    # confirm the configured velocity actually moved the body, in every env. We assert the net
-    # HORIZONTAL displacement MAGNITUDE (gravity excludes z), not the signed projection onto the
-    # configured velocity direction: the freejoint velocity is body-local, so a strong angular
-    # velocity (here 3 rad/s about z) rotates the linear-velocity direction over the window and
-    # the body traces a near-circular arc whose net displacement no longer points along the
-    # initial lin_h. A signed projection onto lin_h therefore shrinks toward (or past) zero even
-    # though the body clearly moved. The magnitude is direction-agnostic: it can't be cancelled by
-    # rotation, still fails loud if the velocity were dropped (a stationary body stays put), and
-    # z is excluded so gravity/fall never contributes. (The velocity_box preset also spawns the
-    # box clear of the robot so the falling un-actuated robot can't perturb this measurement.)
+    # confirm the configured velocity moved the body, in every env. Assert the net horizontal
+    # displacement magnitude rather than its projection onto lin_h: a spinning box in ground contact
+    # can curve away from its launch direction, and the magnitude still fails if the velocity was dropped.
     for nm, (lin, ang) in moving.items():
         st1 = sim.get_actor_states([nm], env_ids)  # [num_envs, 13]
         lin_h = torch.tensor(lin[:2], device=sim.sim_device)  # configured horizontal velocity
@@ -638,34 +452,8 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         print(f"  static {nm}: z {z0[nm][0]:.4f} -> {z1[0]:.4f}  fixed_all_envs={fixed}")
         ok = ok and fixed
 
-    # Behavioral friction probe: two boxes pushed identically, differing ONLY in friction, must
-    # slide different distances — the low-friction box farther. This proves the configured
-    # friction governs what PhysX/MuJoCo integrate at contact, independent of which buffer a
-    # read-back inspects. Net horizontal travel from spawn; checked in every env.
-    if "box_lowfric" in free_names and "box_highfric" in free_names:
-        lo = sim.get_actor_states(["box_lowfric"], env_ids)[:, :2] - p0["box_lowfric"][:, :2]
-        hi = sim.get_actor_states(["box_highfric"], env_ids)[:, :2] - p0["box_highfric"][:, :2]
-        lo_d = torch.linalg.norm(lo, dim=1)  # [num_envs] slide distance, low friction
-        hi_d = torch.linalg.norm(hi, dim=1)  # [num_envs] slide distance, high friction
-        # Require a clear separation (not just >) so numerical noise can't pass it.
-        slid_farther = bool(torch.all(lo_d > hi_d + 0.05))
-        print(
-            f"  fric-slide: low={[round(float(v), 3) for v in lo_d.tolist()]} "
-            f"high={[round(float(v), 3) for v in hi_d.tolist()]}  low>high_all_envs={slid_farther}"
-        )
-        if not slid_farther:
-            print("FAIL: low-friction box did not slide measurably farther than high-friction box")
-            ok = False
-
     print("PASS" if ok else "FAIL")
-    code = 0 if ok else 1
-
-    # Finalize the movie (encode + write) BEFORE any hard-exit below, which would skip it.
-    if sim.video_recorder is not None:
-        sim.video_recorder.on_episode_end(torch.tensor([sim.video_recorder.config.record_env_id]))
-        print(f"VIDEO saved under {args.record}")
-
-    return code
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

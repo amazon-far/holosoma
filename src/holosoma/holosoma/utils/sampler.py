@@ -1,60 +1,13 @@
-"""Single source of truth for domain-randomization (DR) sampling.
+"""Keyed sampling for domain randomization (DR).
 
-Every DR term, on every backend, draws through the ONE keyed sampler here (:class:`TermSampler`),
-driven by the ONE spec (:class:`DistributionSpec`, defined in
-:mod:`holosoma.config_types.distribution`). This is what makes a config input mean the *same*
-thing on every backend: the spec defines the meaning and is validated once, at construction; the
-sampler defines the (counter-based, reproducible) draw; backends differ only in where they write the
-result.
+Every DR term, on every backend, draws through :class:`TermSampler`, parsing its config range value
+into a :class:`DistributionSpec` (defined in :mod:`holosoma.config_types.distribution`, re-exported
+here). :func:`quantiles` fills a fixed set of buckets for backends that cap the number of unique
+materials (PhysX).
 
-Public API
-----------
-- :class:`DistributionSpec` — the validated MEANING of one randomized scalar (kind + bounds /
-  params); re-exported here for convenience, defined in :mod:`holosoma.config_types.distribution`
-  (an import-light module, so a config schema can name it without pulling torch). A term passes a
-  config range value (see :data:`DistributionLike`) and the sampler parses it via
-  :meth:`DistributionSpec.parse`.
-- :class:`TermSampler` — the keyed draw. The randomization manager binds one per term (it holds the
-  seed, term name, lifecycle stage, and per-env episode counter) and passes it to the term; the term
-  calls :meth:`TermSampler.draw` / :meth:`~TermSampler.draw_int` / :meth:`~TermSampler.permute`. A term
-  receives a bound sampler rather than constructing one.
-- :func:`quantiles` — a deterministic stratified bucket-fill, for backends whose physics API caps the
-  number of unique materials (PhysX): fill N buckets, then select per shape with a keyed draw.
-
-The distribution conventions (uniform / log_uniform / gaussian, bounds-first) are documented on
-:class:`DistributionSpec`.
-
-Keyed draws
------------
-A draw is ``value = f(coordinates)``: a hash of its coordinates, with no carried state. Two runs
-with the same seed produce identical values for the same coordinate, independent of which other
-terms exist, the order they run in, the number of envs, and which env subset is resetting. The
-coordinate model is documented on :class:`TermSampler`.
-
-Examples
---------
-**Build a spec from a config range value** (what the sampler does internally; useful in tests):
->>> DistributionSpec.parse([0.5, 1.5])                       # bare pair -> uniform bounds
-DistributionSpec(kind='uniform', low=0.5, high=1.5, mean=None, std=None)
->>> DistributionSpec.parse({"kind": "log_uniform", "low": 0.8, "high": 1.2})  # explicit kind
-DistributionSpec(kind='log_uniform', low=0.8, high=1.2, mean=None, std=None)
->>> DistributionSpec.parse({"kind": "gaussian", "low": -1.0, "high": 1.0})  # non-default via dict
-DistributionSpec(kind='gaussian', low=-1.0, high=1.0, mean=None, std=None)
-
-**Draw inside a DR term** (you are given a bound ``sampler`` and the resetting ``env_ids``):
->>> # one value per env (a global scalar randomized per environment) -> shape [E]
->>> friction = sampler.draw([0.5, 1.5], env_ids=env_ids)
->>> # one value per (env, body): pass the body ids as a [1, N] coord -> shape [E, N]
->>> per_body = sampler.draw([0.9, 1.1], env_ids=env_ids, coords=(body_ids[None, :],))
->>> # several independent quantities from one term: give each a distinct int "stream" coord
->>> com_x = sampler.draw(x_range, env_ids=env_ids, coords=(0,))   # CoM x  (stream 0)
->>> com_y = sampler.draw(y_range, env_ids=env_ids, coords=(1,))   # CoM y  (stream 1, decorrelated)
-
-**Reproducibility you can rely on** (same coordinate -> same value, regardless of how it is passed):
->>> a = sampler.draw([0.0, 1.0], env_ids=torch.arange(8))            # full population
->>> b = sampler.draw([0.0, 1.0], env_ids=torch.tensor([2, 5]))       # a resetting subset
->>> torch.equal(a[[2, 5]], b)                                        # subset rows match the full draw
-True
+A draw is a hash of its coordinates with no carried state, so the same seed gives the same value
+for the same coordinate regardless of which other terms exist, their order, ``num_envs``, or which
+env subset is resetting.
 """
 
 from __future__ import annotations
@@ -69,12 +22,8 @@ import numpy as np
 import numpy.typing as npt
 import torch
 
-# DistributionSpec and the config range-value types live in an import-light module so a config schema
-# can name them without pulling torch; re-exported here so a term keeps a single import for the spec
-# it parses and the sampler it draws through.
-from holosoma.config_types.distribution import (  # noqa: F401  (re-export)
-    _SUPPORTED_DISTRIBUTIONS,
-    Distribution,
+# Re-exported so a term imports the spec and the sampler from one place.
+from holosoma.config_types.distribution import (
     DistributionLike,
     DistributionSpec,
 )
@@ -89,9 +38,8 @@ _P_EPS = 1e-7
 def _inverse_cdf(u: torch.Tensor, spec: DistributionSpec) -> torch.Tensor:
     """Map uniforms ``u`` in [0, 1] to values of ``spec`` via its inverse CDF.
 
-    This is the SINGLE transform shared by :meth:`TermSampler.draw` (keyed ``u``) and
-    :func:`quantiles` (stratified ``u``), so a continuous draw and the bucket-fill agree in
-    distribution.
+    Shared by :meth:`TermSampler.draw` and :func:`quantiles`, so a continuous draw and the bucket fill
+    agree in distribution.
     """
     if spec.kind == "uniform":
         lo, hi = float(spec.low), float(spec.high)  # type: ignore[arg-type]
@@ -142,41 +90,25 @@ def quantiles(
     *,
     dtype: torch.dtype = torch.float32,
 ) -> torch.Tensor:
-    """Return ``n`` stratified quantile values of ``spec``, SORTED (inverse CDF at ``p = (i+0.5)/n``).
+    """Return ``n`` stratified quantile values of ``spec``, sorted (inverse CDF at ``p = (i+0.5)/n``).
 
-    Selecting (with replacement) over these ``n`` values reproduces ``spec``'s distribution as an
-    ``n``-atom staircase — the BUCKET FILL for backends whose physics API caps the number of unique
-    materials (PhysX allows only ~64k), where a per-shape continuous draw is impossible. Both this and
-    :meth:`TermSampler.draw` go through :func:`_inverse_cdf`, so the bucket marginal matches a
-    continuous keyed draw and converges to it as ``n`` grows (stratification keeps it low-variance
-    even at ``n=64``).
+    Selecting over these values with replacement reproduces ``spec`` as an ``n``-atom staircase: the
+    bucket fill for backends that cap the number of unique materials. The result is deterministic and
+    sorted; the caller shuffles it, normally with :meth:`TermSampler.permute`, so channels are not
+    rank-aligned::
 
-    Deterministic by construction (no shuffling here): the result is the same sorted vector every call.
-    The CALLER owns any per-channel shuffle, and the production caller does it with a KEYED permutation
-    (:meth:`TermSampler.permute`) so the realized material is reproducible per seed but the channels are
-    not rank-aligned. The usual pattern is "fill once, then select per shape":
-
-    >>> table = quantiles(DistributionSpec(low=0.5, high=1.5), n=64, device="cpu")   # 64 friction atoms
-    >>> shuffled = table[sampler.permute(64, (0,))]                  # keyed shuffle, channel stream 0
-    >>> picks = sampler.draw_int(0, 63, env_ids=env_ids, coords=(shape_ids[None, :],))  # [E, n_shapes]
-    >>> per_shape_friction = shuffled[picks]                         # gather -> each shape's value
+        table = quantiles(DistributionSpec(low=0.5, high=1.5), n=64, device="cpu")
+        shuffled = table[sampler.permute(64, (0,))]
+        picks = sampler.draw_int(0, 63, env_ids=env_ids, coords=(shape_ids[None, :],))  # [E, n_shapes]
+        per_shape_friction = shuffled[picks]
     """
     i = torch.arange(n, device=device, dtype=dtype)
     u = (i + 0.5) / n  # midpoint grid in (0, 1), strictly interior
     return _inverse_cdf(u, spec)
 
 
-# ==================================================================================================
-# Keyed (counter-based) randomization — reproducible per (term, env, episode), order-independent.
-# ==================================================================================================
-#
-# WHY NOT a plain RNG stream: a sequential generator makes draw N depend on how many draws happened
-# before it, so adding/removing/reordering DR terms, changing num_envs, or resetting a subset of envs
-# all perturb unrelated values. We instead derive each draw from a hash of its COORDINATES, with no
-# carried state: value = f(coordinates). Standard counter-based-RNG idea (Philox/Threefry/JAX); we
-# use a SplitMix64-fold, which is enough for DR and tiny to own. The coordinate model (which
-# coordinates exist, who supplies them, how they shape the output) is documented on
-# :class:`TermSampler`.
+# Counter-based keyed draws: each value is a SplitMix64 fold of its coordinates, so adding, removing or
+# reordering terms, or resetting a subset of envs, never perturbs unrelated draws.
 
 _SPLITMIX_IV = np.uint64(0x243F6A8885A308D3)  # nonzero init so all-zero coordinates don't hash to 0
 _SPLITMIX_M1 = np.uint64(0xBF58476D1CE4E5B9)
@@ -224,68 +156,42 @@ _PERMUTE_TAG = _term_id("__permute__")
 
 @dataclass(frozen=True)
 class TermSampler:
-    """The one sampler a randomization term uses — bound by the manager to a term's coordinates.
+    """Keyed sampler bound by the randomization manager to one term's seed, name, stage and episode counter.
 
-    The manager (which alone knows each term's stable name, lifecycle stage, and the per-env episode
-    counter) calls :meth:`bind` once and passes the result into the term. The term then draws by
-    MEANING — "a value for this config range, these envs, and these caller coordinates" — and gets back
-    a tensor that is reproducible per (term, env, episode) and independent of the order or set of
-    other terms.
-
-    The draw is a generic keyed function of coordinates (see the module header). The framework fixes
-    ``base_seed``, ``term_id``, ``stage``; the manager supplies the per-env ``episode`` counter, zipped
-    with ``env_ids`` into one leading output dimension; the term supplies the rest as ``coords`` — a
-    tuple in which each entry is a Python ``int`` (no dimension, a distinct stream) or a tensor (a new
-    dimension). A per-entity draw is a tensor coord; an independent stream is an int coord.
-
-    This is the single surface for all DR sampling: continuous draws (:meth:`draw`) and discrete
-    indices (:meth:`draw_int`, e.g. material bucket selection / action delay). A per-actor loop
-    pre-draws the full tensor once and indexes it, rather than drawing one float at a time. Material
-    bucket VALUES are filled separately via :func:`quantiles` (deterministic given the spec); only the
-    per-shape bucket selection is keyed, through :meth:`draw_int`.
+    Draws are reproducible per (term, env, episode) and independent of other terms. The term supplies
+    ``env_ids`` and optional ``coords``: each ``int`` coord is a stream tag that decorrelates draws and
+    adds no dimension; each tensor coord adds a dimension and keys on its values, so a per-entity draw
+    is reproducible by id, not position.
 
     Coordinate shaping
     ------------------
-    The env/episode dimension is always output axis 0 (length ``len(env_ids)``). Each tensor coord adds
-    a trailing dimension, placed by giving the coord a leading size-1 env axis:
+    Output axis 0 is the env axis (length ``len(env_ids)``). Give a tensor coord a leading size-1 env axis:
 
-    ======================================  =========================================  ============
-    intent                                  ``coords=``                                output shape
-    ======================================  =========================================  ============
-    one value per env (a global scalar)     ``()``  (omit it)                          ``[E]``
-    two decorrelated per-env quantities     ``(0,)`` and ``(1,)`` in two calls         ``[E]`` each
-    one value per (env, entity)             ``(ids[None, :],)``                        ``[E, N]``
-    per (env, entity) on stream k           ``(k, ids[None, :])``                      ``[E, N]``
-    a per-(env, i, j) matrix / geom-pair    ``(rows[None, :, None], cols[None, None, :])``  ``[E, I, J]``
-    ======================================  =========================================  ============
+    ======================================  ==================================================  ============
+    intent                                  ``coords=``                                         output shape
+    ======================================  ==================================================  ============
+    one value per env                       ``()``                                              ``[E]``
+    two decorrelated per-env quantities     ``(0,)`` and ``(1,)`` in two calls                  ``[E]`` each
+    one value per (env, entity)             ``(ids[None, :],)``                                 ``[E, N]``
+    per (env, entity) on stream k           ``(k, ids[None, :])``                               ``[E, N]``
+    a per-(env, i, j) matrix / geom-pair    ``(rows[None, :, None], cols[None, None, :])``      ``[E, I, J]``
+    ======================================  ==================================================  ============
 
-    An ``int`` coord is a stream tag: it adds no dimension and decorrelates this draw from another. A
-    tensor coord adds a dimension and keys on its VALUES, so a per-entity draw is reproducible by id,
-    not by position. Since ``value = f(coordinate values)``, the same id keyed as a scalar ``int``, a
-    1-element tensor, or one cell of a larger tensor draws the same number — only its position in the
-    output changes. A per-actor scalar loop and a single vectorized tensor-coord draw therefore agree
-    bit-for-bit.
+    The same id keyed as an ``int``, a 1-element tensor, or one cell of a larger tensor draws the same
+    value, so a per-actor loop and one vectorized draw agree bit for bit.
 
-    Coordinate layout is defined by the term: which int means which quantity (CoM x=0 / y=1, the six
-    inertia components, link-scale vs base-add mass) is the term's own convention. Renumbering or
-    reordering the coords changes the draws, so a term's coordinate scheme is fixed once shipped — a
-    change breaks reproducibility against existing runs and checkpoints.
+    A term's coordinate scheme (which int means which quantity) is fixed once shipped: renumbering it
+    changes the draws and breaks reproducibility against existing runs.
 
     Examples
     --------
-    >>> # In production a bound sampler arrives from the manager; one is built directly here.
     >>> sampler = TermSampler.bind(base_seed=42, term_name="randomize_friction", stage=STAGE_RESET)
     >>> env_ids = torch.arange(4)
-    >>> sampler.draw([0.5, 1.5], env_ids=env_ids).shape                       # per-env -> [E]
+    >>> sampler.draw([0.5, 1.5], env_ids=env_ids).shape
     torch.Size([4])
     >>> body_ids = torch.tensor([3, 7, 9])
-    >>> sampler.draw([0.9, 1.1], env_ids=env_ids, coords=(body_ids[None, :],)).shape   # per-body -> [E, N]
+    >>> sampler.draw([0.9, 1.1], env_ids=env_ids, coords=(body_ids[None, :],)).shape
     torch.Size([4, 3])
-    >>> # The same body keyed as a scalar stream matches its column in the vectorized draw:
-    >>> col = sampler.draw([0.9, 1.1], env_ids=env_ids, coords=(body_ids[None, :],))[:, 1]
-    >>> one = sampler.draw([0.9, 1.1], env_ids=env_ids, coords=(int(body_ids[1]),))
-    >>> torch.equal(col, one)
-    True
     """
 
     base_seed: int
@@ -303,24 +209,19 @@ class TermSampler:
     ) -> TermSampler:
         """Bind a sampler to one term invocation. ``episode_count`` is the env's per-env reset counter.
 
-        ``base_seed`` MUST be set, a keyed sampler with no seed cannot be reproducible. Pass the run's
-        seed (env ``dr_base_seed`` = the training seed); a seedless run is a configuration error, raised here.
+        Raises ``ValueError`` if ``base_seed`` is None.
         """
         if base_seed is None:
             raise ValueError(
                 "TermSampler requires a base_seed (the run's DR seed); there is no unseeded/global-RNG "
-                "fallback. Set the training seed (env.dr_base_seed). A seedless DR run is not reproducible!"
+                "fallback. Set the training seed (env.dr_base_seed). A seedless DR run is not reproducible."
             )
         ep = None if episode_count is None else episode_count.to(device="cpu", dtype=torch.long)
         return cls(base_seed=base_seed, term_id=_term_id(term_name), stage=stage, episode=ep)
 
     @staticmethod
     def _coord_array(c: int | Sequence[int] | npt.NDArray[np.int64] | torch.Tensor) -> npt.NDArray[np.int64]:
-        """One caller coordinate as an int64 numpy array (a Python int -> 0-d; a tensor -> its shape).
-
-        The VALUE is what keys the draw; the SHAPE only places it. So a coord may be a CUDA tensor of
-        stable ids — it is pulled to CPU here — without affecting the drawn value.
-        """
+        """One caller coordinate as a CPU int64 numpy array (a Python int -> 0-d; a tensor -> its shape)."""
         if isinstance(c, torch.Tensor):
             return cast("npt.NDArray[np.int64]", c.detach().to(device="cpu", dtype=torch.long).numpy())
         return np.asarray(c, dtype=np.int64)
@@ -330,19 +231,11 @@ class TermSampler:
         env_ids: torch.Tensor,
         coords: Sequence[int | Sequence[int] | npt.NDArray[np.int64] | torch.Tensor] = (),
     ) -> torch.Tensor:
-        """Keyed uniforms for (this term, these envs+episodes, these caller ``coords``).
+        """Keyed float32 uniforms for this term, ``env_ids`` and ``coords``.
 
-        The env/episode coordinate is the LEADING output axis: ``env_ids`` and the per-env ``episode``
-        counter are ZIPPED elementwise (row k keys on ``(env_ids[k], episode[env_ids[k]])`` TOGETHER,
-        NOT an outer-product grid), contributing ONE dimension of length ``len(env_ids)``. Episode is
-        gathered per env-id, so resetting an env SUBSET keys each row on that env's own count and the
-        draw stays subset-stable. Each entry of ``coords`` is folded as given — a Python ``int`` adds
-        no dimension (it shifts the stream); a tensor adds its own dimension(s).
-
-        Output shape = the env axis broadcast against the tensor coords (``np.broadcast_shapes``-style,
-        right-aligned). The env axis sits on axis 0, so a caller shapes a tensor coord with a leading
-        size-1 env axis: ``ids[None, :]`` (``[1, N]``) yields ``[E, N]``; ``rows[None, :, None]`` +
-        ``cols[None, None, :]`` yields ``[E, R, C]``. No coords -> ``[E]``; only int coords -> ``[E]``.
+        ``env_ids`` and the per-env episode counter are zipped (row k keys on
+        ``(env_ids[k], episode[env_ids[k]])``) into output axis 0, so a reset subset draws the same
+        values as a full draw. Shapes follow the class "Coordinate shaping" table.
         """
         env_np = env_ids.to(device="cpu", dtype=torch.long).numpy()
         if self.episode is None:
@@ -374,33 +267,19 @@ class TermSampler:
         coords: Sequence[int | Sequence[int] | npt.NDArray[np.int64] | torch.Tensor] = (),
         device: str | torch.device = "cpu",
     ) -> torch.Tensor:
-        """Draw continuous values for one config range value, keyed and reproducible per (term, env, episode).
-
-        See the class "Coordinate shaping" section for how ``coords`` sets the output shape: leading
-        axis = env/episode, each tensor coord = a trailing dimension, each int coord = a decorrelated
-        stream.
+        """Draw continuous values for one config range value.
 
         Parameters
         ----------
-        spec : a :data:`DistributionLike` — a ``[lo, hi]`` pair (always uniform), a ``{kind, low, high,
-            mean, std}`` dict, or a ready :class:`DistributionSpec`. Parsed via
-            :meth:`DistributionSpec.parse`.
-        env_ids : the envs to draw for (1-D long tensor). Becomes output axis 0; zipped with the bound
-            per-env ``episode`` counter — so resetting a subset draws the SAME values those envs got in
-            a full draw at the same episode.
-        coords : tuple of extra coordinates (ints = streams, tensors = dimensions). Default ``()`` -> one
-            value per env, shape ``[E]``.
-        device : device of the returned tensor (the hash itself always runs on CPU; see the module note).
+        spec : a :data:`DistributionLike` — a ``[lo, hi]`` pair (uniform), a ``{kind, low, high, mean,
+            std}`` dict, or a :class:`DistributionSpec`.
+        env_ids : 1-D long tensor of envs to draw for; becomes output axis 0.
+        coords : extra coordinates (ints = streams, tensors = dimensions); see "Coordinate shaping".
+        device : device of the returned tensor. The hash always runs on CPU.
 
         Returns
         -------
-        torch.Tensor : float32, shape ``[E, *coord_dims]`` (just ``[E]`` with no tensor coords).
-
-        Examples
-        --------
-        >>> sampler.draw([0.5, 1.5], env_ids=env_ids)                          # per-env friction -> [E]
-        >>> sampler.draw({"kind": "gaussian", "low": -1, "high": 1}, env_ids=env_ids)  # truncated normal
-        >>> sampler.draw([0.9, 1.1], env_ids=env_ids, coords=(body_ids[None, :],))     # per-(env, body)
+        torch.Tensor : float32, shape ``[E, *coord_dims]``.
         """
         parsed = DistributionSpec.parse(spec)
         u = self._uniforms(env_ids, coords).to(device)
@@ -414,16 +293,9 @@ class TermSampler:
         env_ids: torch.Tensor,
         coords: Sequence[int | Sequence[int] | npt.NDArray[np.int64] | torch.Tensor] = (),
     ) -> torch.Tensor:
-        """Keyed discrete draw of integers in ``[low, high]`` INCLUSIVE; same coord shaping as :meth:`draw`.
+        """Keyed integers in ``[low, high]`` inclusive, each equiprobable; same coord shaping as :meth:`draw`.
 
-        For material bucket selection and discrete delays — anywhere you need a reproducible integer
-        index per (term, env, episode) rather than a continuous value. Maps a keyed uniform onto the
-        integer range (each of the ``high - low + 1`` values equiprobable).
-
-        Examples
-        --------
-        >>> sampler.draw_int(0, 3, env_ids=env_ids)                              # a per-env delay -> [E]
-        >>> sampler.draw_int(0, 63, env_ids=env_ids, coords=(shape_ids[None, :]))  # per-shape bucket -> [E, S]
+        Returns a long tensor of shape ``[E, *coord_dims]``. Raises ``ValueError`` if ``high < low``.
         """
         span = high - low + 1
         if span <= 0:
@@ -434,20 +306,11 @@ class TermSampler:
     def permute(
         self, n: int, coords: Sequence[int | Sequence[int] | npt.NDArray[np.int64] | torch.Tensor] = ()
     ) -> torch.Tensor:
-        """A keyed permutation of ``range(n)``, reproducible per (term, stage, ``coords``), env-INDEPENDENT.
+        """Return a keyed permutation of ``range(n)`` as a ``[n]`` long tensor.
 
-        Unlike :meth:`draw`/:meth:`draw_int`, it takes no ``env_ids`` and does not key on env/episode.
-        It shuffles a SHARED table that every env then indexes into — the PhysX material bucket case:
-        fill one bucket column with :func:`quantiles`, ``permute`` it once (reproducibly, so the
-        realized material is stable per seed), then have each (env, shape) pick a bucket via
-        :meth:`draw_int`. Pass a distinct int coord per channel so several channels' shuffles are
-        independent (not rank-aligned). Returns a ``[n]`` long tensor that is a true permutation.
-
-        Examples
-        --------
-        >>> order = sampler.permute(64, (0,))           # channel 0's shuffle of 64 buckets, reproducible
-        >>> sorted(order.tolist()) == list(range(64))
-        True
+        Reproducible per (term, stage, ``coords``). Takes no ``env_ids``: it shuffles a table shared by
+        every env, such as the :func:`quantiles` buckets. Use a distinct int coord per channel so
+        channel shuffles are independent.
         """
         coord_arrays = [self._coord_array(c) for c in coords]
         u = keyed_uniform(

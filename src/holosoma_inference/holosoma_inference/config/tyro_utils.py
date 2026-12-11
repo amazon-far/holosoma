@@ -2,10 +2,8 @@ from __future__ import annotations
 
 # NOTE FOR AGENTS/MAINTAINERS: This module is intentionally mirrored with
 # holosoma.utils.tyro_utils. Keep behavior changes in sync, with one deliberate
-# exception: TYRO_CONIFG omits tyro.conf.FlagConversionOff here. Inference CLIs
-# and docs use the --flag/--no-flag negation form because the old
-# config/utils.py marker was nested one tuple too deep and silently ignored;
-# training CLIs use --flag=True/False and keep FlagConversionOff.
+# exception: TYRO_CONFIG omits tyro.conf.FlagConversionOff here. Inference CLIs
+# use --flag/--no-flag; training CLIs use --flag=True/False.
 import argparse
 import collections.abc
 import copy
@@ -14,6 +12,7 @@ import re
 import sys
 import types
 import typing
+import warnings
 from collections.abc import Mapping
 from typing import Any
 
@@ -21,10 +20,21 @@ import typing_extensions
 import tyro
 import tyro.conf
 
-TYRO_CONIFG = (
+TYRO_CONFIG = (
     tyro.conf.CascadeSubcommandArgs,
     tyro.conf.UsePythonSyntaxForLiteralCollections,
 )
+
+
+def __getattr__(name: str) -> Any:
+    if name == "TYRO_CONIFG":
+        warnings.warn(
+            f"{__name__}.TYRO_CONIFG is deprecated; use TYRO_CONFIG. It will be removed after 2027-03-01.",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return TYRO_CONFIG
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def split_import_file_args(argv: list[str]) -> tuple[list[str], list[str]]:

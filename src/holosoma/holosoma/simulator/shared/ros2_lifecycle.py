@@ -101,6 +101,26 @@ def spin_executor_until_stopped(executor: Any, stop_event: threading.Event, *, t
             raise
 
 
+def start_private_spin(node: Any, context: Any, stop_event: threading.Event, name: str) -> tuple[Any, threading.Thread]:
+    """Add ``node`` to its own executor and spin it on a daemon thread until ``stop_event``.
+
+    Each plugin needs a private executor: rclpy's global default executor is shared across spin
+    threads, so a second plugin spinning it raises "Executor is already spinning".
+
+    Returns
+    -------
+    tuple[Any, threading.Thread]
+        The ``SingleThreadedExecutor`` and the started spin thread, for :func:`close_ros2_executor`.
+    """
+    from rclpy.executors import SingleThreadedExecutor
+
+    executor = SingleThreadedExecutor(context=context)
+    executor.add_node(node)
+    thread = threading.Thread(target=spin_executor_until_stopped, args=(executor, stop_event), name=name, daemon=True)
+    thread.start()
+    return executor, thread
+
+
 def close_ros2_executor(
     *,
     executor: Any,

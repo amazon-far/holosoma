@@ -12,10 +12,6 @@ The erroneous behaviors guarded against:
   counted as robot bodies, inflating ``num_bodies`` / ``body_names``.
 - A DOF filter that drops only freejoints/empty names counts any named internal
   (non-free) joint on an attached object as a robot DOF, inflating ``num_dof``.
-- The holosoma-facing rigid-body / contact-force tensors are robot-only and 0-based
-  over ``body_names`` (world excluded), while MuJoCo's physics tensors are
-  ``model.nbody``-wide. If ``find_rigid_body_indice`` returned a raw MuJoCo body id, it
-  would be off by one against those tensors and out of bounds for the final robot body.
 """
 
 from __future__ import annotations
@@ -27,6 +23,7 @@ mujoco = pytest.importorskip("mujoco")
 # MuJoCo ClassicBackend (CPU) only.
 pytestmark = pytest.mark.mujoco_classic
 
+from holosoma.simulator.mujoco.robot_addressing import build_name_maps, resolve_robot_body_ids  # noqa: E402
 from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta, MujocoSceneManager  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -54,9 +51,7 @@ def _make_actor_spec(root_body: str, dof_joint_name: str | None) -> mujoco.MjSpe
 
 
 def _capture_meta(spec: mujoco.MjSpec, prefix: str, root_body: str) -> ActorSpecMeta:  # type: ignore[name-defined]
-    # _capture_spec_meta only reads from `spec`, so call it unbound (self=None) to
-    # exercise the real implementation without constructing a full scene manager.
-    return MujocoSceneManager._capture_spec_meta(None, spec, prefix, root_body)  # type: ignore[arg-type]
+    return MujocoSceneManager._capture_spec_meta(spec, prefix, root_body)
 
 
 def _build_world(object_name: str, object_dof_joint: str | None):
@@ -79,18 +74,8 @@ def _build_world(object_name: str, object_dof_joint: str | None):
     return world.compile(), robot_meta, obj_meta
 
 
-def _robot_body_ids(model, meta: ActorSpecMeta) -> list[int]:
-    """Resolve robot body clean names -> compiled MuJoCo body ids (the gather index)."""
-    ids = []
-    for clean in meta.body_names:
-        bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f"{meta.prefix}{clean}")
-        assert bid != -1, f"{clean} not found"
-        ids.append(bid)
-    return ids
-
-
 # ---------------------------------------------------------------------------
-# Metadata capture (the core of the D fix).
+# Metadata capture.
 # ---------------------------------------------------------------------------
 
 
@@ -133,51 +118,37 @@ def test_prefix_collision_does_not_leak_bodies(object_name):
 # ---------------------------------------------------------------------------
 
 
-def test_object_joint_does_not_leak_dof():
-    """Object 'lid_joint' (benign name) must not be counted as a robot DOF."""
-    _, robot_meta, obj_meta = _build_world("box", object_dof_joint="lid_joint")
-
+@pytest.mark.parametrize(("object_dof_joint", "expected_obj_dofs"), [("lid_joint", ["lid_joint"]), (None, [])])
+def test_object_joint_does_not_leak_dof(object_dof_joint, expected_obj_dofs):
+    """An object's internal joint is captured under the object, never as a robot DOF."""
+    _, robot_meta, obj_meta = _build_world("box", object_dof_joint=object_dof_joint)
     assert robot_meta.dof_joint_names == ["hip_joint"]
-    assert "lid_joint" not in robot_meta.dof_joint_names
-    # The object's own joint is captured under the object's metadata.
-    assert obj_meta.dof_joint_names == ["lid_joint"]
-
-
-def test_object_with_no_internal_joint_has_no_dofs():
-    """A single free body (shipped box) contributes zero DOFs."""
-    _, robot_meta, obj_meta = _build_world("box", object_dof_joint=None)
-    assert obj_meta.dof_joint_names == []
-    assert robot_meta.dof_joint_names == ["hip_joint"]
+    assert obj_meta.dof_joint_names == expected_obj_dofs
 
 
 # ---------------------------------------------------------------------------
-# Gather-index validity and the 0-based body_names indexing contract.
+# Gather-index validity.
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("object_name", ["box", "robot_decoy"])
 def test_robot_body_ids_gather_index_is_valid(object_name):
-    """body_ids gather robot rows out of the full model, bound to the source mapping.
+    """``resolve_robot_body_ids`` gathers exactly the robot's bodies, in ``body_names`` order.
 
-    Mirrors _set_robot_properties' body_ids construction verbatim: for each clean
-    body name, resolve ``mj_name2id(model, mjOBJ_BODY, prefix + clean)`` (this is what
-    ``_robot_body_ids`` does). Asserts the gather list equals exactly the model rows for
-    the robot's prefixed bodies and excludes world + every object body.
+    World and every object body are excluded, including an object whose prefix starts
+    with the robot prefix.
     """
     model, robot_meta, _ = _build_world(object_name, object_dof_joint="lid_joint")
-    body_ids = _robot_body_ids(model, robot_meta)
+    clean_to_prefixed, _ = build_name_maps(robot_meta)
+    body_ids = resolve_robot_body_ids(model, robot_meta.body_names, clean_to_prefixed)
     num_bodies = len(robot_meta.body_names)
 
     # World (id 0) is excluded; every gather id is a real, distinct model body.
     assert all(1 <= bid < model.nbody for bid in body_ids)
     assert len(set(body_ids)) == num_bodies
 
-    # Bind to source: body_ids[i] must be the model id of prefix+body_names[i], in order.
-    expected_ids = [
-        mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f"{robot_meta.prefix}{clean}")
-        for clean in robot_meta.body_names
-    ]
-    assert body_ids == expected_ids
+    # body_ids[i] is the model body named prefix+body_names[i].
+    assert [model.body(bid).name for bid in body_ids] == [f"{robot_meta.prefix}{c}" for c in robot_meta.body_names]
 
     # The gather addresses a strict subset of the full physics tensor: world (id 0) and
     # every object body are outside the gather set, so num_bodies stays below model.nbody.

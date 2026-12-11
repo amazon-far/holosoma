@@ -37,13 +37,7 @@ class TerrainTermBase(ABC):
 
     @abstractmethod
     def setup(self) -> None:
-        """Setup hook called once during environment initialization.
-
-        Override this to perform one-time setup operations like:
-        - Initializing state variables
-        - Storing initial environment parameters
-        - Configuring adaptive schedules
-        """
+        """Setup hook called once during environment initialization."""
 
     @property
     @abstractmethod

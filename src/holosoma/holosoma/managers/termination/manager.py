@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import importlib
 from typing import Any
 
 from holosoma.config_types.termination import TerminationManagerCfg, TerminationTermCfg
+from holosoma.managers.utils import resolve_callable
 from holosoma.utils.safe_torch_import import torch
 
 from .base import TerminationTermBase
@@ -17,8 +17,7 @@ class TerminationManager:
     The termination manager runs the configured termination terms each
     step, combining their boolean outputs into ``reset`` and ``timeout``
     masks. Terms can be functions or subclasses of
-    :class:`TerminationTermBase`, allowing environments to avoid
-    duplicating termination logic.
+    :class:`TerminationTermBase`.
 
     Parameters
     ----------
@@ -34,20 +33,13 @@ class TerminationManager:
         self.cfg = cfg
         self.env = env
         self.device = device
-        self.logger = getattr(env, "logger", None)
 
         self._term_funcs: dict[str, Any] = {}
         self._term_instances: dict[str, TerminationTermBase] = {}
         self._term_names: list[str] = []
         self._term_cfgs: list[TerminationTermCfg] = []
 
-        # Expose non-timeout / timeout termination masks so that downstream
-        # consumers (e.g. adaptive motion sampling in MotionCommand) can
-        # distinguish failure-triggered resets from timeouts.  This mirrors
-        # IsaacLab's TerminationManager API which provides the same fields.
-        # Keeping this here avoids duplicating termination logic in individual
-        # command or reward terms and prevents synchronisation issues that
-        # would arise from maintaining a parallel copy.
+        # Failure and timeout masks from the last ``check()``.
         self.terminated = torch.zeros(self.env.num_envs, dtype=torch.bool, device=self.device)
         self.time_outs = torch.zeros_like(self.terminated)
 
@@ -55,7 +47,7 @@ class TerminationManager:
 
     def _initialize_terms(self) -> None:
         for term_name, term_cfg in self.cfg.terms.items():
-            func = self._resolve_function(term_cfg.func)
+            func = resolve_callable(term_cfg.func, context="termination function")
 
             if isinstance(func, type) and issubclass(func, TerminationTermBase):
                 instance = func(term_cfg, self.env)
@@ -65,19 +57,6 @@ class TerminationManager:
 
             self._term_names.append(term_name)
             self._term_cfgs.append(term_cfg)
-
-    def _resolve_function(self, func: Any | str) -> Any:
-        if isinstance(func, str):
-            if ":" not in func:
-                raise ValueError(f"Function string must be in format 'module:function', got: {func}")
-
-            module_path, func_name = func.split(":", 1)
-            try:
-                module = importlib.import_module(module_path)
-                return getattr(module, func_name)
-            except (ImportError, AttributeError) as exc:
-                raise ValueError(f"Failed to import termination function '{func}': {exc}") from exc
-        return func
 
     @property
     def has_terms(self) -> bool:

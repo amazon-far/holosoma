@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import Any, cast
 
 from holosoma.managers.command.base import CommandTermBase
+from holosoma.managers.utils import ensure_env_ids_tensor
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.torch_utils import torch_rand_float
 
@@ -50,7 +51,7 @@ class LocomotionCommand(CommandTermBase):
         if commands is None or self.env.is_evaluating:
             return
 
-        command_cfg = getattr(self.manager, "command_cfg", None) if hasattr(self, "manager") else None
+        command_cfg = getattr(self.manager, "command_cfg", None)
         resample_time = getattr(command_cfg, "locomotion_command_resampling_time", None) if command_cfg else None
         if resample_time is None or resample_time <= 0:
             return
@@ -77,26 +78,11 @@ class LocomotionCommand(CommandTermBase):
         device = self.env.device
         ranges = self.command_ranges
 
-        commands[env_ids, 0] = torch_rand_float(
-            ranges["lin_vel_x"][0],
-            ranges["lin_vel_x"][1],
-            (env_ids.shape[0], 1),
-            device=device,
-        ).squeeze(1)
-        commands[env_ids, 1] = torch_rand_float(
-            ranges["lin_vel_y"][0],
-            ranges["lin_vel_y"][1],
-            (env_ids.shape[0], 1),
-            device=device,
-        ).squeeze(1)
-        commands[env_ids, 2] = torch_rand_float(
-            ranges["ang_vel_yaw"][0],
-            ranges["ang_vel_yaw"][1],
-            (env_ids.shape[0], 1),
-            device=device,
-        ).squeeze(1)
+        for column, key in enumerate(("lin_vel_x", "lin_vel_y", "ang_vel_yaw")):
+            low, high = ranges[key][0], ranges[key][1]
+            commands[env_ids, column] = torch_rand_float(low, high, (env_ids.shape[0], 1), device=device).squeeze(1)
 
-        manager = getattr(self, "manager", None)
+        manager = self.manager
         if manager is not None:
             gait_state = manager.get_state("locomotion_gait")
         else:
@@ -110,11 +96,7 @@ class LocomotionCommand(CommandTermBase):
             commands[env_ids, :3] = commands[env_ids, :3].masked_fill(stand_mask.unsqueeze(1), 0.0)
 
     def _ensure_index_tensor(self, env_ids: torch.Tensor | Sequence[int] | None) -> torch.Tensor:
-        if env_ids is None:
-            return torch.arange(self.env.num_envs, device=self.env.device, dtype=torch.long)
-        if isinstance(env_ids, torch.Tensor):
-            return env_ids.to(device=self.env.device, dtype=torch.long)
-        return torch.as_tensor(list(env_ids), device=self.env.device, dtype=torch.long)
+        return ensure_env_ids_tensor(env_ids, self.env.num_envs, self.env.device)
 
 
 class LocomotionGait(CommandTermBase):
@@ -160,7 +142,7 @@ class LocomotionGait(CommandTermBase):
         phase_tp1 = env.episode_length_buf.unsqueeze(1) * self.phase_dt + self.phase_offset
         self.phase.copy_(torch.fmod(phase_tp1 + torch.pi, 2 * torch.pi) - torch.pi)
 
-        command_tensor = getattr(self.manager, "commands", None) if hasattr(self, "manager") else None
+        command_tensor = getattr(self.manager, "commands", None)
         if command_tensor is None:
             return
 
@@ -219,8 +201,4 @@ class LocomotionGait(CommandTermBase):
         self.resample_frequency(idx)
 
     def _ensure_index_tensor(self, env_ids: torch.Tensor | None) -> torch.Tensor:
-        if env_ids is None:
-            return torch.arange(self.env.num_envs, device=self.env.device, dtype=torch.long)
-        if isinstance(env_ids, torch.Tensor):
-            return env_ids.to(device=self.env.device, dtype=torch.long)
-        return torch.as_tensor(env_ids, device=self.env.device, dtype=torch.long)
+        return ensure_env_ids_tensor(env_ids, self.env.num_envs, self.env.device)

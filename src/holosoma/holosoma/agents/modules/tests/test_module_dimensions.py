@@ -1,20 +1,9 @@
-"""Tests for module dimension calculations with history length.
-
-This test suite verifies that:
-1. BaseModule correctly computes input dimensions when obs_dim_dict includes history
-2. PPO's _get_obs_dim correctly computes dimensions
-3. Network input dimensions match what is stored in replay buffers/storage
-"""
+"""Tests for BaseModule input slicing."""
 
 from __future__ import annotations
 
-import pytest
-
 from holosoma.agents.modules.modules import BaseModule
 from holosoma.config_types.algo import LayerConfig, ModuleConfig
-
-# Skipping numeric input tests as ModuleConfig.input_dim only accepts List[str]
-# and numeric inputs don't seem to be used in practice
 
 
 def test_base_module_input_slices() -> None:
@@ -50,7 +39,3 @@ def test_base_module_input_slices() -> None:
     # Check slices
     assert module.input_indices_dict["obs_a"] == slice(0, 100)
     assert module.input_indices_dict["obs_b"] == slice(100, 300)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

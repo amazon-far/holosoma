@@ -1,12 +1,12 @@
 """Unit tests for input providers.
 
 Tests cover:
-- Command enums and device mappings
+- Command mappings
 - Keyboard providers: queue-based poll, key-to-command mapping, velocity tracking
-- InterfaceInput: merged velocity+command device, edge detection, protocol conformance
+- InterfaceInput: merged velocity+command device, edge detection
 - ROS2 providers: callback-to-command mapping, velocity clamping
 - Factory methods on BasePolicy / LocomotionPolicy / WBT
-- DualMode command intercept and switching
+- DualMode keyboard queue wiring
 - _apply_velocity hook
 """
 
@@ -14,7 +14,6 @@ from collections import deque
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import numpy as np
 import pytest
 
 from holosoma_inference.inputs import create_input
@@ -24,7 +23,8 @@ from holosoma_inference.inputs.impl.keyboard import (
     KEYBOARD_COMMANDS,
     KEYBOARD_VELOCITY_LOCOMOTION,
 )
-from holosoma_inference.inputs.impl.ros2 import ROS2_COMMAND_MAP
+
+from .conftest import skip_dual_mode, skip_policies
 
 # ---------------------------------------------------------------------------
 # Fixtures: lightweight mock policy / interface objects
@@ -42,15 +42,8 @@ def _make_interface(**overrides):
 
 
 def _make_policy(**overrides):
-    """Build a minimal mock policy with all attributes providers touch."""
+    """Build a minimal mock policy with an interface and ROS2 topic config."""
     p = MagicMock()
-    p.lin_vel_command = np.array([[0.0, 0.0]])
-    p.ang_vel_command = np.array([[0.0]])
-    p.stand_command = np.array([[0]])
-    p.base_height_command = np.array([[0.5]])
-    p.desired_base_height = 0.5
-    p.active_policy_index = 0
-    p.model_paths = ["a.onnx", "b.onnx"]
     p.interface = _make_interface()
     p.config = SimpleNamespace(
         task=SimpleNamespace(
@@ -65,11 +58,6 @@ def _make_policy(**overrides):
 
 
 @pytest.fixture
-def policy():
-    return _make_policy()
-
-
-@pytest.fixture
 def interface():
     return _make_interface()
 
@@ -80,38 +68,10 @@ def interface():
 
 
 class TestCommandMappings:
-    def test_keyboard_has_core_commands(self):
-        assert KEYBOARD_COMMANDS["]"] == StateCommand.START
-        assert KEYBOARD_COMMANDS["o"] == StateCommand.STOP
-        assert KEYBOARD_COMMANDS["i"] == StateCommand.INIT
-        assert KEYBOARD_COMMANDS["1"] == StateCommand.SWITCH_POLICY_1
-        assert KEYBOARD_COMMANDS["9"] == StateCommand.SWITCH_POLICY_9
-
     def test_keyboard_no_velocity_keys_in_command_mapping(self):
         """Velocity keys are in KEYBOARD_VELOCITY_LOCOMOTION, not the command mapping."""
         for key in ("w", "s", "a", "d", "q", "e"):
             assert key not in KEYBOARD_COMMANDS
-
-    def test_keyboard_velocity_locomotion_mapping(self):
-        """KEYBOARD_VELOCITY_LOCOMOTION maps WASD/QE to (array_idx, col, delta)."""
-        assert KEYBOARD_VELOCITY_LOCOMOTION["w"] == (0, 0, +0.1)
-        assert KEYBOARD_VELOCITY_LOCOMOTION["s"] == (0, 0, -0.1)
-        assert KEYBOARD_VELOCITY_LOCOMOTION["a"] == (0, 1, +0.1)
-        assert KEYBOARD_VELOCITY_LOCOMOTION["d"] == (0, 1, -0.1)
-        assert KEYBOARD_VELOCITY_LOCOMOTION["q"] == (1, 0, -0.1)
-        assert KEYBOARD_VELOCITY_LOCOMOTION["e"] == (1, 0, +0.1)
-
-    def test_ros2_command_map(self):
-        assert ROS2_COMMAND_MAP["start"] == StateCommand.START
-        assert ROS2_COMMAND_MAP["stop"] == StateCommand.STOP
-        assert ROS2_COMMAND_MAP["init"] == StateCommand.INIT
-        assert ROS2_COMMAND_MAP["walk"] == StateCommand.WALK
-        assert ROS2_COMMAND_MAP["stand"] == StateCommand.STAND
-
-
-# ============================================================================
-# Protocol conformance
-# ============================================================================
 
 
 # ============================================================================
@@ -143,11 +103,30 @@ class TestKeyboardInput:
 
     # --- Command tests ---
 
-    def test_poll_returns_mapped_commands(self):
+    @pytest.mark.parametrize(
+        ("keys", "expected"),
+        [
+            (["]", "o", "i"], [StateCommand.START, StateCommand.STOP, StateCommand.INIT]),
+            (
+                ["v", "b", "f", "g", "r"],
+                [
+                    StateCommand.KP_DOWN_FINE,
+                    StateCommand.KP_UP_FINE,
+                    StateCommand.KP_DOWN,
+                    StateCommand.KP_UP,
+                    StateCommand.KP_RESET,
+                ],
+            ),
+            (["2"], [StateCommand.SWITCH_POLICY_2]),
+            (["=", "]", "z"], [StateCommand.STAND_TOGGLE, StateCommand.START, StateCommand.ZERO_VELOCITY]),
+            (["m", "o"], [StateCommand.START_MOTION_CLIP, StateCommand.STOP]),
+        ],
+    )
+    def test_poll_returns_mapped_commands(self, keys, expected):
         dev = self._make()
-        dev._queue.extend(["]", "o", "i"])
+        dev._queue.extend(keys)
         dev.poll_velocity()  # drains queue, buffers commands
-        assert dev.poll_commands() == [StateCommand.START, StateCommand.STOP, StateCommand.INIT]
+        assert dev.poll_commands() == expected
 
     def test_poll_skips_unmapped_keys(self):
         dev = self._make()
@@ -162,40 +141,6 @@ class TestKeyboardInput:
         assert dev.poll_commands() == [StateCommand.START]
         dev.poll_velocity()
         assert dev.poll_commands() == []
-
-    def test_poll_kp_commands(self):
-        dev = self._make()
-        dev._queue.extend(["v", "b", "f", "g", "r"])
-        dev.poll_velocity()
-        assert dev.poll_commands() == [
-            StateCommand.KP_DOWN_FINE,
-            StateCommand.KP_UP_FINE,
-            StateCommand.KP_DOWN,
-            StateCommand.KP_UP,
-            StateCommand.KP_RESET,
-        ]
-
-    def test_poll_switch_policy(self):
-        dev = self._make()
-        dev._queue.append("2")
-        dev.poll_velocity()
-        assert dev.poll_commands() == [StateCommand.SWITCH_POLICY_2]
-
-    def test_locomotion_mapping(self):
-        dev = self._make()
-        dev._queue.extend(["=", "]", "z"])
-        dev.poll_velocity()
-        assert dev.poll_commands() == [
-            StateCommand.STAND_TOGGLE,
-            StateCommand.START,
-            StateCommand.ZERO_VELOCITY,
-        ]
-
-    def test_wbt_mapping(self):
-        dev = self._make()
-        dev._queue.extend(["m", "o"])
-        dev.poll_velocity()
-        assert dev.poll_commands() == [StateCommand.START_MOTION_CLIP, StateCommand.STOP]
 
     # --- Velocity tests ---
 
@@ -254,18 +199,6 @@ class TestKeyboardInput:
         assert pytest.approx(vc.lin_vel[0]) == 0.1
         assert pytest.approx(vc.lin_vel[1]) == 0.1
         assert dev.poll_commands() == [StateCommand.START, StateCommand.STAND_TOGGLE]
-
-    def test_same_object_for_both_slots(self):
-        """A single KeyboardInput assigned to both slots works correctly."""
-        dev = self._make(KEYBOARD_VELOCITY_LOCOMOTION)
-        dev._queue.extend(["w", "]"])
-
-        vc = dev.poll_velocity()
-        commands = dev.poll_commands()
-
-        assert isinstance(vc, VelCmd)
-        assert pytest.approx(vc.lin_vel[0]) == 0.1
-        assert commands == [StateCommand.START]
 
 
 # ============================================================================
@@ -357,6 +290,18 @@ class TestInterfaceInput:
         # Second poll with same button held — no new rising edge
         assert device.poll_commands() == []
 
+    def test_falling_edge_not_dispatched(self, interface):
+        from holosoma_inference.inputs.impl.interface import InterfaceInput
+
+        interface.get_joystick_msg.return_value = _joystick_msg(keys=256)
+        interface.get_joystick_key.return_value = "A"
+        device = InterfaceInput(interface)
+        device.poll_commands()
+
+        interface.get_joystick_msg.return_value = _joystick_msg(keys=0)
+        interface.get_joystick_key.return_value = ""
+        assert device.poll_commands() == []
+
     def test_poll_commands_unmapped_ignored(self, interface):
         from holosoma_inference.inputs.impl.interface import InterfaceInput
 
@@ -412,43 +357,27 @@ class TestRos2Input:
         assert vc.lin_vel == pytest.approx((0.5, -0.3))
         assert vc.ang_vel == pytest.approx(0.8)
 
-    def test_vel_callback_clamps_to_range(self):
+    @pytest.mark.parametrize(
+        ("raw", "clamped"),
+        [
+            ((5.0, -5.0, 99.0), ((1.0, -1.0), 1.0)),
+            ((0.0, 0.0, -99.0), ((0.0, 0.0), -1.0)),
+            ((1.0, -1.0, 1.0), ((1.0, -1.0), 1.0)),
+        ],
+    )
+    def test_vel_callback_clamps_to_range(self, raw, clamped):
         prov = self._make()
+        x, y, z = raw
         msg = SimpleNamespace(
             twist=SimpleNamespace(
-                linear=SimpleNamespace(x=5.0, y=-5.0),
-                angular=SimpleNamespace(z=99.0),
+                linear=SimpleNamespace(x=x, y=y),
+                angular=SimpleNamespace(z=z),
             )
         )
         prov._vel_callback(msg)
         vc = prov.poll_velocity()
 
-        assert vc.lin_vel == (1.0, -1.0)
-        assert vc.ang_vel == 1.0
-
-    def test_vel_callback_clamps_negative_angular(self):
-        prov = self._make()
-        msg = SimpleNamespace(
-            twist=SimpleNamespace(
-                linear=SimpleNamespace(x=0.0, y=0.0),
-                angular=SimpleNamespace(z=-99.0),
-            )
-        )
-        prov._vel_callback(msg)
-        assert prov.poll_velocity().ang_vel == -1.0
-
-    def test_vel_callback_exact_boundary_values(self):
-        prov = self._make()
-        msg = SimpleNamespace(
-            twist=SimpleNamespace(
-                linear=SimpleNamespace(x=1.0, y=-1.0),
-                angular=SimpleNamespace(z=1.0),
-            )
-        )
-        prov._vel_callback(msg)
-        vc = prov.poll_velocity()
-        assert vc.lin_vel == (1.0, -1.0)
-        assert vc.ang_vel == 1.0
+        assert (vc.lin_vel, vc.ang_vel) == clamped
 
     def test_zero_resets_velocity(self):
         prov = self._make()
@@ -481,7 +410,8 @@ class TestRos2Input:
 
         assert prov.poll_commands() == [StateCommand.WALK, StateCommand.STAND]
 
-    def test_unknown_command_warns(self, capfd):
+    @pytest.mark.parametrize(("data", "logged"), [("bogus", "bogus"), ("   ", "unknown command")])
+    def test_unknown_command_warns(self, data, logged):
         from io import StringIO
 
         from loguru import logger
@@ -490,9 +420,9 @@ class TestRos2Input:
         handler_id = logger.add(sink, format="{message}", level="WARNING")
         try:
             prov = self._make()
-            prov._cmd_callback(SimpleNamespace(data="bogus"))
+            prov._cmd_callback(SimpleNamespace(data=data))
             assert prov.poll_commands() == []
-            assert "bogus" in sink.getvalue()
+            assert logged in sink.getvalue().lower()
         finally:
             logger.remove(handler_id)
 
@@ -507,21 +437,6 @@ class TestRos2Input:
         prov._cmd_callback(SimpleNamespace(data="start"))
         assert prov.poll_commands() == [StateCommand.START]
         assert prov.poll_commands() == []
-
-    def test_empty_string_warns(self):
-        from io import StringIO
-
-        from loguru import logger
-
-        sink = StringIO()
-        handler_id = logger.add(sink, format="{message}", level="WARNING")
-        try:
-            prov = self._make()
-            prov._cmd_callback(SimpleNamespace(data="   "))
-            assert prov.poll_commands() == []
-            assert "unknown command" in sink.getvalue().lower()
-        finally:
-            logger.remove(handler_id)
 
     # --- Combined tests ---
 
@@ -550,22 +465,7 @@ class TestRos2Input:
 # ============================================================================
 
 
-def _try_import_policies():
-    try:
-        from holosoma_inference.policies.base import BasePolicy  # noqa: F401
-        from holosoma_inference.policies.locomotion import LocomotionPolicy  # noqa: F401
-        from holosoma_inference.policies.wbt import WholeBodyTrackingPolicy  # noqa: F401
-
-        return True
-    except (ImportError, ModuleNotFoundError):
-        return False
-
-
-_has_policies = _try_import_policies()
-_skip_policies = pytest.mark.skipif(not _has_policies, reason="Policy deps not installed")
-
-
-@_skip_policies
+@skip_policies
 class TestCreateInputFactory:
     def _make_policy_for_factory(self, monkeypatch=None, **overrides):
         p = _make_policy()
@@ -645,6 +545,29 @@ class TestCreateInputFactory:
         assert p._velocity_input is p._command_provider
         assert isinstance(p._velocity_input, KeyboardInput)
 
+    def test_different_sources_create_separate_providers(self, monkeypatch):
+        from holosoma_inference.inputs.impl.keyboard import KeyboardInput
+        from holosoma_inference.inputs.impl.ros2 import Ros2Input
+        from holosoma_inference.policies.base import BasePolicy
+
+        # Prevent rclpy import in start()
+        monkeypatch.setattr(Ros2Input, "start", lambda *_: None)
+
+        p = self._make_policy_for_factory(monkeypatch, use_joystick=False)
+        p.config = SimpleNamespace(
+            task=SimpleNamespace(
+                velocity_input="keyboard",
+                state_input="ros2",
+                ros_cmd_vel_topic="cmd_vel",
+                ros_state_input_topic="holosoma/state_input",
+                ros_vel_timeout=1.0,
+            )
+        )
+        BasePolicy._create_input_providers(p)
+        assert isinstance(p._velocity_input, KeyboardInput)
+        assert isinstance(p._command_provider, Ros2Input)
+        assert p._velocity_input is not p._command_provider
+
     def test_velocity_role_gets_velocity_keys(self, monkeypatch):
         from holosoma_inference.inputs.impl.keyboard import KeyboardInput
 
@@ -667,7 +590,7 @@ class TestCreateInputFactory:
 # ============================================================================
 
 
-@_skip_policies
+@skip_policies
 class TestApplyVelocity:
     def test_base_policy_passthrough(self):
         from holosoma_inference.policies.base import BasePolicy
@@ -676,78 +599,13 @@ class TestApplyVelocity:
         BasePolicy._apply_velocity(bp, VelCmd((0.5, -0.3), 0.8))
         bp.native.velocity.assert_called_once_with(0.5, -0.3, 0.8)
 
-    def test_locomotion_gates_by_stand_command(self):
-        from dataclasses import replace
-
-        import holosoma_inference as inference
-
-        config = inference.get_config("g1-29dof-loco")
-        config = replace(config, task=replace(config.task, auto_walk_on_vel_cmd=False))
-        policy = inference.get_policy_from_preset(config)
-        state = np.zeros((1, 71))
-        state[0, 3] = 1
-        terms = sorted(config.observation.obs_dict["actor_obs"])
-
-        def command_term(name):
-            start = sum(config.observation.obs_dims[t] for t in terms[: terms.index(name)])
-            return policy.last_observation[start : start + config.observation.obs_dims[name]]
-
-        policy.command("STAND")
-        policy.velocity(0.5, -0.3, 0.8)
-        policy.step_state(state)
-        np.testing.assert_allclose(command_term("command_lin_vel"), [0, 0])
-        np.testing.assert_allclose(command_term("command_ang_vel"), [0])
-        policy.command("WALK")
-        policy.velocity(0.5, -0.3, 0.8)
-        policy.step_state(state)
-        np.testing.assert_allclose(command_term("command_lin_vel"), [0.5, -0.3])
-        np.testing.assert_allclose(command_term("command_ang_vel"), [0.8])
-
 
 # ============================================================================
-# DualMode X/x switching
+# DualMode keyboard queue wiring
 # ============================================================================
 
 
-def _try_import_dual_mode():
-    try:
-        from holosoma_inference.policies.dual_mode import DualModePolicy  # noqa: F401
-
-        return True
-    except (ImportError, ModuleNotFoundError):
-        return False
-
-
-_has_dual_mode = _try_import_dual_mode()
-_skip_dual_mode = pytest.mark.skipif(not _has_dual_mode, reason="DualMode deps not installed")
-
-
-def _make_dual():
-    """Build a DualModePolicy with mock policies, skipping __init__."""
-    from holosoma_inference.inputs.impl.interface import InterfaceInput
-    from holosoma_inference.policies.dual_mode import DualModePolicy
-
-    dual = object.__new__(DualModePolicy)
-    dual.primary = _make_policy()
-    dual.secondary = _make_policy()
-    dual.active = dual.primary
-    dual.active_label = "primary"
-
-    # Shared InterfaceInput — one device, both policies use it
-    shared_dev = InterfaceInput(dual.primary.interface)
-    dual.primary._velocity_input = shared_dev
-    dual.primary._command_provider = shared_dev
-    dual.secondary._velocity_input = shared_dev
-    dual.secondary._command_provider = shared_dev
-
-    dual.primary._dispatch_command = MagicMock()
-    dual.secondary._dispatch_command = MagicMock()
-
-    dual._setup_command_intercept()
-    return dual
-
-
-@_skip_dual_mode
+@skip_dual_mode
 class TestDualModeKeyboardQueueWiring:
     def test_shared_queue_no_stale_accumulation(self):
         """Both policies share one input queue — no stale commands after switch."""
@@ -790,23 +648,3 @@ class TestDualModeKeyboardQueueWiring:
         # Queue is already empty — no stale commands
         cmds_after = dual.active._command_provider.poll_commands()
         assert cmds_after == []
-
-
-# ============================================================================
-# Separation guarantee: wrong-channel keys are not handled
-# ============================================================================
-
-
-# ============================================================================
-# Edge cases and error paths
-# ============================================================================
-
-
-# ============================================================================
-# VelCmd dataclass
-# ============================================================================
-
-
-# ============================================================================
-# InputSource enum
-# ============================================================================

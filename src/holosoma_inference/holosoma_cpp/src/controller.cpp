@@ -50,9 +50,6 @@ PolicyController::PolicyController(const InferenceConfig& config, PolicyContext&
       throw ConfigError("Dual mode needs the same task.rl_rate for both policies (the loop runs at one rate)");
     }
     secondary_ = make_policy(*config.secondary, context);
-    // Both default key maps already bind X (joystick) and x (keyboard) to SWITCH_MODE.
-    context.command_provider->bind("X", StateCommand::SWITCH_MODE);
-    context.command_provider->bind("x", StateCommand::SWITCH_MODE);
     log::info(log::cat("Dual-mode: primary=", primary_->kind(), ", secondary=", secondary_->kind(),
                        ". Press X (joystick) or x (keyboard) to switch policies."),
               log::Color::kMagenta);

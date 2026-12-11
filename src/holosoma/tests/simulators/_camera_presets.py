@@ -34,6 +34,20 @@ _C = math.cos(-math.pi / 4)
 _S = math.sin(-math.pi / 4)
 _LOOK_FORWARD_WXYZ = [_C, 0.0, _S, 0.0]  # (w, x, y, z)
 
+_FORWARD_MOUNT = SensorMountConfig(
+    target_kind="robot_link", target="pelvis", position=[0.1, 0.0, 0.0], orientation=_LOOK_FORWARD_WXYZ
+)
+
+
+def _camera(
+    data_types: list, *, mount: SensorMountConfig = _FORWARD_MOUNT, width: int = 64, height: int = 64, **extra
+) -> CameraSensorConfig:
+    """A 64x64, 60 deg vertical-FOV camera; the default mount is on the pelvis, 0.1 m forward, looking +X."""
+    return CameraSensorConfig(
+        mount=mount, width=width, height=height, vertical_fov=60.0, data_types=data_types, **extra
+    )
+
+
 # Bright static box 0.5 m in front of the robot at camera height; fills the center of a
 # forward-looking camera. urdf and usd for the respective backends.
 _BASE_Z = 0.79  # g1 base/pelvis spawn height (init_state.position z); camera mounts here.
@@ -62,120 +76,32 @@ camera_target = SceneConfig(
 
 # One camera on the robot base, pitched to look forward (+X), framing the target box at base
 # height. Mount pushed 0.1 m forward to clear the robot torso.
-front_cam = {
-    "front_cam": CameraSensorConfig(
-        mount=SensorMountConfig(
-            target_kind="robot_link", target="pelvis", position=[0.1, 0.0, 0.0], orientation=_LOOK_FORWARD_WXYZ
-        ),
-        width=64,
-        height=64,
-        vertical_fov=60.0,
-        data_types=["rgb"],
-    )
-}
+front_cam = {"front_cam": _camera(["rgb"])}
 
 # Forward camera producing both rgb and depth, used by the camera-follow test.
-front_cam_depth = {
-    "front_cam": CameraSensorConfig(
-        mount=SensorMountConfig(
-            target_kind="robot_link", target="pelvis", position=[0.1, 0.0, 0.0], orientation=_LOOK_FORWARD_WXYZ
-        ),
-        width=64,
-        height=64,
-        vertical_fov=60.0,
-        data_types=["rgb", "depth"],
-    )
-}
+front_cam_depth = {"front_cam": _camera(["rgb", "depth"])}
 
 # Four otherwise identical RGB/depth cameras that prove the shared depth clipping contract.
 # Their common panel is 0.89 m away. The short-range camera is deliberately too short so MuJoCo's
 # widened global renderer clip must be re-clipped at the per-camera output boundary.
 front_cam_depth_clipping = {
-    "none": CameraSensorConfig(
-        mount=SensorMountConfig(
-            target_kind="robot_link", target="pelvis", position=[0.1, 0.0, 0.0], orientation=_LOOK_FORWARD_WXYZ
-        ),
-        width=64,
-        height=64,
-        vertical_fov=60.0,
-        data_types=["rgb", "depth"],
-        far=3.0,
-        depth_clipping_behavior="none",
-    ),
-    "max": CameraSensorConfig(
-        mount=SensorMountConfig(
-            target_kind="robot_link", target="pelvis", position=[0.1, 0.0, 0.0], orientation=_LOOK_FORWARD_WXYZ
-        ),
-        width=64,
-        height=64,
-        vertical_fov=60.0,
-        data_types=["rgb", "depth"],
-        far=1.5,
-        depth_clipping_behavior="max",
-    ),
-    "zero": CameraSensorConfig(
-        mount=SensorMountConfig(
-            target_kind="robot_link", target="pelvis", position=[0.1, 0.0, 0.0], orientation=_LOOK_FORWARD_WXYZ
-        ),
-        width=64,
-        height=64,
-        vertical_fov=60.0,
-        data_types=["rgb", "depth"],
-        far=1.25,
-        depth_clipping_behavior="zero",
-    ),
-    "short_max": CameraSensorConfig(
-        mount=SensorMountConfig(
-            target_kind="robot_link", target="pelvis", position=[0.1, 0.0, 0.0], orientation=_LOOK_FORWARD_WXYZ
-        ),
-        width=64,
-        height=64,
-        vertical_fov=60.0,
-        data_types=["rgb", "depth"],
-        far=0.5,
-        depth_clipping_behavior="max",
-    ),
+    "none": _camera(["rgb", "depth"], far=3.0, depth_clipping_behavior="none"),
+    "max": _camera(["rgb", "depth"], far=1.5, depth_clipping_behavior="max"),
+    "zero": _camera(["rgb", "depth"], far=1.25, depth_clipping_behavior="zero"),
+    "short_max": _camera(["rgb", "depth"], far=0.5, depth_clipping_behavior="max"),
 }
 
 # Forward camera with a non-square resolution (width 96 != height 64) to catch a width/height
 # transpose. width > height widens the horizontal FOV (from vertical_fov).
 _WIDE_W = 96
 _WIDE_H = 64
-front_cam_wide = {
-    "front_cam": CameraSensorConfig(
-        mount=SensorMountConfig(
-            target_kind="robot_link", target="pelvis", position=[0.1, 0.0, 0.0], orientation=_LOOK_FORWARD_WXYZ
-        ),
-        width=_WIDE_W,
-        height=_WIDE_H,
-        vertical_fov=60.0,
-        data_types=["rgb"],
-    )
-}
+front_cam_wide = {"front_cam": _camera(["rgb"], width=_WIDE_W, height=_WIDE_H)}
 
 # Two cameras at the same mount: fast_cam renders every control step (decimation=1), slow_cam every
 # 3rd (decimation=3). Exercises the per-camera update_decimation gate.
 slow_fast_cam = {
-    "fast_cam": CameraSensorConfig(
-        mount=SensorMountConfig(
-            target_kind="robot_link", target="pelvis", position=[0.1, 0.0, 0.0], orientation=_LOOK_FORWARD_WXYZ
-        ),
-        width=64,
-        height=64,
-        vertical_fov=60.0,
-        data_types=["rgb"],
-        update_decimation=1,
-    ),
-    "slow_cam": CameraSensorConfig(
-        mount=SensorMountConfig(
-            target_kind="robot_link", target="pelvis", position=[0.1, 0.0, 0.0], orientation=_LOOK_FORWARD_WXYZ
-        ),
-        width=64,
-        height=64,
-        vertical_fov=60.0,
-        data_types=["rgb"],
-        update_decimation=3,
-    ),
+    "fast_cam": _camera(["rgb"], update_decimation=1),
+    "slow_cam": _camera(["rgb"], update_decimation=3),
 }
 
 # Flat bright-red panel (0.4 m x 0.4 m, thin) facing the camera, centered on the forward axis at a
@@ -208,19 +134,10 @@ _PROJECTION_MOUNT = SensorMountConfig(
     orientation=_LOOK_FORWARD_WXYZ,
 )
 projection_pair = {
-    "pinhole": CameraSensorConfig(
+    "pinhole": _camera(["rgb"], mount=_PROJECTION_MOUNT),
+    "fisheye": _camera(
+        ["rgb"],
         mount=_PROJECTION_MOUNT,
-        width=64,
-        height=64,
-        vertical_fov=60.0,
-        data_types=["rgb"],
-    ),
-    "fisheye": CameraSensorConfig(
-        mount=_PROJECTION_MOUNT,
-        width=64,
-        height=64,
-        vertical_fov=60.0,
-        data_types=["rgb"],
         isaacsim=IsaacSimCameraConfig(
             projection_type="fisheyePolynomial",
             fisheye=IsaacSimFisheyeConfig(
@@ -261,33 +178,17 @@ panel_offaxis = SceneConfig(
 # Two cameras on the robot base seeing different content: "front_cam" frames the panel ahead (+X),
 # "down_cam" (identity mount) looks straight down. Used to assert per-camera attribution.
 dual_cam = {
-    "front_cam": CameraSensorConfig(
-        mount=SensorMountConfig(
-            target_kind="robot_link", target="pelvis", position=[0.1, 0.0, 0.0], orientation=_LOOK_FORWARD_WXYZ
-        ),
-        width=64,
-        height=64,
-        vertical_fov=60.0,
-        data_types=["rgb"],
-    ),
-    "down_cam": CameraSensorConfig(
-        mount=SensorMountConfig(target_kind="robot_link", target="pelvis", position=[0.1, 0.0, 0.0]),
-        width=64,
-        height=64,
-        vertical_fov=60.0,
-        data_types=["rgb"],
+    "front_cam": _camera(["rgb"]),
+    "down_cam": _camera(
+        ["rgb"], mount=SensorMountConfig(target_kind="robot_link", target="pelvis", position=[0.1, 0.0, 0.0])
     ),
 }
 
 # One camera mounted on the scene object "panel" (target_kind="actor"), exercising the actor-mount
 # resolver. Identity mount looks down the panel's local -Z.
 actor_cam = {
-    "panel_cam": CameraSensorConfig(
-        mount=SensorMountConfig(target_kind="actor", target="panel", position=[0.0, 0.0, 0.0]),
-        width=64,
-        height=64,
-        vertical_fov=60.0,
-        data_types=["rgb"],
+    "panel_cam": _camera(
+        ["rgb"], mount=SensorMountConfig(target_kind="actor", target="panel", position=[0.0, 0.0, 0.0])
     )
 }
 
@@ -296,12 +197,9 @@ actor_cam = {
 # NOT the robot, so moving/yawing the robot must NOT change what it sees. Mirrors the `panel-target`
 # scene geometry (panel 1.0 m ahead at base height); mounted like `front_cam` but on the world.
 world_cam = {
-    "world_cam": CameraSensorConfig(
+    "world_cam": _camera(
+        ["rgb", "depth"],
         mount=SensorMountConfig(target_kind="world", position=[0.1, 0.0, _BASE_Z], orientation=_LOOK_FORWARD_WXYZ),
-        width=64,
-        height=64,
-        vertical_fov=60.0,
-        data_types=["rgb", "depth"],
     )
 }
 
@@ -313,28 +211,7 @@ SCENE_PRESETS = {
 
 # An Isaac Sim ray-cast depth camera on the robot base, looking forward.
 raycast_cam = {
-    "raycast": CameraSensorConfig(
-        mount=SensorMountConfig(
-            target_kind="robot_link", target="pelvis", position=[0.1, 0.0, 0.0], orientation=_LOOK_FORWARD_WXYZ
-        ),
-        width=64,
-        height=64,
-        vertical_fov=60.0,
-        data_types=["depth"],
-        isaacsim=IsaacSimCameraConfig(renderer="raycast", mesh_prim_paths=["/World/ground"]),
-    ),
-}
-
-# Named camera-dict presets, for harnesses that take a ``--sensors`` NAME on the command line
-# (e.g. camera_assert.py) and inject the resolved dict onto the config's ``sensor`` field.
-SENSOR_PRESETS = {
-    "front-cam": front_cam,
-    "front-cam-depth": front_cam_depth,
-    "front-cam-wide": front_cam_wide,
-    "dual-cam": dual_cam,
-    "actor-cam": actor_cam,
-    "slow-fast-cam": slow_fast_cam,
-    "world-cam": world_cam,
+    "raycast": _camera(["depth"], isaacsim=IsaacSimCameraConfig(renderer="raycast", mesh_prim_paths=["/World/ground"])),
 }
 
 
@@ -362,5 +239,4 @@ def as_mjwarp(config):
     return dataclasses.replace(config, simulator=sim_cfg)
 
 
-# Register on import so `import _camera_presets` installs the presets without an explicit call.
 register()

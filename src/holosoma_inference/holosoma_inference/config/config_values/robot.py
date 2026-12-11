@@ -22,7 +22,7 @@ ROBOT_REGISTRY = ConfigRegistry(RobotConfig, group="holosoma.config.robot")
 # fmt: off
 
 # G1 29-DOF per-joint action scales for BeyondMimic-style scaling (0.25 * effort / p_gain).
-# TODO: this is legacy for onnx that do not have action scale vector in metadata
+# Used for ONNX exports whose metadata has no action scale vector.
 G1_29DOF_PER_JOINT_ACTION_SCALE = (
     0.547546465219,
     0.350661466378,
@@ -55,6 +55,14 @@ G1_29DOF_PER_JOINT_ACTION_SCALE = (
     0.074500870329,
 )
 
+_G1_29DOF_DEFAULT_ANGLES = (
+    -0.312, 0.0, 0.0, 0.669, -0.363, 0.0,  # left leg
+    -0.312, 0.0, 0.0, 0.669, -0.363, 0.0,  # right leg
+    0.0, 0.0, 0.0,  # waist
+    0.2, 0.2, 0.0, 0.6, 0.0, 0.0, 0.0,  # left arm
+    0.2, -0.2, 0.0, 0.6, 0.0, 0.0, 0.0,  # right arm
+)
+
 g1_29dof = RobotConfig(
     # Identity
     robot_type="g1_29dof",
@@ -72,20 +80,8 @@ g1_29dof = RobotConfig(
     num_upper_body_joints=14,
 
     # Default Positions
-    default_dof_angles=(
-        -0.312, 0.0, 0.0, 0.669, -0.363, 0.0,  # left leg
-        -0.312, 0.0, 0.0, 0.669, -0.363, 0.0,  # right leg
-        0.0, 0.0, 0.0,  # waist
-        0.2, 0.2, 0.0, 0.6, 0.0, 0.0, 0.0,  # left arm
-        0.2, -0.2, 0.0, 0.6, 0.0, 0.0, 0.0,  # right arm
-    ),
-    default_motor_angles=(
-        -0.312, 0.0, 0.0, 0.669, -0.363, 0.0,  # left leg
-        -0.312, 0.0, 0.0, 0.669, -0.363, 0.0,  # right leg
-        0.0, 0.0, 0.0,  # waist
-        0.2, 0.2, 0.0, 0.6, 0.0, 0.0, 0.0,  # left arm
-        0.2, -0.2, 0.0, 0.6, 0.0, 0.0, 0.0,  # right arm
-    ),
+    default_dof_angles=_G1_29DOF_DEFAULT_ANGLES,
+    default_motor_angles=_G1_29DOF_DEFAULT_ANGLES,
 
     # Mappings
     motor2joint=tuple(range(29)),  # Identity mapping
@@ -152,6 +148,15 @@ g1_29dof = RobotConfig(
 # T1 Robot Config
 # =============================================================================
 
+_T1_29DOF_DEFAULT_ANGLES = (
+    0.0, 0.0,  # head (yaw, pitch)
+    0.2, -1.35, 0.0, -0.5, 0.0, 0.0, 0.0,  # left arm
+    0.2, 1.35, 0.0, 0.5, 0.0, 0.0, 0.0,  # right arm
+    0.0,  # waist
+    -0.2, 0.0, 0.0, 0.4, -0.25, 0.0,  # left leg
+    -0.2, 0.0, 0.0, 0.4, -0.25, 0.0,  # right leg
+)
+
 t1_29dof = RobotConfig(
     # Identity
     robot_type="t1_29dof",
@@ -169,22 +174,8 @@ t1_29dof = RobotConfig(
     num_upper_body_joints=16,  # T1 has 16 upper body joints (includes head)
 
     # Default Positions
-    default_dof_angles=(
-        0.0, 0.0,  # head (yaw, pitch)
-        0.2, -1.35, 0.0, -0.5, 0.0, 0.0, 0.0,  # left arm
-        0.2, 1.35, 0.0, 0.5, 0.0, 0.0, 0.0,  # right arm
-        0.0,  # waist
-        -0.2, 0.0, 0.0, 0.4, -0.25, 0.0,  # left leg
-        -0.2, 0.0, 0.0, 0.4, -0.25, 0.0,  # right leg
-    ),
-    default_motor_angles=(
-        0.0, 0.0,  # head
-        0.2, -1.35, 0.0, -0.5, 0.0, 0.0, 0.0,  # left arm
-        0.2, 1.35, 0.0, 0.5, 0.0, 0.0, 0.0,  # right arm
-        0.0,  # waist
-        -0.2, 0.0, 0.0, 0.4, -0.25, 0.0,  # left leg
-        -0.2, 0.0, 0.0, 0.4, -0.25, 0.0,  # right leg
-    ),
+    default_dof_angles=_T1_29DOF_DEFAULT_ANGLES,
+    default_motor_angles=_T1_29DOF_DEFAULT_ANGLES,
 
     # Mappings
     motor2joint=tuple(range(29)),  # Identity mapping

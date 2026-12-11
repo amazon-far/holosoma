@@ -11,11 +11,13 @@ Two MuJoCo backends:
   - WarpBackend (GPU, multi-env, CUDA-gated): the full catalog at num_envs=4, including the
     multi-env-only scenarios (per-env independence / indexing).
 
-The full scenario catalog is parametrized for BOTH backends; cells that a backend genuinely
-cannot run are marked ``pytest.mark.skip`` with a reason (so they show as ``s`` in the summary
-and never spawn a subprocess) rather than being silently omitted. The statically-unsupported
-MuJoCo cells are the multi-env-only scenarios on the single-env ClassicBackend, plus the Isaac-only
-``damping-decay`` (no static MuJoCo freejoint-damping config; see behavior_assert.SCENARIOS).
+The full scenario catalog (``behavior_assert.SCENARIOS``) is parametrized for BOTH backends; cells
+that a backend genuinely cannot run are marked ``pytest.mark.skip`` with a reason (so they show as
+``s`` in the summary and never spawn a subprocess) rather than being silently omitted. The
+statically-unsupported MuJoCo cells are the multi-env-only scenarios on the single-env
+ClassicBackend, plus the Isaac-only scenarios (``mujoco_supported=False``).
+
+The Warp group also runs the kinematic-playback harness (``playback_assert.py``) as one cell.
 """
 
 from __future__ import annotations
@@ -28,46 +30,14 @@ torch = pytest.importorskip("torch")
 mujoco = pytest.importorskip("mujoco")
 
 from tests.simulators._run_harness import run_batched  # noqa: E402
-from tests.simulators.behavior_assert import assert_collide_into_fixed  # noqa: E402
+from tests.simulators.behavior_assert import SCENARIOS, assert_collide_into_fixed  # noqa: E402
 
-# The full behavioral catalog. ``multi_env`` flags scenarios that need >1 env (per-env
-# independence / indexing) — unsupported on the single-env ClassicBackend.
-_SCENARIOS = [
-    ("collide-into-fixed", False),
-    ("momentum-transfer", False),
-    ("static-support", False),
-    ("friction-slide", False),
-    ("dr-friction-governs", False),
-    ("dr-damping-governs", False),
-    ("galileo-freefall", False),
-    ("external-force", False),
-    ("damping-decay", False),
-    ("restitution-bounce", False),
-    ("angular-velocity-spin", False),
-    ("velocity-restore-reset", False),
-    ("loader-invariance", False),
-    ("loader-invariance-file", False),
-    ("multibody-independence", False),
-    ("object-obs-robot-pose", True),
-    ("pose-jitter-settle", True),
-    ("per-env-relocation", True),
-    ("actor-set-states-robot-object", True),
-    # link_physics robot/object parity twins (one-link robot vs free object twin). Drop-from-rest,
-    # single-env, run on the MuJoCo backends too.
-    ("galileo-twin", False),
-    ("restitution-twin", False),
-    # Isaac-only physx/combine-mode scenarios; see _ISAAC_ONLY below.
-    ("damped-fall-twin", False),
-    ("combine-mode-collision", False),
-    ("robot-combine-mode", False),
-]
+# (scenario, needs >1 env) for the full behavioral catalog; multi-env scenarios (per-env
+# independence / indexing) cannot run on the single-env ClassicBackend.
+_SCENARIOS = [(name, min_envs > 1) for name, (_, _, min_envs, _) in SCENARIOS.items()]
 
-# Scenarios that statically cannot run on either MuJoCo backend (Isaac-only).
-# - ``damping-decay`` / ``damped-fall-twin``: driven by the PhysX (``physx``) sub-config, which MuJoCo
-#   ignores (it reads only its own ``mujoco`` sub-config).
-# - ``combine-mode-collision`` / ``robot-combine-mode``: PhysX friction-combine-mode semantics; MuJoCo
-#   combines geom friction differently and has no per-shape combine mode.
-_ISAAC_ONLY = {"damping-decay", "damped-fall-twin", "combine-mode-collision", "robot-combine-mode"}
+# Scenarios that statically cannot run on either MuJoCo backend (PhysX-specific; see SCENARIOS).
+_ISAAC_ONLY = {name for name, (_, _, _, mujoco_supported) in SCENARIOS.items() if not mujoco_supported}
 _ISAAC_ONLY_SKIP = pytest.mark.skip(reason="Isaac-only scenario (PhysX-specific; no MuJoCo equivalent)")
 
 # Classic CPU is single-env: statically skip the multi-env-only scenarios and the Isaac-only ones
@@ -92,11 +62,21 @@ _BACKEND_ARGS = {
     "test_behavior_classic_cpu": ("mujoco", "1"),
     "test_behavior_warp_multi_env": ("mjwarp", "4"),
 }
+_PLAYBACK_CELL = (
+    "behavior/mjwarp",
+    "kinematic-playback",
+    "playback_assert",
+    ["--simulator", "mjwarp", "--num-envs", "2"],
+)
 
 
 def _cell(item):
     """Batch cell for a behavior test item: one subprocess per backend runs all selected scenarios."""
-    if getattr(item, "module", None) is not sys.modules[__name__] or item.originalname not in _BACKEND_ARGS:
+    if getattr(item, "module", None) is not sys.modules[__name__]:
+        return None
+    if item.originalname == "test_kinematic_playback_warp":
+        return _PLAYBACK_CELL
+    if item.originalname not in _BACKEND_ARGS:
         return None
     simulator, num_envs = _BACKEND_ARGS[item.originalname]
     scenario = item.callspec.params["scenario"]
@@ -115,6 +95,13 @@ def test_behavior_classic_cpu(scenario, request):
 @pytest.mark.parametrize("scenario", _WARP_PARAMS)
 def test_behavior_warp_multi_env(scenario, request):
     run_batched(request, _cell, label=f"mjwarp/{scenario} (num_envs=4)", timeout=600)
+
+
+@pytest.mark.mujoco_warp
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="WarpBackend behavioral tests require CUDA")
+def test_kinematic_playback_warp(request):
+    """Kinematic playback tracks the clip exactly, propagates FK and holds the engine clock."""
+    run_batched(request, _cell, label="mjwarp/kinematic-playback (num_envs=2)", timeout=600)
 
 
 class _MinimalCollisionContext:

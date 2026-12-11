@@ -245,22 +245,20 @@ def test_episode_events_fire_once_per_batch_of_envs() -> None:
     assert events == [("start", [0, 2]), ("end", [0, 2])]
 
 
-def test_viewer_renders_on_its_own_schedule_when_not_headless() -> None:
-    """A windowed run draws the viewport every ``viewer_update_decimation``, here after each frame's last substep."""
+@pytest.mark.parametrize(
+    ("headless", "viewer_update_decimation", "renders"),
+    [
+        pytest.param(False, DECIMATION, [4, 8, 12], id="windowed"),
+        pytest.param(True, 1, [], id="headless"),
+    ],
+)
+def test_viewer_renders_on_its_own_schedule(headless: bool, viewer_update_decimation: int, renders: list[int]) -> None:
+    """A windowed run draws the viewport every ``viewer_update_decimation``; headless never draws it."""
     sim = _FakeSim(frames=3, offscreen=False)
 
-    _run(sim, headless=False, viewer_update_decimation=DECIMATION)
+    _run(sim, headless=headless, viewer_update_decimation=viewer_update_decimation)
 
-    assert sim.renders == [4, 8, 12]
-
-
-def test_headless_never_renders_the_viewport() -> None:
-    """Headless leaves the viewport alone even at a decimation that would draw every step."""
-    sim = _FakeSim(frames=3, offscreen=False)
-
-    _run(sim, headless=True, viewer_update_decimation=1)
-
-    assert sim.renders == []
+    assert sim.renders == renders
 
 
 # ----- integration: the real playback plugin driven by the real loop -----
