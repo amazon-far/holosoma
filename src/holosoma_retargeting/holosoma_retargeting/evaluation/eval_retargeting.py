@@ -453,8 +453,9 @@ class RetargetingEvaluator:
                     if self.robot_model.geom_bodyid[g1] != bid:
                         continue
                     for g2 in obj_gids:
+                        # distmax must exceed contact_threshold or no frame can register a miss.
                         dist = mujoco.mj_geomDistance(
-                            self.robot_model, self.robot_data, g1, g2, self.collision_detection_threshold, fromto
+                            self.robot_model, self.robot_data, g1, g2, 2 * self.contact_threshold, fromto
                         )
                         dist_min = min(dist_min, dist)
 
