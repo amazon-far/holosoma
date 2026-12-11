@@ -9,35 +9,46 @@ from holosoma.config_types.env import EnvConfig
 from holosoma.config_types.full_sim import FullSimConfig
 from holosoma.config_types.randomization import RandomizationManagerCfg
 from holosoma.config_types.termination import TerminationManagerCfg
+from holosoma.hooks import HookRegistry, Phase, frame_base_rates
+from holosoma.managers.action.terms.joint_control import native_joint_drive
 from holosoma.managers.randomization import RandomizationManager
 from holosoma.managers.reset_events.manager import ResetEventManager
 from holosoma.managers.termination import TerminationManager
 from holosoma.managers.terrain import TerrainManager
 from holosoma.simulator.base_simulator.base_simulator import BaseSimulator, _warn_deprecated
-from holosoma.simulator.base_simulator.hooks import Phase
 from holosoma.simulator.session import get_local_rank, get_process_seed, resolve_simulation_device
 from holosoma.simulator.shared.object_registry import ObjectType
 from holosoma.utils.common import seeding
 from holosoma.utils.experiment_paths import get_experiment_dir, get_timestamp
 from holosoma.utils.helpers import get_class
 from holosoma.utils.rate import RateLimiter
+from holosoma.utils.robot_name_resolver import RobotNameResolver
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.torch_utils import to_torch
 
 
+def _dr_base_seed(config: EnvConfig) -> int:
+    """The seed that keys domain randomization: the process seed with ``training.dr_seed_per_rank``, else the seed."""
+    return get_process_seed(config) if config.training.dr_seed_per_rank else config.training.seed
+
+
 # Base class for manager-based simulation tasks.
 class BaseTask:
+    p_gains: torch.Tensor
+    d_gains: torch.Tensor
+    action_scales: torch.Tensor
+
     def __init__(self, tyro_config: EnvConfig) -> None:
         self._closed = False
         try:
             self._initialize_base_task(tyro_config)
         except BaseException:
-            simulator = getattr(self, "simulator", None)
-            if simulator is not None:
+            hooks = getattr(self, "hooks", None)
+            if hooks is not None:
                 try:
-                    simulator.close()
+                    hooks.emit(Phase.CLOSE)
                 except Exception:
-                    logger.exception("Simulator cleanup failed while preserving the task setup error")
+                    logger.exception("Task cleanup failed while preserving the task setup error")
             raise
 
     def run(self) -> None:
@@ -45,7 +56,7 @@ class BaseTask:
         raise NotImplementedError(f"{type(self).__name__} must implement run().")
 
     def close(self) -> None:
-        """End open episodes and close the simulator exactly once."""
+        """End open episodes, then emit ``CLOSE`` exactly once."""
         if self._closed:
             return
         self._closed = True
@@ -57,12 +68,12 @@ class BaseTask:
             primary_error = exc
 
         try:
-            self.simulator.close()
+            self.hooks.emit(Phase.CLOSE)
         except BaseException as exc:
             if primary_error is None:
                 primary_error = exc
             else:
-                logger.opt(exception=exc).error("Simulator cleanup also failed")
+                logger.opt(exception=exc).error("Close hooks also failed")
 
         if primary_error is not None:
             raise primary_error
@@ -103,26 +114,27 @@ class BaseTask:
             robot=robot_config,
             scene=tyro_config.scene,
             sensors=tyro_config.sensors,
-            plugin=tyro_config.plugin,
             training=training_config,
             logger=tyro_config.logger,
             experiment_dir=str(experiment_dir),
+            joint_drive=native_joint_drive(tyro_config.action, robot_config),
         )
 
         self.num_envs = training_config.num_envs
         self.device = resolve_simulation_device(tyro_config, get_local_rank())
+        self.robot_names = RobotNameResolver(robot_config, self.device)
 
         # Episodes each environment has started, incremented on reset before the reset DR runs. With
         # dr_base_seed it keys every DR draw as f(seed, term, env, episode), so async per-env resets
         # reproduce. Set before any manager is constructed so setup-stage DR already sees them.
-        self.dr_base_seed = training_config.seed
+        self.dr_base_seed = _dr_base_seed(tyro_config)
         self.episode_count = torch.zeros(self.num_envs, dtype=torch.long, device="cpu")
 
+        self.hooks = HookRegistry(base_rates=frame_base_rates(simulator_config.config.sim))
         self.terrain_manager = TerrainManager(terrain_config, self, self.device)
         self.simulator: BaseSimulator = SimulatorClass(
-            tyro_config=full_sim_config, terrain_manager=self.terrain_manager, device=self.device
+            tyro_config=full_sim_config, terrain_manager=self.terrain_manager, device=self.device, hooks=self.hooks
         )
-        self.hooks = self.simulator.hooks
 
         self.headless = training_config.headless
         self.simulator.set_headless(self.headless)
@@ -137,7 +149,6 @@ class BaseTask:
 
         self._create_envs()
         self.dof_pos_limits, self.dof_vel_limits, self.torque_limits = self.simulator.get_dof_limits_properties()
-        self._setup_robot_body_indices()
         self.simulator.prepare_sim()
 
         # if running with a viewer, set up keyboard shortcuts and camera
@@ -146,9 +157,13 @@ class BaseTask:
             self.simulator.setup_viewer()
             self.viewer = self.simulator.viewer
 
-        # Plugins may depend on backend/provider resources created above. Their CLOSE hooks are
-        # registered last and therefore run first during reverse-order teardown.
-        self.simulator.install_plugins()
+        # Plugins install once the simulator is ready and before anything reads its state, so a plugin
+        # can choose where state is stored; mount poses are state a plugin may share.
+        self.simulator.register_mount_poses()
+        self._install_plugins()
+
+        # Give every sensor a frame before the first reset, so a re-render has rows to update.
+        self.simulator.render_sensors(num_renders=1)
 
         self._initialize_task_managers()
 
@@ -168,6 +183,17 @@ class BaseTask:
         )
 
         self._add_pacing_hooks()
+        self.hooks.validate()
+
+    def _install_plugins(self) -> None:
+        """Construct each configured plugin as ``cls(cfg, task)`` once the simulator is ready, before managers."""
+        self.installed_plugins: dict[str, Any] = {}
+        for key, plugin_config in self.config.plugin.items():
+            # Scoped so the plugin's published keys belong to its slot, for HookRef to resolve.
+            with self.hooks.installing(key):
+                self.installed_plugins[key] = plugin_config.get_cls()(plugin_config, self)
+        if self.installed_plugins:
+            logger.info(f"Installed plugins: {sorted(self.installed_plugins)}")
 
     def _add_pacing_hooks(self) -> None:
         """Draw the viewer every ``viewer_update_decimation`` and pace physics to ``time_scale``.
@@ -191,10 +217,7 @@ class BaseTask:
         self.reset_buf = torch.ones(self.num_envs, device=self.device, dtype=torch.long)
         self.time_out_buf = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
 
-        default_joint_angles = self.robot_config.init_state.default_joint_angles
-        missing = [name for name in self.dof_names if name not in default_joint_angles]
-        if missing:
-            raise ValueError(f"Missing default joint angles for DOFs {missing} in robot configuration.")
+        default_joint_angles = self.robot_config.default_dof_positions()
         self.default_dof_pos_base = torch.tensor(
             [[float(default_joint_angles[name]) for name in self.dof_names]], dtype=torch.float, device=self.device
         )
@@ -207,13 +230,13 @@ class BaseTask:
 
     def _end_episodes(self, env_ids: torch.Tensor) -> None:
         self._episode_open[env_ids] = False
-        for env_id in env_ids.tolist():
-            self.hooks.emit(Phase.EPISODE_END, env_id)
+        if env_ids.numel():
+            self.hooks.emit(Phase.EPISODE_END, env_ids)
 
     def _start_episodes(self, env_ids: torch.Tensor) -> None:
         self._episode_open[env_ids] = True
-        for env_id in env_ids.tolist():
-            self.hooks.emit(Phase.EPISODE_START, env_id)
+        if env_ids.numel():
+            self.hooks.emit(Phase.EPISODE_START, env_ids)
 
     def reset_envs_idx(
         self,
@@ -293,31 +316,20 @@ class BaseTask:
             self.simulator.body_names,
         )
 
+        assert self.num_dof == len(self.robot_config.dof_names), (
+            f"Simulator reports {self.num_dof} DOFs but robot_config.dof_names has {len(self.robot_config.dof_names)}"
+        )
+        self.dim_actions = self.num_dof
         # other properties
         self.num_bodies = len(self.body_names)
         self.num_dofs = len(self.dof_names)
-        base_init_state_list = (
-            self.robot_config.init_state.pos
-            + self.robot_config.init_state.rot
-            + self.robot_config.init_state.lin_vel
-            + self.robot_config.init_state.ang_vel
+        self.base_init_state = to_torch(
+            self.robot_config.init_state.root_state_list(), device=self.device, requires_grad=False
         )
-        self.base_init_state = to_torch(base_init_state_list, device=self.device, requires_grad=False)
 
     def _create_envs(self) -> None:
         """Create the environments at their origins with the robot's base initial state."""
         self.simulator.create_envs(self.num_envs, self._get_env_origins(), self.base_init_state)  # type: ignore[call-arg]
-
-    def _setup_robot_body_indices(self) -> None:
-        """Cache body indices; specializations extend it with their own."""
-        termination_contact_names = [
-            body for name in self.robot_config.terminate_after_contacts_on for body in self.body_names if name in body
-        ]
-        self.termination_contact_indices = torch.tensor(
-            [self.simulator.find_rigid_body_indice(name) for name in termination_contact_names],
-            dtype=torch.long,
-            device=self.device,
-        )
 
     # ------------------------------------------------------------------
     # Hooks for subclasses
@@ -425,9 +437,7 @@ class BaseTask:
         self.hooks.emit(Phase.FRAME_BEGIN)
         for _ in range(decimation):
             self._apply_force_in_physics_step()
-            self.hooks.emit(Phase.PRE_STEP)
             self.simulator.simulate_at_each_physics_step()
-            self.hooks.emit(Phase.POST_STEP)
 
     def _apply_force_in_physics_step(self) -> None:
         """Apply task-specific controls during each physics substep."""
@@ -438,10 +448,23 @@ class BaseTask:
         self.hooks.emit(Phase.FRAME_END)
         self.episode_length_buf += 1
         self._check_termination()
-        env_ids = self.reset_buf.nonzero(as_tuple=False).flatten()
+        env_ids = self._get_reset_env_ids()
         self._evaluate_frame(env_ids)
-        self.reset_envs_idx(env_ids)
+        self._reset_completed_envs(env_ids)
         self._step_managers()
+
+    def _get_reset_env_ids(self) -> torch.Tensor:
+        """Return ids of environments whose episodes ended this frame."""
+        return self.reset_buf.nonzero(as_tuple=False).flatten()
+
+    def _reset_completed_envs(self, env_ids: torch.Tensor) -> None:
+        """Reset completed rows after evaluation, including the ordinary empty-row manager reset.
+
+        Tasks with externally controlled episodes can override this operation to end
+        episodes without changing their native state. Explicit resets still use
+        reset_envs_idx().
+        """
+        self.reset_envs_idx(env_ids)
 
     def _evaluate_frame(self, env_ids: torch.Tensor) -> None:
         """Evaluate the frame on the state ``env_ids``' episodes ended in, before they reset."""

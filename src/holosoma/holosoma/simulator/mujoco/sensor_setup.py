@@ -1,6 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 
-"""MuJoCo mounted camera and LiDAR sensor setup."""
+"""MuJoCo camera, LiDAR, and contact sensor setup."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import torch
 
 from holosoma.config_types.sensor import DEFAULT_MUJOCO_LIDAR_GEOM_GROUPS, CameraSensorConfig, LidarSensorConfig
 from holosoma.simulator.mujoco.backends import WarpBackend
+from holosoma.simulator.mujoco.contact_setup import register_contacts
 from holosoma.simulator.mujoco.geom_groups import (
     ROBOT_COLLISION_GEOM_GROUP,
     ROBOT_VISUAL_GEOM_GROUP,
@@ -27,7 +28,7 @@ from holosoma.simulator.mujoco.scene_manager import (
 )
 from holosoma.simulator.shared.lidar_range import finalize_lidar_returns
 from holosoma.simulator.shared.sensor_manager import CameraRecord, LidarRecord, SensorManager
-from holosoma.utils.rotations import quat_apply, quat_conjugate, quat_mul
+from holosoma.utils.rotations import quat_apply, quat_conjugate, quat_mul, quaternion_to_matrix
 from holosoma.utils.warp_interop import from_torch_vec3
 
 if TYPE_CHECKING:
@@ -94,39 +95,35 @@ def _write_mount_pose(
 
 
 def register_cameras(sim: MuJoCo, manager: SensorManager) -> None:
-    """Register cameras and create the backend's camera renderers.
+    """Register cameras and create the backend's renderers for local cameras.
 
-    Widens MuJoCo's global near/far clip range to cover every configured camera because MuJoCo
+    Widens MuJoCo's global near/far clip range to cover every local camera because MuJoCo
     clipping is global rather than per-camera.
     """
     cameras = {name: config for name, config in sim.sensor_config.items() if isinstance(config, CameraSensorConfig)}
     if cameras:
         assert sim.root_model is not None
         extent = float(sim.root_model.stat.extent)
-        if extent > 0:
-            sim.root_model.vis.map.znear = min(camera.near for camera in cameras.values()) / extent
-            sim.root_model.vis.map.zfar = max(camera.far for camera in cameras.values()) / extent
+        if extent > 0 and (local_configs := [camera for camera in cameras.values() if not camera.remote]):
+            sim.root_model.vis.map.znear = min(camera.near for camera in local_configs) / extent
+            sim.root_model.vis.map.zfar = max(camera.far for camera in local_configs) / extent
 
         for name, config in cameras.items():
             record = manager.register_camera(name, config)
             native_id = mujoco.mj_name2id(sim.root_model, mujoco.mjtObj.mjOBJ_CAMERA, name)
             if native_id < 0:
                 raise RuntimeError(f"Camera '{name}' is missing from the compiled MuJoCo model.")
-            _register_mount_writer(sim, record, native_id)
-        sim.backend.create_renderers(manager.cameras)
+            if not config.remote:
+                _register_mount_writer(sim, record, native_id)
+        if local := [record for record in manager.cameras if not record.config.remote]:
+            sim.backend.create_renderers(local)
 
 
 def initialize_camera_mounts(sim: MuJoCo) -> None:
     """Apply compiled mount frames and environment origins through the runtime writer."""
     for camera in sim.sensor_manager.cameras:
-        sim.sensor_manager.set_mount_pose(camera.name, sim.sensor_manager.get_mount_pose(camera.name))
-
-
-def render_cameras(sim: MuJoCo) -> None:
-    """Render due cameras into their cached output buffers."""
-    due = sim.sensor_manager.collect_due()
-    if due:
-        sim.backend.render_cameras(due)
+        if camera.write_mount_pose is not None:
+            sim.sensor_manager.set_mount_pose(camera.name, sim.sensor_manager.get_mount_pose(camera.name))
 
 
 def register_lidars(sim: MuJoCo, manager: SensorManager) -> None:
@@ -135,7 +132,7 @@ def register_lidars(sim: MuJoCo, manager: SensorManager) -> None:
     for name, lidar in sim.sensor_config.items():
         if not isinstance(lidar, LidarSensorConfig):
             continue
-        sensor_record = manager.register_lidar(name, lidar)
+        sensor_record = manager.register_lidar(name, lidar, outputs=("ranges", "points", "geom_ids"))
         site_name = f"{LIDAR_MOUNT_SITE_PREFIX}{name}"
         site_id = mujoco.mj_name2id(sim.root_model, mujoco.mjtObj.mjOBJ_SITE, site_name)
         if site_id < 0:
@@ -280,7 +277,7 @@ def _warp_workspace(
     return workspace
 
 
-def _render_cpu(sim: MuJoCo, sensor_record: LidarRecord) -> None:
+def _render_cpu(sim: MuJoCo, sensor_record: LidarRecord, *, env_ids: torch.Tensor | None = None) -> None:
     assert sim.root_model is not None
     pattern = sensor_record.pattern_at(sim.time())
     directions_local = pattern.directions.to("cpu")
@@ -295,7 +292,7 @@ def _render_cpu(sim: MuJoCo, sensor_record: LidarRecord) -> None:
     distances_by_env = []
     geom_ids_by_env = []
     local_np = directions_local.numpy().astype(np.float64, copy=False)
-    for env_id in range(sim.num_envs):
+    for env_id in range(sim.num_envs) if env_ids is None else env_ids.tolist():
         data = sim.backend.get_render_data(world_id=env_id)
         origin = data.site_xpos[site_id].copy()
         if sensor_record.config.mount.target_kind == "world":
@@ -319,6 +316,7 @@ def _render_cpu(sim: MuJoCo, sensor_record: LidarRecord) -> None:
         pattern.directions,
         torch.stack(distances_by_env).to(sim.sim_device),
         geom_ids=torch.stack(geom_ids_by_env).to(sim.sim_device),
+        env_ids=env_ids,
     )
 
 
@@ -328,6 +326,8 @@ def _render_warp(
     backend: WarpBackend,
     ray_context: Any,
     sim_time: float,
+    *,
+    env_ids: torch.Tensor | None = None,
 ) -> None:
     import mujoco_warp as mjw
     import warp as wp
@@ -344,7 +344,10 @@ def _render_warp(
     workspace.torch_stream.wait_stream(consumer_stream)
     with torch.cuda.stream(workspace.torch_stream), wp.ScopedDevice(backend.mjw_device):
         site_xpos = wp.to_torch(backend.mjw_data.site_xpos)[:, site_id]
-        site_xmat = wp.to_torch(backend.mjw_data.site_xmat)[:, site_id]
+        if hasattr(backend.mjw_data, "site_xquat"):
+            site_xmat = quaternion_to_matrix(wp.to_torch(backend.mjw_data.site_xquat)[:, site_id], w_last=False)
+        else:
+            site_xmat = wp.to_torch(backend.mjw_data.site_xmat)[:, site_id]
         workspace.origins.copy_(site_xpos.unsqueeze(1).expand(-1, ray_count, -1))
         if sensor_record.config.mount.target_kind == "world":
             workspace.origins += sim.env_origins.to(workspace.origins.device, workspace.origins.dtype).unsqueeze(1)
@@ -367,11 +370,15 @@ def _render_warp(
             workspace.graph = capture.graph
         wp.capture_launch(workspace.graph)
     consumer_stream.wait_stream(workspace.torch_stream)
-    finalize_lidar_returns(sensor_record, directions_local, workspace.distances, geom_ids=workspace.geom_ids)
+    distances, geom_ids = workspace.distances, workspace.geom_ids
+    if env_ids is not None:
+        rows = env_ids.to(distances.device)
+        distances, geom_ids = distances[rows], geom_ids[rows]
+    finalize_lidar_returns(sensor_record, directions_local, distances, geom_ids=geom_ids, env_ids=env_ids)
 
 
-def render_lidars(sim: MuJoCo) -> None:
-    due = sim.sensor_manager.collect_lidars_due()
+def render_lidars(sim: MuJoCo, due: list[LidarRecord], env_ids: torch.Tensor | None = None) -> None:
+    """Scan the ``due`` LiDARs, writing only the ``env_ids`` rows when given."""
     if isinstance(sim.backend, WarpBackend):
         if not due:
             return
@@ -386,27 +393,38 @@ def render_lidars(sim: MuJoCo) -> None:
         ray_context = sim.backend.prepare_lidar_ray_context(enabled_geom_groups or [0, 1, 2])
         sim_time = sim.time()
         for sensor_record in due:
-            _render_warp(sim, sensor_record, sim.backend, ray_context, sim_time)
+            _render_warp(sim, sensor_record, sim.backend, ray_context, sim_time, env_ids=env_ids)
         return
     for sensor_record in due:
-        _render_cpu(sim, sensor_record)
+        _render_cpu(sim, sensor_record, env_ids=env_ids)
 
 
 def create_sensors(sim: MuJoCo) -> None:
     """Register native sensors with the simulator's shared manager."""
-    if not sim.sensor_config:
-        return
     manager = sim.sensor_manager
     manager.num_envs = sim.num_envs
     register_cameras(sim, manager)
     register_lidars(sim, manager)
+    register_contacts(sim)
 
 
-def render_sensors(sim: MuJoCo) -> None:
-    """Capture all camera and LiDAR sensors due this control step."""
-    if not sim.sensor_config:
+def render_sensors(sim: MuJoCo, env_ids: torch.Tensor | None = None, num_renders: int | None = None) -> None:
+    """Capture all camera and LiDAR sensors due this control step; remote cameras are filled by their renderer.
+
+    With ``num_renders``, every sensor is captured instead, once: MuJoCo renders the same image each
+    time. Only the ``env_ids`` rows are written when given; ``num_renders=0`` or an empty ``env_ids``
+    renders nothing."""
+    if not sim.sensor_config or num_renders == 0 or (env_ids is not None and env_ids.numel() == 0):
         return
+    # A step leaves body kinematics one step behind; sensors read them.
+    sim.backend.ensure_kinematics()
     if isinstance(sim.backend, WarpBackend):
+        # Geometry may have moved since the last BVH refit (a physics step, or a state write).
         sim.backend.begin_sensor_render()
-    render_cameras(sim)
-    render_lidars(sim)
+    manager = sim.sensor_manager
+    # A forced render takes every sensor; only the per-step render advances update cadence.
+    cameras = manager.cameras if num_renders is not None else manager.collect_due()
+    lidars = manager.lidars if num_renders is not None else manager.collect_lidars_due()
+    if local := [record for record in cameras if not record.config.remote]:
+        sim.backend.render_cameras(local, env_ids)
+    render_lidars(sim, lidars, env_ids)

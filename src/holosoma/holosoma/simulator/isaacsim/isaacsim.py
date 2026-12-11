@@ -4,11 +4,13 @@ import builtins
 import copy
 import dataclasses
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from typing import Any
 
 import pathlib
 import trimesh
 
+from holosoma.utils.robot_names import configure_robot_names
 from holosoma.config_types.full_sim import FullSimConfig
 import isaaclab.sim as sim_utils
 import isaaclab.terrains as terrain_gen
@@ -25,18 +27,22 @@ from isaaclab.sensors import ContactSensor, RayCaster, TiledCamera
 from isaaclab.sim import PhysxCfg, SimulationCfg, SimulationContext
 from isaaclab.sim.utils import bind_physics_material
 from isaaclab.terrains import TerrainGeneratorCfg
+from isaaclab.utils.buffers import TimestampedBuffer
 from isaaclab.utils.timer import Timer
+from isaacsim.core.simulation_manager import SimulationManager
 from loguru import logger
 from omegaconf import DictConfig
 
 from holosoma.config_types.scene import SceneConfig
 from holosoma.config_types.simulator import SimulatorInitConfig
 from holosoma.managers.terrain import TerrainManager
+from holosoma.simulator.shared.root_states import robot_rows
 from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
-from holosoma.simulator.base_simulator.hooks import Phase
+from holosoma.hooks import HookRegistry, Phase
 from holosoma.simulator.isaacsim.event_cfg import EventCfg
 from holosoma.simulator.isaacsim.events import randomize_body_com, randomize_rigid_body_inertia
 from holosoma.simulator.isaacsim import light_setup, sensor_setup
+from holosoma.simulator.isaacsim.contact_setup import IsaacContactReader
 from holosoma.simulator.isaacsim.viewer_input import ViewerInputController
 from holosoma.simulator.isaacsim.isaaclab_viewpoint_camera_controller import ViewportCameraController
 from holosoma.simulator.isaacsim.isaacsim_articulation_cfg import (
@@ -49,14 +55,14 @@ from holosoma.simulator.isaacsim.object_spawner import (
     physics_material_cfg,
 )
 from holosoma.simulator.isaacsim.scene_fixtures import build_terrain_fixtures, register_terrain_mesh_cache
-from holosoma.simulator.base_simulator.state import Columns
-from holosoma.simulator.isaacsim.state_utils import fullstate_wxyz_to_xyzw
-from holosoma.simulator.shared.dof_limits import build_dof_limits_from_config
+from holosoma.simulator.base_simulator.state import DERIVED, STATE, Columns
+from holosoma.simulator.isaacsim.state_utils import fullstate_wxyz_to_xyzw, fullstate_xyzw_to_wxyz
 from holosoma.simulator.shared.external_wrench import WrenchTarget
 from holosoma.simulator.shared.root_states_view import UnifiedRootStatesView
 from holosoma.simulator.shared.contact_substep import ContactSubstepRecorder
 from holosoma.simulator.shared.object_registry import ObjectType
 from holosoma.simulator.shared.raycast_depth_camera import RayCastDepthCamera
+from holosoma.simulator.isaacsim.render_capture import RenderCapture
 from holosoma.simulator.isaacsim.state_adapter import IsaacSimStateAdapter
 from holosoma.simulator.isaacsim.prim_utils import log_robot_properties, print_prim_tree
 from holosoma.simulator.isaacsim.video_recorder import IsaacSimVideoRecorder
@@ -71,8 +77,9 @@ from holosoma.simulator.types import ActorNames, ActorIndices, EnvIds, ActorStat
 
 
 class IsaacSim(BaseSimulator):
-    def __init__(self, tyro_config: FullSimConfig, terrain_manager: TerrainManager, device: str):
-        super().__init__(tyro_config, terrain_manager, device)
+    def __init__(self, tyro_config: FullSimConfig, terrain_manager: TerrainManager, device: str, hooks: HookRegistry):
+        super().__init__(tyro_config, terrain_manager, device, hooks)
+        self._render_capture: RenderCapture | None = None
 
         # Public interface attribute read across backends (video_recorder, virtual_gantry,
         # simulator_bridge). For IsaacSim it always equals self.sim_device; internal tensor
@@ -82,6 +89,8 @@ class IsaacSim(BaseSimulator):
         # Names (prefixed {file}_{body}) of scene-file bodies spawned static (kinematic),
         # populated by _load_scene_files; read in _collect_spawned_actors to classify.
         self.scene_file_static_names: set[str] = set()
+        self.contact_readers: dict[str, IsaacContactReader] = {}
+        self.contact_views: dict[str, ContactSensor] = {}
 
         sim_config: SimulationCfg = SimulationCfg(
             dt=1.0 / self.simulator_config.sim.fps,
@@ -266,7 +275,7 @@ class IsaacSim(BaseSimulator):
     def _setup_scene(self) -> None:
         self._load_scene_config()
 
-        robot_articulation_config = build_robot_articulation_cfg(self.robot_config)
+        robot_articulation_config = build_robot_articulation_cfg(self.robot_config, self.joint_drive)
         contact_sensor_config = build_contact_sensor_cfg(self.debug_viz_enabled)
 
         self._robot = Articulation(robot_articulation_config)
@@ -274,7 +283,8 @@ class IsaacSim(BaseSimulator):
         # The robot must be spawned before fixtures and mounted sensors resolve imported link prims.
         # URDF conversion may preserve a dummy root link between /Robot and the configured bodies.
         global_collision_prims, height_scanner_config, self.terrain = build_terrain_fixtures(
-            self.terrain_manager, self.scene, self.robot_config.body_names[0]
+            self.terrain_manager,
+            self.scene,
         )
 
         # Bind the robot's link_physics friction/restitution material to every link, before clone so
@@ -315,31 +325,44 @@ class IsaacSim(BaseSimulator):
 
     # ----- Camera sensors (TiledCamera; child prim of the mount body, auto-follow) -----
 
-    def render_sensors(self) -> None:
-        """Capture all due mounted sensors into their cached buffers."""
-        sensor_setup.render_sensors(self)
+    def render_sensors(self, env_ids: torch.Tensor | None = None, num_renders: int | None = None) -> None:
+        """Capture all due mounted sensors into their cached buffers; see :meth:`BaseSimulator.render_sensors`."""
+        sensor_setup.render_sensors(self, env_ids, num_renders)
 
-    def _get_base_body_name(self, preference_order: list[str]) -> str:
-        """Get the base body name with fallback logic.
+    def native_env_origins(self) -> torch.Tensor:
+        """The clone grid ``InteractiveScene`` builds the environments at."""
+        return self.scene.env_origins
 
-        Args:
-            preference_order: List of body names to try in order
+    def _render_only(self) -> RenderCapture:
+        """The render-only capture, created on first use: physics playback stops and cameras initialize."""
+        if self._render_capture is None:
+            self._render_capture = RenderCapture(self)
+            self._render_capture.initialize_cameras()
+        return self._render_capture
 
-        Returns:
-            The first body name found in the robot's body list
+    def match_env_origins(self, origins: torch.Tensor) -> None:
+        """Move the cloned environment prims to ``origins``, so world-frame state renders in place.
 
-        Raises:
-            ValueError: If none of the preferred body names are found
+        Switches the simulator to render-only first: physics playback stops for good.
         """
-        _, body_names = self._robot.find_bodies(self.robot_config.body_names, preserve_order=True)
+        if origins.shape != self.scene.env_origins.shape or torch.equal(origins, self.scene.env_origins):
+            return
+        self._render_only()
+        from pxr import Gf
 
-        for preferred_name in preference_order:
-            if preferred_name in body_names:
-                return preferred_name
+        stage = stage_utils.get_current_stage()
+        prims = [stage.GetPrimAtPath(f"/World/envs/env_{env}") for env in range(len(origins))]
+        for prim, origin in zip(prims, origins.tolist(), strict=True):
+            prim.GetAttribute("xformOp:translate").Set(Gf.Vec3d(*origin))
+        # The renderer reads Fabric, which would pick up these USD edits only frames later.
+        sensor_setup.copy_local_transforms_to_fabric(self, prims)
+        # InteractiveScene has no setter for its clone-grid origins.
+        self.scene._default_env_origins = origins.to(self.scene.env_origins).clone()
+        self.env_origins = self.scene.env_origins
 
-        raise ValueError(
-            f"None of the preferred base body names {preference_order} found in robot body names: {body_names}"
-        )
+    def render_applied_state(self) -> None:
+        """Flush applied state and render through Isaac Lab (which runs FK) with physics held stopped."""
+        self._render_only().render()
 
     def get_supported_scene_formats(self) -> list[str]:
         """See base class.
@@ -415,106 +438,21 @@ class IsaacSim(BaseSimulator):
         pass
 
     def load_assets(self) -> None:
-        """
-        save self.num_dofs, self.num_bodies, self.dof_names, self.body_names in simulator class
-        """
+        """Resolve canonical robot names and map contact-sensor bodies into that order."""
 
-        dof_names_list = copy.deepcopy(self.robot_config.dof_names)
-        # for i, name in enumerate(dof_names_list):
-        #     dof_names_list[i] = name.replace("_joint", "")
-        # isaacsim only support matching joint names without "joint" postfix
-
-        # init_state=ArticulationCfg.InitialStateCfg(
-        #     pos=(0.0, 0.0, 1.05),
-        #     joint_pos={
-        #         ".*_hip_yaw": 0.0,
-        #         ".*_hip_roll": 0.0,
-        #         ".*_hip_pitch": -0.28,  # -16 degrees
-        #         ".*_knee": 0.79,  # 45 degrees
-        #         ".*_ankle": -0.52,  # -30 degrees
-        #         "torso": 0.0,
-        #         ".*_shoulder_pitch": 0.28,
-        #         ".*_shoulder_roll": 0.0,
-        #         ".*_shoulder_yaw": 0.0,
-        #         ".*_elbow": 0.52,
-        #     },
-        #     joint_vel={".*": 0.0},
-        # ),
-
-        # spawn=sim_utils.UsdFileCfg(
-        #     usd_path=f"{ISAACLAB_NUCLEUS_DIR}/Robots/Unitree/G1/g1.usd",
-        #     activate_contact_sensors=True,
-        #     rigid_props=sim_utils.RigidBodyPropertiesCfg(
-        #         disable_gravity=False,
-        #         retain_accelerations=False,
-        #         linear_damping=0.0,
-        #         angular_damping=0.0,
-        #         max_linear_velocity=1000.0,
-        #         max_angular_velocity=1000.0,
-        #         max_depenetration_velocity=1.0,
-        #     ),
-        #     articulation_props=sim_utils.ArticulationRootPropertiesCfg(
-        #         enabled_self_collisions=False, solver_position_iteration_count=8, solver_velocity_iteration_count=4
-        #     ),
-        # ),
-
-        self.dof_ids, self.dof_names = self._robot.find_joints(dof_names_list, preserve_order=True)
-        self.body_ids, self.body_names = self._robot.find_bodies(self.robot_config.body_names, preserve_order=True)
-
-        self._body_list = self.body_names.copy()
-        # dof_ids and body_ids convert DFS order (isaacsim) to holosoma's config order
-        # i.e., bfs_order_tensor = dfs_order_tensor[dof_ids]
-
-        # add joint names with "joint" postfix
-        # for i, name in enumerate(self.dof_names):
-        #     self.dof_names[i] = name + "_joint"
-        """
-        ipdb> self._robot.find_bodies(robot_config.body_names, preserve_order=True)
-        ([0, 1, 4, 8, 12, 16, 2, 5, 9, 13, 17, 3, 6, 10, 14, 18, 7, 11, 15, 19],
-        ['pelvis', 'left_hip_yaw_link', 'left_hip_roll_link', 'left_hip_pitch_link', 'left_knee_link',
-        'left_ankle_link', 'right_hip_yaw_link', 'right_hip_roll_link', 'right_hip_pitch_link',
-        'right_knee_link', 'right_ankle_link', 'torso_link', 'left_shoulder_pitch_link',
-        'left_shoulder_roll_link', 'left_shoulder_yaw_link', 'left_elbow_link', 'right_shoulder_pitch_link',
-        'right_shoulder_roll_link', 'right_shoulder_yaw_link', 'right_elbow_link'])
-        ipdb> self._robot.find_bodies(robot_config.body_names, preserve_order=False)
-        ([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-        ['pelvis', 'left_hip_yaw_link', 'right_hip_yaw_link', 'torso_link', 'left_hip_roll_link',
-        'right_hip_roll_link', 'left_shoulder_pitch_link', 'right_shoulder_pitch_link', 'left_hip_pitch_link',
-        'right_hip_pitch_link', 'left_shoulder_roll_link', 'right_shoulder_roll_link', 'left_knee_link',
-        'right_knee_link', 'left_shoulder_yaw_link', 'right_shoulder_yaw_link', 'left_ankle_link',
-        'right_ankle_link', 'left_elbow_link', 'right_elbow_link'])
-        """
-
-        self.num_dof = len(self.dof_ids)
-        self.num_bodies = len(self.body_ids)
-
-        # warning if the dof_ids order does not match the joint_names order in robot_config
-        if self.dof_ids != list(range(self.num_dof)):
-            logger.warning(
-                "The order of the joint_names in the robot_config does not match the "
-                "order of the joint_ids in IsaacSim."
-            )
-
-        # assert if  aligns with config
-        assert self.num_dof == len(self.robot_config.dof_names), "Number of DOFs must be equal to number of actions"
-        assert self.num_bodies == len(self.robot_config.body_names), (
-            "Number of bodies must be equal to number of body names"
-        )
-        # import ipdb; ipdb.set_trace()
-        assert self.dof_names == self.robot_config.dof_names, "DOF names must match the config"
-        assert self.body_names == self.robot_config.body_names, "Body names must match the config"
+        configure_robot_names(self, list(self._robot.joint_names), list(self._robot.body_names))
 
         self._contact_to_robot_body_ids = torch.tensor(
-            [self.contact_sensor.body_names.index(body_name) for body_name in self.body_names],
+            [self.contact_sensor.body_names.index(self.body_name_map[body_name]) for body_name in self.body_names],
+            dtype=torch.long,
             device=self.sim_device,
         )
-
-        # return self.num_dof, self.num_bodies, self.dof_names, self.body_names
 
     def create_envs(  # type: ignore[override]
         self, num_envs: int, env_origins: torch.Tensor, base_init_state: torch.Tensor
     ) -> tuple[InteractiveScene, Articulation]:
         self.num_envs = num_envs
+        self._initialize_dof_limit_properties()
         # IsaacSim does NOT honor the passed env_origins: InteractiveScene clones the envs on its own
         # env_spacing grid (built in __init__), and every internal placement (robot/object poses,
         # terrain) uses self.scene.env_origins, not the argument. Storing the passed value here left
@@ -528,35 +466,52 @@ class IsaacSim(BaseSimulator):
         return self.scene, self._robot
 
     def get_dof_limits_properties(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        (
-            self.hard_dof_pos_limits,
-            self.dof_pos_limits,
-            self.dof_vel_limits,
-            self.torque_limits,
-        ) = build_dof_limits_from_config(self.robot_config, self.num_dof, self.sim_device)
-        return self.dof_pos_limits, self.dof_vel_limits, self.torque_limits
+        """Return cached setup limits; repeated reads do not allocate or write simulator state."""
+        return self._dof_limit_properties
+
+    def _initialize_dof_limit_properties(self) -> None:
+        """Apply configured limits and cache them in canonical DOF order.
+
+        Shapes are ``[num_dof, 2]``, ``[num_dof]`` and ``[num_dof]``. Config maps override asset values for the joints they cover.
+        Configured position limits are written during environment creation, before either the task
+        or direct-simulation API can start stepping.
+        """
+        from holosoma.utils.robot_properties import resolve_dof_properties
+
+        robot_config = self.robot_config
+        overrides = resolve_dof_properties(robot_config)
+        device = self.sim_device
+        if self.num_dof == 0:
+            self.dof_pos_limits = torch.zeros(0, 2, device=device)
+            self.dof_vel_limits = torch.zeros(0, device=device)
+            self.torque_limits = torch.zeros(0, device=device)
+            self._dof_limit_properties = self.dof_pos_limits, self.dof_vel_limits, self.torque_limits
+            return
+
+        pos_limits = self._robot.data.joint_pos_limits[0, self.dof_ids].clone()
+        for name, bounds in overrides.position.items():
+            pos_limits[robot_config.dof_names.index(name)] = torch.tensor(bounds, device=pos_limits.device)
+        if overrides.position:
+            self._robot.write_joint_position_limit_to_sim(
+                pos_limits.unsqueeze(0).expand(self.num_envs, -1, -1), joint_ids=self.dof_ids
+            )
+
+        # Explicit actuators clip at their own effort_limit, independently of effort_limit_sim.
+        vel_limits = torch.full((self._robot.num_joints,), float("inf"), device=pos_limits.device)
+        effort_limits = torch.full_like(vel_limits, float("inf"))
+        for actuator in self._robot.actuators.values():
+            joint_indices = actuator.joint_indices
+            vel_limits[joint_indices] = actuator.velocity_limit[0]
+            effort_limits[joint_indices] = actuator.effort_limit[0]
+
+        self.dof_pos_limits = pos_limits.to(device=device, dtype=torch.float)
+        self.dof_vel_limits = vel_limits[self.dof_ids].to(device=device, dtype=torch.float)
+        self.torque_limits = effort_limits[self.dof_ids].to(device=device, dtype=torch.float)
+        self._dof_limit_properties = self.dof_pos_limits, self.dof_vel_limits, self.torque_limits
 
     def find_rigid_body_indice(self, body_name: str) -> int:
-        """
-        ipdb> self.simulator._robot.find_bodies("left_ankle_link")
-        ([16], ['left_ankle_link'])
-        ipdb> self.simulator.contact_sensor.find_bodies("left_ankle_link")
-        ([4], ['left_ankle_link'])
-
-        this function returns the indice of the body in BFS order
-
-        Raises
-        ------
-        RuntimeError
-            If the body name is not found, or matches more than one body.
-        """
-        raw_indices, names = self._robot.find_bodies(body_name)
-        indices: list[int] = [self.body_ids.index(i) for i in raw_indices]
-        if len(indices) == 0:
-            raise RuntimeError(f"Body '{body_name}' not found in robot bodies.")
-        if len(indices) > 1:
-            raise RuntimeError(f"Multiple bodies found for '{body_name}': {names}.")
-        return indices[0]
+        """Return the canonical body-observation index; raise ``ValueError`` for an unknown name."""
+        return self.body_names.index(body_name)
 
     def _collect_spawned_actors(
         self,
@@ -567,14 +522,9 @@ class IsaacSim(BaseSimulator):
         is set or it is in ``scene_file_static_names`` (the file marked it kinematic); otherwise
         free.
         """
-        # Robot: config base pose with env_origins added (world coordinates).
-        base = torch.cat(
-            [
-                torch.tensor(self.robot_config.init_state.pos, device=self.sim_device, dtype=torch.float32),
-                torch.tensor(self.robot_config.init_state.rot, device=self.sim_device, dtype=torch.float32),
-            ]
-        )
-        robot_pose = base.unsqueeze(0).repeat(self.num_envs, 1)
+        # Robot: config base pose [position, orientation_xyzw] with env_origins added (world coordinates).
+        init_pose = self.robot_config.init_state.root_state_list()[:7]
+        robot_pose = torch.tensor(init_pose, device=self.sim_device, dtype=torch.float32).repeat(self.num_envs, 1)
         robot_pose[:, :3] += self.scene.env_origins
 
         static_names = {
@@ -621,6 +571,7 @@ class IsaacSim(BaseSimulator):
             scene=self.scene,
             robot=self._robot,
             state=self.state,
+            robot_fixed_base=self.robot_config.asset.fix_base_link,
         )
 
         # Unified all-actors view: routes [indices] reads/writes through
@@ -663,8 +614,8 @@ class IsaacSim(BaseSimulator):
             self.prev_dof_vel = torch.zeros(self.num_envs, self.num_dof, device=self.sim_device)
             self._base_linear_acc = torch.zeros(self.num_envs, 3, device=self.sim_device)
             self.prev_base_lin_vel = torch.zeros(self.num_envs, 3, device=self.sim_device)
-            self.state.register("dof_acc", lambda: self._dof_acc)
-            self.state.register("base_linear_acc", lambda: self._base_linear_acc)
+            self.state.register("dof_acc", lambda: self._dof_acc, stale_with=(DERIVED,), stales=())
+            self.state.register("base_linear_acc", lambda: self._base_linear_acc, stale_with=(DERIVED,), stales=())
             self.hooks.add(Phase.POST_STEP, self._update_bridge_accelerations, name="isaacsim.bridge_accelerations")
         else:
             logger.debug("Bridge disabled: skipping acceleration computation tensors")
@@ -680,48 +631,125 @@ class IsaacSim(BaseSimulator):
             self.set_actor_states(free_names, env_ids, torch.cat([poses, vels], dim=1))
 
     def _register_state(self) -> None:
-        """Register the robot state tensors as lazy reads of the articulation and contact sensor buffers.
+        """Register the robot and object state tensors as lazy reads of the Isaac Lab buffers.
 
         Isaac Lab replaces these buffers on update. Body quantities are separate reads because reading
         body link velocity makes PhysX copy body COMs to the host.
         """
         data = self._robot.data
         self.state.device = self.sim_device
+        # The robot and joint writers call the Isaac Lab handles, which write to PhysX immediately.
+        joint_ids = torch.tensor(self.dof_ids, dtype=torch.long, device=self.sim_device)
+
+        def env_ids_for(rows: torch.Tensor) -> torch.Tensor | None:
+            """``None``, Isaac Lab's all-environments path, when every row is written."""
+            return None if rows.numel() == self.num_envs else rows
+
+        def write_robot_root_states(rows: torch.Tensor, root: torch.Tensor) -> None:
+            if self.robot_config.asset.fix_base_link:  # the adapter rejects velocity and skips same-pose writes
+                self._state_adapter.write_object_states("robot", root[rows], rows)
+                return
+            env_ids = env_ids_for(rows)
+            source = root if env_ids is None else root[rows]
+            self._robot.write_root_state_to_sim(fullstate_xyzw_to_wxyz(source), env_ids=env_ids)
+
+        def joint_writer(write: Callable[..., None]) -> Callable[[torch.Tensor, torch.Tensor], None]:
+            def flush(rows: torch.Tensor, values: torch.Tensor) -> None:
+                env_ids = env_ids_for(rows)
+                write(values if env_ids is None else values[rows], joint_ids=joint_ids, env_ids=env_ids)
+
+            return flush
+
         self.state.register(
             "robot_root_states",
             lambda: fullstate_wxyz_to_xyzw(data.root_state_w),
-            write=lambda rows, root: self._state_adapter.write_object_states("robot", root[rows], rows),
+            write=write_robot_root_states,
+            stale_with=(STATE,),
+            stales=(DERIVED,),
         )
         self.state.register(
             "dof_pos",
             Columns(lambda: data.joint_pos, self.dof_ids),
-            write=lambda rows, out: self._robot.write_joint_position_to_sim(
-                out[rows], joint_ids=self.dof_ids, env_ids=rows
-            ),
+            write=joint_writer(self._robot.write_joint_position_to_sim),
+            stale_with=(STATE,),
+            stales=(DERIVED,),
         )
         self.state.register(
             "dof_vel",
             Columns(lambda: data.joint_vel, self.dof_ids),
-            write=lambda rows, out: self._robot.write_joint_velocity_to_sim(
-                out[rows], joint_ids=self.dof_ids, env_ids=rows
-            ),
+            write=joint_writer(self._robot.write_joint_velocity_to_sim),
+            stale_with=(STATE,),
+            stales=(DERIVED,),
         )
-        self.state.register("contact_forces", self._robot_contact_forces)
+        object_names = self.object_state_names
+        object_handles = [self.scene.rigid_objects[name] for name in object_names]
+
+        def read_object_root_states() -> torch.Tensor:
+            if not object_handles:
+                return torch.empty(self.num_envs, 0, 13, device=self.sim_device)
+            return torch.stack([fullstate_wxyz_to_xyzw(handle.data.root_state_w) for handle in object_handles], 1)
+
+        batched: list[Any] = []  # [view, cached buffers], built on the first write
+
+        def batched_object_view() -> list[Any]:
+            """One PhysX view over every object, object-major, and every cached buffer of their Isaac Lab data."""
+            if batched:
+                return batched
+            paths = [path for handle in object_handles for path in handle.root_physx_view.prim_paths]
+            view = SimulationManager.get_physics_sim_view().create_rigid_body_view(paths)
+            one_body_each = all(handle.root_physx_view.count == self.num_envs for handle in object_handles)
+            if not one_body_each or list(view.prim_paths) != paths:
+                raise RuntimeError("Batched object writes need one body per object per environment, in view order")
+            buffers = []
+            for handle in object_handles:
+                cached = [value for value in vars(handle.data).values() if isinstance(value, TimestampedBuffer)]
+                if not cached:
+                    raise RuntimeError(f"Isaac Lab data of {type(handle).__name__} has no cached buffers to refresh")
+                buffers.extend(cached)
+            batched.extend((view, buffers))
+            return batched
+
+        def write_object_root_states(rows: torch.Tensor, states: torch.Tensor) -> None:
+            if not object_handles:
+                return
+            view, buffers = batched_object_view()
+            flat = states.transpose(0, 1).reshape(-1, 13)  # PhysX applies only the rows in indices
+            indices = (torch.arange(len(object_handles), device=rows.device)[:, None] * self.num_envs + rows).flatten()
+            view.set_transforms(flat[:, :7].contiguous(), indices=indices)
+            view.set_velocities(flat[:, 7:].contiguous(), indices=indices)
+            # Written behind Isaac Lab's back, so its cached reads must come from PhysX again.
+            for buffer in buffers:
+                buffer.timestamp = -1.0
+
+        self.state.register(
+            "object_root_states",
+            read_object_root_states,
+            write=write_object_root_states,
+            stale_with=(STATE,),
+            stales=(DERIVED,),
+        )
+        self.state.register("contact_forces", self._robot_contact_forces, stale_with=(DERIVED,), stales=())
         body_sources = {
-            "_rigid_body_pos": lambda: data.body_pos_w,
+            "rigid_body_pos_w": lambda: data.body_pos_w,
             # Isaac Lab stores wxyz; holosoma uses xyzw.
-            "_rigid_body_rot": lambda: data.body_quat_w[..., [1, 2, 3, 0]],
-            # Link-frame linear velocity, to match _rigid_body_pos: body_lin_vel_w is the COM velocity.
-            "_rigid_body_vel": lambda: data.body_link_lin_vel_w,
-            "_rigid_body_ang_vel": lambda: data.body_ang_vel_w,
+            "rigid_body_quat_w": lambda: data.body_quat_w.roll(-1, dims=-1),
+            # Link-frame linear velocity, to match rigid_body_pos_w: body_lin_vel_w is the COM velocity.
+            "rigid_body_lin_vel_w": lambda: data.body_link_lin_vel_w,
+            "rigid_body_ang_vel_w": lambda: data.body_ang_vel_w,
         }
         for name, source in body_sources.items():
-            self.state.register(name, Columns(source, self.body_ids))
+            self.state.register(name, Columns(source, self.body_ids), stale_with=(DERIVED,), stales=())
 
     def _robot_contact_forces(self) -> torch.Tensor:
-        """Sensor forces in robot body order, (num_envs, num_bodies, 3). The contact sensor's body
-        ordering differs from the robot's, so every reader must go through this gather."""
+        """Return legacy contact forces in canonical robot body order."""
         return self.contact_sensor.data.net_forces_w[:, self._contact_to_robot_body_ids]
+
+    def apply_position_targets_at_dof(
+        self, position_targets: torch.Tensor, dof_indices: list[int] | None = None
+    ) -> None:
+        # Like apply_torques_at_dof: a subset (dof_indices) leaves the other joints' targets to their owner.
+        joint_ids = self.dof_ids if dof_indices is None else [self.dof_ids[i] for i in dof_indices]
+        self._robot.set_joint_position_target(position_targets, joint_ids=joint_ids)
 
     def apply_torques_at_dof(self, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
         # set_joint_effort_target writes only the given joint_ids without clobbering the rest, so a
@@ -738,7 +766,7 @@ class IsaacSim(BaseSimulator):
 
     def _advance_substep(self) -> None:
         self._sim_step_counter += 1
-        with self.state.mutation():
+        with self.state.mutation(STATE):
             if self.kinematic_playback:
                 # sim.current_time does not advance.
                 self._forward_kinematics()
@@ -877,7 +905,7 @@ class IsaacSim(BaseSimulator):
         flag). ``write_updates=True`` (default) flushes via :meth:`write_state_updates`
         (``scene.write_data_to_sim``); ``False`` defers for batching.
         """
-        with self.state.mutation():
+        with self.state.mutation(STATE):
             self._state_adapter.write_states_by_index(indices, states)
         if write_updates:
             self.write_state_updates()
@@ -914,11 +942,9 @@ class IsaacSim(BaseSimulator):
         base_poses = []
         for obj_name in names:
             if obj_name == "robot":
-                # Get robot base pose from configuration
-                pos = torch.tensor(self.robot_config.init_state.pos, device=self.sim_device, dtype=torch.float32)
-                rot = torch.tensor(self.robot_config.init_state.rot, device=self.sim_device, dtype=torch.float32)
-                pose = torch.cat([pos, rot])  # [7] - [x,y,z,qx,qy,qz,qw]
-                base_poses.append(pose)
+                # Config base pose [x,y,z,qx,qy,qz,qw]
+                init_pose = self.robot_config.init_state.root_state_list()[:7]
+                base_poses.append(torch.tensor(init_pose, device=self.sim_device, dtype=torch.float32))
 
             elif obj_name in self.scene.rigid_objects:
                 # Get object pose from its rigid object (scene-file bodies included).
@@ -984,7 +1010,7 @@ class IsaacSim(BaseSimulator):
         """The IsaacSim simulation clock in seconds (used by ``time()`` outside kinematic mode)."""
         return float(self.sim.current_time)
 
-    def get_dof_forces(self, env_id: int = 0) -> torch.Tensor:
+    def get_dof_forces(self, env_id: int | None = 0) -> torch.Tensor:
         """Get DOF forces for a specific environment.
 
         This method provides access to measured joint forces. For IsaacSim,
@@ -992,10 +1018,11 @@ class IsaacSim(BaseSimulator):
         sensing is not available.
 
         Args:
-            env_id: Environment index (default: 0)
+            env_id: Environment index (default: 0); ``None`` for every environment
 
         Returns:
-            torch.Tensor: Tensor of shape [num_dof] with computed joint forces
+            torch.Tensor: Tensor of shape [num_dof] (``[num_envs, num_dof]`` for ``env_id=None``) with computed
+            joint forces
 
         Note:
             IsaacSim has no DOF force sensor infrastructure.
@@ -1010,9 +1037,12 @@ class IsaacSim(BaseSimulator):
                 "DOF forces not directly available in IsaacSim. "
                 "Returning zeros. For force feedback, the bridge will use commanded torques."
             )
-            return torch.zeros(self.num_dof, device=self.sim_device)
+            shape = (self.num_dof,) if env_id is not None else (self.num_envs, self.num_dof)
+            return torch.zeros(shape, device=self.sim_device)
 
         # Get applied torques which represent the forces being applied to joints
+        if env_id is None:
+            return self._robot.data.applied_torque[:, self.dof_ids]
         applied_torques = self._robot.data.applied_torque[env_id, self.dof_ids]
         return applied_torques
 

@@ -1,0 +1,8 @@
+# Isaac Sim renderer for demo_scripts/demo_cosim_render.sh; the head fills in {endpoint}.
+# The scene arguments must match the head's.
+command: >-
+  source scripts/source_isaacsim_setup.sh &&
+  python -m holosoma.cosim.render --endpoint {endpoint}
+  simulator:isaacsim robot:g1-29dof terrain:terrain-locomotion-plane --training.num-envs 1
+  --training.headless True sensor.overview:overview
+  > logs/cosim_demo/renderer.log 2>&1

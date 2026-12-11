@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import field
-from typing import Any
+from typing import Any, Literal
 
 from pydantic.dataclasses import dataclass
 
@@ -32,6 +32,11 @@ class ObsTermCfg:
     """Whether ``ObservationManagerCfg.clip_observations`` applies to this term. Set ``False`` for image
     terms, whose values (e.g. uint8 RGB, the depth ``+inf`` no-hit sentinel) must not be clipped."""
 
+    copy: bool = True
+    """Copy the term's output when no scale, clip or noise already did. ``False`` returns what the term
+    reads, e.g. a camera's output buffer, which is rewritten in place every frame; not allowed in a
+    group with ``history_length > 1``."""
+
 
 @dataclass(frozen=True)
 class ObsGroupCfg:
@@ -48,6 +53,10 @@ class ObsGroupCfg:
 
     history_length: int = 1
     """Number of timesteps to retain for history stacking (``1`` disables history)."""
+
+    history_initialization: Literal["zero_pad", "repeat_first_valid_obs"] = "zero_pad"
+    """How a reset environment's history is filled until it holds ``history_length`` frames: zeros, or its first
+    observation (the inference runtime's ``task.wbt_history_initialization``)."""
 
 
 @dataclass(frozen=True)

@@ -18,13 +18,16 @@ mujoco = pytest.importorskip("mujoco")
 
 from holosoma.config_types.full_sim import FullSimConfig  # noqa: E402
 from holosoma.config_types.sensor import (  # noqa: E402
+    CameraIntrinsicsConfig,
     CameraSensorConfig,
+    ContactSensorConfig,
     CustomLidarRayPatternConfig,
     LidarSensorConfig,
     SensorMountConfig,
 )
 from holosoma.config_values.simulator import mujoco as mujoco_config  # noqa: E402
 from holosoma.simulator.mujoco.backends.classic_backend import ClassicBackend  # noqa: E402
+from holosoma.simulator.mujoco.contact_setup import ContactTargetMap, prepare_contact_targets  # noqa: E402
 from holosoma.simulator.mujoco.mujoco import MuJoCo  # noqa: E402
 from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta, MujocoSceneManager  # noqa: E402
 from holosoma.simulator.mujoco.sensor_setup import create_sensors, initialize_camera_mounts  # noqa: E402
@@ -37,7 +40,9 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.mujoco_classic
 
 
-def _make_sim(model: Any, sensors: dict[str, SensorConfig], origins: torch.Tensor) -> MuJoCo:
+def _make_sim(
+    model: Any, sensors: dict[str, SensorConfig], origins: torch.Tensor, targets: ContactTargetMap | None = None
+) -> MuJoCo:
     """Run the real sensor pipeline on a small native scene, without an unrelated robot lifecycle."""
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
@@ -49,9 +54,10 @@ def _make_sim(model: Any, sensors: dict[str, SensorConfig], origins: torch.Tenso
     instance.env_origins = origins
     instance.simulator_config = mujoco_config.config
     instance.sensor_config = sensors
+    instance.contact_target_map = targets or ContactTargetMap()
     instance.kinematic_playback = False
     cfg = instance.simulator_config.sim
-    instance.sensor_manager = SensorManager("cpu", cfg.fps / cfg.control_decimation_steps)
+    instance.sensor_manager = SensorManager("cpu", cfg.fps / cfg.control_decimation_steps, physics_hz=cfg.fps)
     create_sensors(instance)
     initialize_camera_mounts(instance)
     return instance
@@ -91,9 +97,14 @@ def sim(request: pytest.FixtureRequest) -> Iterator[MuJoCo]:
     lidar = LidarSensorConfig(mount=mount, pattern=CustomLidarRayPatternConfig(ray_directions=[[0.0, 0.0, -1.0]]))
     scene.add_cameras({"camera": camera})
     scene.add_lidar_sites({"lidar": lidar})
+    sensors: dict[str, SensorConfig] = {"camera": camera, "lidar": lidar}
+    if request.param == "robot_link_contact":
+        sensors["contacts"] = ContactSensorConfig()
+    targets = prepare_contact_targets(scene, sensors)
     model = scene.world_spec.compile()
     origins = torch.tensor([[5.0, 0.0, 0.25]]) if request.param == "world" else torch.zeros(1, 3)
-    instance = _make_sim(model, {"camera": camera, "lidar": lidar}, origins)
+    instance = _make_sim(model, sensors, origins, targets)
+    assert instance.sensor_manager.contact_names == (["contacts"] if request.param == "robot_link_contact" else [])
     try:
         yield instance
     finally:
@@ -114,7 +125,7 @@ def _check_plane_returns(sim: MuJoCo, expected: float) -> None:
 def _check_native_mount_frame(sim: MuJoCo, pose: torch.Tensor, angle: float) -> None:
     """Check all position axes and optical axes against the independently authored mount frame."""
     assert sim.root_model is not None and sim.root_data is not None
-    world = sim.sensor_config["camera"].mount.target_kind == "world"
+    world = sim.sensor_manager.get("camera").config.mount.target_kind == "world"
     expected_position = (
         pose[:3].numpy() + np.array([5.0, 0.0, 0.25])
         if world
@@ -135,7 +146,7 @@ def _check_native_mount_frame(sim: MuJoCo, pose: torch.Tensor, angle: float) -> 
 
 def test_mount_update_changes_native_outputs_without_advancing_physics(sim: MuJoCo) -> None:
     initial = sim.sensor_manager.get_mount_pose("camera")
-    initial_height = 2.25 if sim.sensor_config["camera"].mount.target_kind == "world" else 2.3
+    initial_height = 2.25 if sim.sensor_manager.get("camera").config.mount.target_kind == "world" else 2.3
     # Check setup before any public pose write can hide an incorrect native initial pose.
     _check_native_mount_frame(sim, initial[0], 0.0)
     _check_plane_returns(sim, initial_height)
@@ -187,7 +198,7 @@ def test_sensor_keeps_following_its_parent_after_offset_changes(sim: MuJoCo) -> 
     assert sim.root_data is not None
     sim.root_data.qpos[2] += 0.5
     sim.backend.forward_kinematics()
-    world = sim.sensor_config["camera"].mount.target_kind == "world"
+    world = sim.sensor_manager.get("camera").config.mount.target_kind == "world"
     _check_plane_returns(sim, 2.65 if world else 3.2)
     # A pose update must also see qpos writes that have not yet had an FK refresh. Updating just
     # the camera avoids a second sensor writer accidentally supplying the missing body refresh.
@@ -198,7 +209,55 @@ def test_sensor_keeps_following_its_parent_after_offset_changes(sim: MuJoCo) -> 
         torch.testing.assert_close(sim.sensor_manager.get_mount_pose(name), pose)
 
 
-def test_rgb_mount_translation_and_rotation_match_projected_landmarks(tmp_path: Path) -> None:
+@pytest.mark.parametrize("sim", ["robot_link_contact"], indirect=True)
+def test_reset_render_keeps_contacts_cleared_until_the_next_solve(sim: MuJoCo) -> None:
+    assert sim.root_model is not None and sim.root_data is not None
+    sim.root_data.qpos[2] = 0.09
+    sim.backend.step()
+    sim.sensor_manager.contact_step_completed()
+    assert sim.get_contact_data("contacts")[0, 0, 2] > 1
+    sim.render_sensors()
+
+    env_ids = torch.tensor([0])
+    sim.sensor_manager.reset_contacts(env_ids)
+    cleared = sim.get_contact_data("contacts")
+    sim.root_data.qpos[:] = sim.root_model.qpos0
+    sim.root_data.qpos[2] = 0.08
+    sim.root_data.qvel[:] = 0
+    sim.backend.forward_kinematics()
+    time = sim.root_data.time
+    qpos, qvel = sim.root_data.qpos.copy(), sim.root_data.qvel.copy()
+    counter = sim.sensor_manager.get_contact("contacts").step_counter
+    sim.render_sensors(env_ids, 1)
+    assert sim.sensor_manager.get_contact("contacts").step_counter == counter
+    assert sim.root_data.time == time
+    np.testing.assert_array_equal(sim.root_data.qpos, qpos)
+    np.testing.assert_array_equal(sim.root_data.qvel, qvel)
+    assert float(sim.get_camera_data("camera", "depth")[0, 32, 32, 0]) == pytest.approx(1.38, abs=0.015)
+    assert float(sim.get_lidar_data("lidar", "ranges")[0, 0]) == pytest.approx(1.38, abs=1e-4)
+    assert sim.get_contact_data("contacts") is cleared
+    assert cleared.count_nonzero() == 0
+    sim.backend.step()
+    sim.sensor_manager.contact_step_completed()
+    assert sim.get_contact_data("contacts")[0, 0, 2] > 1
+
+
+_LANDMARK_FOCAL = 480 / (2 * math.tan(math.radians(55.0) / 2))
+
+
+# The calibrated case keeps its principal point on whole and half pixels, where the thresholded
+# centroid quantizes to under 0.1 px, so a half-pixel convention slip fails its 0.25 px tolerance.
+@pytest.mark.parametrize(
+    ("intrinsics", "k", "atol"),
+    [
+        (None, (_LANDMARK_FOCAL, _LANDMARK_FOCAL, 319.5, 239.5), 2.0),
+        (CameraIntrinsicsConfig(fx=560.0, fy=600.0, cx=300.0, cy=260.5), (560.0, 600.0, 300.0, 260.5), 0.25),
+    ],
+    ids=["vertical_fov", "intrinsics"],
+)
+def test_rgb_mount_translation_and_rotation_match_projected_landmarks(
+    tmp_path: Path, intrinsics: CameraIntrinsicsConfig | None, k: tuple[float, float, float, float], atol: float
+) -> None:
     """Save actual before/after RGB frames and constrain their translation and roll independently."""
     from PIL import Image
 
@@ -229,6 +288,7 @@ def test_rgb_mount_translation_and_rotation_match_projected_landmarks(tmp_path: 
         width=640,
         height=480,
         vertical_fov=55.0,
+        intrinsics=intrinsics,
         data_types=["rgb"],
     )
     scene.add_cameras({"camera": camera})
@@ -257,14 +317,14 @@ def test_rgb_mount_translation_and_rotation_match_projected_landmarks(tmp_path: 
             centroid = np.array([cols.mean(), rows.mean()])
             c, s = math.cos(angle), math.sin(angle)
             local_xy = np.array([[c, s], [-s, c]]) @ np.array([-0.6 - x, 0.35])
-            focal = camera.height / (2 * math.tan(math.radians(camera.vertical_fov) / 2))
-            expected = np.array([(camera.width - 1) / 2, (camera.height - 1) / 2])
-            expected += focal * local_xy * np.array([1, -1]) / (3.0 - 0.04)
-            np.testing.assert_allclose(centroid, expected, atol=2.0)
+            fx, fy, cx, cy = k
+            expected = np.array([cx, cy]) + np.array([fx, -fy]) * local_xy / (3.0 - 0.04)
+            np.testing.assert_allclose(centroid, expected, atol=atol)
             _, axes = np.linalg.eigh(np.cov(np.stack([cols, rows])))
             axis = axes[:, -1]
             observed_angle = (math.degrees(math.atan2(axis[1], axis[0])) + 90) % 180 - 90
-            assert observed_angle == pytest.approx(angle_deg, abs=1.5)
+            expected_angle = math.degrees(math.atan2(fy * s, fx * c))
+            assert observed_angle == pytest.approx(expected_angle, abs=1.5)
             observations.append(
                 {
                     "frame": f"{label}.png",

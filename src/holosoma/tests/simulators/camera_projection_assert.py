@@ -133,9 +133,11 @@ def main() -> int:
     parser.add_argument("--result-file", default=None, help="write OK/FAIL here before teardown")
     args = parser.parse_args()
 
+    from holosoma.utils.simulator_config import SimulatorType
     from tests.simulators import _camera_presets
 
     sim_arg = "mujoco" if args.simulator == "mjwarp" else args.simulator
+    simulator_type = SimulatorType(sim_arg)
     config = build_run_sim_config(
         sim_arg,
         "panel-target",
@@ -165,15 +167,14 @@ def main() -> int:
     env_origins = torch.zeros(n, 3, device=device)
     init = config.robot.init_state
     base_init = torch.tensor(
-        list(init.pos) + list(init.rot) + list(init.lin_vel) + list(init.ang_vel),
+        init.root_state_list(),
         device=device,
         dtype=torch.float32,
     )
     sim.create_envs(n, env_origins, base_init)
     sim.prepare_sim()
-    sim.install_plugins()
 
-    names = set(sim.get_sensor_names())
+    names = set(sim.sensor_manager.camera_names)
     fails: list[str] = []
     if names != {_PINHOLE, _FISHEYE}:
         fails.append(f"{args.simulator}: expected pinhole+fisheye cameras, got {sorted(names)}")
@@ -182,9 +183,9 @@ def main() -> int:
     actual_origins = sim.env_origins
     all_ids = torch.arange(n, device=device)
     states = sim.get_actor_states(["robot"], all_ids).clone()
-    states[:, :3] = actual_origins + torch.tensor(list(init.pos), device=device)
+    states[:, :3] = actual_origins + torch.tensor(init.position, device=device)
     states[:, 1] -= 1.5
-    states[:, 3:7] = torch.tensor(list(init.rot), device=device)
+    states[:, 3:7] = torch.tensor(init.orientation_xyzw, device=device)
     states[:, 7:] = 0.0
     sim.set_actor_states(["robot"], all_ids, states)
 
@@ -213,6 +214,7 @@ def main() -> int:
         fails += _check_geometry(
             pinhole_img,
             pinhole_config,
+            simulator_type,
             cam_to_panel,
             _camera_presets._PANEL_HALF_SIZE,
             f"{args.simulator}/pinhole/env{env_id}",
@@ -227,6 +229,7 @@ def main() -> int:
             fails += _check_geometry(
                 fisheye_img,
                 fisheye_config,
+                simulator_type,
                 cam_to_panel,
                 _camera_presets._PANEL_HALF_SIZE,
                 f"{args.simulator}/fallback/env{env_id}",

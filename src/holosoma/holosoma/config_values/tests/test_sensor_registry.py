@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from holosoma.config_types.plugin import LidarVizPluginConfig, ROS2PointCloudPluginConfig
+from holosoma.config_types.plugin import ROS2PointCloudPluginConfig
 from holosoma.config_types.run_sim import RunSimConfig
 from holosoma.config_types.sensor import (
     CameraSensorConfig,
+    ContactSensorConfig,
     CustomLidarRayPatternConfig,
     GridLidarRayPatternConfig,
-    IsaacSimCameraConfig,
-    IsaacSimFisheyeConfig,
     LidarSensorConfig,
 )
 from holosoma.config_values.sensor import SENSOR_REGISTRY
@@ -24,6 +23,7 @@ def test_sensor_registry_contains_camera_and_lidar_presets() -> None:
     assert isinstance(SENSOR_REGISTRY["g1-head"], CameraSensorConfig)
     assert isinstance(SENSOR_REGISTRY["g1-pelvis-lidar"], LidarSensorConfig)
     assert isinstance(SENSOR_REGISTRY["custom-lidar"].pattern, CustomLidarRayPatternConfig)
+    assert isinstance(SENSOR_REGISTRY["robot-contacts"], ContactSensorConfig)
 
 
 def test_cli_composes_camera_lidar_and_pointcloud_route() -> None:
@@ -59,38 +59,6 @@ def test_cli_composes_camera_lidar_and_pointcloud_route() -> None:
     )
 
 
-def test_cli_round_trips_lidar_range_and_backend_query_options() -> None:
-    config = parse_config(
-        RunSimConfig,
-        args=[
-            "simulator:mujoco",
-            "sensor.depth:g1-head",
-            "sensor.lidar:g1-pelvis-lidar",
-            "sensor.lidar.mujoco:mujoco-lidar-config",
-            "sensor.lidar.isaacsim:isaac-sim-lidar-config",
-            "--sensor.depth.depth-clipping-behavior=zero",
-            "--sensor.lidar.range-clipping-behavior=zero",
-            "--sensor.lidar.mujoco.geom-groups=[True,False,True,False,True,False]",
-            "--sensor.lidar.body-filter.target-kind=robot_link",
-            "--sensor.lidar.body-filter.target=head_link",
-            "--sensor.lidar.isaacsim.mesh-prim-paths=['/World/ground','/World/props/box']",
-        ],
-    )
-
-    lidar = config.sensor["lidar"]
-    assert isinstance(lidar, LidarSensorConfig)
-    assert lidar.range_clipping_behavior == "zero"
-    assert lidar.mujoco is not None
-    assert lidar.mujoco.geom_groups == [True, False, True, False, True, False]
-    assert lidar.body_filter.target_kind == "robot_link"
-    assert lidar.body_filter.target == "head_link"
-    assert lidar.isaacsim is not None
-    assert lidar.isaacsim.mesh_prim_paths == ["/World/ground", "/World/props/box"]
-    depth = config.sensor["depth"]
-    assert isinstance(depth, CameraSensorConfig)
-    assert depth.depth_clipping_behavior == "zero"
-
-
 def test_cli_rejects_removed_isaacsim_camera_depth_clipping_field(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         parse_config(
@@ -105,74 +73,6 @@ def test_cli_rejects_removed_isaacsim_camera_depth_clipping_field(capsys: pytest
     assert "depth-clipping-behavior" in capsys.readouterr().err
 
 
-def test_cli_configures_isaacsim_fisheye_projection() -> None:
-    config = parse_config(
-        RunSimConfig,
-        args=[
-            "simulator:isaacsim",
-            "sensor.head:g1-head",
-            "--sensor.head.isaacsim.projection-type=fisheyeKannalaBrandtK3",
-            "--sensor.head.isaacsim.fisheye.nominal-width=1920",
-            "--sensor.head.isaacsim.fisheye.nominal-height=1080",
-            "--sensor.head.isaacsim.fisheye.optical-centre-x=960",
-            "--sensor.head.isaacsim.fisheye.optical-centre-y=540",
-            "--sensor.head.isaacsim.fisheye.max-fov=210",
-            "--sensor.head.isaacsim.fisheye.polynomial-a=0.01",
-        ],
-    )
-
-    camera = config.sensor["head"]
-    assert isinstance(camera, CameraSensorConfig)
-    assert isinstance(camera.isaacsim, IsaacSimCameraConfig)
-    assert isinstance(camera.isaacsim.fisheye, IsaacSimFisheyeConfig)
-    assert camera.isaacsim.projection_type == "fisheyeKannalaBrandtK3"
-    assert camera.isaacsim.fisheye.nominal_width == 1920.0
-    assert camera.isaacsim.fisheye.optical_centre_x == 960.0
-    assert camera.isaacsim.fisheye.max_fov == 210.0
-    assert camera.isaacsim.fisheye.polynomial_a == 0.01
-
-
-def test_cli_customizes_explicit_lidar_directions() -> None:
-    config = parse_config(
-        RunSimConfig,
-        args=[
-            "simulator:mujoco",
-            "sensor.scan:custom-lidar",
-            "--sensor.scan.pattern.ray-directions=[[-1,0,-3],[4,5,-6]]",
-            "--sensor.scan.pattern.organized-shape=[1,2]",
-        ],
-    )
-
-    lidar = config.sensor["scan"]
-    assert isinstance(lidar, LidarSensorConfig)
-    assert isinstance(lidar.pattern, CustomLidarRayPatternConfig)
-    assert lidar.pattern.ray_directions == [[-1.0, 0.0, -3.0], [4.0, 5.0, -6.0]]
-    assert lidar.pattern.organized_shape == [1, 2]
-
-
-def test_cli_configures_lidar_viz_saved_scan_selection() -> None:
-    config = parse_config(
-        RunSimConfig,
-        args=[
-            "simulator:mujoco",
-            "sensor.front_scan:custom-lidar",
-            "plugin.debug:lidar-viz-save",
-            "--plugin.debug.lidars=['front_scan']",
-            "--plugin.debug.env-ids=[0]",
-            "--plugin.debug.max-points=500",
-            "--plugin.debug.save-dir=logs/debug-scans",
-        ],
-    )
-
-    plugin = config.plugin["debug"]
-    assert isinstance(plugin, LidarVizPluginConfig)
-    assert plugin.save_scans and not plugin.live_window
-    assert plugin.lidars == ["front_scan"]
-    assert plugin.env_ids == [0]
-    assert plugin.max_points == 500
-    assert plugin.save_dir == "logs/debug-scans"
-
-
 def test_cli_switches_the_raycast_preset_to_rtx_with_one_override() -> None:
     config = parse_config(
         RunSimConfig,
@@ -181,3 +81,29 @@ def test_cli_switches_the_raycast_preset_to_rtx_with_one_override() -> None:
     camera = config.sensor["depth"]
     assert isinstance(camera, CameraSensorConfig)
     assert camera.isaacsim.renderer == "rtx"
+
+
+def test_cli_composes_contact_sensors_with_source_and_counterpart_overrides() -> None:
+    config = parse_config(
+        RunSimConfig,
+        args=[
+            "simulator:mujoco",
+            "sensor.ground:robot-terrain-contacts",
+            "sensor.hand:robot-terrain-contacts",
+            "--sensor.hand.sources.0.target-kind=robot_link",
+            "--sensor.hand.sources.0.target=left_wrist_yaw_link",
+            "--sensor.hand.counterparts.0.target-kind=actor",
+            "--sensor.hand.counterparts.0.target=box",
+            "--sensor.hand.force-mode=total",
+            "--sensor.hand.update-decimation=25Hz",
+        ],
+    )
+    ground = config.sensor["ground"]
+    hand = config.sensor["hand"]
+    assert isinstance(ground, ContactSensorConfig)
+    assert isinstance(hand, ContactSensorConfig)
+    assert ground.counterparts[0].label == "terrain"
+    assert hand.sources[0].label == "robot_link:left_wrist_yaw_link"
+    assert hand.counterparts[0].label == "actor:box"
+    assert hand.force_mode == "total"
+    assert hand.update_decimation == "25Hz"

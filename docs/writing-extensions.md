@@ -11,13 +11,21 @@ A plain `.py` file that calls `REGISTRY.add(...)`:
 ```python
 # my_presets.py  (anywhere on disk)
 from dataclasses import replace
-from holosoma.config_values.robot import ROBOT_REGISTRY, g1_29dof
+from holosoma.config_values.action import ACTION_REGISTRY
+from holosoma.config_values.loco.g1.action import g1_29dof_joint_pos
 
-ROBOT_REGISTRY.add("g1_stiff", replace(g1_29dof, control=replace(g1_29dof.control, action_scale=0.1)))
+joint_control = g1_29dof_joint_pos.terms["joint_control"]
+ACTION_REGISTRY.add(
+    "g1-small-actions",
+    replace(
+        g1_29dof_joint_pos,
+        terms={**g1_29dof_joint_pos.terms, "joint_control": replace(joint_control, scale=0.1)},
+    ),
+)
 ```
 
 ```bash
-python -m holosoma.run_sim --import-file my_presets.py robot:g1-stiff   # repeatable; selectable like a built-in
+python -m holosoma.run_sim --import-file my_presets.py action:g1-small-actions
 ```
 
 `.add(name, value)` type-checks `value` and returns it, so `x = REGISTRY.add(...)` also keeps a normal module attribute.
@@ -67,19 +75,98 @@ Edit the family's `config_values` module and register with `.add()`:
 my_robot = ROBOT_REGISTRY.add("my_robot", RobotConfig(...))
 ```
 
+## Adding a robot (`RobotConfig`)
+
+Start with [`RobotConfig`](../src/holosoma/holosoma/config_types/robot.py) and the
+[G1, T1 and YAM presets](../src/holosoma/holosoma/config_values/robot.py). Export a `RobotConfig` instance
+from your extension module and declare it as a packaged entry point:
+
+```toml
+[project.entry-points."holosoma.config.robot"]
+my-robot = "my_extension.config_values.robot:my_robot"
+```
+
+Install the extension with `pip install -e .`, then select `robot:my-robot`. The registry discovers the
+entry point automatically. Importing the preset validates names, tags, defaults and physical overrides;
+then run it on each backend you intend to support.
+
+`dof_names` defines canonical joint order and `body_names` defines body-observation order. Every DOF must be a named
+one-dimensional hinge/revolute or slide/prismatic joint. Names must match the asset exactly; the asset may
+enumerate them differently. Tags select these names to express common behavior across robots, for example
+`joint_tags={"#waist": {"waist_pitch_joint"}}`.
+
+`#all` is reserved and always selects every current body or DOF in canonical order.
+Use it in selections or assignment keys, including inside another tag.
+Do not declare it in `body_tags` or `joint_tags`.
+Saved configurations omit its membership list, and checkpoint loading discards older stored definitions.
+
+Use exact names or tags in default positions and physical-property maps:
+
+```python
+init_state=RobotInitState(position=[0, 0, 0.8], default_joint_positions={"#knees": 0.5})
+dof_effort_limits={"#knees": 100.0}
+dof_pos_limits={"waist_pitch_joint": (-0.4, 0.4)}
+```
+
+Unspecified default positions are zero. Unspecified physical properties keep the asset's values. Positions are
+radians for hinges and metres for slides. `robot.default_dof_positions()` returns a validated exact-name map in
+canonical order without expanding the stored map in place. Controller gains, action scaling and action clipping
+belong to the action term or plugin that applies them.
+
+Tags are sets of names or references to other tags. Repeated members collapse automatically.
+Declaration order has no meaning. Selections return unique names in canonical robot order.
+Assignment maps reject overlap between keys, even for equal values. Resolve selections with
+[`name_tags.py`](../src/holosoma/holosoma/utils/name_tags.py) and physical properties with
+[`robot_properties.py`](../src/holosoma/holosoma/utils/robot_properties.py).
+Task terms can use `env.robot_names.resolve_body_indices(...)` and the corresponding name/joint methods.
+
+Symmetry uses explicit joint pairs or discovers pair tags through `JointSymmetryConfig.mirror_tag_pattern`.
+The default regex, `mirror_.*`, matches full tag names after removing the leading `#`.
+Every matched tag must expand to exactly two distinct joints. A joint can appear in only one mirror pair.
+Unknown joints, invalid regex syntax, and overlapping pairs fail validation.
+
+```python
+joint_tags={"#mirror_knees": {"left_knee_joint", "right_knee_joint"}}
+
+# Discover mirror tags with the default pattern.
+symmetry=JointSymmetryConfig()
+
+# Explicit pairs take precedence over tag discovery.
+symmetry=JointSymmetryConfig(pairs=[("left_knee_joint", "right_knee_joint")])
+```
+
+`flip_sign` selects joints whose values negate. Its default uses `#symmetry_flip_sign` when that tag exists.
+Use `flip_sign=[]` to disable sign changes. A mirrored pair must include both members or neither member in the sign selection.
+Unpaired joints keep their indices and can still receive a sign change.
+CLI tag overrides use set literals, for example `--robot.joint-tags.#knees "{'left_knee_joint', 'right_knee_joint'}"`.
+Saved JSON and YAML use sorted arrays, which load as sets.
+
+For Unitree and Booster, `bridge.controlled_dof_names` must give SDK motor order. Their wire messages contain
+unnamed motor slots, so reordering policy actions must not reorder the hardware protocol. Other bridges may use
+canonical order minus `excluded_dof_names`; an explicit controlled tuple takes precedence. When renaming joints,
+audit inherited tags, maps and bridge names. Reordering names alone does not require reordering maps.
+
+Set `asset.fix_base_link=True` for a welded base. Root velocity stays zero. MuJoCo and IsaacSim support fixed-root pose changes.
+Push randomization requires a floating base. For motion tracking, `MotionConfig.root_body=None` discovers the physical root from the loaded
+articulation. Include that body in observations and motion data; an explicit selection must identify the same
+root. `body_name_ref` independently selects the tracking reference.
+
+For existing presets and saved checkpoints, follow [the migration guide](robotconfig-migration.md).
+
 ## Naming
 
 Register hyphen-case (`go2-12dof`). The CLI token is `<field>:<key>` and accepts both forms — `robot:g1_29dof` and `robot:g1-29dof` both work.
 
 ## Extension paths
 
-Use `resolve_path(value)` when one local path is required and
-`resolve_paths(value)` when a value may produce zero or more local paths.
+Resolve path specifications only at the I/O boundary:
 
-Path loaders let configs keep portable names such as
-`@my_ext/data/robot.urdf`. Code that opens the file still receives an ordinary
-absolute path on the current machine. This avoids rewriting configs or
-monkey-patching each simulator that consumes them.
+- `resolve_path(value)` returns one absolute local path.
+- `resolve_paths(value)` returns a one-shot iterator of zero or more absolute local paths.
+- `resolve_asset_path(asset_file, asset_root)` handles an asset file that may be relative to an asset root.
+
+Configs can then store portable values such as `@my_ext/data/robot.urdf`, while file-opening code receives a local
+path.
 
 For files shipped inside a Python package, use `PackagePathLoader`:
 
@@ -99,13 +186,10 @@ package-data = "my_ext.paths:path_loader"
 package-data = "my_ext.paths:paths_loader"
 ```
 
-Entry-point keys such as `package-data` are labels only. A loader claims values
-with `matches(value)` and resolves them with `load(value)`.
+Register singular and plural loaders independently. Entry-point keys such as `package-data` are labels only.
 
-Create a different loader only when the value cannot be expressed as a path
-inside an installed package. Examples include a company asset service, an
-object-store URI, or another reference that must be downloaded or materialized
-before use:
+Write a custom loader only when a value cannot name a file inside an installed package, such as an asset-service
+reference or object-store URI:
 
 ```python
 class AssetServicePathLoader:
@@ -119,18 +203,16 @@ class AssetServicePathLoader:
 path_loader = AssetServicePathLoader()
 ```
 
-`matches()` should only inspect the string; put network and filesystem work in
-`load()`. Exactly one loader must match, and every result must be a local path.
-Register singular and plural loaders independently. A plural loader owns all
-semantics for the values it accepts: Holosoma does not compose it with another
-loader or add globbing on its behalf.
+The loader contract is strict:
 
-Built-in plural loaders provide standard Python glob behavior for local,
-Holosoma-package, and S3 paths. Remote results are cached locally.
-`resolve_paths()` returns a one-shot iterator.
+1. `matches()` inspects only the string and returns `bool`.
+2. Exactly one loader must match.
+3. `load()` performs I/O and returns local paths.
+4. A plural loader owns matching, loading, and glob behavior for its values; Holosoma does not compose it with a
+   singular loader.
 
-At asset I/O boundaries, use `resolve_asset_path(asset_file, asset_root)`.
-Loaders may opt into joining relative values to `asset_root` with
+Built-in plural loaders provide standard Python glob behavior for local, Holosoma-package, and S3 paths. Remote
+results are cached locally. A loader may opt into joining relative asset files to `asset_root` by implementing
 `accepts_asset_root(value)`.
 
 ## Config families
@@ -141,13 +223,15 @@ Publish an entry point under the group whose config type matches your preset. Tr
 
 The `plugin` family runs custom per-step behavior — see [Plugins](#plugins) below.
 
+A trainer that extends its algorithm config declares it on the class (`config: MyPPOConfig`); a saved run then reloads its `algo.config` as that type.
+
 **Inference (`holosoma_inference`)** — `robot` `RobotConfig` · `observation` `ObservationConfig` · `task` `TaskConfig` · `inference` `InferenceConfig` (top-level `inference:`)
 
 Group string is `holosoma.config.<family>`, registry var is `<FAMILY>_REGISTRY` (e.g. `holosoma.config.reward` → `REWARD_REGISTRY`).
 
 ## Plugins — custom per-step behavior
 
-A **plugin** is a bundle of behavior — a set of lifecycle hooks plus whatever state they need — that runs your code at points in the simulator loop, without subclassing a backend. It's built on the hook system (`simulator.hooks`, `Phase`) and can depend on other simulator contracts (the virtual gantry, the clock, …). Write a class taking `(cfg, simulator)` that registers hooks in `__init__`, and pair it with a `PluginConfig` (its CLI-visible knobs). There is no base class to inherit.
+A **plugin** is a bundle of behavior — a set of lifecycle hooks plus whatever state they need — that runs your code at points in the task's control loop, without subclassing the task or a backend. It's built on the hook system (`task.hooks`, `Phase`) and can use the task's simulator (`task.simulator`: state, the virtual gantry, the clock, …). Write a class taking `(cfg, task)` that registers hooks in `__init__`, and pair it with a `PluginConfig` (its CLI-visible knobs). There is no base class to inherit.
 
 ```python
 # my_plugins.py — log the robot's height, sampled at a fixed rate
@@ -155,7 +239,7 @@ from dataclasses import dataclass
 from loguru import logger
 from holosoma.config_types.plugin import PluginConfig
 from holosoma.config_values.plugin import PLUGIN_REGISTRY
-from holosoma.simulator.base_simulator.hooks import Phase
+from holosoma.hooks import Phase
 
 @dataclass(frozen=True)
 class LogHeightPluginConfig(PluginConfig):
@@ -164,10 +248,10 @@ class LogHeightPluginConfig(PluginConfig):
         return LogHeightPlugin               # import lazily here if the impl is heavy
 
 class LogHeightPlugin:
-    def __init__(self, cfg: LogHeightPluginConfig, simulator):
-        self.cfg, self.simulator = cfg, simulator
+    def __init__(self, cfg: LogHeightPluginConfig, task):
+        self.cfg, self.simulator = cfg, task.simulator
         # register one hook per phase you care about:
-        simulator.hooks.add(Phase.FRAME_END, self.log, name="log_height", every=cfg.every)
+        task.hooks.add(Phase.FRAME_END, self.log, name="log_height", every=cfg.every)
 
     def log(self):                           # signature = the phase's payload (below)
         logger.info(f"height = {self.simulator.robot_root_states[0, 2]:.3f}")
@@ -179,39 +263,43 @@ PLUGIN_REGISTRY.add("log_height", LogHeightPluginConfig())
 python -m holosoma.run_sim --import-file my_plugins.py plugin.h:log_height --plugin.h.every=5Hz
 ```
 
-Select plugins as the dynamic-dict `plugin.<key>:<preset>` (per-key leaf overrides via `--plugin.<key>.<field>=…`); each is constructed once in `BaseSimulator.install_plugins`, after the backend is ready. Ship them packaged via the `holosoma.config.plugin` entry-point group like any other preset.
+Select plugins as the dynamic-dict `plugin.<key>:<preset>` (per-key leaf overrides via `--plugin.<key>.<field>=…`); each is constructed once, when the simulator is ready and before the task's managers are built, so it can choose how simulator state is stored; read managers in hooks, not at construction. Ship them packaged via the `holosoma.config.plugin` entry-point group like any other preset.
 
 ### Phases
 
-A plugin's hooks attach to lifecycle phases via `add(phase, callback, *, name=None, every=1, key=None, after=(), before=())`, which returns the `HookHandle` others order themselves against. `name` labels the hook in diagnostics and defaults to the callback's qualname. Per control frame the loop emits, in order:
+A plugin's hooks attach to lifecycle phases via `add(phase, callback, *, name=None, every=1, key=None, after=(), before=())`, which returns the `HookHandle` others order themselves against. `name` labels the hook in diagnostics and defaults to the callback's qualname. Per control frame they fire in this order; the simulator emits the per-substep phases around each physics step, and the task emits the rest:
 
-| Phase | When | Callback args | Cadence |
-|---|---|---|---|
-| `FRAME_BEGIN` | before the physics substeps (push commands to the sim here) | — | control rate |
-| `PRE_STEP` | before each physics substep | — | physics `fps` |
-| `POST_STEP` | after each physics substep (freshest sim time) | — | physics `fps` |
-| `FRAME_END` | after the frame's last substep (read state here) | — | control rate |
-| `EPISODE_START` / `EPISODE_END` | on reset boundaries | `env_id` | per event |
-| `CLOSE` | teardown (release resources); `before`/`after` describe execution here too, and ties go to the latest registered | — | once |
+| Phase | Emitted by | When | Callback args | Cadence |
+|---|---|---|---|---|
+| `FRAME_BEGIN` | task | before the physics substeps (push commands to the sim here) | — | control rate |
+| `PRE_STEP` | simulator | before each physics substep | — | physics `fps` |
+| `POST_STEP` | simulator | after each physics substep (freshest sim time) | — | physics `fps` |
+| `FRAME_END` | task | after the frame's last substep (read state here) | — | control rate |
+| `EPISODE_START` / `EPISODE_END` | task (motion playback also emits them at clip boundaries) | on reset boundaries, once per batch of envs | `env_ids` (long tensor) | per batch |
+| `CLOSE` | task | teardown (release resources); `before`/`after` describe execution here too, and ties go to the latest registered | — | once |
 
 ### Ordering
 
 Within a phase, hooks run in registration order, which for plugins means the order their slots were selected — so declare what you need with `after` / `before`. Unconstrained hooks keep their order relative to each other.
 
-**Depend on the handle `add` returns.** The framework keeps the ones others follow: `simulator.sensor_render_hook`, the bridge's `transport_hook`, and `close_hook` on the shared ROS2 runtime. Keep your own on a public attribute if other code should be able to follow you.
+**Depend on the handle `add` returns.** The framework keeps the ones others follow: `task.simulator.sensor_render_hook` (camera buffers are final after it; a hook that fills buffers itself orders after `task.simulator.sensor_capture_hook` and before `sensor_render_hook`), the bridge's `transport_hook`, and `close_hook` on the shared ROS2 runtime. Keep your own on a public attribute if other code should be able to follow you.
 
 ```python
-simulator.hooks.add(
-    Phase.FRAME_END, self.publish, name="my_plugin.publish", after=simulator.sensor_render_hook,
+task.hooks.add(
+    Phase.FRAME_END, self.publish, name="my_plugin.publish", after=task.simulator.sensor_render_hook,
 )
 ```
+
+For physics in one process and camera rendering in another, the `cosim-render` plugin
+(`plugin.<key>:cosim-render`) shares state with a renderer process; see
+[GPU co-simulation](cosim.md).
 
 **To follow a provider you can't hold**, it publishes a member of its own `Enum` from its constructor and you reference that plus the slot it runs in, which resolves once every plugin is installed:
 
 ```python
-simulator.hooks.add(Phase.FRAME_END, self._publish, name="my_camera.publish", key=CameraHook.PUBLISH)
+task.hooks.add(Phase.FRAME_END, self._publish, name="my_camera.publish", key=CameraHook.PUBLISH)
 
-simulator.hooks.add(                                         # a separately constructed consumer
+task.hooks.add(                                         # a separately constructed consumer
     Phase.FRAME_END, self._inspect, name="my_inspector.read",
     after=[HookRef(self.cfg.follows, CameraHook.PUBLISH)],
 )
@@ -221,7 +309,7 @@ Take the slot through your own config, as sensor routes do; slot keys belong to 
 
 `after` / `before` each take one dependency or a list of them. **Targets are required**, so wrap the ones a run may lack in `if_present(...)`. A disabled target satisfies the reference but contributes no edge, so ordering reflects only the hooks that fire.
 
-**`hooks.validate()` runs at the end of `install_plugins`**, resolving every phase without calling anything, so a cycle or an unresolved target stops the run before the first step. Hooks registered later are checked when their phase next resolves. `hooks.names(phase)` returns the resolved order.
+**`hooks.validate()` runs at the end of task setup**, after every plugin is built, resolving every phase without calling anything, so a cycle or an unresolved target stops the run before the first step. Hooks registered later are checked when their phase next resolves. `hooks.names(phase)` returns the resolved order.
 
 **`CLOSE` sorts like every other phase** but breaks ties toward the latest registered, so teardown reverses construction while `before`/`after` still describe execution: a node's cleanup declares `before=[runtime.close_hook]`. It is one pass that stops at the first failing callback.
 
@@ -243,3 +331,73 @@ for ep in entry_points(group="holosoma.config.inference"): all_defaults[ep.name]
 ```
 
 `module.DEFAULTS` / `get_defaults()` still work but warn. Use an entry point, or `.add()` / `--import-file`.
+
+## Tasks with explicit episode resets
+
+An external application can control episode resets through a `PolicyTask` subclass.
+The task still uses `step()` for the ordinary action, physics, reward, and observation sequence.
+The application calls `reset_envs_idx(env_ids)` when it requests a reset.
+
+To defer the resets of completed episodes, override both hooks:
+
+```python
+class ExternallyResetTask(PolicyTask):
+    def _reset_completed_envs(self, env_ids: torch.Tensor) -> None:
+        self._end_episodes(env_ids[self._episode_open[env_ids]])
+        self._reset_task_managers(env_ids[:0])
+
+    def _capture_timeout_observations(self) -> None:
+        pass
+```
+
+`_reset_completed_envs(env_ids)` ends the completed episodes once, without resetting native state.
+Termination is re-evaluated every frame, so filtering on `_episode_open` emits each `EPISODE_END` once.
+The empty-row `_reset_task_managers()` call keeps the per-frame manager reset that refreshes `extras["episode"]`.
+The default implementation calls `reset_envs_idx(env_ids)`, which keeps automatic training resets.
+A completion flag does not freeze the row: it runs every part of `step()` until the application resets it.
+`done` is recomputed each frame and can clear for terminations other than timeouts, so the application must latch completions itself.
+Command terms keep stepping too, and a motion command that reaches its clip end restarts the clip without an `EPISODE_START`.
+
+`_capture_timeout_observations()` must also be overridden to defer timeouts.
+The default observes timed-out rows with `step_terminal()`, which requires those rows to reset before the next observation step.
+With the empty override, the ordinary observation step returns the terminal frame and advances history once.
+
+After an explicit reset, call `compute_reset_observations(env_ids)` for the selected rows.
+It observes their reset state without advancing other rows' observation terms or history, and returns a new dict.
+Sensors show the reset state when `sim.num_rerenders_on_reset` is above 0, because `reset_envs_idx()` re-renders the starting rows.
+Call it between control frames, after `reset_envs_idx()` returns.
+Read the reset rows' episode sums from `task.extras["episode"]` right after `reset_envs_idx()`, because the next `step()` replaces them.
+Use `compute_reset_observations()` without an argument for the existing full-frame behavior.
+
+Some per-episode values cover the frames between completion and the explicit reset.
+These include the episode length recorded for curriculum, the episode reward sums, and the time step at which a whole-body tracking command records a failure.
+The command manager is not stepped between the reset and `compute_reset_observations(env_ids)`.
+A motion command is therefore observed at its reset frame, one frame earlier than after an automatic reset.
+
+## Task settings
+
+A custom task can take settings of its own through an `EnvConfig` subclass.
+Subclass `ExperimentConfig` with the same extra fields and point it at the env config:
+
+```python
+from pydantic.dataclasses import dataclass
+
+from holosoma.config_types.env import EnvConfig
+from holosoma.config_types.experiment import ExperimentConfig
+
+
+@dataclass(frozen=True)
+class ServedEnvConfig(EnvConfig):
+    address: str = "127.0.0.1:50051"
+
+
+@dataclass(frozen=True)
+class ServedExperimentConfig(ExperimentConfig):
+    env_class: str = "my_extension.task.ServedTask"
+    env_config_class = ServedEnvConfig
+    address: str = "127.0.0.1:50051"
+```
+
+The experiment's extra fields are CLI flags (`--address`), and `get_tyro_env_config()` copies them into the `EnvConfig` subclass, so the task reads `self.config.address`.
+Saved configs record the experiment class, so evaluating a checkpoint rebuilds the subclass with its settings.
+This needs the class in an importable module, such as an installed package; a class from an `--import-file` reloads as `ExperimentConfig`.

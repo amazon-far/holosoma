@@ -41,20 +41,6 @@ std::vector<std::string> JointNames(const Json &value) {
     if (!item.empty()) names.push_back(item);
   return names;
 }
-void JointPermutation(const std::vector<std::string> &names, const std::vector<std::string> &runtime,
-                      std::vector<int> &real_to_model, std::vector<int> &model_to_real) {
-  const size_t n = runtime.size();
-  const std::set<std::string> unique(names.begin(), names.end());
-  if (names.size() != n || unique.size() != n || unique != std::set<std::string>(runtime.begin(), runtime.end()))
-    throw std::runtime_error("must name every runtime joint exactly once");
-  real_to_model.clear();
-  model_to_real.assign(n, 0);
-  for (size_t i = 0; i < n; ++i) {
-    const int real = static_cast<int>(std::find(runtime.begin(), runtime.end(), names[i]) - runtime.begin());
-    real_to_model.push_back(real);
-    model_to_real[static_cast<size_t>(real)] = static_cast<int>(i);
-  }
-}
 }  // namespace detail
 
 namespace {
@@ -313,7 +299,12 @@ PrimitiveFamily::PrimitiveFamily(std::shared_ptr<OnnxModel> model, Spec spec, Op
     }
     if (name == "climb_pred") climb_output_ = i;
   }
-  if (!actions_found || ((options_.require_climb_head || options_.force_manual_climbing || Gated()) && !climb_output_))
+  // climb_pred is required when something reads it: the caller (require_climb_head), forced climbing, or a
+  // climb rule (dz_and_pred, or an exit other than both_off). dz_or_pred and dz_only with both_off climb on
+  // the external dz alone, so a model without the head climbs while dz is on.
+  const bool rules_read_pred = climb_enter_ == ClimbEnter::kDzAndPred || climb_exit_ != ClimbExit::kBothOff;
+  if (!actions_found ||
+      ((options_.require_climb_head || options_.force_manual_climbing || rules_read_pred) && !climb_output_))
     throw std::runtime_error("missing actions or required climb_pred output");
   if (model_->find_output("actions")->element_count() != static_cast<int64_t>(n))
     throw std::runtime_error("actions must match joint count");
@@ -397,7 +388,7 @@ void PrimitiveFamily::SetFixedArm(int side) {
   ApplyFixedArm();
 }
 void PrimitiveFamily::SetDz(bool enabled) {
-  if (enabled && !has_climb_head()) throw std::invalid_argument("dz requires climb_pred");
+  // A model without a climb head was only loaded under rules that need none (see the constructor).
   dz_ = enabled;
   ResolveClimb();
 }

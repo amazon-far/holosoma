@@ -69,7 +69,7 @@ if TYPE_CHECKING:
 # Quaternion helpers on MuJoCo-convention (wxyz, scalar-first) quaternions, reimplemented locally so
 # the WarpBackend does not depend on mujoco_warp's private `_src.math` module (whose internal path
 # varies across mujoco_warp revisions and breaks the optional import — see backends/__init__.py).
-# These are byte-for-byte equivalent to mujoco_warp's rot_vec_quat / quat_to_mat / mul_quat.
+# These are byte-for-byte equivalent to mujoco_warp's rot_vec_quat / mul_quat.
 @wp.func
 def _mul_quat(u: wp.quat, v: wp.quat) -> wp.quat:
     return wp.quat(
@@ -88,29 +88,21 @@ def _rot_vec_quat(vec: wp.vec3, quat: wp.quat) -> wp.vec3:
 
 
 @wp.func
-def _quat_to_mat(quat: wp.quat) -> wp.mat33:
-    q00 = quat[0] * quat[0]
-    q01 = quat[0] * quat[1]
-    q02 = quat[0] * quat[2]
-    q03 = quat[0] * quat[3]
-    q11 = quat[1] * quat[1]
-    q12 = quat[1] * quat[2]
-    q13 = quat[1] * quat[3]
-    q22 = quat[2] * quat[2]
-    q23 = quat[2] * quat[3]
-    q33 = quat[3] * quat[3]
-
-    return wp.mat33(
-        q00 + q11 - q22 - q33,
-        2.0 * (q12 - q03),
-        2.0 * (q13 + q02),
-        2.0 * (q12 + q03),
-        q00 - q11 + q22 - q33,
-        2.0 * (q23 - q01),
-        2.0 * (q13 - q02),
-        2.0 * (q23 + q01),
-        q00 - q11 - q22 + q33,
-    )
+def _static_geom_pose(
+    worldid: int,
+    geomid: int,
+    geom_bodyid: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
+    geom_pos: wp.array2d(dtype=wp.vec3),  # type: ignore[valid-type]
+    geom_quat: wp.array2d(dtype=wp.quat),  # type: ignore[valid-type]
+    xpos: wp.array2d(dtype=wp.vec3),  # type: ignore[valid-type]
+    xquat: wp.array2d(dtype=wp.quat),  # type: ignore[valid-type]
+) -> tuple[wp.vec3, wp.quat]:
+    """Compose one world geom pose from its body's pose and batched local pose."""
+    bodyid = geom_bodyid[geomid]
+    bquat = xquat[worldid, bodyid]
+    pos = xpos[worldid, bodyid] + _rot_vec_quat(geom_pos[worldid % geom_pos.shape[0], geomid], bquat)
+    quat = _mul_quat(bquat, geom_quat[worldid % geom_quat.shape[0], geomid])
+    return pos, quat
 
 
 @wp.kernel
@@ -123,7 +115,7 @@ def _static_geom_local_to_global(
     xpos: wp.array2d(dtype=wp.vec3),  # type: ignore[valid-type]
     xquat: wp.array2d(dtype=wp.quat),  # type: ignore[valid-type]
     geom_xpos: wp.array2d(dtype=wp.vec3),  # type: ignore[valid-type]
-    geom_xmat: wp.array2d(dtype=wp.mat33),  # type: ignore[valid-type]
+    geom_xquat: wp.array2d(dtype=wp.quat),  # type: ignore[valid-type]
 ) -> None:
     """Compose world geom poses for the given geoms and worlds.
 
@@ -136,11 +128,31 @@ def _static_geom_local_to_global(
     wi, gi = wp.tid()  # type: ignore[misc]
     worldid = worlds[wi]
     geomid = geom_ids[gi]
-    bodyid = geom_bodyid[geomid]
-    bpos = xpos[worldid, bodyid]
-    bquat = xquat[worldid, bodyid]
-    geom_xpos[worldid, geomid] = bpos + _rot_vec_quat(geom_pos[worldid % geom_pos.shape[0], geomid], bquat)
-    geom_xmat[worldid, geomid] = _quat_to_mat(_mul_quat(bquat, geom_quat[worldid % geom_quat.shape[0], geomid]))
+    pos, quat = _static_geom_pose(worldid, geomid, geom_bodyid, geom_pos, geom_quat, xpos, xquat)
+    geom_xpos[worldid, geomid] = pos
+    geom_xquat[worldid, geomid] = quat
+
+
+@wp.kernel
+def _static_geom_local_to_global_matrix(
+    worlds: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
+    geom_ids: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
+    geom_bodyid: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
+    geom_pos: wp.array2d(dtype=wp.vec3),  # type: ignore[valid-type]
+    geom_quat: wp.array2d(dtype=wp.quat),  # type: ignore[valid-type]
+    xpos: wp.array2d(dtype=wp.vec3),  # type: ignore[valid-type]
+    xquat: wp.array2d(dtype=wp.quat),  # type: ignore[valid-type]
+    geom_xpos: wp.array2d(dtype=wp.vec3),  # type: ignore[valid-type]
+    geom_xmat: wp.array2d(dtype=wp.mat33),  # type: ignore[valid-type]
+) -> None:
+    """Compose legacy MJWarp geom poses, with matrix orientations."""
+    wi, gi = wp.tid()  # type: ignore[misc]
+    worldid = worlds[wi]
+    geomid = geom_ids[gi]
+    pos, quat = _static_geom_pose(worldid, geomid, geom_bodyid, geom_pos, geom_quat, xpos, xquat)
+    geom_xpos[worldid, geomid] = pos
+    # Warp's public conversion takes xyzw, while MuJoCo stores wxyz.
+    geom_xmat[worldid, geomid] = wp.quat_to_matrix(wp.quat(quat[1], quat[2], quat[3], quat[0]))
 
 
 @wp.kernel
@@ -210,6 +222,8 @@ class WarpBackend(IMujocoBackend):
         RuntimeError
             If GPU initialization fails
         """
+        # Contiguous canonical addresses alias native tensors; reordered addresses need gathered views.
+        self._dof_views_need_gather = False
         super().__init__(model, data, config, device)
         warp_config = config.simulator.sim.mujoco
         overrides = effective_options(config.simulator)
@@ -231,6 +245,7 @@ class WarpBackend(IMujocoBackend):
         # Initialize Warp runtime
         wp.init()
         self.mjw_device = wp.get_device(device)
+        self.fk_graph: Graph | None = None
         if not self.mjw_device.is_cuda:
             raise ValueError(f"device={device!r}: WarpBackend requires a CUDA device")
 
@@ -267,6 +282,7 @@ class WarpBackend(IMujocoBackend):
             # Create zero-copy PyTorch tensors tethered to Warp arrays
             # These tensors share memory with the Warp arrays - no copying!
             self.qpos_t = wp.to_torch(self.mjw_data.qpos)  # [num_envs, nq]
+            self.actuator_force_t: torch.Tensor = wp.to_torch(self.mjw_data.actuator_force)  # [num_envs, nu]
             self.qvel_t = wp.to_torch(self.mjw_data.qvel)  # [num_envs, nv]
             self.qacc_t = wp.to_torch(self.mjw_data.qacc)  # [num_envs, nv]
             self.ctrl_t = wp.to_torch(self.mjw_data.ctrl)  # [num_envs, nu]
@@ -291,7 +307,6 @@ class WarpBackend(IMujocoBackend):
         self._cam_ids: dict[str, int] = {}
         self._render_context: Any = None
         self._render_rgb_out: dict[int, Any] = {}
-        self._render_depth_out: dict[int, Any] = {}
         self._render_graph: Graph | None = None
         self._torch_render_stream: torch.cuda.Stream | None = None
 
@@ -339,17 +354,16 @@ class WarpBackend(IMujocoBackend):
         # stable for both the physics and render graphs and reuse the native stream.
         self._camera_mount_arrays = (wp.to_torch(self.mjw_model.cam_pos), wp.to_torch(self.mjw_model.cam_quat))
         self._lidar_mount_arrays = (wp.to_torch(self.mjw_model.site_pos), wp.to_torch(self.mjw_model.site_quat))
-        self._sensor_mount_wp_stream = wp.get_stream(self.mjw_device)
-        self._sensor_mount_stream = torch.cuda.ExternalStream(
-            self._sensor_mount_wp_stream.cuda_stream, device=self.device
-        )
+        self.wp_stream = wp.get_stream(self.mjw_device)
+        self.torch_stream = wp.stream_to_torch(self.wp_stream)
+        self._last_torch_consumer = torch.cuda.current_stream(self.device)
 
         # Capture simulation step as CUDA graph for optimal performance
         # This eliminates per-kernel launch overhead (~20-30 kernels per step)
         # and enables GPU pipelining, providing 5-10x speedup
         logger.info("Capturing CUDA graph for simulation step...")
-        with wp.ScopedDevice(self.mjw_device):
-            with wp.ScopedCapture() as capture:
+        with wp.ScopedStream(self.wp_stream):
+            with wp.ScopedCapture(stream=self.wp_stream) as capture:
                 mjw.step(self.mjw_model, self.mjw_data)
                 self._body_contact_forces.zero_()
                 mjw.contact_force(
@@ -372,6 +386,10 @@ class WarpBackend(IMujocoBackend):
                     outputs=[self._body_contact_forces],
                 )
             self.step_graph = capture.graph
+            # Captured after the model-field expansion above, for the same reason as the step graph.
+            with wp.ScopedCapture(stream=self.wp_stream) as capture:
+                self._launch_forward_kinematics()
+            self.fk_graph = capture.graph
         logger.info("CUDA graph captured successfully")
 
         logger.info(
@@ -398,7 +416,8 @@ class WarpBackend(IMujocoBackend):
 
         logger.info("Syncing initial state from CPU to GPU...")
 
-        with wp.ScopedDevice(self.mjw_device):
+        consumer = self.wait_for_torch()
+        with wp.ScopedStream(self.wp_stream):
             # Copy qpos and qvel from CPU to GPU for all environments
             # Tile the state across all environments
             qpos_cpu = np.tile(data.qpos, (self.num_envs, 1))
@@ -413,6 +432,7 @@ class WarpBackend(IMujocoBackend):
             # (body positions, orientations, etc.)
             mjw.forward(self.mjw_model, self.mjw_data)
 
+        consumer.wait_stream(self.torch_stream)
         self._physics_time = float(data.time)
         logger.info("Initial state synced to GPU successfully")
 
@@ -423,18 +443,34 @@ class WarpBackend(IMujocoBackend):
         ``subtree_com``/``cvel`` the body-velocity read uses, and the renderer's geom/camera poses)
         rather than full ``mjw.forward`` —
         forward's solver/collision stages allocate per call and are useless without a step.
-        Out-of-graph launches into the same mjw_data the step graph uses are safe (same
-        pattern as set_static_body_world_pose / initialize_camera_mounts); ``mjw_data.time`` is
-        untouched (only integrators advance it).
+        Launched as a CUDA graph captured next to the step graph, into the same mjw_data, and ordered with
+        Torch's current stream; ``mjw_data.time`` is untouched (only integrators advance it).
         """
         import warp as wp
 
-        with wp.ScopedDevice(self.mjw_device):
-            mjw.kinematics(self.mjw_model, self.mjw_data)
-            mjw.com_pos(self.mjw_model, self.mjw_data)
-            mjw.camlight(self.mjw_model, self.mjw_data)
-            mjw.com_vel(self.mjw_model, self.mjw_data)
+        consumer = self.wait_for_torch()
+        with wp.ScopedStream(self.wp_stream):
+            if self.fk_graph is None:
+                self._launch_forward_kinematics()
+            else:
+                wp.capture_launch(self.fk_graph, stream=self.wp_stream)
+        consumer.wait_stream(self.torch_stream)
         self._kinematics_pending = False
+
+    def _launch_forward_kinematics(self) -> None:
+        mjw.kinematics(self.mjw_model, self.mjw_data)
+        mjw.com_pos(self.mjw_model, self.mjw_data)
+        mjw.camlight(self.mjw_model, self.mjw_data)
+        mjw.com_vel(self.mjw_model, self.mjw_data)
+
+    def wait_for_torch(self) -> torch.cuda.Stream:
+        """Order native writes after current inputs and the prior consumer's queued reads."""
+        consumer = torch.cuda.current_stream(self.device)
+        if self._last_torch_consumer != consumer:
+            self.torch_stream.wait_stream(self._last_torch_consumer)
+        self.torch_stream.wait_stream(consumer)
+        self._last_torch_consumer = consumer
+        return consumer
 
     def step(self) -> None:
         """Advance batched simulation by one timestep using CUDA graph.
@@ -443,15 +479,15 @@ class WarpBackend(IMujocoBackend):
         This eliminates per-kernel launch overhead (~20-30 kernels/step) and
         provides 5-10x speedup compared to individual kernel launches.
 
-        Note: No explicit synchronization here - allows CPU-GPU pipelining.
-        GPU work completes asynchronously while CPU prepares next frame.
-        Synchronization happens only when needed (e.g., in get_render_data()).
+        Device-side waits order Torch inputs and previous shared-buffer reads with the solve.
+        The host does not wait for GPU completion.
         """
         import warp as wp
 
-        with wp.ScopedDevice(self.mjw_device):
-            wp.capture_launch(self.step_graph)
-            # No wp.synchronize() - let GPU work in parallel with CPU
+        consumer = self.wait_for_torch()
+        with wp.ScopedStream(self.wp_stream):
+            wp.capture_launch(self.step_graph, stream=self.wp_stream)
+        consumer.wait_stream(self.torch_stream)
         self._physics_time += float(self.model.opt.timestep)
         self._kinematics_pending = True
 
@@ -598,13 +634,6 @@ class WarpBackend(IMujocoBackend):
                 for cam in cameras
                 if "rgb" in cam.config.data_types
             }
-            self._render_depth_out = {
-                self._cam_ids[cam.name]: wp.zeros(
-                    (self.num_envs, cam.config.height, cam.config.width), dtype=wp.float32, device=self.mjw_device
-                )
-                for cam in cameras
-                if "depth" in cam.config.data_types
-            }
             self._depth_far = max(c.config.far for c in cameras)
             self._torch_render_stream = torch.cuda.ExternalStream(wp.get_stream(self.mjw_device).cuda_stream)
         self._render_graph = None
@@ -619,9 +648,9 @@ class WarpBackend(IMujocoBackend):
             wp.synchronize()
 
         self.step_graph = None
+        self.fk_graph = None
         self._render_graph = None
         self._render_rgb_out.clear()
-        self._render_depth_out.clear()
         self._render_context = None
         self._lidar_render_context = None
         self._lidar_render_context_groups = None
@@ -630,7 +659,7 @@ class WarpBackend(IMujocoBackend):
         self._torch_render_stream = None
         self._cam_ids.clear()
 
-    def render_cameras(self, cameras: list[CameraRecord]) -> None:
+    def render_cameras(self, cameras: list[CameraRecord], env_ids: torch.Tensor | None = None) -> None:
         assert self._torch_render_stream is not None
         consumer_stream = torch.cuda.current_stream(self.device)
         with wp.ScopedDevice(self.mjw_device):
@@ -670,23 +699,32 @@ class WarpBackend(IMujocoBackend):
 
             # The float render buffers are reused. Convert them on Warp's stream so the next render
             # cannot overwrite one while Torch is reading it, then hand the outputs to the caller's
-            # Torch stream with a GPU-side wait rather than synchronizing the entire device.
+            # Torch stream with a GPU-side wait rather than synchronizing the entire device. The
+            # camera outputs are rewritten in place, so first wait for readers of the previous frame.
+            self._torch_render_stream.wait_stream(consumer_stream)
             with torch.cuda.stream(self._torch_render_stream):
                 for cam in cameras:
                     cam_id = self._cam_ids[cam.name]
                     if "rgb" in cam.config.data_types:
                         mjw.get_rgb(self._render_context, cam_id, self._render_rgb_out[cam_id])
                         rgb_f = wp.to_torch(self._render_rgb_out[cam_id])  # [N,H,W,3] float32 in [0,1]
-                        cam.set_buffer("rgb", (rgb_f.clamp(0.0, 1.0) * 255.0).round().to(torch.uint8))
+                        with cam.writing("rgb", env_ids) as rgb:
+                            if env_ids is None:
+                                rgb.copy_(rgb_f.clamp_(0.0, 1.0).mul_(255.0).round_())
+                            else:
+                                rgb[env_ids] = rgb_f[env_ids].clamp_(0.0, 1.0).mul_(255.0).round_().to(torch.uint8)
                     if "depth" in cam.config.data_types:
                         # mjw.get_depth writes clamp(val/depth_scale, 0, 1): a normalized [0,1] image,
                         # NOT meters. Pass depth_scale=depth_far so [0,far]->[0,1], then multiply back by
                         # far to recover meters across the full range. No-hit comes back 0 ->
                         # remap to +inf (the no-hit sentinel).
-                        mjw.get_depth(self._render_context, cam_id, self._depth_far, self._render_depth_out[cam_id])
-                        dep = wp.to_torch(self._render_depth_out[cam_id]) * self._depth_far  # [N,H,W] meters
-                        dep = torch.where(dep <= 0, float("inf"), dep)
-                        cam.set_buffer("depth", dep.unsqueeze(-1))  # [N,H,W,1]
+                        with cam.writing("depth", env_ids) as depth:  # [N,H,W,1]
+                            # A row subset renders into scratch, so other envs keep their frame.
+                            target = depth if env_ids is None else torch.empty_like(depth)
+                            mjw.get_depth(self._render_context, cam_id, self._depth_far, wp.from_torch(target[..., 0]))
+                            target.mul_(self._depth_far).masked_fill_(target <= 0, float("inf"))
+                            if env_ids is not None:
+                                depth[env_ids] = target[env_ids]
         consumer_stream.wait_stream(self._torch_render_stream)
 
     def get_ctrl_tensor(self) -> torch.Tensor:
@@ -711,6 +749,7 @@ class WarpBackend(IMujocoBackend):
         torch.Tensor
             Contact forces [num_envs, model.nbody, 3].
         """
+        self.wait_for_torch().wait_stream(self.torch_stream)
         return self._body_contact_forces_t
 
     def get_applied_forces_view(self) -> torch.Tensor:
@@ -808,7 +847,7 @@ class WarpBackend(IMujocoBackend):
         the writes here are in-place into the arrays the captured graph references.
         ``mjw.forward`` runs outside the graph, into the same data the graph uses, so the next
         ``step()`` sees the new pose. Forward kinematics does not refresh a welded geom's collision
-        pose, so :meth:`_sync_static_geom_xpos` writes ``geom_xpos``/``geom_xmat`` for these bodies.
+        pose, so :meth:`_sync_static_geom_xpos` refreshes these bodies' native geom pose arrays.
         """
         import warp as wp
 
@@ -854,10 +893,9 @@ class WarpBackend(IMujocoBackend):
         stream waits for the native pose update so immediate rendering sees it. This is a runtime
         update outside capture; shared validation performs host checks before reaching this writer.
         """
-        stream = self._sensor_mount_stream
-        consumer = torch.cuda.current_stream(self.device)
-        stream.wait_stream(consumer)
-        with torch.cuda.stream(stream), wp.ScopedStream(self._sensor_mount_wp_stream):
+        stream = self.torch_stream
+        consumer = self.wait_for_torch()
+        with torch.cuda.stream(stream), wp.ScopedStream(self.wp_stream):
             pos, quat = self._camera_mount_arrays if isinstance(record, CameraRecord) else self._lidar_mount_arrays
             pos[env_ids, native_id] = positions.to(pos)
             quat[env_ids, native_id] = orientations.to(quat)
@@ -868,7 +906,7 @@ class WarpBackend(IMujocoBackend):
         consumer.wait_stream(stream)
 
     def _sync_static_geom_xpos(self, body_ids: list[int], env_ids: torch.Tensor | None) -> None:
-        """Refresh ``geom_xpos``/``geom_xmat`` for the geoms of welded ``body_ids``, per world.
+        """Refresh geom poses for ``body_ids`` and their world-welded descendants, per world.
 
         Forward kinematics skips world-static geoms, so it never recomposes their collision pose
         from a moved body. This launches the same composition over just these geoms, reading the
@@ -885,16 +923,20 @@ class WarpBackend(IMujocoBackend):
             else wp.from_torch(env_ids.to(self.device, torch.int32).contiguous(), dtype=wp.int32)
         )
         m, d = self.mjw_model, self.mjw_data
+        if hasattr(d, "geom_xquat"):
+            kernel, rotation = _static_geom_local_to_global, d.geom_xquat
+        else:
+            kernel, rotation = _static_geom_local_to_global_matrix, d.geom_xmat
         with wp.ScopedDevice(self.mjw_device):
             wp.launch(
-                _static_geom_local_to_global,
+                kernel,
                 dim=(worlds.shape[0], geom_ids.shape[0]),  # type: ignore[attr-defined]
                 inputs=[worlds, geom_ids, m.geom_bodyid, m.geom_pos, m.geom_quat, d.xpos, d.xquat],
-                outputs=[d.geom_xpos, d.geom_xmat],
+                outputs=[d.geom_xpos, rotation],
             )
 
     def _geom_ids_for_bodies(self, body_ids: list[int]) -> object:
-        """Warp ``int32`` array of every geom id owned by ``body_ids`` (cached; model is static)."""
+        """Cached geom ids for ``body_ids`` and their world-welded descendants."""
         import warp as wp
 
         cache: dict[tuple[int, ...], object] | None = getattr(self, "_static_geom_id_cache", None)
@@ -903,8 +945,18 @@ class WarpBackend(IMujocoBackend):
             self._static_geom_id_cache = cache
         key = tuple(body_ids)
         if key not in cache:
+            selected_body_ids = set(body_ids)
             ids: list[int] = []
-            for body_id in body_ids:
+            # Native body order visits parents first. Expand only through world-welded
+            # descendants: articulated geoms already receive normal forward kinematics.
+            for body_id in range(self.model.nbody):
+                if body_id not in selected_body_ids:
+                    if (
+                        self.model.body_weldid[body_id] != 0
+                        or int(self.model.body_parentid[body_id]) not in selected_body_ids
+                    ):
+                        continue
+                    selected_body_ids.add(body_id)
                 adr = int(self.model.body_geomadr[body_id])
                 ids.extend(range(adr, adr + int(self.model.body_geomnum[body_id])))
             with wp.ScopedDevice(self.mjw_device):

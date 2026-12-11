@@ -21,9 +21,9 @@ UNSUPPORTED_ENABLE_FLAGS = {
 def validate_warp_options(model: mujoco.MjModel, overrides: dict[str, Any]) -> None:
     """Reject known Holosoma limitations and options conversion would silently omit.
 
-    ``put_model`` already rejects unsupported integrators, solvers, flags and the
-    no-slip solver. API coverage comes from Option, with allowances for transformed
-    or compilation inputs; the blacklist covers known state-handling limitations.
+    ``put_model`` already rejects unsupported integrators, solvers and flags.
+    API coverage comes from Option, with allowances for transformed or compilation
+    inputs; the blacklist covers known state-handling limitations.
     """
     import mujoco_warp as mjw
 

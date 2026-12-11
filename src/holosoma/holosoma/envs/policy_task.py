@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any
 
 from loguru import logger
 
@@ -11,13 +11,11 @@ from holosoma.envs.base_task.base_task import BaseTask
 from holosoma.managers.action import ActionManager
 from holosoma.managers.command import CommandManager
 from holosoma.managers.curriculum import CurriculumManager
+from holosoma.managers.curriculum.terms.locomotion import convert_legacy_checkpoint_state
 from holosoma.managers.observation import ObservationManager
 from holosoma.managers.reward import RewardManager
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.sim_utils import setup_keyboard_listener
-
-if TYPE_CHECKING:
-    from holosoma.managers.curriculum.terms.locomotion import AverageEpisodeLengthTracker
 
 
 class PolicyTask(BaseTask):
@@ -28,7 +26,6 @@ class PolicyTask(BaseTask):
             if getattr(tyro_config, name) is None:
                 raise ValueError(f"{name}_config must be provided for manager-based environments.")
         self.is_evaluating = False
-        self.dim_obs = tyro_config.robot.policy_obs_dim
         super().__init__(tyro_config)
         if not self.headless:
             setup_keyboard_listener(self)
@@ -44,6 +41,7 @@ class PolicyTask(BaseTask):
 
         self.observation_manager = ObservationManager(config.observation, self, self.device)
         self.action_manager = ActionManager(config.action, self, self.device)
+        self.dim_actions = self.action_manager.total_action_dim
         self.reward_manager = RewardManager(config.reward, self, self.device)
         self.command_manager = CommandManager(config.command, self, self.device)
         self.curriculum_manager = CurriculumManager(config.curriculum, self, self.device)
@@ -89,6 +87,8 @@ class PolicyTask(BaseTask):
         """Restore environment-specific state from a checkpoint."""
         if not state:
             return
+        if "curriculum" not in state:
+            state = convert_legacy_checkpoint_state(self.curriculum_manager, state)
         curriculum_state = state.get("curriculum")
         if not curriculum_state:
             return
@@ -127,10 +127,13 @@ class PolicyTask(BaseTask):
     # Reset hooks
 
     def _prepare_reset(self, env_ids: torch.Tensor) -> None:
-        # Reset observation history BEFORE state changes (must happen first to clear history buffers)
-        self.observation_manager.reset(env_ids)
         self._pending_episode_lengths[env_ids] = self.episode_length_buf[env_ids]
         self._pending_episode_update_mask[env_ids] = True
+
+    def _start_episodes(self, env_ids: torch.Tensor) -> None:
+        # After the EPISODE_START hooks, so terms reset against re-rendered sensors.
+        super()._start_episodes(env_ids)
+        self.observation_manager.reset(env_ids)
 
     def _reset_task_managers(self, env_ids: torch.Tensor) -> None:
         reward_extras = self.reward_manager.reset(env_ids)
@@ -143,10 +146,13 @@ class PolicyTask(BaseTask):
 
         self.extras["time_outs"] = self.time_out_buf
 
-        super()._reset_task_managers(env_ids)
+        # Not super(): it resets the termination manager first, and command terms read
+        # termination_manager.terminated for the episode that just ended.
+        self.randomization_manager.reset(env_ids)
         self.action_manager.reset(env_ids)
         self.command_manager.reset(env_ids)
         self.curriculum_manager.reset(env_ids)
+        self.termination_manager.reset(env_ids)
 
     def _after_reset_synchronization(self, env_ids: torch.Tensor) -> None:
         self._pre_compute_observations_callback()
@@ -155,8 +161,33 @@ class PolicyTask(BaseTask):
         super().reset_all()
         return self.compute_reset_observations()
 
-    def compute_reset_observations(self) -> dict[str, Any]:
-        """Compute observations of the current state after a reset, without advancing physics."""
+    def compute_reset_observations(self, env_ids: torch.Tensor | None = None) -> dict[str, Any]:
+        """Observe reset state without physics; selected rows preserve other rows' observation state.
+
+        Returns a new dict, so observations returned by an earlier ``step()`` are not modified.
+        Rows that have not been observed yet are zero.
+        """
+        if env_ids is not None:
+            env_ids = self._ensure_long_tensor(env_ids)
+
+            def _with_rows(previous: torch.Tensor | None, rows: torch.Tensor) -> torch.Tensor:
+                if previous is None:
+                    merged = rows.new_zeros((self.num_envs, *rows.shape[1:]))
+                else:
+                    merged = previous.clone()
+                merged[env_ids] = rows
+                return merged
+
+            obs: dict[str, Any] = {}
+            for group, values in self.observation_manager.step_reset(env_ids).items():
+                previous = self.obs_buf_dict.get(group)
+                if isinstance(values, dict):
+                    previous = previous or {}
+                    obs[group] = {term: _with_rows(previous.get(term), value) for term, value in values.items()}
+                else:
+                    obs[group] = _with_rows(previous, values)
+            self.obs_buf_dict = obs
+            return self.obs_buf_dict
         self.observation_manager.new_frame()
         self.obs_buf_dict = self.observation_manager.step()
         return self.obs_buf_dict
@@ -182,6 +213,15 @@ class PolicyTask(BaseTask):
         self._pre_compute_observations_callback()
         self._compute_reward()
         self._update_log_dict()
+        self._capture_timeout_observations()
+
+    def _capture_timeout_observations(self) -> None:
+        """Capture observations for bootstrapping before the ordinary immediate reset.
+
+        Tasks that keep terminal state until an explicit reset override this operation.
+        Their ordinary observation_manager.step() returns the terminal frame and
+        advances history once, without the reset-dependent step_terminal() path.
+        """
         # Time-outs are a subset of resets; only they are bootstrapped from a terminal observation.
         timeout_ids = self.time_out_buf.nonzero(as_tuple=False).flatten()
         if timeout_ids.numel() > 0:
@@ -231,14 +271,4 @@ class PolicyTask(BaseTask):
         return
 
     def _update_log_dict(self) -> None:
-        """Append per-frame metrics to ``log_dict``: the average episode length when it is tracked."""
-        tracker = self.curriculum_manager.get_term("average_episode_tracker")
-        if tracker is not None:
-            avg = cast("AverageEpisodeLengthTracker", tracker).get_average()
-            self.log_dict["average_episode_length"] = avg.detach().cpu()
-
-    def _get_average_episode_tracker(self) -> AverageEpisodeLengthTracker:
-        tracker = self.curriculum_manager.get_term("average_episode_tracker")
-        if tracker is None:
-            raise RuntimeError("AverageEpisodeLengthTracker is not registered with the curriculum manager.")
-        return cast("AverageEpisodeLengthTracker", tracker)
+        """Hook invoked after rewards to append per-frame metrics to ``log_dict`` (no-op by default)."""

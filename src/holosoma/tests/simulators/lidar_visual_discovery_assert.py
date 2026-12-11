@@ -24,7 +24,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from holosoma.config_types.scene import PhysicsConfig, RigidObjectConfig  # noqa: E402
-from holosoma.simulator.base_simulator.hooks import Phase  # noqa: E402
+from holosoma.hooks import Phase  # noqa: E402
 from tests.simulators import _camera_presets, _lidar_presets  # noqa: E402, F401
 from tests.simulators._sim_harness import (  # noqa: E402
     build_run_sim_config,
@@ -132,11 +132,7 @@ def main() -> int:
     env_origins[:, 0] = torch.arange(args.num_envs, device=device, dtype=torch.float32) * 5.0
     env_origins[:, 2] = torch.arange(args.num_envs, device=device, dtype=torch.float32) * 0.25
     init = config.robot.init_state
-    base_init = torch.tensor(
-        list(init.pos) + list(init.rot) + list(init.lin_vel) + list(init.ang_vel),
-        device=device,
-        dtype=torch.float32,
-    )
+    base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
     sim.create_envs(args.num_envs, env_origins, base_init)
     sim.prepare_sim()
     sim.hooks.emit(Phase.FRAME_END)

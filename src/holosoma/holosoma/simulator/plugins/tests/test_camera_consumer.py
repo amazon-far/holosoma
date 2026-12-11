@@ -10,6 +10,7 @@ real transport.
 
 from __future__ import annotations
 
+import math
 import sys
 from collections.abc import Iterable, Sequence
 from typing import Any
@@ -20,13 +21,16 @@ import pytest
 
 from holosoma.config_types.sensor import (
     CameraDataType,
+    CameraIntrinsicsConfig,
     CameraSensorConfig,
     IsaacSimCameraConfig,
     IsaacSimFisheyeConfig,
     SensorMountConfig,
 )
-from holosoma.simulator.base_simulator.hooks import HookCloseError, HookRegistry, Phase
+from holosoma.hooks import HookCloseError, HookRegistry, Phase
 from holosoma.simulator.plugins.camera_consumer import CameraConsumerPlugin, FramePacket, StreamKey
+from holosoma.simulator.plugins.tests._task import plugin_task
+from holosoma.tests._without_ros import without_ros
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.simulator_config import SimulatorType
 
@@ -55,7 +59,7 @@ class FakeConsumer(CameraConsumerPlugin):
         self.stopped = False
         self.stop_calls = 0
         self.batches: list[dict[StreamKey, FramePacket]] = []  # each control step's frames dict
-        super().__init__(config, simulator)
+        super().__init__(config, plugin_task(simulator))
 
     @property
     def received(self) -> list[FramePacket]:
@@ -201,6 +205,40 @@ def test_frame_intrinsics_include_active_backend_config() -> None:
         assert intrinsics.backend_config is backend_config
 
 
+def test_frame_intrinsics_report_the_rendered_pinhole() -> None:
+    intrinsics = CameraIntrinsicsConfig(fx=170.0875, fy=170.0665, cx=60.0, cy=70.5)
+    sim = _FakeSimulator({"head": CameraSensorConfig(mount=_MOUNT, intrinsics=intrinsics)}, {("head", "rgb"): _rgb()})
+    consumer = FakeConsumer(None, sim, streams=[("head", "rgb", 0)])
+
+    sim.sensor_manager.last_due = {"head"}
+    for simulator_type, fx in ((SimulatorType.MUJOCO, 170.0875), (SimulatorType.ISAACSIM, 170.0665)):
+        sim.simulator_type = simulator_type
+        _step(sim)
+        assert consumer.received[-1].intrinsics.pinhole == (fx, 170.0665, 60.0, 70.5)
+
+
+def test_frame_intrinsics_report_the_chosen_focal_length_for_non_square_pixels() -> None:
+    intrinsics = CameraIntrinsicsConfig(fx=300.0, fy=260.0, cx=150.0, cy=110.0)
+    camera = CameraSensorConfig(
+        mount=_MOUNT,
+        width=320,
+        height=240,
+        intrinsics=intrinsics,
+        isaacsim=IsaacSimCameraConfig(non_square_pixels="mean"),
+    )
+    sim = _FakeSimulator({"head": camera}, {("head", "rgb"): _rgb()})
+    consumer = FakeConsumer(None, sim, streams=[("head", "rgb", 0)])
+
+    sim.sensor_manager.last_due = {"head"}
+    focal = (300.0 * 260.0) ** 0.5
+    for simulator_type, fx, fy in ((SimulatorType.MUJOCO, 300.0, 260.0), (SimulatorType.ISAACSIM, focal, focal)):
+        sim.simulator_type = simulator_type
+        _step(sim)
+        reported = consumer.received[-1].intrinsics
+        assert reported.pinhole == pytest.approx((fx, fy, 150.0, 110.0))
+        assert reported.vertical_fov == pytest.approx(math.degrees(2.0 * math.atan(240.0 / (2.0 * fy))))
+
+
 def test_snapshot_gives_each_consumer_its_frame() -> None:
     sim = _FakeSimulator(_sensors("head"), {("head", "rgb"): _rgb()})
     a = FakeConsumer(None, sim, streams=[("head", "rgb", 0)])
@@ -284,6 +322,7 @@ def test_validation_rejects_out_of_range_env() -> None:
         FakeConsumer(None, sim, streams=[("head", "rgb", 5)])
 
 
+@without_ros
 def test_config_layer_imports_without_rclpy() -> None:
     # The optional-dependency guarantee: importing the config + config_values + plugins package must
     # not import rclpy (the deferred get_cls import is the only path that would). Guards against a

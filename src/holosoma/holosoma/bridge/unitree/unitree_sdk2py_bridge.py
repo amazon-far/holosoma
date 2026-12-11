@@ -12,6 +12,10 @@ from holosoma.bridge.base.basic_sdk2py_bridge import BasicSdk2Bridge
 class UnitreeSdk2Bridge(BasicSdk2Bridge):
     """Unitree SDK bridge implementation using unitree_interface C++ bindings."""
 
+    def requires_explicit_dof_order(self) -> bool:
+        """Whether the transport requires an explicit DOF list in hardware motor order."""
+        return True
+
     SUPPORTED_ROBOT_TYPES = {"g1_29dof", "h1", "h1-2", "go2_12dof"}
 
     # robot_type -> SDK enum member NAME (resolved to the real enum via getattr where the binding is
@@ -78,17 +82,10 @@ class UnitreeSdk2Bridge(BasicSdk2Bridge):
         self.low_state.motor.ddq = accelerations.tolist()
         self.low_state.motor.tau_est = actuator_forces.tolist()
 
-        # Populate IMU state
-        # Convert quaternion from torch tensor to list [w, x, y, z]
-        quat_array = quaternion.detach().cpu().numpy()
-        self.low_state.imu.quat = [
-            float(quat_array[0]),  # w
-            float(quat_array[1]),  # x
-            float(quat_array[2]),  # y
-            float(quat_array[3]),  # z
-        ]
-        self.low_state.imu.omega = gyro.detach().cpu().numpy().tolist()
-        self.low_state.imu.accel = acceleration.detach().cpu().numpy().tolist()
+        # Populate IMU state; quaternion is [w, x, y, z]
+        self.low_state.imu.quat = quaternion.tolist()
+        self.low_state.imu.omega = gyro.tolist()
+        self.low_state.imu.accel = acceleration.tolist()
 
         # Set timestamp (milliseconds)
         self.low_state.tick = int(self.sim_time * 1e3)

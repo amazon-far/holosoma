@@ -19,7 +19,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import os
 import pathlib
 import sys
 
@@ -28,6 +27,7 @@ import sys
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
+from tests.simulators._sim_harness import run_and_hard_exit
 from tests.simulators.contact_substep_assert import _build
 
 SETTLE_CONTROL_STEPS = 20
@@ -50,7 +50,7 @@ def _fresh_isaacsim(sim):
         "dof_vel": data.joint_vel[:, sim.dof_ids],
         "robot_root_states": root,
         "base_quat": root[:, 3:7],
-        "_rigid_body_pos": data.body_pos_w[:, sim.body_ids, :],
+        "rigid_body_pos_w": data.body_pos_w[:, sim.body_ids, :],
         "contact_forces": sim.contact_sensor.data.net_forces_w[:, sim._contact_to_robot_body_ids],
     }
 
@@ -58,10 +58,9 @@ def _fresh_isaacsim(sim):
 def _fresh_mujoco(sim):
     import torch
 
-    from holosoma.simulator.mujoco.backends.warp_backend import WarpBackend
     from holosoma.utils.rotations import quat_rotate
 
-    if isinstance(sim.backend, WarpBackend):
+    if hasattr(sim.backend, "qpos_t"):
         qpos, qvel = sim.backend.qpos_t, sim.backend.qvel_t
     else:
         qpos, qvel = torch.from_numpy(sim.root_data.qpos)[None], torch.from_numpy(sim.root_data.qvel)[None]
@@ -76,7 +75,7 @@ def _fresh_mujoco(sim):
         "dof_vel": qvel[:, sim.dof_qvel_addrs].clone(),
         "robot_root_states": root,
         "base_quat": root[:, 3:7],
-        "_rigid_body_pos": sim.backend.refresh_rigid_body_states()[0].clone(),
+        "rigid_body_pos_w": sim.backend.refresh_rigid_body_states()[0].clone(),
         "contact_forces": sim.backend.compute_contact_forces()[:, sim._body_ids_t].clone(),
     }
 
@@ -96,7 +95,7 @@ def _reference_bodies_isaacsim(sim):
 
     SimulationManager.get_physics_sim_view().update_articulations_kinematic()
     poses = sim._robot.root_physx_view.get_link_transforms()[0, sim.body_ids].cpu()  # xyzw quaternions
-    return {"_rigid_body_pos": poses[:, :3], "_rigid_body_rot": poses[:, 3:7]}
+    return {"rigid_body_pos_w": poses[:, :3], "rigid_body_quat_w": poses[:, 3:7]}
 
 
 def _reference_bodies_mujoco(sim):
@@ -105,9 +104,7 @@ def _reference_bodies_mujoco(sim):
     import numpy as np
     import torch
 
-    from holosoma.simulator.mujoco.backends.warp_backend import WarpBackend
-
-    if isinstance(sim.backend, WarpBackend):
+    if hasattr(sim.backend, "qpos_t"):
         torch.cuda.synchronize()
         qpos, qvel = sim.backend.qpos_t[0].double().cpu().numpy(), sim.backend.qvel_t[0].double().cpu().numpy()
     else:
@@ -120,17 +117,17 @@ def _reference_bodies_mujoco(sim):
     for i, body in enumerate(ids):
         mujoco.mj_objectVelocity(sim.root_model, data, mujoco.mjtObj.mjOBJ_XBODY, body, velocity[i], 0)
     return {
-        "_rigid_body_pos": data.xpos[ids],
-        "_rigid_body_rot": data.xquat[ids][:, [1, 2, 3, 0]],
-        "_rigid_body_vel": velocity[:, 3:],
-        "_rigid_body_ang_vel": velocity[:, :3],
+        "rigid_body_pos_w": data.xpos[ids],
+        "rigid_body_quat_w": data.xquat[ids][:, [1, 2, 3, 0]],
+        "rigid_body_lin_vel_w": velocity[:, 3:],
+        "rigid_body_ang_vel_w": velocity[:, :3],
     }
 
 
 def _check(sim, simulator: str) -> tuple[list[str], list[str]]:
     import torch
 
-    from holosoma.simulator.base_simulator.hooks import Phase
+    from holosoma.hooks import Phase
 
     decimation = sim.simulator_config.sim.control_decimation_steps
     worst: dict[str, float] = {}
@@ -158,12 +155,12 @@ def _check(sim, simulator: str) -> tuple[list[str], list[str]]:
         if phase == "POST_STEP":
             # The root link is the robot's first body: its pose must be the integrated root pose, not the
             # pose the step started from.
-            lag = (sim.state.get("_rigid_body_pos")[:, 0] - sim.robot_root_states[:, :3]).abs().max().item()
+            lag = (sim.state.get("rigid_body_pos_w")[:, 0] - sim.robot_root_states[:, :3]).abs().max().item()
             if lag > ATOL:
                 worst["root body position differs from robot_root_states after a step"] = max(
                     worst.get("root body position differs from robot_root_states after a step", 0.0), lag
                 )
-            positions = fresh["_rigid_body_pos"].float()
+            positions = fresh["rigid_body_pos_w"].float()
             if previous:
                 motions.append((positions - previous[0]).abs().max().item())
             previous[:] = [positions.clone()]
@@ -188,7 +185,7 @@ def _check(sim, simulator: str) -> tuple[list[str], list[str]]:
         for name, reference in references.items():
             expected = torch.as_tensor(reference, dtype=torch.float32)
             served = sim.state.get(name)[0].float().cpu()
-            if name == "_rigid_body_rot":  # q and -q are the same rotation
+            if name == "rigid_body_quat_w":  # q and -q are the same rotation
                 served = served * torch.sign((served * expected).sum(-1, keepdim=True))
             check_close(f"{name} after FK differs from an independent reference", served, expected)
         compare("FK after an in-place write")
@@ -201,7 +198,7 @@ def _check(sim, simulator: str) -> tuple[list[str], list[str]]:
         # The root link is the robot's first body.
         check_close(
             "root body angular velocity after a velocity-only write and FK",
-            sim._rigid_body_ang_vel[:, 0],
+            sim.rigid_body_ang_vel_w[:, 0],
             root_ang_vel.cpu(),
         )
         compare("FK after a velocity-only write")
@@ -215,9 +212,7 @@ def _check(sim, simulator: str) -> tuple[list[str], list[str]]:
                 write_mid_frame()
             if write and substep == 2:
                 write_velocity_only()
-            sim.hooks.emit(Phase.PRE_STEP)
             sim.simulate_at_each_physics_step()
-            sim.hooks.emit(Phase.POST_STEP)
             if checked:
                 compare("POST_STEP")
 
@@ -234,7 +229,7 @@ def _check(sim, simulator: str) -> tuple[list[str], list[str]]:
     return failures, report
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
     parser.add_argument("--num-envs", type=int, default=1)
@@ -253,12 +248,9 @@ def main() -> None:
     print("\n".join(lines), flush=True)
     if args.result_file and not failures:
         pathlib.Path(args.result_file).write_text("OK")
-
-    # Hard-exit past teardown (see contact_substep_assert.py).
-    sys.stdout.flush()
-    sys.stderr.flush()
-    os._exit(1 if failures else 0)
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":
-    main()
+    # Hard-exit past teardown (see contact_substep_assert.py).
+    run_and_hard_exit(main)

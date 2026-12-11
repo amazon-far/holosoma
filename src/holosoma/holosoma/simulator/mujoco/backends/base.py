@@ -23,11 +23,15 @@ if TYPE_CHECKING:
 
 def mj_to_holosoma_quat(quat_wxyz: npt.NDArray[Any] | torch.Tensor) -> npt.NDArray[Any] | torch.Tensor:
     """Convert MuJoCo ``[w,x,y,z]`` to holosoma ``[x,y,z,w]`` (last-axis permute; numpy or torch)."""
+    if isinstance(quat_wxyz, torch.Tensor):
+        return quat_wxyz.roll(-1, dims=-1)
     return quat_wxyz[..., [1, 2, 3, 0]]
 
 
 def holosoma_to_mj_quat(quat_xyzw: npt.NDArray[Any] | torch.Tensor) -> npt.NDArray[Any] | torch.Tensor:
     """Convert holosoma ``[x,y,z,w]`` to MuJoCo ``[w,x,y,z]`` (last-axis permute; numpy or torch)."""
+    if isinstance(quat_xyzw, torch.Tensor):
+        return quat_xyzw.roll(1, dims=-1)
     return quat_xyzw[..., [3, 0, 1, 2]]
 
 
@@ -91,6 +95,11 @@ class IMujocoBackend(abc.ABC):
         (mj_step for CPU, mjw.step for GPU).
         """
         ...
+
+    def ensure_kinematics(self) -> None:
+        """Run :meth:`forward_kinematics` if a step left body kinematics behind."""
+        if self._kinematics_pending:
+            self.forward_kinematics()
 
     @abc.abstractmethod
     def physics_time(self) -> float:
@@ -275,8 +284,7 @@ class IMujocoBackend(abc.ABC):
         gathers robot rows from full-model backend views. Backends without full-model tensor views
         can override this with native extraction.
         """
-        if self._kinematics_pending:
-            self.forward_kinematics()
+        self.ensure_kinematics()
         views = self.get_rigid_body_state_views()
         if views is None:
             raise NotImplementedError(f"{type(self).__name__} does not provide rigid-body state refresh")
@@ -333,15 +341,17 @@ class IMujocoBackend(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def render_cameras(self, cameras: list[CameraRecord]) -> None:
+    def render_cameras(self, cameras: list[CameraRecord], env_ids: torch.Tensor | None = None) -> None:
         """Render the given cameras and store each one's canonical output buffer.
 
-        Writes each modality via ``record.set_buffer(data_type, tensor)``:
+        Writes each modality in place inside ``record.writing(data_type, env_ids)``, all rows or only ``env_ids``:
         ``rgb`` [N,H,W,3] uint8, ``depth`` [N,H,W,1] float32 meters (+inf no-hit), on ``self.device``.
 
         Parameters
         ----------
         cameras : list[CameraRecord]
             The cameras due to render this step (a subset of those passed to ``create_renderers``).
+        env_ids : torch.Tensor | None
+            Envs whose rows are stored; ``None`` stores every env.
         """
         ...

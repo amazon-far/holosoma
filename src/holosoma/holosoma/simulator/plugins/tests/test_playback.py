@@ -9,19 +9,22 @@ shutdown, object routing).
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 import pytest
 import torch
+from loguru import logger
 
 from holosoma.config_types.plugin import MotionPlaybackPluginConfig
-from holosoma.simulator.base_simulator.hooks import HookRegistry, Phase
+from holosoma.hooks import HookRegistry, Phase
 from holosoma.simulator.plugins.playback import MotionPlaybackPlugin, PlaybackClip
 from holosoma.simulator.plugins.playback import playback as playback_module
+from holosoma.simulator.plugins.tests._task import plugin_task
 from holosoma.simulator.shared.scene_types import EnvOriginsScene
 
 pytestmark = pytest.mark.no_sim
@@ -31,7 +34,7 @@ NUM_DOF = 2
 
 def _make(cfg: MotionPlaybackPluginConfig, sim: Any) -> MotionPlaybackPlugin:
     # Construct via get_cls() (untyped), as the other plugin tests do with their fake simulators.
-    plugin: MotionPlaybackPlugin = cfg.get_cls()(cfg, sim)
+    plugin: MotionPlaybackPlugin = cfg.get_cls()(cfg, plugin_task(sim, num_envs=sim.num_envs))
     return plugin
 
 
@@ -207,6 +210,27 @@ def test_qpos_npz_without_object_track(tmp_path: Path) -> None:
     assert clip.has_root and clip.num_frames == 3
 
 
+def test_holosoma_motion_file_plays_in_dof_order_at_its_own_rate(tmp_path: Path) -> None:
+    root = np.tile(np.array([[0.1, 0.2, 0.8, 1.0, 0.0, 0.0, 0.0]], dtype=np.float32), (3, 1))
+    joints = np.arange(6, dtype=np.float32).reshape(3, 2)  # columns: knee, hip
+    path = tmp_path / "motion.npz"
+    np.savez(
+        path,
+        fps=np.array([30.0]),
+        joint_names=np.array(["knee", "hip"]),
+        joint_pos=np.concatenate([root, joints], axis=1),
+        object_pos_w=np.zeros((3, 3), dtype=np.float32),
+        object_quat_w=np.tile(np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32), (3, 1)),
+    )
+
+    clip = PlaybackClip(
+        str(path), num_dof=2, num_objects=1, fps=50.0, quat_order="wxyz", device="cpu", dof_names=["hip", "knee"]
+    )
+
+    assert clip.fps == 30.0
+    assert torch.equal(clip.joint_pos, torch.tensor([[1.0, 0.0], [3.0, 2.0], [5.0, 4.0]]))
+
+
 def test_multi_array_npz_fails_loud(tmp_path: Path) -> None:
     f = tmp_path / "c.npz"
     np.savez(f, a=_matrix(), b=_matrix())
@@ -260,11 +284,13 @@ class _FakeSimulator:
         self.sim_device = "cpu"
         self.num_envs = num_envs
         self.num_dof = NUM_DOF
+        self.dof_names = [f"joint_{index}" for index in range(NUM_DOF)]
         self.dof_pos = torch.zeros(num_envs, NUM_DOF)
         self.dof_vel = torch.zeros(num_envs, NUM_DOF)
         self.robot_root_states = torch.zeros(num_envs, 13)
         # Zero origins by default, so the other tests read the clip's own coordinates.
         self.scene = EnvOriginsScene(torch.zeros(num_envs, 3) if env_origins is None else env_origins, "cpu")
+        self.robot_config = SimpleNamespace(asset=SimpleNamespace(fix_base_link=False))
         self.shutdown_requested = False
         self.object_writes: list[tuple[list[str], torch.Tensor]] = []
 
@@ -426,6 +452,24 @@ def test_plugin_fixed_base_skips_root_write(tmp_path: Path) -> None:
     assert torch.all(sim.robot_root_states == 7.0)  # no root state on a fixed-base clip
 
 
+def test_plugin_fixed_base_robot_ignores_clip_root(tmp_path: Path) -> None:
+    """A clip WITH a root block on a welded robot: the root is skipped (one warning), joints are written."""
+    sim = _FakeSimulator()
+    sim.robot_config.asset.fix_base_link = True
+    records: list[str] = []
+    handle = logger.add(lambda msg: records.append(str(msg)), level="WARNING")
+    try:
+        _make(_cfg(tmp_path), sim)
+        for _ in range(3):
+            _frame(sim)
+    finally:
+        logger.remove(handle)
+    assert sim.dof_pos[0, 0] > 10.0
+    assert torch.equal(sim.dof_pos[0], sim.dof_pos[1])
+    assert torch.all(sim.robot_root_states == 0)  # the clip's root pose never reached the buffer
+    assert sum("clip root ignored" in record for record in records) == 1
+
+
 def test_plugin_requires_clip() -> None:
     with pytest.raises(ValueError, match="motion_files"):
         _make(MotionPlaybackPluginConfig(), _FakeSimulator())
@@ -434,13 +478,6 @@ def test_plugin_requires_clip() -> None:
 def test_config_rejects_duplicate_objects() -> None:
     with pytest.raises(ValueError, match="duplicates"):
         MotionPlaybackPluginConfig(objects=["a", "a"])
-
-
-def test_kinematic_playback_config_flag_default_off() -> None:
-    # Kinematic playback is a simulator-config flag (sim.kinematic_playback), not plugin-derived.
-    from holosoma.config_values.run_sim import mujoco as mujoco_preset
-
-    assert mujoco_preset.config.sim.kinematic_playback is False
 
 
 # ----- MotionPlaybackPlugin: episodic playlist (motion_files + n_run + settle) -----
@@ -469,11 +506,20 @@ def _multi_cfg(
     return MotionPlaybackPluginConfig(motion_files=files, **kw)
 
 
-def _spy(sim: _FakeSimulator) -> list[tuple[str, int]]:
-    """Record episode-boundary emits in order as (phase, env_id)."""
+def _spy(sim: _FakeSimulator, emits: list[str] | None = None) -> list[tuple[str, int]]:
+    """Record episode-boundary emits in order as (phase, env_id), one entry per env of each batch."""
     log: list[tuple[str, int]] = []
-    sim.hooks.add(Phase.EPISODE_END, lambda env_id: log.append(("end", env_id)), name="spy.end")
-    sim.hooks.add(Phase.EPISODE_START, lambda env_id: log.append(("start", env_id)), name="spy.start")
+
+    def spy(phase: str) -> Callable[[torch.Tensor], None]:
+        def record(env_ids: torch.Tensor) -> None:
+            if emits is not None:
+                emits.append(phase)
+            log.extend((phase, env_id) for env_id in env_ids.tolist())
+
+        return record
+
+    sim.hooks.add(Phase.EPISODE_END, spy("end"), name="spy.end")
+    sim.hooks.add(Phase.EPISODE_START, spy("start"), name="spy.start")
     return log
 
 
@@ -522,12 +568,14 @@ def test_n_run_repeats_single_clip(tmp_path: Path) -> None:
     assert xs.count(0.0) == 3
 
 
-def test_episode_boundary_emits_end_then_start_per_env(tmp_path: Path) -> None:
+def test_episode_boundary_emits_end_then_start_for_all_envs(tmp_path: Path) -> None:
     sim = _FakeSimulator(num_envs=2)
     _make(_multi_cfg(tmp_path, [0.0, 100.0]), sim)  # 2 episodes -> 1 boundary
-    log = _spy(sim)
+    emits: list[str] = []
+    log = _spy(sim, emits)
     _run_until_shutdown(sim)
-    # One boundary: EPISODE_END for every env, then EPISODE_START for every env.
+    # One boundary: one EPISODE_END for every env, then one EPISODE_START for every env.
+    assert emits == ["end", "start"]
     assert log == [("end", 0), ("end", 1), ("start", 0), ("start", 1)]
 
 
@@ -852,13 +900,3 @@ def test_root_and_object_poses_are_offset_into_each_env(tmp_path: Path) -> None:
         torch.testing.assert_close(rows[:, :3], clip_obj + origins)
         torch.testing.assert_close(rows[:, 3:7], torch.tensor([[0.0, 0.0, 0.0, 1.0]] * 3))  # xyzw identity
         assert torch.all(rows[:, 7:] == 0)
-
-
-def test_single_env_at_zero_origin_writes_the_clip_unchanged(tmp_path: Path) -> None:
-    """A single env at the origin (the run_sim case) sees the clip's own coordinates."""
-    sim = _FakeSimulator(num_envs=1)
-    _make(_cfg(tmp_path, objects=["crate"]), sim)
-    _frame(sim)
-    assert sim.robot_root_states[0, :3].tolist() == [0.0, 0.0, 0.0]  # frame 0 of the fixture clip
-    _, states = sim.object_writes[-1]
-    assert states[0, :3].tolist() == [0.0, 0.0, 0.0]

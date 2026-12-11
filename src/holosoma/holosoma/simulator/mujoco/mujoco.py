@@ -7,6 +7,7 @@ implementations for terrain rendering, contact detection, and physics simulation
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import cached_property
 from typing import Any, cast
 
 import mujoco
@@ -17,37 +18,44 @@ from loguru import logger
 from holosoma.config_types.full_sim import FullSimConfig
 from holosoma.config_types.sensor import CameraSensorConfig, LidarSensorConfig
 from holosoma.config_types.simulator import MujocoBackend
+from holosoma.hooks import HookRegistry, Phase
 from holosoma.managers.terrain.manager import TerrainManager
 from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
-from holosoma.simulator.base_simulator.hooks import Phase
-from holosoma.simulator.base_simulator.state import Columns
+from holosoma.simulator.base_simulator.state import DERIVED, STATE, Columns
 from holosoma.simulator.mujoco import light_setup
 from holosoma.simulator.mujoco.backends import WARP_AVAILABLE, ClassicBackend, IMujocoBackend, WarpBackend
 from holosoma.simulator.mujoco.backends.base import apply_sensor_scene_flags, mj_to_holosoma_quat
+from holosoma.simulator.mujoco.contact_setup import prepare_contact_targets
 from holosoma.simulator.mujoco.fields import prepare_fields, prepare_manager_fields
 from holosoma.simulator.mujoco.model_debug import print_mujoco_model_tree
+from holosoma.simulator.mujoco.object_state_reader import ObjectReadPlan
 from holosoma.simulator.mujoco.robot_addressing import (
+    apply_dof_properties_from_config,
     apply_initial_joint_angles,
+    build_joint_name_map,
     build_name_maps,
-    check_dof_names,
+    convert_dof_motors_to_servos,
+    read_dof_limits,
     resolve_actor_addressing,
-    resolve_dof_actuator_ids,
     resolve_dof_addresses,
     resolve_robot_body_ids,
+    validate_dof_actuators,
+    validate_dof_addressing,
 )
 from holosoma.simulator.mujoco.scene_manager import MujocoSceneManager
 from holosoma.simulator.mujoco.sensor_setup import create_sensors, initialize_camera_mounts, render_sensors
 from holosoma.simulator.mujoco.video_recorder import MuJoCoVideoRecorder
 from holosoma.simulator.mujoco.viewer_input import ViewerInputController
 from holosoma.simulator.shared.contact_substep import ContactSubstepRecorder
-from holosoma.simulator.shared.dof_limits import build_dof_limits_from_config
 from holosoma.simulator.shared.external_wrench import WrenchTarget
 from holosoma.simulator.shared.object_registry import ObjectType
+from holosoma.simulator.shared.root_states import root_pose_changed
 from holosoma.simulator.shared.root_states_view import UnifiedRootStatesView
 from holosoma.simulator.shared.scene_types import EnvOriginsScene
 from holosoma.simulator.shared.virtual_gantry import create_virtual_gantry
 from holosoma.simulator.types import ActorIndices, ActorNames, ActorPoses, ActorStates, EnvIds
 from holosoma.utils.adapters import mujoco_draw_adapter
+from holosoma.utils.robot_names import configure_robot_names
 from holosoma.utils.rotations import quat_rotate, quat_rotate_inverse
 
 
@@ -58,7 +66,9 @@ class MuJoCo(BaseSimulator):
     the holosoma simulator interface with unified state access and the shared terrain system.
     """
 
-    def __init__(self, tyro_config: FullSimConfig, terrain_manager: TerrainManager, device: str) -> None:
+    def __init__(
+        self, tyro_config: FullSimConfig, terrain_manager: TerrainManager, device: str, hooks: HookRegistry
+    ) -> None:
         """Initialize MuJoCo simulator.
 
         Parameters
@@ -79,7 +89,7 @@ class MuJoCo(BaseSimulator):
         logger.info(f"Device: {device}")
         logger.info(f"Simulator config: {simulator_config}")
 
-        super().__init__(tyro_config, terrain_manager, device)
+        super().__init__(tyro_config, terrain_manager, device, hooks)
         self.hooks.add(Phase.CLOSE, self._close_backend, name="mujoco.backend.close")
         self.hooks.add(Phase.CLOSE, self._close_viewer, name="mujoco.viewer.close")
 
@@ -141,7 +151,10 @@ class MuJoCo(BaseSimulator):
         spawn (``scene_manager.robot_spec_meta``), NOT by ``name.startswith(prefix)``.
         """
         meta = self.scene_manager.robot_spec_meta
-        assert meta is not None, "robot_spec_meta must be captured before building name maps"
+        assert meta is not None, "robot_spec_meta must be captured in scene_manager.add_robot"
+        configure_robot_names(self, list(meta.dof_joint_names), list(meta.body_names), root_body=meta.root_body)
+        self.joint_name_map = build_joint_name_map(meta, self.robot_config)
+        self.body_name_map = {name: f"{meta.prefix}{name}" for name in self.body_names}
         self.clean_to_prefixed_names, self.prefixed_to_clean_names = build_name_maps(meta)
 
     def _get_clean_name(self, prefixed_name: str) -> str:
@@ -251,7 +264,7 @@ class MuJoCo(BaseSimulator):
         logger.info("=== Loading assets ===")
 
         # Create scene manager
-        self.scene_manager = MujocoSceneManager(self.simulator_config)  # type: ignore[arg-type]
+        self.scene_manager = MujocoSceneManager(self.simulator_config)
         self._setup_scene()
 
         # Compile once at the end
@@ -263,6 +276,25 @@ class MuJoCo(BaseSimulator):
         # Resolve per-actor freejoint addressing (depends only on the compiled model + scene config).
         # Runs before backend creation so the WarpBackend's put_model sees the final model.
         self._set_object_addressing()
+
+        # Apply configured position and effort limits, armature, and friction before backend creation.
+        meta = self.scene_manager.robot_spec_meta
+        assert meta is not None, "robot_spec_meta must be captured in scene_manager.add_robot"
+        apply_dof_properties_from_config(self.root_model, meta, self.robot_config)
+        if self.robot_config.dof_armature is not None:
+            # Armature changes the reference inertia and constraint weights. Rebuild these
+            # constants before either backend uses them or Warp copies the model to the GPU.
+            mujoco.mj_setConst(self.root_model, self.root_data)
+        # One pure torque motor per DOF, resolved by name; joint_drive then turns them into its servos.
+        self.dof_actuator_ids = validate_dof_actuators(
+            self.root_model, meta, self.dof_names, build_joint_name_map(meta, self.robot_config)
+        )
+        if self.joint_drive is not None:
+            convert_dof_motors_to_servos(self.root_model, self.dof_names, self.dof_actuator_ids, self.joint_drive)
+
+        # Avoid solving contacts at asset-default poses during startup.
+        self._set_robot_initial_state()
+        self._set_object_initial_states()
 
         # Backend selection based on configuration
         if self.simulator_config.mujoco_backend == MujocoBackend.WARP:
@@ -301,8 +333,7 @@ class MuJoCo(BaseSimulator):
         # Initialize bridge system using base class helper
         self._init_bridge()
 
-        # Create mounted camera sensors (cameras were added to the spec pre-compile in
-        # _setup_scene; this resolves their compiled ids and renderers). No-op if none.
+        # Register sensors after native body and geometry indices are available.
         self._create_sensors()
 
         if self.video_config.enabled:
@@ -370,6 +401,7 @@ class MuJoCo(BaseSimulator):
         lidars = {name: config for name, config in self.sensor_config.items() if isinstance(config, LidarSensorConfig)}
         self.scene_manager.add_cameras(cameras)
         self.scene_manager.add_lidar_sites(lidars)
+        self.contact_target_map = prepare_contact_targets(self.scene_manager, self.sensor_config)
 
     def _set_robot_properties(self) -> None:
         """Set robot properties including DOF names, body names, and index mappings.
@@ -391,15 +423,6 @@ class MuJoCo(BaseSimulator):
         # Build clean<->prefixed name maps from the recorded robot elements first.
         self._build_name_maps()
 
-        # Robot DOFs (clean names) in robot_config order; the model's own order is mapped by name.
-        check_dof_names(self.robot_config.dof_names, meta.dof_joint_names)
-        self.dof_names = list(self.robot_config.dof_names)
-        self.num_dof = len(self.dof_names)
-
-        # Robot bodies (clean names), in the recorded spec (DFS) order.
-        self.body_names = list(meta.body_names)
-        self.num_bodies = len(self.body_names)
-
         # Map each robot body (by prefixed name) to its compiled MuJoCo body id,
         # in body_names order. This is the cross-backend ``body_ids`` mapping
         # (body_ids[holosoma_idx] -> backend body id; mirrors IsaacSim) used to
@@ -409,10 +432,6 @@ class MuJoCo(BaseSimulator):
         self.body_ids = resolve_robot_body_ids(self.root_model, self.body_names, self.clean_to_prefixed_names)
         self._body_ids_t = torch.tensor(self.body_ids, dtype=torch.long, device=self.sim_device)
         self.backend.configure_rigid_body_refresh(self.body_ids)
-
-        # Add _body_list attribute for compatibility with whole_body_tracking environment
-        # Needs to be encapsulated and added to base simulator interface
-        self._body_list = self.body_names
 
         logger.info(f"Total joints: {self.root_model.njnt}, Robot DOFs: {self.num_dof}")
         logger.info(f"DOF names: {self.dof_names}")
@@ -424,13 +443,18 @@ class MuJoCo(BaseSimulator):
 
         Root (freejoint) addressing is handled uniformly for all actors in
         _set_object_addressing; this covers only the robot-specific DOF joints.
+
+        Then enforces the distinct DOF qpos/qvel addresses the state views rely on. The DOF actuators,
+        ``dof_actuator_ids`` (the ctrl columns ``apply_torques_at_dof`` and ``apply_position_targets_at_dof``
+        write), were resolved in ``load_assets``; see ``robot_addressing``.
         """
         logger.info("=== Setting up robot DOF joint addressing ===")
         assert self.root_model
         self.dof_qpos_addrs, self.dof_qvel_addrs = resolve_dof_addresses(
-            self.root_model, self.dof_names, self.clean_to_prefixed_names
+            self.root_model, self.dof_names, self.joint_name_map
         )
-        self._dof_actuator_ids = resolve_dof_actuator_ids(self.root_model, self.dof_names, self.clean_to_prefixed_names)
+        validate_dof_addressing(self.dof_qpos_addrs, self.dof_qvel_addrs)
+        self._dof_actuator_ids = self.dof_actuator_ids
         self._dof_actuator_ids_t = torch.tensor(self._dof_actuator_ids, dtype=torch.long, device=self.sim_device)
         logger.info("=== Robot joint addressing setup completed ===")
 
@@ -458,6 +482,10 @@ class MuJoCo(BaseSimulator):
         static_names = {
             name for name, obj in self.scene_config.rigid_objects.items() if obj.fixed
         } | self.scene_file_static_names
+        # A fixed-base robot is welded like a static object: no freejoint, pose read from xpos.
+        # Config-side twin of the registry's is_static flag (addressing runs before registration).
+        if self.robot_config.asset.fix_base_link:
+            static_names |= {"robot"}
         self.object_addrs, self.static_object_body_ids = resolve_actor_addressing(
             self.root_model, self.scene_manager, static_names
         )
@@ -487,7 +515,7 @@ class MuJoCo(BaseSimulator):
         already lives in the compiled model. Velocity is None for fixed/scene-file bodies.
         """
         robot_pose = self._object_pose(
-            self.robot_config.init_state.pos, self.robot_config.init_state.rot, add_origins=True
+            self.robot_config.init_state.position, self.robot_config.init_state.orientation, add_origins=True, wxyz=True
         )
 
         items = [
@@ -514,6 +542,8 @@ class MuJoCo(BaseSimulator):
         """
         assert self.root_model and self.root_data
         if is_static:
+            if isinstance(self.backend, ClassicBackend):
+                self.backend.invalidate_contact_forces()
             mujoco.mj_forward(self.root_model, self.root_data)
             body_id = self.static_object_body_ids[actor_name]
             return list(self.root_data.xpos[body_id]), list(self.root_data.xquat[body_id])
@@ -565,7 +595,7 @@ class MuJoCo(BaseSimulator):
     def _set_initial_joint_angles(self) -> None:
         """Set initial joint angles from robot configuration.
 
-        Applies the default joint angles specified in the robot configuration
+        Applies the default joint positions specified in the robot configuration
         to the MuJoCo model's initial state, then performs forward kinematics
         to update body positions.
         """
@@ -574,8 +604,8 @@ class MuJoCo(BaseSimulator):
         apply_initial_joint_angles(
             self.root_model,
             self.root_data,
-            self.robot_config.init_state.default_joint_angles,
-            self.clean_to_prefixed_names,
+            self.robot_config.default_dof_positions(),
+            self.joint_name_map,
         )
 
     def create_envs(  # type: ignore[override]
@@ -632,6 +662,14 @@ class MuJoCo(BaseSimulator):
         self.commands = torch.zeros(self.num_envs, 9, device=self.sim_device, dtype=torch.float32)
         logger.info(f"Initialized command system with shape: {self.commands.shape}")
 
+    def match_env_origins(self, origins: torch.Tensor) -> None:
+        """Adopt the source's environment ``origins``, so world-mounted sensors render where it simulated them."""
+        if origins.shape != self.env_origins.shape or torch.equal(origins.to(self.env_origins), self.env_origins):
+            return
+        self.env_origins = origins.to(self.env_origins).clone()
+        self.scene = EnvOriginsScene(self.env_origins, self.sim_device)
+        initialize_camera_mounts(self)
+
     def _set_robot_initial_state(self) -> None:
         """Set complete initial robot state (position, orientation, velocities).
 
@@ -641,16 +679,18 @@ class MuJoCo(BaseSimulator):
         assert self.root_data
         assert self.robot_config  # type: ignore[truthy-bool]
 
+        if self.robot_config.asset.fix_base_link:
+            # Fixed base: no freejoint qpos/qvel. The pose is baked into the attach frame and the
+            # per-env spread in prepare_sim places it via set_static_body_world_pose.
+            return
+
         # Set complete initial robot state (position, orientation, velocities)
-        initial_pos = self.robot_config.init_state.pos
-        initial_rot = self.robot_config.init_state.rot  # [x,y,z,w] quaternion
-        initial_lin_vel = self.robot_config.init_state.lin_vel
-        initial_ang_vel = self.robot_config.init_state.ang_vel
-
-        # Apply initial state to robot root body if it exists
-
-        # Convert quaternion: holosoma [x,y,z,w] → MuJoCo [w,x,y,z]
-        initial_rot_mj = [initial_rot[3], initial_rot[0], initial_rot[1], initial_rot[2]]
+        init_state = self.robot_config.init_state
+        initial_pos = init_state.position
+        initial_lin_vel = init_state.lin_vel
+        initial_ang_vel = init_state.ang_vel
+        # RobotInitState.orientation is [w,x,y,z], MuJoCo's qpos quaternion convention.
+        initial_rot_mj = list(init_state.orientation)
 
         # Robot freejoint qpos/qvel slice (single source of truth: object_addrs)
         qpos_addr = self.object_addrs["robot"]["qpos_addr"]
@@ -670,6 +710,8 @@ class MuJoCo(BaseSimulator):
         Resets simulation data, sets initial robot state, configures the object registry,
         and creates tensor views for efficient state access during simulation.
         """
+        if isinstance(self.backend, ClassicBackend):
+            self.backend.invalidate_contact_forces()
         # Reset simulation data
         assert self.root_data
         mujoco.mj_resetData(self.root_model, self.root_data)
@@ -728,6 +770,11 @@ class MuJoCo(BaseSimulator):
             )
             self.backend.set_static_body_world_pose(body_ids, positions)  # position-only at spawn
 
+        if self.robot_config.asset.fix_base_link:
+            poses = self.get_actor_initial_poses(["robot"], env_ids).view(self.num_envs, 1, 7)
+            self.backend.set_static_body_world_pose(
+                [self.static_object_body_ids["robot"]], poses[..., :3], poses[..., 3:7]
+            )
         self._register_state()
 
     def prepare_randomization_fields(self, field_names: list[str]) -> None:
@@ -787,48 +834,90 @@ class MuJoCo(BaseSimulator):
             return write
 
         for name, source, ids in (("dof_pos", qpos, self.dof_qpos_addrs), ("dof_vel", qvel, self.dof_qvel_addrs)):
-            state.register(name, Columns(source, ids), write=write_columns(source, ids))
-        state.register("dof_acc", Columns(qacc, self.dof_qvel_addrs))
+            state.register(
+                name,
+                Columns(source, ids),
+                write=write_columns(source, ids),
+                stale_with=(STATE,),
+                stales=(DERIVED,),
+            )
+        state.register("dof_acc", Columns(qacc, self.dof_qvel_addrs), stale_with=(DERIVED,), stales=())
 
-        qvel_addr = self.object_addrs["robot"]["qvel_addr"]
-        linear_acc_ids = range(qvel_addr, qvel_addr + 3)
-        state.register("base_linear_acc", Columns(qacc, linear_acc_ids))
+        if self.robot_config.asset.fix_base_link:
+            state.register(
+                "base_linear_acc", lambda: torch.zeros(n, 3, device=device), stale_with=(DERIVED,), stales=()
+            )
+        else:
+            qvel_addr = self.object_addrs["robot"]["qvel_addr"]
+            linear_acc_ids = range(qvel_addr, qvel_addr + 3)
+            state.register("base_linear_acc", Columns(qacc, linear_acc_ids), stale_with=(DERIVED,), stales=())
         if b > 0:
-            state.register("contact_forces", lambda: self.backend.compute_contact_forces()[:, self._body_ids_t])
+            state.register("contact_forces", self._robot_contact_forces, stale_with=(DERIVED,), stales=())
 
         env_ids = torch.arange(n, device=device)
-        robot_addrs = self._actor_freejoint_addrs("robot")
+        if self.robot_config.asset.fix_base_link:
+
+            def root_reader() -> torch.Tensor:
+                return self._static_body_state("robot", env_ids)
+        else:
+            robot_addrs = self._actor_freejoint_addrs("robot")
+
+            def root_reader() -> torch.Tensor:
+                return self._actor_world_state(env_ids, *robot_addrs)
+
         state.register(
             "robot_root_states",
-            lambda: self._freejoint_angvel_to_world(self.backend.get_actor_state(env_ids, *robot_addrs)),
+            root_reader,
             write=lambda rows, root: self._write_root_states(rows, root[rows]),
+            stale_with=(STATE,),
+            stales=(DERIVED,),
+        )
+        if isinstance(self.backend, WarpBackend):
+            self._object_read_plan = ObjectReadPlan.build(
+                self.object_state_names,
+                self.object_addrs,
+                self.static_object_body_ids,
+                self.backend.qpos_t,
+                self.backend.qvel_t,
+                self.backend.xpos_t,
+                self.backend.xquat_t,
+            )
+        state.register(
+            "object_root_states",
+            self._read_object_root_states,
+            write=lambda rows, out: self._write_object_root_states(rows, out[rows]),
+            stale_with=(STATE,),
+            stales=(DERIVED,),
         )
 
-        body_names = ("_rigid_body_pos", "_rigid_body_rot", "_rigid_body_vel", "_rigid_body_ang_vel")
+        body_names = ("rigid_body_pos_w", "rigid_body_quat_w", "rigid_body_lin_vel_w", "rigid_body_ang_vel_w")
         if b == 0:
             empty = tuple(torch.zeros(n, 0, width, device=device) for width in (3, 4, 3, 3))
-            state.register(body_names, lambda: empty)
+            state.register(body_names, lambda: empty, stale_with=(DERIVED,), stales=())
         else:
-            state.register(body_names, self.backend.refresh_rigid_body_states)
+            state.register(body_names, self.backend.refresh_rigid_body_states, stale_with=(DERIVED,), stales=())
 
     def apply_torques_at_dof(self, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
-        """Apply torques with backend-specific optimization.
+        """Write efforts in canonical DOF order, or in ``dof_indices`` order for a subset.
 
-        Parameters
-        ----------
-        torques : torch.Tensor
-            Torques to apply. Full per-DOF vector when ``dof_indices`` is None; otherwise aligned
-            with ``dof_indices``.
-        dof_indices : list[int] | None
-            When None (default), write every DOF. When a list, scatter ``torques`` into ONLY those
-            DOFs' ctrl slots, leaving the rest as their owner wrote them (so a co-controller on the
-            complementary DOFs is not clobbered).
-
-        Raises
-        ------
-        ValueError
-            If the torque count doesn't match the number of DOFs written (ClassicBackend).
+        Unselected actuator controls are preserved, including actuators outside the robot.
+        ClassicBackend raises ``ValueError`` if the effort count differs from the selected DOF count.
+        Raises ``RuntimeError`` with ``joint_drive`` set, where the DOF actuators are position servos.
         """
+        if self.joint_drive is not None:
+            raise RuntimeError("The DOF actuators are joint_drive position servos; use apply_position_targets_at_dof")
+        self._write_dof_ctrl(torques, dof_indices, "Torque")
+
+    def apply_position_targets_at_dof(
+        self, position_targets: torch.Tensor, dof_indices: list[int] | None = None
+    ) -> None:
+        """Write the joint drive's position targets, in canonical DOF order or ``dof_indices`` order."""
+        if self.joint_drive is None:
+            raise RuntimeError("apply_position_targets_at_dof needs FullSimConfig.joint_drive")
+        self._write_dof_ctrl(position_targets, dof_indices, "Target")
+
+    def _write_dof_ctrl(self, values: torch.Tensor, dof_indices: list[int] | None, label: str) -> None:
+        """Write the DOF actuators' ctrl columns; unselected actuator controls are preserved."""
         assert self.root_model
         assert self.root_data
 
@@ -836,28 +925,27 @@ class MuJoCo(BaseSimulator):
             logger.warning("No actuators found in MuJoCo model")
             return
 
-        # Check if backend supports direct tensor writes
+        # Canonical DOFs may have different native actuator columns on either backend.
         ctrl_tensor = self.backend.get_ctrl_tensor()
 
         if ctrl_tensor is not None:
             # Fast path: Direct zero-copy write (WarpBackend). ctrl is [num_envs, nu].
             if dof_indices is None:
-                ctrl_tensor[:, self._dof_actuator_ids_t] = torques.to(ctrl_tensor.dtype)
+                ctrl_tensor[:, self._dof_actuator_ids_t] = values.to(ctrl_tensor.dtype)
             else:
                 idx_t = self._dof_actuator_ids_t[
                     torch.as_tensor(dof_indices, device=ctrl_tensor.device, dtype=torch.long)
                 ]
-                ctrl_tensor[:, idx_t] = torques.reshape(-1, len(dof_indices)).to(ctrl_tensor.dtype)
+                ctrl_tensor[:, idx_t] = values.reshape(-1, len(dof_indices)).to(ctrl_tensor.dtype)
         else:
             # Slow path: addressed NumPy write (ClassicBackend)
-            torques_np = torques.detach().cpu().numpy().flatten()
+            values_np = values.detach().cpu().numpy().flatten()
             target_dofs = list(range(self.num_dof)) if dof_indices is None else dof_indices
 
-            # Verify torque count matches the DOFs being written.
-            if len(torques_np) != len(target_dofs):
-                raise ValueError(f"Torque count mismatch: got {len(torques_np)}, expected {len(target_dofs)}")
+            if len(values_np) != len(target_dofs):
+                raise ValueError(f"{label} count mismatch: got {len(values_np)}, expected {len(target_dofs)}")
 
-            self.root_data.ctrl[[self._dof_actuator_ids[i] for i in target_dofs]] = torques_np
+            self.root_data.ctrl[[self._dof_actuator_ids[i] for i in target_dofs]] = values_np
 
     def draw_debug_viz(self) -> None:
         if self.virtual_gantry:
@@ -865,13 +953,21 @@ class MuJoCo(BaseSimulator):
 
     def _advance_substep(self) -> None:
         """Advance simulation by one physics step."""
-        with self.state.mutation():
+        with self.state.mutation(STATE):
             if self.kinematic_playback:
                 self._forward_kinematics()
             else:
                 # Must run before backend.step() consumes xfrc_applied.
                 self.flush_external_wrench()
                 self.backend.step()
+
+    def _robot_contact_forces(self) -> torch.Tensor:
+        """Preserve the native total-force convention for the existing robot API."""
+        if isinstance(self.backend, ClassicBackend):
+            # Select on the owned CPU snapshot before transfer; the native GPU tensor is reusable.
+            forces = self.backend.contact_pairs().body_forces[:, self.body_ids]
+            return forces.to(self.sim_device)
+        return self.backend.compute_contact_forces()[:, self._body_ids_t]
 
     def _forward_kinematics(self) -> None:
         """Kinematics, COM position, camera/light and COM velocity stages; no collision or dynamics."""
@@ -916,6 +1012,12 @@ class MuJoCo(BaseSimulator):
             raise KeyError(f"No body addressing for actor '{obj_name}' (known: {list(self.object_addrs)}).")
         addrs = self.object_addrs[obj_name]
         return addrs["qpos_addr"], addrs["qvel_addr"]
+
+    def _actor_world_state(self, env_ids: torch.Tensor, qpos_addr: int, qvel_addr: int) -> torch.Tensor:
+        """An actor's live freejoint state, with its angular velocity in the world frame."""
+        if isinstance(self.backend, ClassicBackend):
+            return self.backend.get_actor_world_state(env_ids, qpos_addr, qvel_addr)
+        return self._freejoint_angvel_to_world(self.backend.get_actor_state(env_ids, qpos_addr, qvel_addr))
 
     @staticmethod
     def _freejoint_angvel_to_world(states: torch.Tensor) -> torch.Tensor:
@@ -971,6 +1073,10 @@ class MuJoCo(BaseSimulator):
             return torch.empty(0, 13, device=self.sim_device)
 
         resolved_objects = self.object_registry.resolve_indices(indices)
+        return self._read_actor_states_resolved(resolved_objects)
+
+    def _read_actor_states_resolved(self, resolved_objects: Sequence[tuple[str, torch.Tensor]]) -> ActorStates:
+        """Unified ``[sum(len(env_ids)), 13]`` states for resolved ``(name, env_ids)`` pairs."""
         all_states: list[torch.Tensor] = []
         for obj_name, env_ids in resolved_objects:
             if obj_name == "robot":
@@ -983,14 +1089,21 @@ class MuJoCo(BaseSimulator):
                 # Free body: the live freejoint state, per-env (GPU for WarpBackend), with its
                 # body-local angular velocity rotated to the world frame.
                 qpos_addr, qvel_addr = self._actor_freejoint_addrs(obj_name)
-                states_for_envs = self._freejoint_angvel_to_world(
-                    self.backend.get_actor_state(env_ids, qpos_addr, qvel_addr)
-                )
+                states_for_envs = self._actor_world_state(env_ids, qpos_addr, qvel_addr)
             all_states.append(states_for_envs)
 
         if not all_states:
             return torch.empty(0, 13, device=self.sim_device)
         return torch.cat(all_states, dim=0)
+
+    def _read_object_root_states(self) -> torch.Tensor:
+        """Full object roots in ``object_state_names`` order, ``[num_envs, num_objects, 13]``."""
+        if isinstance(self.backend, WarpBackend):
+            return self._object_read_plan.read()
+        if not self._object_state_pairs:
+            return torch.empty(self.num_envs, 0, 13, device=self.sim_device, dtype=torch.float32)
+        states = self._read_actor_states_resolved(self._object_state_pairs)
+        return states.reshape(len(self._object_state_pairs), self.num_envs, 13).transpose(0, 1)
 
     def _static_body_state(self, obj_name: str, env_ids: torch.Tensor) -> torch.Tensor:
         """Read a static (jointless) body's world pose into a [len(env_ids), 13] state.
@@ -1046,41 +1159,64 @@ class MuJoCo(BaseSimulator):
             return
 
         resolved_objects = self.object_registry.resolve_indices(indices)
-        with self.state.mutation():
-            # Incoming angular velocity is world-frame (unified representation); MuJoCo's freejoint qvel
-            # wants it body-local. Convert up front using each row's world quat (cols 3:7) so the
-            # per-actor slices below write the correct local ang-vel, symmetric with the read path.
-            states = self._freejoint_angvel_to_local(states)
-
-            state_offset = 0
-            for obj_name, env_ids in resolved_objects:
-                num_states = len(env_ids)
-                obj_states = states[state_offset : state_offset + num_states]  # [num_envs, 13]
-                state_offset += num_states
-
-                if obj_name in self.static_object_body_ids:
-                    # Static (welded, jointless) body: no qpos slice, so it moves via the model
-                    # body_pos/body_quat + forward-kinematics path rather than set_actor_state. This
-                    # is a kinematic teleport: the pose is honored (collisions recompute at the new
-                    # pose) but the velocity columns (7:13) are ignored (a welded body carries no
-                    # qvel). Pose is [pos(0:3), quat(3:7) xyzw]; shape to [len(env_ids), 1, 3/4].
-                    body_id = self.static_object_body_ids[obj_name]
-                    self.backend.set_static_body_world_pose(
-                        [body_id],
-                        obj_states[:, :3].unsqueeze(1),  # [N, 1, 3]
-                        obj_states[:, 3:7].unsqueeze(1),  # [N, 1, 4] xyzw
-                        env_ids=env_ids,
-                    )
-                    continue
-
-                # Write each requested env's state into this actor's freejoint slice on the
-                # live backend storage (GPU for WarpBackend), per-env. The CPU render
-                # snapshot does not sync back to the GPU, so writes must go to the backend.
-                qpos_addr, qvel_addr = self._actor_freejoint_addrs(obj_name)
-                self.backend.set_actor_state(env_ids, obj_states, qpos_addr, qvel_addr)
+        with self.state.mutation(STATE):
+            self._write_actor_rows(resolved_objects, states)
 
         if write_updates:
             self.write_state_updates()
+
+    def _write_actor_rows(self, resolved_objects: Sequence[tuple[str, torch.Tensor]], states: torch.Tensor) -> None:
+        """Write unified world-frame states to the backend, consumed row-for-row in ``resolved_objects`` order."""
+        # Incoming angular velocity is world-frame (unified representation); MuJoCo's freejoint qvel
+        # wants it body-local. Convert up front using each row's world quat (cols 3:7) so the
+        # per-actor slices below write the correct local ang-vel, symmetric with the read path.
+        states = self._freejoint_angvel_to_local(states)
+
+        state_offset = 0
+        for obj_name, env_ids in resolved_objects:
+            num_states = len(env_ids)
+            obj_states = states[state_offset : state_offset + num_states]  # [num_envs, 13]
+            state_offset += num_states
+
+            if obj_name in self.static_object_body_ids:
+                # Static (welded, jointless) body: no qpos slice, so it moves via the model
+                # body_pos/body_quat + forward-kinematics path rather than set_actor_state. This
+                # is a kinematic teleport: the pose is honored (collisions recompute at the new
+                # pose) but the velocity columns (7:13) are ignored (a welded body carries no
+                # qvel). Pose is [pos(0:3), quat(3:7) xyzw]; shape to [len(env_ids), 1, 3/4].
+                body_id = self.static_object_body_ids[obj_name]
+                self.backend.set_static_body_world_pose(
+                    [body_id],
+                    obj_states[:, :3].unsqueeze(1),  # [N, 1, 3]
+                    obj_states[:, 3:7].unsqueeze(1),  # [N, 1, 4] xyzw
+                    env_ids=env_ids,
+                )
+                continue
+
+            # Write each requested env's state into this actor's freejoint slice on the
+            # live backend storage (GPU for WarpBackend), per-env. The CPU render
+            # snapshot does not sync back to the GPU, so writes must go to the backend.
+            qpos_addr, qvel_addr = self._actor_freejoint_addrs(obj_name)
+            self.backend.set_actor_state(env_ids, obj_states, qpos_addr, qvel_addr)
+
+    def _write_object_root_states(self, env_ids: torch.Tensor, states: torch.Tensor) -> None:
+        """Write ``[len(env_ids), num_objects, 13]`` object roots, in ``object_state_names`` order.
+
+        Static objects are placed in one backend call, so kinematics refreshes once per write.
+        """
+        names = list(self.object_state_names)
+        static = [column for column, name in enumerate(names) if name in self.static_object_body_ids]
+        free = [column for column, name in enumerate(names) if name not in self.static_object_body_ids]
+        if free:
+            resolved = [(names[column], env_ids) for column in free]
+            self._write_actor_rows(resolved, states[:, free].transpose(0, 1).reshape(-1, 13))
+        if static:
+            self.backend.set_static_body_world_pose(
+                [self.static_object_body_ids[names[column]] for column in static],
+                states[:, static, :3],
+                states[:, static, 3:7],
+                env_ids=env_ids,
+            )
 
     def get_actor_indices(self, names: str | ActorNames, env_ids: EnvIds | None = None) -> ActorIndices:
         """Get actor indices using ObjectRegistry (robot or rigid object).
@@ -1147,13 +1283,27 @@ class MuJoCo(BaseSimulator):
             begins with forward kinematics) consumes the updated GPU qpos/qvel; no
             out-of-graph GPU forward runs here.
         """
-        with self.state.mutation():
+        with self.state.mutation(STATE):
             if isinstance(self.backend, WarpBackend):
                 return
             self.backend.forward_kinematics()
 
     def _write_root_states(self, env_ids: EnvIds, root_states: torch.Tensor) -> None:
         """Write world-frame robot root states, one row per entry of ``env_ids``."""
+        if self.robot_config.asset.fix_base_link:
+            if torch.any(root_states[:, 7:13] != 0):
+                raise ValueError(
+                    "Cannot set nonzero root velocity for a fixed-base robot (robot.asset.fix_base_link=True)."
+                )
+            current = self._static_body_state("robot", env_ids)
+            if root_pose_changed(root_states[:, :7], current[:, :7]):
+                self.backend.set_static_body_world_pose(
+                    [self.static_object_body_ids["robot"]],
+                    root_states[:, :3].unsqueeze(1),
+                    root_states[:, 3:7].unsqueeze(1),
+                    env_ids=env_ids,
+                )
+            return
         # Incoming angular velocity is world-frame (the robot_root_states / all_root_states
         # convention); MuJoCo's freejoint qvel wants it body-local. Convert before the backend
         # write (which scatters cols 10:13 raw into qvel), symmetric with the get_actor_states
@@ -1168,45 +1318,28 @@ class MuJoCo(BaseSimulator):
         self.backend.set_root_state(env_ids, root_states, root_addrs)
 
     def get_dof_limits_properties(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Get DOF limits properties from the robot config (shared builder).
+        """Return cached setup limits; repeated reads do not allocate or write simulator state."""
+        return self._dof_limit_properties
+
+    @cached_property
+    def _dof_limit_properties(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Hard DOF limits as the compiled model enforces them (config lists where given, MJCF otherwise).
 
         Returns
         -------
         tuple[torch.Tensor, torch.Tensor, torch.Tensor]
-            Tuple containing (dof_pos_limits, dof_vel_limits, torque_limits).
+            ``(dof_pos_limits [num_dof, 2], dof_vel_limits [num_dof], torque_limits [num_dof])``.
         """
-        (
-            self.hard_dof_pos_limits,
-            self.dof_pos_limits,
-            self.dof_vel_limits,
-            self.torque_limits,
-        ) = build_dof_limits_from_config(self.robot_config, self.num_dof, self.sim_device)
+        meta = self.scene_manager.robot_spec_meta
+        assert meta is not None, "robot_spec_meta must be captured in scene_manager.add_robot"
+        position, velocity, effort = read_dof_limits(self.root_model, meta, self.robot_config)
+        self.dof_pos_limits = torch.tensor(position, dtype=torch.float, device=self.sim_device).reshape(-1, 2)
+        self.dof_vel_limits = torch.tensor(velocity, dtype=torch.float, device=self.sim_device)
+        self.torque_limits = torch.tensor(effort, dtype=torch.float, device=self.sim_device)
         return self.dof_pos_limits, self.dof_vel_limits, self.torque_limits
 
     def find_rigid_body_indice(self, body_name: str) -> int:
-        """Find a robot body's 0-based index in ``body_names``.
-
-        Returns the holosoma-facing index (0-based over the robot-only ``body_names``,
-        world excluded), matching the cross-backend convention (IsaacSim) and
-        the layout of the ``_rigid_body_*`` / ``contact_forces`` tensors. This is NOT
-        the raw MuJoCo body id. Callers needing the raw MuJoCo body id (e.g. xfrc /
-        ``applied_forces``) map through ``body_ids[index]``.
-
-        Parameters
-        ----------
-        body_name : str
-            Name of the body to find (clean name).
-
-        Returns
-        -------
-        int
-            0-based index of the body in ``body_names``.
-
-        Raises
-        ------
-        RuntimeError
-            If the body name is not found among robot bodies.
-        """
+        """Return the canonical body-observation index; raise ``RuntimeError`` for an unknown name."""
         try:
             return self.body_names.index(body_name)
         except ValueError:
@@ -1218,9 +1351,9 @@ class MuJoCo(BaseSimulator):
         """Create one shared manager for mounted cameras and LiDARs after model compilation."""
         create_sensors(self)
 
-    def render_sensors(self) -> None:
-        """Capture all due mounted sensors into their cached buffers."""
-        render_sensors(self)
+    def render_sensors(self, env_ids: torch.Tensor | None = None, num_renders: int | None = None) -> None:
+        """Capture all due mounted sensors into their cached buffers; see :meth:`BaseSimulator.render_sensors`."""
+        render_sensors(self, env_ids, num_renders)
 
     def setup_viewer(self) -> None:
         """Set up MuJoCo viewer using official mujoco.viewer API with keyboard callback."""
@@ -1257,8 +1390,11 @@ class MuJoCo(BaseSimulator):
         self.root_data = self.backend.get_render_data(world_id=self.current_world_id)
 
         if self.simulator_config.viewer.enable_tracking:
-            robot_body_id = self.body_ids[0]
-            self.viewer.cam.lookat[:] = self.root_data.xpos[robot_body_id]
+            if "robot" in self.object_addrs:
+                qpos_addr = self.object_addrs["robot"]["qpos_addr"]
+                self.viewer.cam.lookat[:] = self.root_data.qpos[qpos_addr : qpos_addr + 3]
+            else:
+                self.viewer.cam.lookat[:] = self.root_data.xpos[self.static_object_body_ids["robot"]]
 
         self.viewer.sync()
         if self.debug_viz_enabled:
@@ -1282,27 +1418,25 @@ class MuJoCo(BaseSimulator):
         if backend is not None:
             backend.close()
 
-    def get_dof_forces(self, env_id: int = 0) -> torch.Tensor:
-        """Get DOF forces for a specific environment.
+    def get_dof_forces(self, env_id: int | None = 0) -> torch.Tensor:
+        """Return the selected DOF actuators' efforts as float32 ``[num_dof]`` in canonical DOF order.
 
-        Returns actuator forces from MuJoCo's force sensors, providing
-        measured joint forces for bridge system sim2sim force feedback.
-
-        Parameters
-        ----------
-        env_id : int, default=0
-            Environment index (currently only supports env 0).
-
-        Returns
-        -------
-        torch.Tensor
-            Tensor of shape [num_dof] with measured joint forces, dtype torch.float32.
-
-        Raises
-        ------
-        RuntimeError
-            If multiple environments requested (not yet supported).
+        Values exclude other authored actuators and precede the joint's combined-force clamp. With
+        ``joint_drive`` they are the position servos' forces, whose range already includes the joint's
+        actuator force range.
+        ``env_id=None`` returns every environment, ``[num_envs, num_dof]``.
+        Classic supports only ``env_id=0`` and raises ``RuntimeError`` otherwise.
+        Warp raises ``IndexError`` for an environment outside ``[0, num_envs)``.
         """
+        if env_id is None:
+            if isinstance(self.backend, WarpBackend):
+                return self.backend.actuator_force_t[:, self._dof_actuator_ids_t].float()
+            return self.get_dof_forces(0)[None, :]
+        if isinstance(self.backend, WarpBackend):
+            if not 0 <= env_id < self.num_envs:
+                raise IndexError(f"Environment {env_id} is outside [0, {self.num_envs}).")
+            return self.backend.actuator_force_t[env_id, self._dof_actuator_ids_t].float()
+
         if env_id != 0:
             raise RuntimeError(f"MuJoCo classic currently only supports single environment (env_id=0), got {env_id}")
 

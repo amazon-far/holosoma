@@ -7,6 +7,7 @@ environment simulation code.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 import mujoco
@@ -23,6 +24,31 @@ if TYPE_CHECKING:
     from holosoma.config_types.full_sim import FullSimConfig
     from holosoma.config_types.sensor import CameraDataType
     from holosoma.simulator.shared.sensor_manager import LidarRecord
+
+
+@dataclass
+class ContactPairForces:
+    """One solved contact snapshot shared by the body and grouped force readers."""
+
+    geoms: npt.NDArray[np.int32]
+    normal: npt.NDArray[np.float32]
+    total: npt.NDArray[np.float32]
+    body_forces: torch.Tensor
+    """Owned CPU float32 values, independent of the native API's reusable output tensor."""
+
+    def matrix(
+        self,
+        source_masks: npt.NDArray[np.int32],
+        counterpart_masks: npt.NDArray[np.int32],
+        *,
+        force_mode: str,
+    ) -> torch.Tensor:
+        matrix = np.zeros((source_masks.shape[0], counterpart_masks.shape[0], 3), dtype=np.float32)
+        first, second = self.geoms.T
+        forces = self.normal if force_mode == "normal" else self.total
+        matrix += np.einsum("sc,tc,ca->sta", source_masks[:, second], counterpart_masks[:, first], forces)
+        matrix -= np.einsum("sc,tc,ca->sta", source_masks[:, first], counterpart_masks[:, second], forces)
+        return torch.from_numpy(matrix).unsqueeze(0)
 
 
 class ClassicBackend(IMujocoBackend):
@@ -75,6 +101,7 @@ class ClassicBackend(IMujocoBackend):
         self._contact_wrench_64 = np.empty(6, dtype=np.float64)
         self._contact_capacity = 0
         self._grow_contact_buffers(self._INITIAL_CONTACT_CAPACITY)
+        self._contact_pairs: ContactPairForces | None = None
         self._closed = False
         self._cam_ids: dict[str, int] = {}
         self._mj_renderers: dict[str, dict[CameraDataType, mujoco.Renderer]] = {}
@@ -99,8 +126,7 @@ class ClassicBackend(IMujocoBackend):
 
     def refresh_rigid_body_states(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Refresh reusable CPU views for robot rigid-body state, running pending kinematics first."""
-        if self._kinematics_pending:
-            self.forward_kinematics()
+        self.ensure_kinematics()
         np.take(self.data.xpos, self._rigid_body_ids, axis=0, out=self._rigid_body_positions)
         np.take(self.data.xquat, self._rigid_body_ids, axis=0, out=self._rigid_body_quaternions_mj)
         self._rigid_body_quaternions[:, :3] = self._rigid_body_quaternions_mj[:, 1:]
@@ -134,8 +160,13 @@ class ClassicBackend(IMujocoBackend):
 
     def step(self) -> None:
         """Advance simulation by one timestep using mj_step."""
+        self.invalidate_contact_forces()
         mujoco.mj_step(self.model, self.data)
         self._kinematics_pending = True
+
+    def invalidate_contact_forces(self) -> None:
+        """Discard the snapshot before a native step, reset, or forward dynamics call."""
+        self._contact_pairs = None
 
     def physics_time(self) -> float:
         """Return MuJoCo's native simulation clock."""
@@ -232,7 +263,7 @@ class ClassicBackend(IMujocoBackend):
         if failures:
             raise RuntimeError(f"Failed to close MuJoCo renderer(s): {'; '.join(failures)}")
 
-    def render_cameras(self, cameras: list[CameraRecord]) -> None:
+    def render_cameras(self, cameras: list[CameraRecord], env_ids: torch.Tensor | None = None) -> None:
         # per-world render via the size-shared mujoco.Renderer (num_envs==1).
         # No-hit reads the global far-clip plane (vis.map.zfar * extent, set across all cameras in
         # the simulator's _create_sensors); remap it to +inf. The far value comes back ~0.1% under
@@ -245,12 +276,16 @@ class ClassicBackend(IMujocoBackend):
                 renderer = self._mj_renderers[name][dt]
                 data = self.get_render_data(world_id=0)
                 renderer.update_scene(data, camera=cam_id, scene_option=self._sensor_scene_option)
-                frame = renderer.render()  # rgb: [H,W,3] uint8; depth: [H,W] float32 meters
-                array = (frame[..., None] if dt == "depth" else frame).copy()
-                if dt == "depth":
-                    array[array >= far_clip * 0.99] = np.inf
-                tensor = torch.from_numpy(array).unsqueeze(0).to(self.device)
-                sensor_record.set_buffer(dt, tensor)  # [1,H,W,C]
+                with sensor_record.writing(dt) as buffer:  # [1,H,W,C]; one env, so every env_ids is the whole frame
+                    on_host = buffer.device.type == "cpu"
+                    # rgb: [H,W,3] uint8; depth: [H,W] float32 meters. Render straight into a host buffer.
+                    frame = renderer.render(
+                        out=(buffer[0] if dt == "rgb" else buffer[0, ..., 0]).numpy() if on_host else None
+                    )
+                    if dt == "depth":
+                        frame[frame >= far_clip * 0.99] = np.inf
+                    if not on_host:
+                        buffer.copy_(torch.from_numpy(frame).reshape(buffer.shape))
 
     def get_ctrl_tensor(self) -> None:
         """Classic backend doesn't support direct tensor writes.
@@ -273,49 +308,59 @@ class ClassicBackend(IMujocoBackend):
         Returns
         -------
         torch.Tensor
-            World-frame contact forces [1, model.nbody, 3].
+            World-frame contact forces [1, model.nbody, 3] in reusable storage.
+            ``contact_pairs().body_forces`` provides an owned CPU snapshot.
         """
+        if self._contact_pairs is not None:
+            return self._force_tensor
         contact_count = self.data.ncon
         if contact_count > self._contact_capacity:
             self._grow_contact_buffers(contact_count)
 
         self._body_contact_forces_32.fill(0.0)
-        if contact_count == 0:
-            self._force_tensor[0].copy_(self._body_contact_forces_t)
-            return self._force_tensor
-
-        for contact_index in range(contact_count):
-            mujoco.mj_contactForce(self.model, self.data, contact_index, self._contact_wrench_64)
-            self._contact_frame_forces_64[contact_index] = self._contact_wrench_64[:3]
-
         contact_frames = np.asarray(self.data.contact.frame)[:contact_count].reshape(-1, 3, 3)
-        np.matmul(
-            contact_frames.transpose(0, 2, 1),
-            self._contact_frame_forces_64[:contact_count, :, None],
-            out=self._contact_world_forces_64[:contact_count, :, None],
-        )
-        np.copyto(
-            self._contact_world_forces_32[:contact_count],
-            self._contact_world_forces_64[:contact_count],
-            casting="unsafe",
-        )
-        body_ids = self._contact_body_ids[: 2 * contact_count].reshape(contact_count, 2)
-        np.take(
-            self.model.geom_bodyid,
-            np.asarray(self.data.contact.geom)[:contact_count],
-            out=body_ids,
-        )
-        contributions = self._contact_contributions[: 2 * contact_count]
-        np.negative(self._contact_world_forces_32[:contact_count], out=contributions[::2])
-        np.copyto(contributions[1::2], self._contact_world_forces_32[:contact_count])
-        np.add.at(
-            self._body_contact_forces_32,
-            self._contact_body_ids[: 2 * contact_count],
-            contributions,
-        )
-        self._force_tensor[0].copy_(self._body_contact_forces_t)
+        geoms = np.asarray(self.data.contact.geom)[:contact_count]
+        if contact_count:
+            for contact_index in range(contact_count):
+                mujoco.mj_contactForce(self.model, self.data, contact_index, self._contact_wrench_64)
+                self._contact_frame_forces_64[contact_index] = self._contact_wrench_64[:3]
 
+            np.matmul(
+                contact_frames.transpose(0, 2, 1),
+                self._contact_frame_forces_64[:contact_count, :, None],
+                out=self._contact_world_forces_64[:contact_count, :, None],
+            )
+            np.copyto(
+                self._contact_world_forces_32[:contact_count],
+                self._contact_world_forces_64[:contact_count],
+                casting="unsafe",
+            )
+            body_ids = self._contact_body_ids[: 2 * contact_count].reshape(contact_count, 2)
+            np.take(self.model.geom_bodyid, geoms, out=body_ids)
+            contributions = self._contact_contributions[: 2 * contact_count]
+            np.negative(self._contact_world_forces_32[:contact_count], out=contributions[::2])
+            np.copyto(contributions[1::2], self._contact_world_forces_32[:contact_count])
+            np.add.at(
+                self._body_contact_forces_32,
+                self._contact_body_ids[: 2 * contact_count],
+                contributions,
+            )
+        self._force_tensor[0].copy_(self._body_contact_forces_t)
+        rigid = (geoms >= 0).all(axis=1)
+        normal = contact_frames[rigid, 0] * self._contact_frame_forces_64[:contact_count][rigid, :1]
+        self._contact_pairs = ContactPairForces(
+            geoms=geoms[rigid].astype(np.int32),
+            normal=normal.astype(np.float32),
+            total=self._contact_world_forces_32[:contact_count][rigid].copy(),
+            body_forces=torch.from_numpy(self._body_contact_forces_32.copy()).unsqueeze(0),
+        )
         return self._force_tensor
+
+    def contact_pairs(self) -> ContactPairForces:
+        """Read the same native extraction used by the legacy body-force tensor."""
+        self.compute_contact_forces()
+        assert self._contact_pairs is not None
+        return self._contact_pairs
 
     def get_applied_forces_view(self) -> npt.NDArray[Any]:
         """Get writable view for external applied forces.
@@ -352,6 +397,25 @@ class ClassicBackend(IMujocoBackend):
         quat_holo = mj_to_holosoma_quat(quat_mj)  # -> [qx, qy, qz, qw]
         state = torch.tensor([*pos, *quat_holo, *lin_vel, *ang_vel], dtype=torch.float32, device=self.device)
         return state.unsqueeze(0)  # [1, 13]
+
+    def get_actor_world_state(self, env_ids: torch.Tensor, qpos_addr: int, qvel_addr: int) -> torch.Tensor:
+        """:meth:`get_actor_state` with the angular velocity rotated from body-local to world frame.
+
+        Rotated in float64 before the float32 conversion.
+        """
+        assert len(env_ids) <= 1, f"ClassicBackend only supports single environment, got {len(env_ids)}"
+        if len(env_ids) == 0:
+            return torch.empty(0, 13, device=self.device)
+
+        qpos, qvel = self.data.qpos, self.data.qvel
+        quat_mj = qpos[qpos_addr + 3 : qpos_addr + 7]  # [qw, qx, qy, qz]
+        state = np.empty(13)
+        state[0:3] = qpos[qpos_addr : qpos_addr + 3]
+        state[3:6] = quat_mj[1:]
+        state[6] = quat_mj[0]
+        state[7:10] = qvel[qvel_addr : qvel_addr + 3]
+        mujoco.mju_rotVecQuat(state[10:13], qvel[qvel_addr + 3 : qvel_addr + 6], quat_mj)
+        return torch.from_numpy(state.astype(np.float32)).to(self.device).unsqueeze(0)  # [1, 13]
 
     def set_actor_state(self, env_ids: torch.Tensor, states: torch.Tensor, qpos_addr: int, qvel_addr: int) -> None:
         """Write an actor's freejoint state into CPU qpos/qvel (single environment)."""
@@ -397,4 +461,5 @@ class ClassicBackend(IMujocoBackend):
             quat_mj = holosoma_to_mj_quat(quats[0]).detach().cpu().numpy()  # type: ignore[union-attr]  # [len(body_ids), 4] wxyz
             for i, body_id in enumerate(body_ids):
                 self.model.body_quat[body_id] = quat_mj[i]
+        self.invalidate_contact_forces()
         mujoco.mj_forward(self.model, self.data)  # refresh xpos/xquat from the new body_pos/quat

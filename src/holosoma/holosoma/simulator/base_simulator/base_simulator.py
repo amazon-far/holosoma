@@ -12,10 +12,11 @@ from holosoma.config_types.experiment import TrainingConfig
 from holosoma.config_types.full_sim import FullSimConfig
 from holosoma.config_types.robot import RobotConfig
 from holosoma.config_types.scene import SceneConfig
+from holosoma.config_types.sensor import ContactSensorConfig
 from holosoma.config_types.simulator import SimulatorInitConfig
+from holosoma.hooks import HookHandle, HookRegistry, Phase
 from holosoma.managers.terrain import TerrainManager
-from holosoma.simulator.base_simulator.hooks import HookHandle, HookRegistry, Phase
-from holosoma.simulator.base_simulator.state import SimState, StateTensor
+from holosoma.simulator.base_simulator.state import DERIVED, STATE, SimState, StateTensor
 from holosoma.simulator.shared.external_wrench import ExternalWrenchAccumulator, WrenchTarget
 from holosoma.simulator.shared.object_registry import ObjectRegistry, ObjectType
 from holosoma.simulator.shared.scene_types import SceneInterface
@@ -50,7 +51,7 @@ class BaseSimulator:
     ``self.state`` (:class:`~holosoma.simulator.base_simulator.state.SimState`). They are current at
     every read, and written by assigning into them in place; call :meth:`forward_kinematics` when a
     write must be visible before the next physics step. Code that changes the simulation's state
-    through the backend instead must wrap the change in ``with sim.state.mutation():``, so the served
+    through the backend instead must wrap the change in ``with sim.state.mutation(STATE):``, so the served
     tensors are re-read afterwards.
 
     Actor Concept
@@ -135,7 +136,7 @@ class BaseSimulator:
     >>> sim.apply_external_force("obj0", forces=f, torques=t, env_ids=env_ids)
 
     **Robot rigid-body kinematics (cross-backend)**: read per-body world-frame pose/velocity of the
-    robot's link frames via the zero-cost properties :attr:`rigid_body_pos_w`,
+    robot's link frames via the state tensors :attr:`rigid_body_pos_w`,
     :attr:`rigid_body_quat_w` (xyzw), :attr:`rigid_body_lin_vel_w`,
     :attr:`rigid_body_ang_vel_w` — each ``[num_envs, num_bodies, k]`` in holosoma body order.
     Position and linear velocity refer to the same link-frame origin (not the inertial COM). Index
@@ -158,15 +159,18 @@ class BaseSimulator:
     robot_root_states = StateTensor(
         "Robot root state ``[num_envs, 13]``: position, orientation (xyzw), world-frame linear and angular velocity."
     )
+    object_root_states = StateTensor(
+        "Non-robot root states ``[num_envs, num_objects, 13]`` in ``object_state_names`` order; world-frame, xyzw."
+    )
     base_linear_acc = StateTensor("Robot root linear acceleration, ``[num_envs, 3]``.")
     contact_forces = StateTensor("Net contact force per robot body, ``[num_envs, num_bodies, 3]``.")
     contact_recorder: ContactSubstepRecorder
 
-    # Robot properties, populated by each backend during setup (see _setup_robot_props_*).
-    num_dof: int
-    num_bodies: int
-    dof_names: list[str]
-    body_names: list[str]
+    # Backend mappings populated during setup. Canonical names/counts are properties of robot_config.
+    body_ids: list[int]
+    dof_ids: list[int]
+    body_name_map: dict[str, str]
+    root_body_name: str | None  # None if the physical root is omitted from canonical body observations.
     scene: SceneInterface
     # Unified all-actors (robot + objects) root-state view: a duck-typed UnifiedRootStatesView,
     # not a torch.Tensor. Index with get_actor_indices results for any actor; supports [indices]
@@ -179,14 +183,15 @@ class BaseSimulator:
 
     debug_viz_enabled: bool = False
 
-    # Robot per-body kinematics, [num_envs, num_bodies, k] in holosoma body order, _rigid_body_rot xyzw.
-    # Read via the rigid_body_*_w properties below.
-    _rigid_body_pos = StateTensor("Robot per-body world positions.")
-    _rigid_body_rot = StateTensor("Robot per-body world orientations (xyzw).")
-    _rigid_body_vel = StateTensor("Robot link-origin world linear velocities.")
-    _rigid_body_ang_vel = StateTensor("Robot per-body world angular velocities.")
+    env_origins: torch.Tensor
 
-    def __init__(self, tyro_config: FullSimConfig, terrain_manager: TerrainManager, device: str):
+    # Robot per-body kinematics, [num_envs, num_bodies, k] in holosoma body order.
+    rigid_body_pos_w = StateTensor("Robot per-body world positions, ``[num_envs, num_bodies, 3]``.")
+    rigid_body_quat_w = StateTensor("Robot per-body world orientations (xyzw), ``[num_envs, num_bodies, 4]``.")
+    rigid_body_lin_vel_w = StateTensor("Robot link-origin world linear velocities, ``[num_envs, num_bodies, 3]``.")
+    rigid_body_ang_vel_w = StateTensor("Robot per-body world angular velocities, ``[num_envs, num_bodies, 3]``.")
+
+    def __init__(self, tyro_config: FullSimConfig, terrain_manager: TerrainManager, device: str, hooks: HookRegistry):
         """
         Initializes the base simulator with configuration settings and simulation device.
 
@@ -198,6 +203,8 @@ class BaseSimulator:
             Terrain manager for the simulation.
         device: str
             Device type for simulation ('cpu' or 'cuda').
+        hooks: HookRegistry
+            The owning task's hook registry; the simulator registers its own callbacks on it.
 
         """
         self.state = SimState()
@@ -207,27 +214,41 @@ class BaseSimulator:
         self.simulator_config = tyro_config.simulator
         self.scene_config = tyro_config.scene
         self.sensor_config = tyro_config.sensors
+        if "contact_sensor" in self.sensor_config and not isinstance(
+            self.sensor_config["contact_sensor"], ContactSensorConfig
+        ):
+            raise ValueError("Camera and LiDAR name 'contact_sensor' conflicts with Isaac's native robot contact view.")
         self.robot_config = tyro_config.robot
-        self.plugin_config = tyro_config.plugin
+        self.joint_drive = tyro_config.joint_drive
         self.video_config = tyro_config.logger.video
         self.sim_device = device
         self.headless = False
         self.debug_viz_enabled = self.simulator_config.debug_viz
         self.object_registry = ObjectRegistry(device)
+        self._object_state_pairs: tuple[tuple[str, torch.Tensor], ...] = ()
         # External-force accumulator (apply_external_force / flush_external_wrench). Composed
         # helper, like the bridge/gantry below; allocates per-actor buffers lazily on first use.
         self._external_wrench = ExternalWrenchAccumulator(self)
         self.kinematic_playback: bool = self.simulator_config.sim.kinematic_playback
-        self._kinematic_time = 0.0
-        self.hooks = HookRegistry(base_rates=self._hook_base_rates())
-        # Egress consumers follow this handle, so it runs ahead of them whatever order they
-        # register in. No-ops until a backend registers sensors.
-        self.sensor_render_hook: HookHandle = self.hooks.add(
-            Phase.FRAME_END, self.render_sensors, name="sensors.render"
+        # The clock time() reports under kinematic playback: one sim dt per step, or as a caller sets it.
+        self.kinematic_time = 0.0
+        self.hooks = hooks
+        # A frame whose capture hook is disabled leaves nothing due.
+        self.hooks.add(Phase.FRAME_BEGIN, lambda: self.sensor_manager.clear_due(), name="sensors.clear_due")
+        # Buffer-filling hooks order between capture and render; egress consumers follow render.
+        self.sensor_capture_hook: HookHandle = self.hooks.add(
+            Phase.FRAME_END, self.render_sensors, name="sensors.capture"
         )
-        self.installed_plugins: dict[str, Any] = {}
-        self._plugins_installed = False
-        self._closed = False
+        self.sensor_render_hook: HookHandle = self.hooks.add(
+            Phase.FRAME_END, self._sensors_rendered, name="sensors.render", after=self.sensor_capture_hook
+        )
+        # Re-renders the starting envs. Episode-start hooks that change what sensors see (poses,
+        # lighting, materials) declare ``before=`` this handle, so those frames show their changes.
+        self.sensor_rerender_hook: HookHandle = self.hooks.add(
+            Phase.EPISODE_START,
+            lambda env_ids: self.render_sensors(env_ids, self.simulator_config.sim.num_rerenders_on_reset),
+            name="sensors.rerender",
+        )
         # Cooperative shutdown flag: set via request_shutdown(), polled by the SimulationTask run loop.
         self.shutdown_requested = False
         self._shutdown_reason = ""
@@ -247,7 +268,20 @@ class BaseSimulator:
         # The registry stays available even without sensors; native resources are created at setup.
         sim_cfg = self.simulator_config.sim
         self.sensor_manager = SensorManager(
-            device, sim_cfg.fps / sim_cfg.control_decimation_steps, num_envs=self.training_config.num_envs
+            device,
+            sim_cfg.fps / sim_cfg.control_decimation_steps,
+            num_envs=self.training_config.num_envs,
+            state=self.state,
+            physics_hz=sim_cfg.fps,
+        )
+        self.sensor_contact_hook: HookHandle = self.hooks.add(
+            Phase.POST_STEP, self._publish_contact_sensors, name="sensors.contact"
+        )
+        self.hooks.add(
+            Phase.EPISODE_START,
+            self.sensor_manager.reset_contacts,
+            name="sensors.reset_contacts",
+            before=self.sensor_rerender_hook,
         )
 
         # To be overridden by subclasses
@@ -263,6 +297,31 @@ class BaseSimulator:
         # force video recording when headless_recording=true for backwards compatibility
         video_recording_enabled = self.logger_cfg.headless_recording or self.video_config.enabled
         self.video_config = dataclasses.replace(self.video_config, enabled=video_recording_enabled)
+
+    @property
+    def num_dof(self) -> int:
+        """Number of canonical robot DOFs."""
+        return len(self.robot_config.dof_names)
+
+    @property
+    def num_bodies(self) -> int:
+        """Number of canonical robot bodies."""
+        return len(self.robot_config.body_names)
+
+    @property
+    def dof_names(self) -> list[str]:
+        """Canonical robot DOFs in configured order."""
+        return self.robot_config.dof_names
+
+    @property
+    def body_names(self) -> list[str]:
+        """Canonical robot bodies in configured observation order."""
+        return self.robot_config.body_names
+
+    @property
+    def _body_list(self) -> list[str]:
+        """Legacy backend alias of canonical ``body_names``."""
+        return self.robot_config.body_names
 
     # ----- Configuration Setup Methods -----
 
@@ -306,10 +365,7 @@ class BaseSimulator:
     # ----- Robot Asset Setup Methods -----
 
     def load_assets(self) -> None:
-        """
-        Loads the robot assets into the simulation environment.
-        save self.num_dofs, self.num_bodies, self.dof_names, self.body_names
-        """
+        """Load robot assets and establish backend name/ID mappings."""
         raise NotImplementedError("The 'load_assets' method must be implemented in subclasses.")
 
     def get_supported_scene_formats(self) -> list[str]:
@@ -370,16 +426,17 @@ class BaseSimulator:
         items = sorted(items, key=lambda item: item[0])
 
         # The robot's name/type/position are fixed and it carries no scene-configured velocity,
-        # so it's the same constant entry for every backend (only its pose differs). The rest
-        # split into the SCENE (static) / INDIVIDUAL (free) bands; pose/velocity pass through.
-        entries = [("robot", ObjectType.ROBOT, 0, robot_pose, None)]
+        # so it's the same constant entry for every backend (only its pose differs). A fixed-base
+        # robot stays in the ROBOT band at slot 0 but is flagged static like a welded SCENE body.
+        # The rest split into the SCENE (static) / INDIVIDUAL (free) bands; pose/velocity pass through.
+        entries = [("robot", ObjectType.ROBOT, 0, robot_pose, None, self.robot_config.asset.fix_base_link)]
         free_pos = scene_pos = 0
         for name, is_static, pose, velocity in items:
             if is_static:
-                entries.append((name, ObjectType.SCENE, scene_pos, pose, velocity))
+                entries.append((name, ObjectType.SCENE, scene_pos, pose, velocity, True))
                 scene_pos += 1
             else:
-                entries.append((name, ObjectType.INDIVIDUAL, free_pos, pose, velocity))
+                entries.append((name, ObjectType.INDIVIDUAL, free_pos, pose, velocity, False))
                 free_pos += 1
 
         self.object_registry.setup_ranges(
@@ -389,9 +446,18 @@ class BaseSimulator:
             individual_count=free_pos,
         )
 
-        for name, object_type, position, pose, velocity in entries:
-            self.object_registry.register_object(name, object_type, position, pose, velocity)
+        for name, object_type, position, pose, velocity, is_static in entries:
+            self.object_registry.register_object(name, object_type, position, pose, velocity, is_static=is_static)
         self.object_registry.finalize_registration()
+        # Resolved once, so cache refreshes need no host readback and keep one ordering.
+        self._object_state_pairs = tuple(
+            (name, env_ids) for name, env_ids in self.object_registry.resolved_objects() if name != "robot"
+        )
+
+    @property
+    def object_state_names(self) -> tuple[str, ...]:
+        """Names of all non-robot actors in the cached root-state column order."""
+        return tuple(name for name, _env_ids in self._object_state_pairs)
 
     def _collect_spawned_actors(
         self,
@@ -443,32 +509,6 @@ class BaseSimulator:
         """
         raise NotImplementedError("The 'find_rigid_body_indice' method must be implemented in subclasses.")
 
-    # ----- Robot rigid-body kinematics (public, cross-backend) -----
-    #
-    # Bare properties, not getters: each returns the served _rigid_body_* tensor, which keeps its
-    # identity across steps. Treat as read-only — mutate state via set_actor_states /
-    # apply_external_force, not through these tensors.
-
-    @property
-    def rigid_body_pos_w(self) -> torch.Tensor:
-        """Robot per-body world positions, ``[num_envs, num_bodies, 3]`` (holosoma body order)."""
-        return self._rigid_body_pos
-
-    @property
-    def rigid_body_quat_w(self) -> torch.Tensor:
-        """Robot per-body world orientations (xyzw), ``[num_envs, num_bodies, 4]``."""
-        return self._rigid_body_rot
-
-    @property
-    def rigid_body_lin_vel_w(self) -> torch.Tensor:
-        """Robot link-origin world linear velocities, ``[num_envs, num_bodies, 3]``."""
-        return self._rigid_body_vel
-
-    @property
-    def rigid_body_ang_vel_w(self) -> torch.Tensor:
-        """Robot per-body world angular velocities, ``[num_envs, num_bodies, 3]``."""
-        return self._rigid_body_ang_vel
-
     # ----- External forces (public, cross-backend) -----
 
     def apply_external_force(
@@ -516,9 +556,8 @@ class BaseSimulator:
     def flush_external_wrench(self) -> None:
         """Apply this substep's accumulated external forces to native buffers, then reset them.
 
-        Backends MUST call this at the top of :meth:`simulate_at_each_physics_step` (after
-        ``PRE_STEP`` hooks accumulate, before the native step) via the
-        :meth:`_write_external_wrench_native` hook.
+        Backends MUST call this at the top of :meth:`_advance_substep` (after ``PRE_STEP`` hooks
+        accumulate, before the native step) via the :meth:`_write_external_wrench_native` hook.
         """
         self._external_wrench.flush()
 
@@ -622,15 +661,37 @@ class BaseSimulator:
         ]
         self.apply_torques_at_dof(torch.stack(columns, dim=-1), dof_indices=self.dof_indices(list(torques)))
 
+    def apply_position_targets_at_dof(
+        self, position_targets: torch.Tensor, dof_indices: list[int] | None = None
+    ) -> None:
+        """Send joint-position targets to the simulator's native PD drive (``FullSimConfig.joint_drive``).
+
+        Parameters
+        ----------
+        position_targets : torch.Tensor
+            Target joint positions ``[num_envs, num_dof]`` in the simulator's DOF order, or ``[num_envs, k]`` aligned
+            with ``dof_indices``.
+        dof_indices : list[int] | None
+            Subset of DOFs to write; ``None`` writes every DOF.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not implement the native joint drive")
+
     def simulate_at_each_physics_step(self) -> None:
-        """Advance the simulation by a single step.
+        """Advance the simulation by a single step, emitting ``PRE_STEP`` before it and ``POST_STEP`` after.
 
         One physics integration step, or — with ``sim.kinematic_playback`` — one
         forward-kinematics pass over externally written state.
         """
+        self.hooks.emit(Phase.PRE_STEP)
         self._advance_substep()
         if self.kinematic_playback:
-            self._kinematic_time += 1.0 / self.simulator_config.sim.fps
+            self.kinematic_time += 1.0 / self.simulator_config.sim.fps
+        self.hooks.emit(Phase.POST_STEP)
+
+    def _publish_contact_sensors(self) -> None:
+        """Publish solved contacts on POST_STEP; playback only updates poses."""
+        if not self.kinematic_playback:
+            self.sensor_manager.contact_step_completed()
 
     def _advance_substep(self) -> None:
         """Advance the simulation by one substep: one integration step, or one kinematics pass.
@@ -651,7 +712,7 @@ class BaseSimulator:
 
         In-place writes otherwise land at the next physics step. No dynamics, rendering or time advance.
         """
-        with self.state.mutation():
+        with self.state.mutation(DERIVED):
             self._forward_kinematics()
 
     def _forward_kinematics(self) -> None:
@@ -675,6 +736,20 @@ class BaseSimulator:
         """
         raise NotImplementedError("The 'render' method must be implemented in subclasses.")
 
+    def native_env_origins(self) -> torch.Tensor | None:
+        """Origins this backend always places environments at, or ``None`` if it honours the origins it is given."""
+        return None
+
+    def match_env_origins(self, origins: torch.Tensor) -> None:
+        """Place render-only environments at ``origins`` ``[num_envs, 3]``, where a source simulated them.
+
+        Backends that honour the origins they are built with keep them; check :attr:`env_origins` afterwards.
+        """
+
+    def render_applied_state(self) -> None:
+        """Flush applied state and bring body poses and renderers up to date, without integrating physics."""
+        self.forward_kinematics()
+
     def time(self) -> float:
         """Get current simulation time in seconds.
 
@@ -683,7 +758,7 @@ class BaseSimulator:
         to allow policies (especially WBT policies) to advance motion timesteps
         in sync with the simulation.
 
-        Under ``sim.kinematic_playback`` this is the kinematic clock (one sim dt per step);
+        Under ``sim.kinematic_playback`` this is :attr:`kinematic_time` (one sim dt per step);
         the engine's own clock does not advance without integration.
 
         Returns
@@ -696,14 +771,14 @@ class BaseSimulator:
         SimulatorBridge.transport_step : Publishes this time via ClockPub
         """
         if self.kinematic_playback:
-            return self._kinematic_time
+            return self.kinematic_time
         return self._physics_time()
 
     def _physics_time(self) -> float:
         """The backend's native physics clock (seconds). Implemented per backend."""
         raise NotImplementedError("The '_physics_time' method must be implemented in subclasses.")
 
-    def get_dof_forces(self, env_id: int = 0) -> torch.Tensor:
+    def get_dof_forces(self, env_id: int | None = 0) -> torch.Tensor:
         """Get DOF forces for a specific environment (simulator-agnostic interface).
 
         This method provides a unified interface for accessing joint forces across
@@ -711,13 +786,14 @@ class BaseSimulator:
 
         Parameters
         ----------
-        env_id : int, default=0
-            Environment index to query forces for.
+        env_id : int | None, default=0
+            Environment index to query forces for; ``None`` queries every environment.
 
         Returns
         -------
         torch.Tensor
-            Tensor of shape [num_dof] with measured joint forces, dtype torch.float32.
+            Tensor of shape [num_dof] (``[num_envs, num_dof]`` for ``env_id=None``) with measured joint forces, dtype
+            torch.float32.
 
         Raises
         ------
@@ -793,6 +869,10 @@ class BaseSimulator:
         if not self.simulator_config.bridge.enabled:
             logger.info("Robot bridge disabled")
             return
+        if self.joint_drive is not None:
+            raise ValueError(
+                f"The SDK bridge writes joint torques, which {type(self).__name__}'s native joint drive rejects."
+            )
 
         try:
             # Conditional import to avoid SDK dependencies
@@ -804,49 +884,38 @@ class BaseSimulator:
             logger.error(f"Failed to initialize bridge system: {e}")
             raise
 
-    def _hook_base_rates(self) -> dict[Phase, float]:
-        """Base tick rate (Hz) of each periodic phase, so hooks can request a rate via ``every="30Hz"``.
+    def register_mount_poses(self) -> None:
+        """Serve each sensor's mount offsets as writable state ``mount_pose/<sensor>``, ``[E, 7]`` XYZ + XYZW."""
+        manager, state = self.sensor_manager, self.state
 
-        Per-substep phases tick at ``fps``; per-frame phases at the control rate ``fps / control_decimation``.
-        """
-        sim = self.simulator_config.sim
-        fps = float(sim.fps)
-        control_hz = fps / sim.control_decimation_steps
-        return {
-            Phase.PRE_STEP: fps,
-            Phase.POST_STEP: fps,
-            Phase.FRAME_BEGIN: control_hz,
-            Phase.FRAME_END: control_hz,
-        }
+        def register(record: Any) -> None:
+            def write(rows: torch.Tensor, poses: torch.Tensor) -> None:
+                # Unchanged rows skip the backend writer, which is costly on some renderers.
+                rows = rows[(poses[rows] != record.mount_poses[rows]).any(-1)]
+                if not rows.numel():
+                    return
+                try:
+                    manager.set_mount_pose(record.name, poses[rows], rows, notify=False)
+                finally:
+                    # The buffer holds what the sensor stores: normalised, or unchanged after a rejected write.
+                    # Only differing rows are written, so a buffer served from elsewhere stays untouched.
+                    stored = record.mount_poses[rows]
+                    differs = (poses[rows] != stored).any(-1)
+                    if differs.any():
+                        poses[rows[differs]] = stored[differs]
 
-    def install_plugins(self) -> None:
-        """Install configured plugins after the concrete backend is ready."""
-        if self._plugins_installed:
-            return
-        if self._closed:
-            raise RuntimeError("Cannot install plugins on a closed simulator")
+            state.register(
+                f"mount_pose/{record.name}",
+                lambda: record.mount_poses,
+                write=write,
+                stale_with=(STATE,),
+                stales=(),
+            )
 
-        # Mark the stage before construction. A failed plugin install is terminal for this
-        # simulator; the outer lifecycle owner will emit CLOSE for callbacks already registered.
-        self._plugins_installed = True
-        for key, cfg in self.plugin_config.items():
-            # Scoped so the plugin's published keys belong to its slot, for HookRef to resolve.
-            with self.hooks.installing(key):
-                self.installed_plugins[key] = cfg.get_cls()(cfg, self)
-        if self.installed_plugins:
-            logger.info(f"Installed plugins: {sorted(self.installed_plugins)}")
-        self.hooks.validate()
-
-    def close(self) -> None:
-        """Emit the one-pass simulator teardown phase.
-
-        Marked closed only once the emission returns, so a teardown that fails before running any
-        callback -- an unresolvable CLOSE graph -- can be retried rather than silently skipped.
-        """
-        if self._closed:
-            return
-        self.hooks.emit(Phase.CLOSE)
-        self._closed = True
+        for record in [*manager.cameras, *manager.lidars]:
+            if record.mount_poses is not None:
+                register(record)
+        manager.on_mount_pose_set = lambda name: state.mark_stale(f"mount_pose/{name}")
 
     def request_shutdown(self, reason: str = "") -> None:
         """Ask the driving loop to end the run gracefully after the current frame.
@@ -1001,22 +1070,35 @@ class BaseSimulator:
         zeros = torch.zeros(poses.shape[0], 6, device=poses.device, dtype=poses.dtype)
         self.set_actor_states(list(names), env_ids, torch.cat([poses, zeros], dim=1))
 
-    # ----- Mounted sensor interface -----
+    # ----- Sensor interface -----
 
-    def render_sensors(self) -> None:
+    def _sensors_rendered(self) -> None:
+        """Check that every due remote camera has been given a frame."""
+        due = self.sensor_manager.last_due
+        if unserved := {
+            record.name: record.config.remote
+            for record in self.sensor_manager.cameras
+            if record.config.remote and record.name in due and not record.written
+        }:
+            raise RuntimeError(f"Remote cameras are due but their plugins did not fill them: {unserved}")
+
+    def render_sensors(self, env_ids: torch.Tensor | None = None, num_renders: int | None = None) -> None:
         """Capture all due mounted sensors at control frequency into their cached buffers.
 
         Called once per control step from the task loop (after the physics substeps, before
         observations compute), honoring each sensor's ``update_decimation``. Consumers then do
-        cheap cached reads through the camera/LiDAR accessors."""
-        raise NotImplementedError("The 'render_sensors' method must be implemented in subclasses.")
+        cheap cached reads through the camera/LiDAR accessors.
 
-    def rerender_sensors(self, env_ids: torch.Tensor) -> None:
-        """Re-render ``env_ids`` for sensors that support partial rendering; other sensors keep their frame.
-
-        Body poses must already reflect the state written for those envs.
+        Args:
+            env_ids: Envs whose rows are written; ``None`` writes every env, and an empty tensor
+                renders nothing.
+            num_renders: Render every sensor now, drawing the scene this many times, without
+                advancing update cadence; 0 renders nothing. ``None`` renders the sensors due
+                this control step. Re-rendering envs whose state was written outside physics
+                (resets, teleports) passes ``sim.num_rerenders_on_reset``; body poses must
+                already reflect that state.
         """
-        self.sensor_manager.rerender(env_ids)
+        raise NotImplementedError("The 'render_sensors' method must be implemented in subclasses.")
 
     def get_camera_data(
         self,
@@ -1049,11 +1131,11 @@ class BaseSimulator:
             Absolute environment indices into ``[0, num_envs)`` to return (every camera renders
             all envs, so these index the full buffer); ``None`` returns all environments.
         device : torch.device | str | None, default=None
-            Where to return the tensor. ``None`` keeps the sim device (no copy). Any other device
-            (e.g. ``"cpu"``) returns a cached cross-device copy of the FULL buffer: the first caller
-            per ``(data_type, device)`` this render pays the transfer, later callers reuse it (so
-            several egress consumers reading the same camera on host cost one device->host sync, not
-            one each). The returned tensor is **read-only** — do not mutate it in place; it is shared.
+            Where to return the tensor. ``None`` returns the camera's output itself (SimState
+            ``camera/<name>/<data_type>``), rewritten in place every frame; clone a frame that must
+            outlive the step. A device (even the sim device) returns a snapshot of the current frame
+            there, cached per ``(data_type, device)`` until the next frame, so several consumers share
+            one transfer and a snapshot never changes. Either is **read-only**.
 
         Raises
         ------
@@ -1064,10 +1146,10 @@ class BaseSimulator:
             created = self.sensor_manager.camera_names
             raise NotImplementedError(f"{type(self).__name__} has no camera '{name}'. Created cameras: {created}.")
         record = self.sensor_manager.get(name)
-        if data_type not in record.buffers:
+        if data_type not in record.rendered:
             raise RuntimeError(
                 f"Camera '{name}' has no '{data_type}' frame. Ensure '{data_type}' is in the camera's "
-                f"data_types and render_sensors() has run. Buffered: {sorted(record.buffers)}."
+                f"data_types and render_sensors() has run. Rendered: {sorted(record.rendered)}."
             )
         buf = record.buffer_on(data_type, device)
         return buf if env_ids is None else buf[env_ids]
@@ -1075,6 +1157,35 @@ class BaseSimulator:
     def get_sensor_names(self) -> list[str]:
         """Names of all created sensors, or ``[]`` if none."""
         return self.sensor_manager.names
+
+    def get_contact_data(
+        self,
+        name: str,
+        data_type: str = "forces",
+        env_ids: EnvIds | None = None,
+        device: torch.device | str | None = None,
+    ) -> torch.Tensor:
+        """Read a named contact sensor's latest force measurement.
+
+        ``forces`` is float32 ``[N, S, 3]`` in world coordinates and Newtons.
+        ``force_matrix`` is float32 ``[N, S, T, 3]``, with one column per counterpart group.
+        An unfiltered sensor has one column named ``all``.
+        S follows the configuration's source order. T follows its counterpart order.
+        Forces act on the source bodies. Returned tensors are shared and read-only.
+        Resets clear selected measurements until an update after a physics step.
+        """
+        if not self.sensor_manager.has_contact(name):
+            raise NotImplementedError(
+                f"{type(self).__name__} has no contact sensor '{name}'. "
+                f"Created contact sensors: {self.sensor_manager.contact_names}."
+            )
+        record = self.sensor_manager.get_contact(name)
+        if data_type not in record.buffers:
+            raise ValueError(
+                f"Contact sensor '{name}' has no '{data_type}' output. Available: {sorted(record.buffers)}."
+            )
+        buffer = record.buffer_on(data_type, device)
+        return buffer if env_ids is None else buffer[env_ids]
 
     def get_lidar_data(
         self,
@@ -1088,16 +1199,18 @@ class BaseSimulator:
         ``points`` is ``float32 [N, R, 3]`` in the sensor optical frame (``-Z`` forward,
         ``+Y`` up). ``ranges`` is ``float32 [N, R]`` in meters. No-return values follow the
         LiDAR's ``range_clipping_behavior``: the default ``"none"`` uses XYZ NaNs and ``+inf``;
-        ``"max"`` uses the ray endpoint at ``far``; and ``"zero"`` uses the sensor origin.
+        ``"max"`` uses the ray endpoint at ``far``; and ``"zero"`` uses the sensor origin. ``device``
+        behaves as in :meth:`get_camera_data`: ``None`` returns the output itself (``lidar/<name>/<output>``),
+        a device returns a per-frame snapshot.
         """
         if not self.sensor_manager.has_lidar(name):
             created = self.sensor_manager.lidar_names
             raise NotImplementedError(f"{type(self).__name__} has no LiDAR '{name}'. Created LiDARs: {created}.")
         record = self.sensor_manager.get_lidar(name)
-        if data_type not in record.buffers:
+        if data_type not in record.rendered:
             raise RuntimeError(
                 f"LiDAR '{name}' has no '{data_type}' output. Ensure render_sensors() has run. "
-                f"Buffered: {sorted(record.buffers)}."
+                f"Rendered: {sorted(record.rendered)}."
             )
         buf = record.buffer_on(data_type, device)
         return buf if env_ids is None else buf[env_ids]
@@ -1486,7 +1599,7 @@ class BaseSimulator:
         """Deprecated: state tensors are current at every read."""
         _warn_deprecated("refresh_sim_tensors", "drop the call; call forward_kinematics() to apply writes now")
         self.state.flush_writes()
-        self.state.mark_stale()
+        self.state.mark_stale((STATE, DERIVED))
 
     def _deprecated_env_ids(self, env_ids: torch.Tensor | None) -> torch.Tensor:
         if env_ids is None:

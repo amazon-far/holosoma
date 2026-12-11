@@ -129,7 +129,7 @@ class MujocoConfig:
     ls_tolerance: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
     """CG/Newton line-search stopping tolerance; zero disables early stopping. None preserves it."""
     noslip_iterations: Count | None = None
-    """Classic no-slip post-solver iterations; zero disables it. MJWarp supports only zero."""
+    """No-slip post-solver iterations; zero disables it. Some MJWarp revisions support only zero."""
     disableflags: tuple[str, ...] | None = None
     """Replace the disable mask with upstream names (e.g. contact); () clears it, None preserves it.
     Advanced flags may affect behavior Holosoma does not support."""
@@ -180,7 +180,7 @@ class MujocoGeomPhysicsConfig:
     """Higher-priority geom supplies mixed contact parameters; equal priority uses native mixing.
     None preserves each geom's priority."""
     solmix: Finite | None = None
-    """Relative weight for equal-priority solver-parameter mixing; applied per geom. None preserves the asset."""
+    """Per-geom solver mixing for MuJoCo 3.x. MuJoCo 4.1 rejects non-null overrides during scene setup."""
     margin: Finite | None = None
     """Contact detection distance in metres; contacts activate below margin-gap. None preserves each geom's value."""
     gap: Finite | None = None

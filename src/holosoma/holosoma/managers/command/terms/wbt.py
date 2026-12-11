@@ -9,10 +9,12 @@ import torch
 from loguru import logger
 
 from holosoma.config_types.command import MotionConfig, NoiseToInitialPoseConfig
-from holosoma.envs.wbt.wbt_manager import WholeBodyTrackingManager
+from holosoma.envs.policy_task import PolicyTask
 from holosoma.managers.command.base import CommandTermBase
+from holosoma.simulator.shared.dof_limits import soft_limits
 from holosoma.simulator.shared.object_registry import ObjectType
 from holosoma.utils.file_cache import cached_open
+from holosoma.utils.name_tags import expand_name_spec
 from holosoma.utils.path import resolve_data_file_path, resolve_paths
 from holosoma.utils.rotations import (
     get_euler_xyz,
@@ -48,12 +50,21 @@ class MotionLoader:
 
         self._joint_indexes = joint_indexes
         self._body_indexes = body_indexes
-        self.time_step_total = self._joint_pos.shape[0]
+        self._set_time_step_total(self._joint_pos.shape[0])
+
+    def _set_time_step_total(self, time_step_total: int) -> None:
+        self.time_step_total = time_step_total
+        device = self._joint_pos.device
+        self._motion_start_idx = torch.tensor([0], dtype=torch.long, device=device)
+        self._motion_end_idx = torch.tensor([time_step_total], dtype=torch.long, device=device)
 
     def _get_index_of_a_in_b(self, a_names: list[str], b_names: list[str], device: str = "cpu") -> torch.Tensor:
         indexes = []
         for name in a_names:
-            assert name in b_names, f"The specified name ({name}) doesn't exist: {b_names}"
+            if b_names.count(name) != 1:
+                raise ValueError(
+                    f"Motion data must contain exactly one entry for {name!r}; found {b_names.count(name)} in {b_names}"
+                )
             indexes.append(b_names.index(name))
         return torch.tensor(indexes, dtype=torch.long, device=device)
 
@@ -196,11 +207,11 @@ class MotionLoader:
 
     @property
     def motion_start_idx(self) -> torch.Tensor:
-        return torch.tensor([0], dtype=torch.long, device=self._joint_pos.device)
+        return self._motion_start_idx
 
     @property
     def motion_end_idx(self) -> torch.Tensor:
-        return torch.tensor([self.time_step_total], dtype=torch.long, device=self._joint_pos.device)
+        return self._motion_end_idx
 
     def extend_with_segments(self, segments: dict[str, torch.Tensor], prepend: bool) -> MotionLoader:
         """Merge interpolated segments with motion data, mutating this MotionLoader."""
@@ -226,7 +237,7 @@ class MotionLoader:
             tensors = (segments[seg_key], existing) if prepend else (existing, segments[seg_key])
             setattr(self, attr_name, torch.cat(tensors, dim=0))
 
-        self.time_step_total = self._joint_pos.shape[0]
+        self._set_time_step_total(self._joint_pos.shape[0])
         return self
 
 
@@ -277,17 +288,17 @@ class MultiMotionLoader:
         self._motion_end_idx = cumulative
         self._num_motions = len(loaders)
 
-        # Concatenate all motion data
-        self._joint_pos = torch.cat([ld._joint_pos for ld in loaders], dim=0)
-        self._joint_vel = torch.cat([ld._joint_vel for ld in loaders], dim=0)
-        self._body_pos_w = torch.cat([ld._body_pos_w for ld in loaders], dim=0)
-        self._body_quat_w = torch.cat([ld._body_quat_w for ld in loaders], dim=0)
-        self._body_lin_vel_w = torch.cat([ld._body_lin_vel_w for ld in loaders], dim=0)
-        self._body_ang_vel_w = torch.cat([ld._body_ang_vel_w for ld in loaders], dim=0)
+        # Normalize each clip to the requested robot order before concatenating: raw NPZ column
+        # orders (and extra untracked bodies/joints) may differ between files.
+        self._joint_pos = torch.cat([ld.joint_pos for ld in loaders], dim=0)
+        self._joint_vel = torch.cat([ld.joint_vel for ld in loaders], dim=0)
+        self._body_pos_w = torch.cat([ld.body_pos_w for ld in loaders], dim=0)
+        self._body_quat_w = torch.cat([ld.body_quat_w for ld in loaders], dim=0)
+        self._body_lin_vel_w = torch.cat([ld.body_lin_vel_w for ld in loaders], dim=0)
+        self._body_ang_vel_w = torch.cat([ld.body_ang_vel_w for ld in loaders], dim=0)
 
-        # Use indexes from first loader (all loaders share the same robot)
-        self._joint_indexes = loaders[0]._joint_indexes
-        self._body_indexes = loaders[0]._body_indexes
+        self._joint_indexes = torch.arange(len(robot_joint_names), dtype=torch.long, device=device)
+        self._body_indexes = torch.arange(len(robot_body_names), dtype=torch.long, device=device)
         self.fps = loaders[0].fps
         self.time_step_total = self._joint_pos.shape[0]
 
@@ -536,10 +547,11 @@ def get_filtered_body_names(body_list: list[str], pattern: str) -> list[str]:
 
 
 class MotionCommand(CommandTermBase):
-    def __init__(self, cfg: Any, env: WholeBodyTrackingManager):
+    def __init__(self, cfg: Any, env: PolicyTask):
         super().__init__(cfg, env)
 
         self._env = env
+        self._stepping = False
         # self.motion_cfg: MotionConfig = cfg.params["motion_config"]
         # TODO(jchen):temporary fix for motion_config being a dict after tyro.cli
         if isinstance(cfg.params["motion_config"], MotionConfig):
@@ -547,12 +559,36 @@ class MotionCommand(CommandTermBase):
         else:
             self.motion_cfg = MotionConfig(**cfg.params["motion_config"])
         self.init_pose_cfg: NoiseToInitialPoseConfig = self.motion_cfg.noise_to_initial_pose
+        self._soft_dof_pos_limits: torch.Tensor | None = None  # derived from get_dof_limits_properties on first reset
 
     def setup(self) -> None:
+        if self._env.robot_config.asset.fix_base_link:
+            raise ValueError(
+                "MotionCommand writes the robot root pose from the motion clip and requires a floating base "
+                "(robot.asset.fix_base_link=False)"
+            )
         self.num_envs = self._env.num_envs
         self.device = self._env.device
 
-        robot_body_names = self._env.simulator._body_list  # type: ignore[attr-defined]
+        robot_body_names = self._env.simulator.body_names
+        physical_root = self._env.simulator.root_body_name
+        if physical_root is None:
+            raise ValueError("MotionCommand needs the physical articulation root in robot.body_names.")
+        if self.motion_cfg.root_body is None:
+            root_names = [physical_root]
+        else:
+            try:
+                root_names = expand_name_spec(
+                    [self.motion_cfg.root_body], self._env.robot_config.body_tags, robot_body_names, kind="body"
+                )
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"MotionConfig.root_body={self.motion_cfg.root_body!r}: {exc}") from exc
+        if root_names != [physical_root]:
+            raise ValueError(
+                f"MotionConfig.root_body={self.motion_cfg.root_body!r} must resolve to the physical root "
+                f"{physical_root!r}; got {root_names}."
+            )
+        self.root_body_index = robot_body_names.index(physical_root)
         robot_body_names_alias = [FAKE_BODY_NAME_ALIASES.get(bn, bn) for bn in robot_body_names]
 
         robot_joint_names = self._env.simulator.dof_names
@@ -587,11 +623,15 @@ class MotionCommand(CommandTermBase):
         # Maybe append interpolated transition back to default pose
         self._maybe_add_default_pose_transition(prepend=False)
 
-        # 2. get the indexes of the root link and the tracked links
+        # 2. get the indexes of the reference frame and the tracked links
         self.ref_body_index = robot_body_names.index(self.motion_cfg.body_name_ref[0])  # int
         self.tracked_body_indexes = self._get_index_of_a_in_b(
             self.motion_cfg.body_names_to_track, robot_body_names, self.device
         )
+        # Same bodies, indexed into the loader's raw (motion-file) body axis.
+        self._motion_tracked_body_indexes = self._body_indexes_in_motion[self.tracked_body_indexes]
+        self._motion_ref_body_index = int(self._body_indexes_in_motion[self.ref_body_index])
+        self._motion_root_body_index = int(self._body_indexes_in_motion[self.root_body_index])
 
         # 3. get the name of the object, or indices of the object
         if self.motion.has_object:
@@ -610,6 +650,13 @@ class MotionCommand(CommandTermBase):
 
         # 5. metrics
         self.metrics: dict[str, torch.Tensor] = {}
+
+        noise_scale = self.init_pose_cfg.overall_noise_scale
+        self._root_pos_noise = torch.tensor(self.init_pose_cfg.root_pos, device=self.device) * noise_scale
+        self._root_rot_noise_rpy = torch.tensor(self.init_pose_cfg.root_rot, device=self.device) * noise_scale
+        self._root_vel_noise = torch.tensor(self.init_pose_cfg.root_lin_vel, device=self.device) * noise_scale
+        self._root_ang_vel_noise_rpy = torch.tensor(self.init_pose_cfg.root_ang_vel, device=self.device) * noise_scale
+        self._obj_pos_noise = torch.tensor([self.init_pose_cfg.object_pos], device=self.device) * noise_scale
 
         self.init_buffers()
 
@@ -689,53 +736,34 @@ class MotionCommand(CommandTermBase):
         self.time_steps[env_ids] = torch.where(already_last_timestep_mask, end_idx - 2, self.time_steps[env_ids])
 
         # 1. Get the root/body poses from the motion data
-        root_pos = self.root_pos_w[env_ids].clone()
-        root_rot = self.root_quat_w[env_ids].clone()
-        root_lin_vel = self.root_lin_vel_w[env_ids].clone()
-        root_ang_vel = self.root_ang_vel_w[env_ids].clone()
+        time_steps = self.time_steps[env_ids]
+        root = self._motion_root_body_index
+        root_pos = self.motion._body_pos_w[time_steps, root] + self._env.simulator.scene.env_origins[env_ids]
+        root_rot = self.motion._body_quat_w[time_steps, root]
+        root_lin_vel = self.motion._body_lin_vel_w[time_steps, root]
+        root_ang_vel = self.motion._body_ang_vel_w[time_steps, root]
 
-        dof_pos = self.joint_pos[env_ids].clone()
-        dof_vel = self.joint_vel[env_ids].clone()
+        dof_pos = self.motion._joint_pos[time_steps[:, None], self._joint_indexes_in_motion]
+        dof_vel = self.motion._joint_vel[time_steps[:, None], self._joint_indexes_in_motion]
 
         # 2. Adding noise
         # 2.1 prepare the noise scale
         dof_pos_noise = self.init_pose_cfg.dof_pos * self.init_pose_cfg.overall_noise_scale  # float
-        root_pos_noise = (
-            torch.tensor(
-                self.init_pose_cfg.root_pos,
-                device=self.device,
-            )
-            * self.init_pose_cfg.overall_noise_scale
-        )  # (3,)
-        root_rot_noise_rpy = (
-            torch.tensor(
-                self.init_pose_cfg.root_rot,
-                device=self.device,
-            )
-            * self.init_pose_cfg.overall_noise_scale
-        )  # (3,)
-        root_vel_noise = (
-            torch.tensor(
-                self.init_pose_cfg.root_lin_vel,
-                device=self.device,
-            )
-            * self.init_pose_cfg.overall_noise_scale
-        )  # (3,)
-        root_ang_vel_noise_rpy = (
-            torch.tensor(
-                self.init_pose_cfg.root_ang_vel,
-                device=self.device,
-            )
-            * self.init_pose_cfg.overall_noise_scale
-        )  # (3,)
+        root_pos_noise = self._root_pos_noise  # (3,)
+        root_rot_noise_rpy = self._root_rot_noise_rpy  # (3,)
+        root_vel_noise = self._root_vel_noise  # (3,)
+        root_ang_vel_noise_rpy = self._root_ang_vel_noise_rpy  # (3,)
 
         # 2.2 Adding noise to dof_pos, root_pos, root_vel, root_ang_vel, root_rot
         # 1.2.1 dof_pos
         target_dof_pos = (
             dof_pos + (torch.rand(dof_pos.shape, device=self.device) - 0.5) * 2 * dof_pos_noise
         )  # (num_envs, num_dofs)
-        soft_joint_pos_limits = self._env.simulator.dof_pos_limits  # type: ignore[attr-defined]  # (num_dofs, 2)
-        target_dof_pos = torch.clip(target_dof_pos, soft_joint_pos_limits[:, 0], soft_joint_pos_limits[:, 1])
+        if self._soft_dof_pos_limits is None:
+            self._soft_dof_pos_limits = soft_limits(
+                self._env.simulator.get_dof_limits_properties()[0], self.init_pose_cfg.soft_dof_pos_limit
+            )  # (num_dofs, 2)
+        target_dof_pos = torch.clip(target_dof_pos, self._soft_dof_pos_limits[:, 0], self._soft_dof_pos_limits[:, 1])
 
         # 1.2.2 dof_vel no noise
         target_dof_vel = dof_vel
@@ -773,16 +801,12 @@ class MotionCommand(CommandTermBase):
 
         # 4. Set the object states in simulator
         if self.motion.has_object:
-            obj_pos = self.object_pos_w[env_ids]
-            obj_ori = self.object_quat_w[env_ids]
-            obj_lin_vel = self.object_lin_vel_w[env_ids]
+            obj_pos = self.motion._object_pos_w[time_steps] + self._env.simulator.scene.env_origins[env_ids]
+            obj_ori = self.motion._object_quat_w[time_steps]
+            obj_lin_vel = self.motion._object_lin_vel_w[time_steps]
 
             # 4.2 add noise to the object states
-            obj_pos_noise = torch.tensor(
-                [self.init_pose_cfg.object_pos],
-                device=self.device,
-            )
-            obj_pos_noise = obj_pos_noise * self.init_pose_cfg.overall_noise_scale  # (3,)
+            obj_pos_noise = self._obj_pos_noise  # (1, 3)
             target_obj_pos = obj_pos + (torch.rand(obj_pos.shape, device=self.device) - 0.5) * 2 * obj_pos_noise
 
             object_states = torch.cat(
@@ -791,8 +815,15 @@ class MotionCommand(CommandTermBase):
             # 4.3 set the object states in simulator
             self._env.simulator.set_actor_states([self.object_name], env_ids, object_states)
 
+        # Observations, terminations and step()'s metrics read the targets before step() refreshes them.
+        # A reset from inside step() is followed by that refresh.
+        if not self._stepping:
+            self.update_relative_body_targets()
+
     def step(self) -> None:
         """Advance the clip once per control frame, after rewards and resets and before observations."""
+        self.update_metrics()
+        self._env.log_dict.update(self.metrics)
         # 0. update time steps, all motion joint/body poses are updated automatically with the time steps.
         advance_mask = torch.ones_like(self.time_steps, dtype=torch.bool)
 
@@ -812,12 +843,20 @@ class MotionCommand(CommandTermBase):
         per_motion_end = self.motion.motion_end_idx[self.motion_ids]
         ended_env_ids = torch.where(self.time_steps >= per_motion_end)[0]
         if ended_env_ids.numel() > 0:
-            self.reset(ended_env_ids)
+            self._stepping = True
+            try:
+                self.reset(ended_env_ids)
+            finally:
+                self._stepping = False
             # Flush the mutated root/dof state into the simulator so that
             # rigid-body positions are up-to-date for downstream consumers
             # (termination checks, observations, rewards).
             self._env.simulator.forward_kinematics()
-            # The teleport is an observation reset: drop history and re-render these envs.
+            # The teleport is an observation reset: re-render these envs' sensors, then drop their
+            # history. It is not an episode start, so the EPISODE_START re-render does not run.
+            simulator = self._env.simulator
+            simulator.sensor_manager.reset_contacts(ended_env_ids)
+            simulator.render_sensors(ended_env_ids, simulator.simulator_config.sim.num_rerenders_on_reset)
             self._env.observation_manager.reset(ended_env_ids)
 
         self.update_relative_body_targets()
@@ -845,7 +884,7 @@ class MotionCommand(CommandTermBase):
         # update robot_root_pos_w and robot_root_quat_w, but on a backend whose body poses lag
         # until the next forward-kinematics pass, robot_body_pos_w and robot_body_quat_w still
         # hold the pre-reset poses, so robot_ref_pos_w and robot_ref_quat_w would be stale.
-        # First observed on Isaac Gym; kept as a guard for any backend with that lag.
+        # Derived body states can remain stale until the next physics update.
 
         # Solution:
         # ------------------------------------------------------------
@@ -888,62 +927,68 @@ class MotionCommand(CommandTermBase):
     #########################################################################################
     @property
     def joint_pos(self) -> torch.Tensor:
-        return self.motion.joint_pos[self.time_steps]
+        return self.motion._joint_pos[self.time_steps[:, None], self._joint_indexes_in_motion]
 
     @property
     def joint_vel(self) -> torch.Tensor:
-        return self.motion.joint_vel[self.time_steps]
+        return self.motion._joint_vel[self.time_steps[:, None], self._joint_indexes_in_motion]
 
     @property
     def body_pos_w(self) -> torch.Tensor:
         return (
-            self.motion.body_pos_w[self.time_steps][:, self.tracked_body_indexes]
+            self.motion._body_pos_w[self.time_steps[:, None], self._motion_tracked_body_indexes]
             + self._env.simulator.scene.env_origins[:, None, :]
         )
 
     @property
     def body_quat_w(self) -> torch.Tensor:
-        return self.motion.body_quat_w[self.time_steps][:, self.tracked_body_indexes]
+        return self.motion._body_quat_w[self.time_steps[:, None], self._motion_tracked_body_indexes]
 
     @property
     def body_lin_vel_w(self) -> torch.Tensor:
-        return self.motion.body_lin_vel_w[self.time_steps][:, self.tracked_body_indexes]
+        return self.motion._body_lin_vel_w[self.time_steps[:, None], self._motion_tracked_body_indexes]
 
     @property
     def body_ang_vel_w(self) -> torch.Tensor:
-        return self.motion.body_ang_vel_w[self.time_steps][:, self.tracked_body_indexes]
+        return self.motion._body_ang_vel_w[self.time_steps[:, None], self._motion_tracked_body_indexes]
 
     @property
     def ref_pos_w(self) -> torch.Tensor:
-        return self.motion.body_pos_w[self.time_steps, self.ref_body_index] + self._env.simulator.scene.env_origins
+        return (
+            self.motion._body_pos_w[self.time_steps, self._motion_ref_body_index]
+            + self._env.simulator.scene.env_origins
+        )
 
     @property
     def ref_quat_w(self) -> torch.Tensor:
-        return self.motion.body_quat_w[self.time_steps, self.ref_body_index]
+        return self.motion._body_quat_w[self.time_steps, self._motion_ref_body_index]
 
     @property
     def ref_lin_vel_w(self) -> torch.Tensor:
-        return self.motion.body_lin_vel_w[self.time_steps, self.ref_body_index]
+        return self.motion._body_lin_vel_w[self.time_steps, self._motion_ref_body_index]
 
     @property
     def ref_ang_vel_w(self) -> torch.Tensor:
-        return self.motion.body_ang_vel_w[self.time_steps, self.ref_body_index]
+        return self.motion._body_ang_vel_w[self.time_steps, self._motion_ref_body_index]
 
     @property
     def root_pos_w(self) -> torch.Tensor:
-        return self.motion.body_pos_w[self.time_steps, 0] + self._env.simulator.scene.env_origins
+        return (
+            self.motion._body_pos_w[self.time_steps, self._motion_root_body_index]
+            + self._env.simulator.scene.env_origins
+        )
 
     @property
     def root_quat_w(self) -> torch.Tensor:
-        return self.motion.body_quat_w[self.time_steps, 0]
+        return self.motion._body_quat_w[self.time_steps, self._motion_root_body_index]
 
     @property
     def root_lin_vel_w(self) -> torch.Tensor:
-        return self.motion.body_lin_vel_w[self.time_steps, 0]
+        return self.motion._body_lin_vel_w[self.time_steps, self._motion_root_body_index]
 
     @property
     def root_ang_vel_w(self) -> torch.Tensor:
-        return self.motion.body_ang_vel_w[self.time_steps, 0]
+        return self.motion._body_ang_vel_w[self.time_steps, self._motion_root_body_index]
 
     #########################################################################################
     ## Robot from simulator
@@ -958,19 +1003,19 @@ class MotionCommand(CommandTermBase):
 
     @property
     def robot_body_pos_w(self) -> torch.Tensor:
-        return self._env.simulator._rigid_body_pos[:, self.tracked_body_indexes, :]
+        return self._env.simulator.rigid_body_pos_w[:, self.tracked_body_indexes, :]
 
     @property
     def robot_body_quat_w(self) -> torch.Tensor:
-        return self._env.simulator._rigid_body_rot[:, self.tracked_body_indexes, :]  # xyzw
+        return self._env.simulator.rigid_body_quat_w[:, self.tracked_body_indexes, :]  # xyzw
 
     @property
     def robot_body_lin_vel_w(self) -> torch.Tensor:
-        return self._env.simulator._rigid_body_vel[:, self.tracked_body_indexes, :]
+        return self._env.simulator.rigid_body_lin_vel_w[:, self.tracked_body_indexes, :]
 
     @property
     def robot_body_ang_vel_w(self) -> torch.Tensor:
-        return self._env.simulator._rigid_body_ang_vel[:, self.tracked_body_indexes, :]
+        return self._env.simulator.rigid_body_ang_vel_w[:, self.tracked_body_indexes, :]
 
     @property
     def robot_root_pos_w(self) -> torch.Tensor:
@@ -990,19 +1035,19 @@ class MotionCommand(CommandTermBase):
 
     @property
     def robot_ref_pos_w(self) -> torch.Tensor:
-        return self._env.simulator._rigid_body_pos[:, self.ref_body_index, :]
+        return self._env.simulator.rigid_body_pos_w[:, self.ref_body_index, :]
 
     @property
     def robot_ref_quat_w(self) -> torch.Tensor:
-        return self._env.simulator._rigid_body_rot[:, self.ref_body_index, :]  # xyzw
+        return self._env.simulator.rigid_body_quat_w[:, self.ref_body_index, :]  # xyzw
 
     @property
     def robot_ref_lin_vel_w(self) -> torch.Tensor:
-        return self._env.simulator._rigid_body_vel[:, self.ref_body_index, :]
+        return self._env.simulator.rigid_body_lin_vel_w[:, self.ref_body_index, :]
 
     @property
     def robot_ref_ang_vel_w(self) -> torch.Tensor:
-        return self._env.simulator._rigid_body_ang_vel[:, self.ref_body_index, :]
+        return self._env.simulator.rigid_body_ang_vel_w[:, self.ref_body_index, :]
 
     #########################################################################################
     ## Object from motion data
@@ -1151,19 +1196,18 @@ class MotionCommand(CommandTermBase):
         joint_pos = self._env.default_dof_pos_base.squeeze(0).to(self.device)
         joint_vel = torch.zeros_like(joint_pos)
 
-        init_root_quat = torch.tensor(init_state.rot, dtype=torch.float32, device=self.device).unsqueeze(0)
+        init_root_quat = torch.tensor(init_state.orientation_xyzw, dtype=torch.float32, device=self.device).unsqueeze(0)
         init_roll, init_pitch, _ = get_euler_xyz(init_root_quat, w_last=True)
 
         motion_idx = -1 if use_motion_end else 0
 
-        # Assume the pelvis is the first in robot_body_names
-        motion_root_pos = self.motion.body_pos_w[motion_idx, 0].to(self.device)
-        motion_root_quat = self.motion.body_quat_w[motion_idx, 0].to(self.device).unsqueeze(0)
+        motion_root_pos = self.motion.body_pos_w[motion_idx, self.root_body_index].to(self.device)
+        motion_root_quat = self.motion.body_quat_w[motion_idx, self.root_body_index].to(self.device).unsqueeze(0)
         _, _, motion_yaw = get_euler_xyz(motion_root_quat, w_last=True)
 
         # Keep z from init config but adopt the clip's x,y at the chosen anchor frame.
         default_root_pos = torch.tensor(
-            [motion_root_pos[0], motion_root_pos[1], init_state.pos[2]],
+            [motion_root_pos[0], motion_root_pos[1], init_state.position[2]],
             dtype=torch.float32,
             device=self.device,
         ).unsqueeze(0)
@@ -1287,10 +1331,10 @@ class MotionCommand(CommandTermBase):
             simulator.dof_vel[env_id] = joint_vel
             simulator.forward_kinematics()
 
-            body_pos = (simulator._rigid_body_pos[env_id] - env_origin).clone()
-            body_quat = simulator._rigid_body_rot[env_id].clone()
-            body_lin_vel = simulator._rigid_body_vel[env_id].clone()
-            body_ang_vel = simulator._rigid_body_ang_vel[env_id].clone()
+            body_pos = (simulator.rigid_body_pos_w[env_id] - env_origin).clone()
+            body_quat = simulator.rigid_body_quat_w[env_id].clone()
+            body_lin_vel = simulator.rigid_body_lin_vel_w[env_id].clone()
+            body_ang_vel = simulator.rigid_body_ang_vel_w[env_id].clone()
         finally:
             simulator.robot_root_states[env_id] = root_backup
             simulator.dof_pos[env_id] = dof_pos_backup

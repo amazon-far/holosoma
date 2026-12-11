@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "holosoma_cpp/action_clip.hpp"
@@ -29,6 +30,8 @@ inline constexpr float kWbtActionCeiling = holosoma::kPolicyActionCeiling;
 
 // Single-graph holosoma WBT policy. The graph and its complete observation
 // contract are read from ONNX metadata; unsupported contracts fail at load.
+// A versioned Holosoma tracker contract (holosoma_tracker_* metadata, tracker_contract.cpp) is read
+// instead of experiment_config when present.
 class WbtPolicy {
  public:
   WbtPolicy();
@@ -39,6 +42,8 @@ class WbtPolicy {
 
   // The runtime history mode is authoritative over checkpoint metadata. Changing it resets
   // the policy, so histories built under two modes never mix within an episode.
+  // A tracker contract's declared mode is authoritative instead: loading adopts it (and logs when it replaces
+  // the runtime mode), and setting a different mode afterwards fails.
   void SetHistoryInitialization(WbtHistoryInitialization mode);
   WbtHistoryInitialization HistoryInitialization() const { return history_initialization_; }
   // The effective raw-action bound: kWbtActionCeiling or a tighter declared clip.
@@ -87,8 +92,22 @@ class WbtPolicy {
   bool IsInitialized() const { return initialized_; }
   const std::string &AnchorBodyName() const { return anchor_body_name_; }
   const std::vector<std::string> &JointNames() const { return joint_names_; }
+  // Tracker contract checkpoints: the contract's kind ("local" or "global"), control rate (Hz), reference
+  // joint velocity ("forward_difference" or "stored") and observation width. UsesRootPosition: the
+  // observation reads the reference anchor's world position (root_pos_w); UsesPoseValidity: it reads
+  // whether a world root pose is present.
+  bool HasTrackerContract() const { return has_tracker_contract_; }
+  const std::string &TrackerKind() const { return tracker_kind_; }
+  double ControlRateHz() const { return control_rate_hz_; }
+  const std::string &ReferenceJointVelocity() const { return reference_joint_velocity_; }
+  int ObservationDim() const { return static_cast<int>(obs_input_.size()); }
+  bool UsesRootPosition() const { return uses_root_position_; }
+  bool UsesPoseValidity() const { return uses_pose_validity_; }
 
   static bool IsWbtModelFile(const std::string &model_path);
+  // True for a .onnx file whose metadata carries a Holosoma tracker contract. Reads the metadata without an
+  // inference session; throws when an existing .onnx file cannot be read.
+  static bool IsTrackerContractFile(const std::string &model_path);
 
  private:
   enum class TermKind {
@@ -105,6 +124,11 @@ class WbtPolicy {
     kFutureRefOri,
     kZeroBlock,
     kEncoderIndex,
+    // Tracker contract terms.
+    kConstant,
+    kBaseLinVel,      // root linear velocity in the base frame
+    kAnchorPosDelta,  // aligned reference anchor position minus the root, in the base frame
+    kPoseValidity,    // 1 with a world root pose, 0 without one
   };
 
   struct Term {
@@ -113,6 +137,7 @@ class WbtPolicy {
     int dim = 0;
     int history_length = 1;
     float scale = 1.0f;
+    std::vector<float> value;  // kConstant
     std::deque<std::vector<float>> history;
   };
 
@@ -126,6 +151,13 @@ class WbtPolicy {
                       std::vector<float> &value) const;
   bool AnchorOrientation(const std::array<float, 4> &root_quat_wxyz, const std::array<float, kActionDim> &dof_pos,
                          math::Quatf &orientation) const;
+  // tracker_contract.cpp
+  void ClearTrackerContract();
+  bool ParseTrackerContract(const std::unordered_map<std::string, std::string> &metadata, std::string &error);
+  bool BuildTrackerTermValue(const Term &term, const RobotObservation &obs, const WbtReferenceSequence &reference,
+                             std::vector<float> &value) const;
+  bool TrackerRootPoseFinite(const RobotObservation &obs, const WbtReferenceSequence &reference) const;
+  void AlignReferenceRoot(const RobotObservation &obs, const WbtReferenceSequence &reference);
 
   bool initialized_ = false;
   std::string model_path_;
@@ -147,12 +179,27 @@ class WbtPolicy {
   WbtHistoryInitialization history_initialization_ = WbtHistoryInitialization::kRepeatFirstValidObs;
   std::optional<WbtHistoryInitialization> declared_history_;
   float action_clip_ = kWbtActionCeiling;
+  float action_clip_min_ = -kWbtActionCeiling;
+  float action_clip_max_ = kWbtActionCeiling;
   std::string action_clip_source_;
   std::uint64_t tick_ = 0;
 
   bool heading_initialized_ = false;
   math::Quatf robot_yaw_inv_ = math::Quatf::Identity();
   math::Quatf motion_yaw_inv_ = math::Quatf::Identity();
+
+  bool has_tracker_contract_ = false;
+  bool has_time_step_ = true;
+  double control_rate_hz_ = 0.0;
+  std::string tracker_kind_;
+  std::string reference_joint_velocity_;
+  bool uses_root_position_ = false;
+  bool uses_pose_validity_ = false;
+  // Yaw and translation mapping the reference root onto the robot root, captured at the first
+  // observation with a world root pose after a reset (global trackers).
+  bool alignment_initialized_ = false;
+  Eigen::Matrix3d alignment_rotation_ = Eigen::Matrix3d::Identity();
+  Eigen::Vector3d alignment_translation_ = Eigen::Vector3d::Zero();
 
   std::function<double()> elapsed_seconds_fn_;
   double control_interval_s_ = 0.02;

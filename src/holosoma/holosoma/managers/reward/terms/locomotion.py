@@ -6,15 +6,21 @@ compatible with the reward manager system.
 
 from __future__ import annotations
 
+import functools
+import numbers
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, cast
 
-from holosoma.managers.observation.terms.locomotion import (
+from holosoma.managers.observation.terms.common import (
     base_forward_vector,
     get_base_ang_vel,
     get_base_lin_vel,
     get_projected_gravity,
     gravity_vector,
 )
+
+# Re-exported so configs naming these terms under this module keep resolving.
+from holosoma.managers.reward.terms.common import limits_dof_pos, penalty_action_rate  # noqa: F401
 from holosoma.utils.rotations import (
     quat_apply,
     quat_rotate_inverse,
@@ -22,8 +28,13 @@ from holosoma.utils.rotations import (
 from holosoma.utils.safe_torch_import import torch
 
 if TYPE_CHECKING:
-    from holosoma.envs.locomotion.locomotion_manager import LeggedRobotLocomotionManager
+    from holosoma.envs.policy_task import PolicyTask
     from holosoma.managers.command.terms.locomotion import LocomotionGait
+
+
+@functools.cache
+def _pose_weights_tensor(pose_weights: tuple[float, ...], device: str | torch.device) -> torch.Tensor:
+    return torch.tensor(pose_weights, device=device, dtype=torch.float32)
 
 
 def _expected_foot_height(phi: torch.Tensor, swing_height: float) -> torch.Tensor:
@@ -45,7 +56,7 @@ def _expected_foot_height(phi: torch.Tensor, swing_height: float) -> torch.Tenso
 # ================================================================================================
 
 
-def termination(env: LeggedRobotLocomotionManager) -> torch.Tensor:
+def termination(env: PolicyTask) -> torch.Tensor:
     """Terminal reward/penalty for early termination (excluding timeouts).
 
     Args:
@@ -62,21 +73,7 @@ def termination(env: LeggedRobotLocomotionManager) -> torch.Tensor:
 # ================================================================================================
 
 
-def penalty_action_rate(env: LeggedRobotLocomotionManager) -> torch.Tensor:
-    """Penalize changes in actions between steps.
-
-    Args:
-        env: The environment instance
-
-    Returns:
-        Reward tensor [num_envs]
-    """
-    actions = env.action_manager.action
-    prev_actions = env.action_manager.prev_action
-    return torch.sum(torch.square(prev_actions - actions), dim=1)
-
-
-def penalty_orientation(env: LeggedRobotLocomotionManager) -> torch.Tensor:
+def penalty_orientation(env: PolicyTask) -> torch.Tensor:
     """Penalize non-flat base orientation.
 
     Args:
@@ -89,50 +86,36 @@ def penalty_orientation(env: LeggedRobotLocomotionManager) -> torch.Tensor:
     return torch.sum(torch.square(projected[:, :2]), dim=1)
 
 
-def penalty_feet_ori(env: LeggedRobotLocomotionManager) -> torch.Tensor:
+def _is_axis_index(value: object) -> bool:
+    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
+
+
+def penalty_feet_ori(
+    env: PolicyTask, feet: Sequence[str] = ("#feet",), sole_axes: Sequence[int] = (0, 1)
+) -> torch.Tensor:
     """Penalize feet orientation deviation from flat.
 
     Args:
         env: The environment instance
+        feet: Foot bodies (exact names or ``#tag`` references); the per-foot penalty is summed over them
+        sole_axes: The two foot-frame axes spanning the sole plane; gravity projected onto them is the tilt.
+            ``(0, 1)`` for a z-up foot frame, ``(0, 2)`` for a foot link whose x-z plane is the sole.
 
     Returns:
         Reward tensor [num_envs]
     """
-    left_quat = env.simulator._rigid_body_rot[:, env.feet_indices[0]]
-    gravity = gravity_vector(env)
-    left_gravity = quat_rotate_inverse(left_quat, gravity, w_last=True)
-    right_quat = env.simulator._rigid_body_rot[:, env.feet_indices[1]]
-    right_gravity = quat_rotate_inverse(right_quat, gravity, w_last=True)
-    return (
-        torch.sum(torch.square(left_gravity[:, :2]), dim=1) ** 0.5
-        + torch.sum(torch.square(right_gravity[:, :2]), dim=1) ** 0.5
-    )
-
-
-# ================================================================================================
-# Limit Rewards
-# ================================================================================================
-
-
-def limits_dof_pos(env: LeggedRobotLocomotionManager, soft_dof_pos_limit: float = 0.95) -> torch.Tensor:
-    """Penalize joint positions too close to limits.
-
-    Args:
-        env: The environment instance
-        soft_dof_pos_limit: Soft limit as fraction of hard limit
-
-    Returns:
-        Reward tensor [num_envs]
-    """
-    # Use soft limits as fraction of hard limits
-    m = (env.simulator.hard_dof_pos_limits[:, 0] + env.simulator.hard_dof_pos_limits[:, 1]) / 2  # type: ignore[attr-defined]
-    r = env.simulator.hard_dof_pos_limits[:, 1] - env.simulator.hard_dof_pos_limits[:, 0]  # type: ignore[attr-defined]
-    lower_soft_limit = m - 0.5 * r * soft_dof_pos_limit
-    upper_soft_limit = m + 0.5 * r * soft_dof_pos_limit
-
-    out_of_limits = -(env.simulator.dof_pos - lower_soft_limit).clip(max=0.0)  # lower limit
-    out_of_limits += (env.simulator.dof_pos - upper_soft_limit).clip(min=0.0)
-    return torch.sum(out_of_limits, dim=1)
+    axes = [int(a) for a in sole_axes] if all(_is_axis_index(a) for a in sole_axes) else []
+    if len(axes) != 2 or len(set(axes)) != 2 or not all(0 <= a <= 2 for a in axes):
+        raise ValueError(
+            f"penalty_feet_ori: sole_axes must be two distinct integer axes in 0..2, got {list(sole_axes)}"
+        )
+    idx = env.robot_names.resolve_body_indices(feet)
+    quats = env.simulator.rigid_body_quat_w[:, idx]  # [N, F, 4]
+    num_envs, num_feet = quats.shape[:2]
+    gravity = gravity_vector(env).unsqueeze(1).expand(-1, num_feet, -1).reshape(-1, 3)
+    foot_gravity = quat_rotate_inverse(quats.reshape(-1, 4), gravity, w_last=True).reshape(num_envs, num_feet, 3)
+    tilt = foot_gravity[..., axes]
+    return torch.sum(torch.sum(torch.square(tilt), dim=-1) ** 0.5, dim=1)
 
 
 # ================================================================================================
@@ -140,7 +123,7 @@ def limits_dof_pos(env: LeggedRobotLocomotionManager, soft_dof_pos_limit: float 
 # ================================================================================================
 
 
-def tracking_lin_vel(env: LeggedRobotLocomotionManager, tracking_sigma: float = 0.25) -> torch.Tensor:
+def tracking_lin_vel(env: PolicyTask, tracking_sigma: float = 0.25) -> torch.Tensor:
     """Reward tracking of linear velocity commands (xy axes).
 
     Uses exponential reward: exp(-error / sigma)
@@ -157,7 +140,7 @@ def tracking_lin_vel(env: LeggedRobotLocomotionManager, tracking_sigma: float = 
     return torch.exp(-lin_vel_error / tracking_sigma)
 
 
-def tracking_ang_vel(env: LeggedRobotLocomotionManager, tracking_sigma: float = 0.25) -> torch.Tensor:
+def tracking_ang_vel(env: PolicyTask, tracking_sigma: float = 0.25) -> torch.Tensor:
     """Reward tracking of angular velocity commands (yaw).
 
     Uses exponential reward: exp(-error / sigma)
@@ -175,7 +158,7 @@ def tracking_ang_vel(env: LeggedRobotLocomotionManager, tracking_sigma: float = 
     return torch.exp(-ang_vel_error / tracking_sigma)
 
 
-def penalty_ang_vel_xy(env: LeggedRobotLocomotionManager) -> torch.Tensor:
+def penalty_ang_vel_xy(env: PolicyTask) -> torch.Tensor:
     """Penalize xy axes base angular velocity.
 
     Args:
@@ -188,21 +171,30 @@ def penalty_ang_vel_xy(env: LeggedRobotLocomotionManager) -> torch.Tensor:
     return torch.sum(torch.square(ang_vel[:, :2]), dim=1)
 
 
-def penalty_close_feet_xy(env: LeggedRobotLocomotionManager, close_feet_threshold: float = 0.05) -> torch.Tensor:
+def penalty_close_feet_xy(
+    env: PolicyTask, close_feet_threshold: float = 0.05, feet: Sequence[str] = ("#feet",)
+) -> torch.Tensor:
     """Penalize when feet are too close together in xy plane.
 
     Args:
         env: The environment instance
         close_feet_threshold: Minimum distance threshold between feet
+        feet: The left/right foot pair (exact names or ``#tag`` references); must resolve to exactly 2 bodies
 
     Returns:
         Reward tensor [num_envs]
     """
-    left_foot_xy = env.simulator._rigid_body_pos[:, env.feet_indices[0], :2]
-    right_foot_xy = env.simulator._rigid_body_pos[:, env.feet_indices[1], :2]
+    idx = env.robot_names.resolve_body_indices(feet)
+    if idx.numel() != 2:
+        raise ValueError(
+            f"penalty_close_feet_xy is a lateral left/right pair term: feet={list(feet)!r} resolved to "
+            f"{idx.numel()} bodies ({env.robot_names.resolve_body_names(feet)}), expected exactly 2."
+        )
+    feet_xy = env.simulator.rigid_body_pos_w[:, idx, :2]  # [N, 2, 2]
+    left_foot_xy, right_foot_xy = feet_xy[:, 0], feet_xy[:, 1]
 
     # Get base orientation
-    base_forward = quat_apply(env.base_quat, base_forward_vector(env), w_last=True)
+    base_forward = quat_apply(env.simulator.base_quat, base_forward_vector(env), w_last=True)
     base_yaw = torch.atan2(base_forward[:, 1], base_forward[:, 0])
 
     # Calculate perpendicular distance in base-local coordinates
@@ -216,7 +208,7 @@ def penalty_close_feet_xy(env: LeggedRobotLocomotionManager, close_feet_threshol
 
 
 def base_height(
-    env: LeggedRobotLocomotionManager,
+    env: PolicyTask,
     desired_base_height: float = 0.89,
     zero_vel_penalty_scale: float = 1.0,
     stance_penalty_scale: float = 1.0,
@@ -253,9 +245,7 @@ def base_height(
     return base_height_penalty
 
 
-def feet_phase(
-    env: LeggedRobotLocomotionManager, swing_height: float = 0.08, tracking_sigma: float = 0.25
-) -> torch.Tensor:
+def feet_phase(env: PolicyTask, swing_height: float = 0.08, tracking_sigma: float = 0.25) -> torch.Tensor:
     """Reward for tracking desired foot height based on gait phase.
 
     Based on MuJoCo Playground's implementation.
@@ -268,28 +258,26 @@ def feet_phase(
     Returns:
         Reward tensor [num_envs]
     """
-    # Get foot heights (relative to terrain)
-    foot_z_left = env.terrain_manager.get_state("locomotion_terrain").feet_heights[:, 0]
-    foot_z_right = env.terrain_manager.get_state("locomotion_terrain").feet_heights[:, 1]
-
-    # Calculate expected foot heights based on phase
+    # Foot heights relative to the terrain, one column per foot: [N, F]
+    feet_heights = env.terrain_manager.get_state("locomotion_terrain").feet_heights
     gait_state = cast("LocomotionGait", env.command_manager.get_state("locomotion_gait"))
-    phase = cast("torch.Tensor", gait_state.phase)
-    rz_left = _expected_foot_height(phase[:, 0], swing_height)
-    rz_right = _expected_foot_height(phase[:, 1], swing_height)
+    phase = cast("torch.Tensor", gait_state.phase)  # [N, F]
+    if feet_heights.ndim != 2 or feet_heights.shape[1] != phase.shape[1]:
+        raise ValueError(
+            f"feet_phase needs one terrain foot height per gait phase column: feet_heights has shape "
+            f"{tuple(feet_heights.shape)}, phase has {phase.shape[1]} columns. Declare the robot's 'feet_height' "
+            "body tag (or set TerrainTermCfg.feet_height_bodies) so the terrain term raycasts one height per foot."
+        )
 
-    # Calculate height tracking errors
-    error_left = torch.square(foot_z_left - rz_left)
-    error_right = torch.square(foot_z_right - rz_right)
-
-    # Combine errors and apply exponential reward
-    total_error = error_left + error_right
+    # Expected foot height from the phase, per foot; squared error summed over feet
+    expected_heights = _expected_foot_height(phase, swing_height)
+    total_error = torch.sum(torch.square(feet_heights - expected_heights), dim=1)
 
     return torch.exp(-total_error / tracking_sigma)
 
 
 def pose(
-    env: LeggedRobotLocomotionManager,
+    env: PolicyTask,
     pose_weights: list[float],
 ) -> torch.Tensor:
     """Reward for maintaining default pose.
@@ -306,8 +294,7 @@ def pose(
     # Get current joint positions
     qpos = env.simulator.dof_pos
 
-    # Convert pose_weights to tensor
-    weights = torch.tensor(pose_weights, device=env.device, dtype=torch.float32)
+    weights = _pose_weights_tensor(tuple(pose_weights), env.device)
 
     # Calculate squared deviation from default pose
     # Use env.default_dof_pos which is already set up from robot config
@@ -319,23 +306,25 @@ def pose(
     return torch.sum(weighted_error, dim=1)
 
 
-def penalty_stumble(env: LeggedRobotLocomotionManager) -> torch.Tensor:
+def penalty_stumble(env: PolicyTask, feet: Sequence[str] = ("#feet",)) -> torch.Tensor:
     """Penalize feet hitting vertical surfaces.
 
     Args:
         env: The environment instance
+        feet: Foot bodies (exact names or ``#tag`` references)
 
     Returns:
         Reward tensor [num_envs]
     """
+    idx = env.robot_names.resolve_body_indices(feet)
     return torch.any(
-        torch.norm(env.simulator.contact_forces[:, env.feet_indices, :2], dim=2)
-        > 4 * torch.abs(env.simulator.contact_forces[:, env.feet_indices, 2]),
+        torch.norm(env.simulator.contact_forces[:, idx, :2], dim=2)
+        > 4 * torch.abs(env.simulator.contact_forces[:, idx, 2]),
         dim=1,
     )
 
 
-def alive(env: LeggedRobotLocomotionManager) -> torch.Tensor:
+def alive(env: PolicyTask) -> torch.Tensor:
     """Reward for staying alive.
 
     Args:

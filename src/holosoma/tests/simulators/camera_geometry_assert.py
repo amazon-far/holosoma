@@ -3,13 +3,13 @@
 Verifies the camera's projection is geometrically correct, with numeric thresholds applied
 identically on every backend:
 
-  1. Centering: the panel's silhouette centroid sits at the image center (within tol).
+  1. Centering: the panel's silhouette centroid sits at the principal point (within tol).
   2. Resolution: the frame is exactly W x H.
-  3. Field of view: the panel's measured pixel half-height matches the pinhole projection
-     predicted from ``vertical_fov``, the camera-to-panel distance, and the panel's real size:
-         px_half = (H/2) * (s / d) / tan(fovy/2)
-  4. No distortion: the silhouette is left-right and top-bottom symmetric about the center,
-     and its aspect ratio matches the (square) panel.
+  3. Field of view: the panel's measured pixel extents match the pinhole projection predicted from
+     the camera's intrinsics (``vertical_fov``, or ``intrinsics`` with ``--intrinsics``), the
+     camera-to-panel distance, and the panel's real size: px = f * size / d
+  4. No distortion: the silhouette is symmetric about the principal point, and its aspect ratio
+     is fx / fy for the (square) panel.
 
 The panel is a flat bright-red rectangle of known size at a known distance directly ahead,
 segmentable by R dominance.
@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import math
 import sys
 from typing import TYPE_CHECKING, cast
 
@@ -41,8 +40,10 @@ from tests.simulators._sim_harness import (
 
 if TYPE_CHECKING:
     from holosoma.config_types.sensor import CameraSensorConfig
+    from holosoma.utils.simulator_config import SimulatorType
 
 SKIP_EXIT_CODE = 77
+_ROLLED_CAM = "front_cam_rolled"
 
 
 def _red_mask(env_img):
@@ -69,7 +70,7 @@ def _measure(mask):
     )
 
 
-def _check_geometry(img, cam, cam_to_panel_dist, panel_half_size, label):
+def _check_geometry(img, cam, simulator_type: SimulatorType, cam_to_panel_dist, panel_half_size, label):
     """All geometry assertions on one env's frame. Returns list of failure strings."""
     fails = []
     h, w, _ = img.shape
@@ -80,37 +81,43 @@ def _check_geometry(img, cam, cam_to_panel_dist, panel_half_size, label):
     if count < 0.02 * h * w:
         return [f"{label}: panel barely visible ({count}/{h * w} red px); cannot assert geometry"]
 
-    # 1. Centering: silhouette centroid at image center within 8% of the dimension.
-    cx_tol, cy_tol = 0.08 * w, 0.08 * h
-    if abs(cc - (w - 1) / 2) > cx_tol:
-        fails.append(f"{label}: horizontal centroid {cc:.1f} not centered (center {(w - 1) / 2:.1f}, tol {cx_tol:.1f})")
-    if abs(rc - (h - 1) / 2) > cy_tol:
-        fails.append(f"{label}: vertical centroid {rc:.1f} not centered (center {(h - 1) / 2:.1f}, tol {cy_tol:.1f})")
+    # The panel center lies on the optical axis, so it projects to the principal point.
+    fx, fy, center_c, center_r = cam.rendered_pinhole_intrinsics(simulator_type)
 
-    # 3. Field of view: predicted pixel half-height for a pinhole camera.
-    #    full_px_height = H * (panel_full_size) / (2 * d * tan(fovy/2))
-    fovy = math.radians(cam.vertical_fov)
-    predicted_px_height = h * (2 * panel_half_size) / (2 * cam_to_panel_dist * math.tan(fovy / 2))
+    # 1. Centering: silhouette centroid at the principal point within 8% of the dimension.
+    cx_tol, cy_tol = 0.08 * w, 0.08 * h
+    if abs(cc - center_c) > cx_tol:
+        fails.append(f"{label}: horizontal centroid {cc:.1f} not at principal point {center_c:.1f} (tol {cx_tol:.1f})")
+    if abs(rc - center_r) > cy_tol:
+        fails.append(f"{label}: vertical centroid {rc:.1f} not at principal point {center_r:.1f} (tol {cy_tol:.1f})")
+
+    # 3. Field of view: predicted pixel extents for a pinhole camera, f * size / distance.
+    predicted_px_height = fy * (2 * panel_half_size) / cam_to_panel_dist
+    predicted_px_width = fx * (2 * panel_half_size) / cam_to_panel_dist
     # 15% tolerance absorbs per-engine silhouette bleed of ~1-2px/side at 64px.
     if abs(r_ext - predicted_px_height) > 0.15 * predicted_px_height:
         fails.append(
-            f"{label}: panel pixel height {r_ext:.1f} != FOV-predicted {predicted_px_height:.1f} "
-            f"(fovy={cam.vertical_fov}deg, d={cam_to_panel_dist:.2f}m, size={2 * panel_half_size}m); "
-            f"FOV/projection mismatch"
+            f"{label}: panel pixel height {r_ext:.1f} != predicted {predicted_px_height:.1f} "
+            f"(fy={fy:.2f}px, d={cam_to_panel_dist:.2f}m, size={2 * panel_half_size}m); projection mismatch"
+        )
+    if abs(c_ext - predicted_px_width) > 0.15 * predicted_px_width:
+        fails.append(
+            f"{label}: panel pixel width {c_ext:.1f} != predicted {predicted_px_width:.1f} "
+            f"(fx={fx:.2f}px, d={cam_to_panel_dist:.2f}m, size={2 * panel_half_size}m); projection mismatch"
         )
 
-    # 4. No distortion: square panel gives a near-square silhouette; symmetric margins.
-    aspect = c_ext / max(1.0, r_ext)
+    # 4. No distortion: the square panel's silhouette aspect is fx / fy, and its margins are
+    # symmetric about the principal point.
+    aspect = (c_ext / max(1.0, r_ext)) / (fx / fy)
     if not (0.85 <= aspect <= 1.18):
-        fails.append(f"{label}: silhouette aspect {aspect:.2f} not ~1.0 (square panel) -> distortion/shear")
-    # Left vs right margin and top vs bottom margin should match (symmetry about center).
+        fails.append(f"{label}: silhouette aspect {aspect:.2f} of fx/fy not ~1.0 (square panel) -> distortion/shear")
     ys, xs = mask.nonzero(as_tuple=True)
     left_m, right_m = float(xs.min()), float(w - 1 - xs.max())
     top_m, bot_m = float(ys.min()), float(h - 1 - ys.max())
-    if abs(left_m - right_m) > 0.10 * w:
-        fails.append(f"{label}: L/R margins {left_m:.1f}/{right_m:.1f} asymmetric -> off-axis/distortion")
-    if abs(top_m - bot_m) > 0.10 * h:
-        fails.append(f"{label}: T/B margins {top_m:.1f}/{bot_m:.1f} asymmetric -> off-axis/distortion")
+    if abs((left_m - right_m) - (2 * center_c - (w - 1))) > 0.10 * w:
+        fails.append(f"{label}: L/R margins {left_m:.1f}/{right_m:.1f} not symmetric about cx={center_c:.1f}")
+    if abs((top_m - bot_m) - (2 * center_r - (h - 1))) > 0.10 * h:
+        fails.append(f"{label}: T/B margins {top_m:.1f}/{bot_m:.1f} not symmetric about cy={center_r:.1f}")
     return fails
 
 
@@ -122,13 +129,44 @@ def main() -> int:
     parser.add_argument("--num-envs", type=int, default=1)
     parser.add_argument("--headless", choices=["true", "false"], default="true")
     parser.add_argument("--result-file", default=None, help="write PASS/FAIL here before teardown")
+    parser.add_argument(
+        "--intrinsics", action="store_true", help="use calibrated intrinsics with an off-centre principal point"
+    )
+    parser.add_argument(
+        "--non-square-pixels",
+        choices=["fy", "fx", "mean"],
+        default=None,
+        help="with --intrinsics on Isaac Sim, give fx != fy and render them with this isaacsim.non_square_pixels",
+    )
     args = parser.parse_args()
 
+    from holosoma.config_types.sensor import CameraIntrinsicsConfig
+    from holosoma.utils.simulator_config import SimulatorType
     from tests.simulators import _camera_presets
 
     headless = args.headless == "true"
     sim_arg = "mujoco" if args.simulator == "mjwarp" else args.simulator
-    config = build_run_sim_config(sim_arg, "panel-target", args.robot, args.terrain, sensors=_camera_presets.front_cam)
+    simulator_type = SimulatorType(sim_arg)
+    sensors = _camera_presets.front_cam
+    if args.intrinsics:
+        # Isaac Sim renders square pixels, so it gets fx == fy unless --non-square-pixels picks the rendered
+        # focal length. On MuJoCo, fx/fy = 0.75 puts a square-pixel render outside the size and aspect tolerances.
+        square = args.simulator == "isaacsim" and args.non_square_pixels is None
+        intrinsics = CameraIntrinsicsConfig(fx=55.0 if square else 45.0, fy=55.0 if square else 60.0, cx=40.0, cy=26.0)
+        cam = dataclasses.replace(sensors["front_cam"], intrinsics=intrinsics)
+        if args.non_square_pixels is not None:
+            isaacsim = dataclasses.replace(cam.isaacsim, non_square_pixels=args.non_square_pixels)
+            cam = dataclasses.replace(cam, isaacsim=isaacsim)
+        # Twin rolled 180 deg about the optical axis (camera -Z): its image is the first one rotated
+        # about the rendered principal point.
+        import torch
+
+        from holosoma.utils.rotations import quat_mul
+
+        rolled = quat_mul(torch.tensor(cam.mount.orientation), torch.tensor([0.0, 0.0, 0.0, 1.0]), w_last=False)
+        rolled_mount = dataclasses.replace(cam.mount, orientation=rolled.tolist())
+        sensors = {"front_cam": cam, _ROLLED_CAM: dataclasses.replace(cam, mount=rolled_mount)}
+    config = build_run_sim_config(sim_arg, "panel-target", args.robot, args.terrain, sensors=sensors)
     if args.simulator == "mjwarp":
         config = _camera_presets.as_mjwarp(config)
 
@@ -148,12 +186,9 @@ def main() -> int:
     # All envs co-located at the origin so every env's robot and panel align.
     env_origins = torch.zeros(n, 3, device=device)
     init = config.robot.init_state
-    base_init = torch.tensor(
-        list(init.pos) + list(init.rot) + list(init.lin_vel) + list(init.ang_vel), device=device, dtype=torch.float32
-    )
+    base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
     sim.create_envs(n, env_origins, base_init)
     sim.prepare_sim()
-    sim.install_plugins()
 
     # Pin the robot to a known upright pose at each env origin so the (pelvis-mounted) camera aligns
     # with the panel placed ahead (backends that jitter the spawn xy need it; others are at origin).
@@ -182,8 +217,8 @@ def main() -> int:
         # dropped write lets the pelvis drift and drags its mounted camera off the panel (the
         # multi-env flake where a random env's panel leaves frame / lands off-center). Retry until it
         # sticks.
-        target_pos = env_origins + _torch.tensor(list(init.pos), device=device)
-        target_rot = _torch.tensor(list(init.rot), device=device)
+        target_pos = env_origins + _torch.tensor(list(init.position), device=device)
+        target_rot = _torch.tensor(list(init.orientation_xyzw), device=device)
         for _ in range(3):
             robot_states = sim.get_actor_states(["robot"], _all_ids).clone()
             robot_states[:, :3] = target_pos
@@ -198,7 +233,7 @@ def main() -> int:
     _pin_robot()
     step(sim, 2)
 
-    names = sim.get_sensor_names()
+    names = sim.sensor_manager.camera_names
     if not names:
         print(f"[{args.simulator}] FAIL: no sensors created")
         return 1
@@ -228,12 +263,32 @@ def main() -> int:
         print(f"[{args.simulator}] FAIL: shape/dtype {tuple(img_all.shape)} {img_all.dtype}")
         return 1
     for e in range(n):
-        env_fails = _check_geometry(img_all[e], cam, cam_to_panel, panel_half, f"{args.simulator}/env{e}")
+        env_fails = _check_geometry(
+            img_all[e], cam, simulator_type, cam_to_panel, panel_half, f"{args.simulator}/env{e}"
+        )
         for f in env_fails:
             print(f"[{args.simulator}] FAIL: {f}")
         fails += env_fails
         if not env_fails:
-            print(f"[{args.simulator}] env{e}: geometry OK (centered, square, FOV-consistent silhouette)")
+            print(f"[{args.simulator}] env{e}: geometry OK (at the principal point, projection-consistent silhouette)")
+
+    if args.intrinsics:
+        # The mean of the twin centroids is the rendered principal point, wherever the panel sits.
+        _, _, cx, cy = cam.pinhole_intrinsics()
+        # MuJoCo renders the twins exactly; Isaac RTX centroids vary by up to ~0.3 px between runs.
+        tol = 0.4 if args.simulator == "isaacsim" else 0.1
+        rolled_all = sim.get_camera_data(_ROLLED_CAM, "rgb")
+        for e in range(n):
+            _, rc_a, cc_a, _, _ = _measure(_red_mask(img_all[e]))
+            _, rc_b, cc_b, _, _ = _measure(_red_mask(rolled_all[e]))
+            u, v = (cc_a + cc_b) / 2, (rc_a + rc_b) / 2
+            if abs(u - cx) > tol or abs(v - cy) > tol:
+                fail = (
+                    f"{args.simulator}/env{e}: principal point rendered at ({u:.2f}, {v:.2f}), "
+                    f"configured ({cx}, {cy}), tol {tol} px"
+                )
+                print(f"[{args.simulator}] FAIL: {fail}")
+                fails.append(fail)
 
     # Persist the verdict before teardown (it can mask the exit code): "OK" on success per the
     # run_harness convention, else the failure detail.

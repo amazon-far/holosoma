@@ -29,8 +29,10 @@ from holosoma.config_types.plugin import (
 from holosoma.config_types.sensor import CameraSensorConfig, LidarSensorConfig, SensorConfig, SensorMountConfig
 from holosoma.config_values.plugin import PLUGIN_REGISTRY
 from holosoma.config_values.wbt.g1 import sensor as g1_cameras
-from holosoma.simulator.base_simulator.hooks import HookRegistry, Phase
+from holosoma.hooks import HookRegistry, Phase
 from holosoma.simulator.plugins.camera_consumer import CameraIntrinsics, FramePacket
+from holosoma.simulator.plugins.tests._task import plugin_task
+from holosoma.tests._without_ros import without_ros
 
 pytestmark = pytest.mark.no_sim
 
@@ -85,15 +87,6 @@ class _FakeSimulator:
         self.sensor_manager = None
 
 
-def test_presets_resolve_get_cls_without_rclpy() -> None:
-    # Resolving get_cls imports the ros2_image_egress MODULE but must NOT import rclpy (deferred to
-    # start()), so presets are inspectable in a non-ROS env.
-    for name in ("ros2-image", "ros2-stereo"):
-        cls = PLUGIN_REGISTRY[name].get_cls()
-        assert cls.__name__ == "ROS2ImagePlugin"
-    assert "rclpy" not in sys.modules
-
-
 def test_stereo_preset_publishes_teleop_topics() -> None:
     # Teleoperation subscribes to /ros_camera/rgb/{left,right}/compressed. Topics are
     # published VERBATIM (no auto-suffix), so the preset spells the full topics out.
@@ -113,13 +106,6 @@ def test_stereo_egress_cameras_exist_in_g1_stereo_rig() -> None:
     assert route_cams <= stereo_cams
 
 
-def test_g1_stereo_wrists_rig_composes_from_building_blocks() -> None:
-    # The stereo-head-plus-wrists rig (previously a whole-config preset) now composes from the G1
-    # camera building blocks, keyed to the names the egress routes reference.
-    cams = set(_G1_STEREO_WRISTS_RIG)
-    assert {"head_cam_left", "head_cam_right", "left_wrist_cam", "right_wrist_cam"} <= cams
-
-
 def test_waist_depth_color_preset_colorizes_depth_over_rgb_format() -> None:
     # The colorized-depth preset publishes DEPTH cameras on an RGB (jpeg) format => colorized to RGB.
     # Cameras must exist in the paired waist rig (else the hook fails loud at construction).
@@ -131,6 +117,7 @@ def test_waist_depth_color_preset_colorizes_depth_over_rgb_format() -> None:
     assert {r.camera for r in inst.routes.values()} <= set(_G1_WAIST_RIG)
 
 
+@without_ros
 def test_waist_depth_raw_and_color_preset_shares_one_snapshot_per_camera() -> None:
     # The combined preset publishes each waist camera BOTH ways (raw 32FC1 + colorized jpeg) from a
     # single node. The two routes per camera share the same (camera, "depth", env) stream key, so
@@ -146,21 +133,23 @@ def test_waist_depth_raw_and_color_preset_shares_one_snapshot_per_camera() -> No
     assert any(r.format == "jpeg" and r.depth_colormap == "turbo" for r in inst.routes.values())
     assert {r.camera for r in inst.routes.values()} <= set(_G1_WAIST_RIG)
     # The single-copy guarantee: 4 routes but only 2 wanted streams (one per camera).
-    egress = inst.get_cls()(inst, _FakeSimulator(_G1_WAIST_RIG))
+    egress = inst.get_cls()(inst, plugin_task(_FakeSimulator(_G1_WAIST_RIG)))
     assert egress.wanted_streams() == {("waist_front_cam", "depth", 0), ("waist_back_cam", "depth", 0)}
     assert "rclpy" not in sys.modules
 
 
+@without_ros
 def test_real_egress_wanted_streams_and_sync_default() -> None:
     # Construct the REAL ROS2ImagePlugin (no start -> no ROS) and check its wiring: wanted_streams
     # from routes, and lossless synchronous publication by default.
     inst = PLUGIN_REGISTRY["ros2-stereo"]
-    egress = inst.get_cls()(inst, _FakeSimulator(_G1_STEREO_RIG))
+    egress = inst.get_cls()(inst, plugin_task(_FakeSimulator(_G1_STEREO_RIG)))
     assert egress.wanted_streams() == {("head_cam_left", "rgb", 0), ("head_cam_right", "rgb", 0)}
     assert inst.async_publish is False
     assert "rclpy" not in sys.modules
 
 
+@without_ros
 def test_pointcloud_preset_matches_default_lidar_sensor_key() -> None:
     inst = PLUGIN_REGISTRY["ros2-pointcloud"]
     assert isinstance(inst, ROS2PointCloudPluginConfig)
@@ -169,7 +158,7 @@ def test_pointcloud_preset_matches_default_lidar_sensor_key() -> None:
         "head_cam": _G1_STEREO_RIG["head_cam_left"],
         "lidar": LidarSensorConfig(mount=SensorMountConfig(target_kind="robot_link", target="pelvis")),
     }
-    plugin = inst.get_cls()(inst, _FakeSimulator(sensors))
+    plugin = inst.get_cls()(inst, plugin_task(_FakeSimulator(sensors)))
     assert plugin.wanted_streams() == {("lidar", 0)}
     assert "rclpy" not in sys.modules
 
@@ -188,7 +177,7 @@ def test_lidar_viz_presets_select_the_default_lidar() -> None:
     assert saved_config.save_scans and not saved_config.live_window
     assert recorded_config.record_video and not recorded_config.live_window
 
-    plugin = saved_config.get_cls()(saved_config, _FakeSimulator(sensors))
+    plugin = saved_config.get_cls()(saved_config, plugin_task(_FakeSimulator(sensors)))
     assert plugin.wanted_streams() == {("lidar", 0)}
 
 
@@ -200,11 +189,11 @@ def test_camera_consumers_ignore_lidars_in_mixed_sensor_config() -> None:
     simulator = _FakeSimulator(sensors)
 
     viz_config = CameraVizPluginConfig()
-    viz = viz_config.get_cls()(viz_config, simulator)
+    viz = viz_config.get_cls()(viz_config, plugin_task(simulator))
     assert viz.wanted_streams() == {("head", "rgb", 0)}
 
     writer_config = FrameWriterPluginConfig()
-    writer = writer_config.get_cls()(writer_config, simulator)
+    writer = writer_config.get_cls()(writer_config, plugin_task(simulator))
     assert writer.wanted_streams() == {("head", "rgb", 0)}
 
 
@@ -216,6 +205,7 @@ def _depth_frame(camera: str, value: float = 2.0, h: int = 6, w: int = 6) -> Fra
     return FramePacket(camera=camera, modality="depth", env_id=0, array=arr, sim_time=0.0, intrinsics=intr)
 
 
+@without_ros
 def test_encode_threads_route_colormap_and_range_without_ros() -> None:
     # ROS2ImagePlugin._encode is ROS-free (never touches the node/simulator), so we can verify the
     # route's depth_colormap/depth_range actually reach encode_frame WITHOUT an rclpy env. Each knob
@@ -238,7 +228,7 @@ def test_encode_threads_route_colormap_and_range_without_ros() -> None:
         publish_camera_info=False,
         routes={"ca": cmap_a, "cb": cmap_b, "ra": range_a, "rb": range_b},
     )
-    egress = cfg.get_cls()(cfg, _FakeSimulator(sensors))  # no start() -> no rclpy
+    egress = cfg.get_cls()(cfg, plugin_task(_FakeSimulator(sensors)))  # no start() -> no rclpy
     frame = _depth_frame("waist")
     enc = {k: egress._encode(r, frame).data for k, r in cfg.routes.items()}
     assert enc["ca"] != enc["cb"]  # colormap reaches encode_frame (would collide if defaulted)

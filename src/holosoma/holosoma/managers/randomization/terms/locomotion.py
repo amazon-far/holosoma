@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any, Literal
 
 import torch
 from loguru import logger
 
 from holosoma.config_types.randomization import BaseComRange
-from holosoma.managers.action.terms.joint_control import JointPositionActionTerm
+from holosoma.managers.action.terms.joint_control import JointPositionActionTerm, JointPositionTargetActionTerm
 from holosoma.managers.randomization.base import RandomizationTermBase
 from holosoma.managers.randomization.exceptions import RandomizerNotSupportedError
 from holosoma.managers.randomization.terms._shared import (
@@ -22,29 +22,42 @@ from holosoma.utils.sampler import DistributionLike, DistributionSpec, TermSampl
 from holosoma.utils.simulator_config import SimulatorType
 
 
-def _get_joint_action_term(env: Any) -> JointPositionActionTerm | None:
-    """Return the joint-position action term registered with the action manager."""
+def _get_joint_action_term(env: Any, feature: str | None = None) -> JointPositionActionTerm | None:
+    """Return the explicit-torque joint action term registered with the action manager, or ``None``.
+
+    With ``feature``, raise if the joint action term uses the simulator's native drive instead.
+    """
     action_manager = getattr(env, "action_manager", None)
     if action_manager is None:
         return None
 
-    get_term = getattr(action_manager, "get_term", None)
-    if callable(get_term):
-        term = get_term("joint_control")
+    for term in _action_terms(action_manager):
+        if feature is not None and isinstance(term, JointPositionTargetActionTerm):
+            raise ValueError(
+                f"{feature} needs JointPositionActionTerm; JointPositionTargetActionTerm uses the native drive"
+            )
         if isinstance(term, JointPositionActionTerm):
             return term
-
-    iter_terms = getattr(action_manager, "iter_terms", None)
-    if callable(iter_terms):
-        for _, term in iter_terms():
-            if isinstance(term, JointPositionActionTerm):
-                return term
-
     return None
 
 
+def _action_terms(action_manager: Any) -> Iterator[Any]:
+    """The ``joint_control`` term first, then every term, in the action manager's order."""
+    get_term = getattr(action_manager, "get_term", None)
+    if callable(get_term):
+        yield get_term("joint_control")
+    iter_terms = getattr(action_manager, "iter_terms", None)
+    if callable(iter_terms):
+        for _, term in iter_terms():
+            yield term
+
+
 class PushRandomizerState(RandomizationTermBase):
-    """Stateful randomizer that owns push scheduling buffers and counters."""
+    """Stateful randomizer that owns push scheduling buffers and counters, and applies the pushes.
+
+    A push draws a base velocity uniformly within ``±max_push_vel`` per component. With 2 components it
+    replaces the planar linear velocity; with 6 it is added to the full twist.
+    """
 
     def __init__(self, cfg: Any, env: Any):
         super().__init__(cfg, env)
@@ -66,6 +79,8 @@ class PushRandomizerState(RandomizationTermBase):
         self.push_interval_s: torch.Tensor | None = None
         self.push_robot_counter: torch.Tensor | None = None
         self.push_robot_plot_counter: torch.Tensor | None = None
+        self.push_count: torch.Tensor | None = None
+        """Pushes each env has had this episode; keys each push's draw so pushes within an episode differ."""
 
     def setup(self, sampler: TermSampler) -> None:
         env = self.env
@@ -75,6 +90,7 @@ class PushRandomizerState(RandomizationTermBase):
         self.push_interval_s = torch.zeros(num_envs, dtype=torch.float32, device=device)
         self.push_robot_counter = torch.zeros(num_envs, dtype=torch.int, device=device)
         self.push_robot_plot_counter = torch.zeros(num_envs, dtype=torch.int, device=device)
+        self.push_count = torch.zeros(num_envs, dtype=torch.long, device=device)
 
         all_ids = torch.arange(num_envs, device=device, dtype=torch.long)
         self._resample_intervals(all_ids, sampler)
@@ -87,6 +103,8 @@ class PushRandomizerState(RandomizationTermBase):
             return
         self.push_robot_counter[idx] = 0
         self.push_robot_plot_counter[idx] = 0
+        if self.push_count is not None:
+            self.push_count[idx] = 0
 
     def step(self, sampler: TermSampler) -> None:
         if not self.enabled:
@@ -138,6 +156,21 @@ class PushRandomizerState(RandomizationTermBase):
     def max_push_vel(self) -> torch.Tensor:
         return self._max_push_vel_tensor
 
+    def push(self, env_ids: torch.Tensor, sampler: TermSampler) -> None:
+        """Push ``env_ids`` by a random base velocity drawn from ``sampler``."""
+        if env_ids.numel() == 0 or self.push_count is None:
+            return
+        n = self._max_push_vel_tensor.numel()
+        coords = (self.push_count[env_ids, None], torch.arange(n)[None, :])
+        unit = sampler.draw([-1.0, 1.0], env_ids=env_ids, coords=coords, device=self.env.device)
+        push_vel = unit * self._max_push_vel_tensor.unsqueeze(0)
+        self.push_count[env_ids] += 1
+        sim = self.env.simulator
+        if n == 6:
+            sim.robot_root_states[env_ids, 7 : 7 + n] += push_vel
+        else:
+            sim.robot_root_states[env_ids, 7 : 7 + n] = push_vel
+
     def _resample_intervals(self, env_ids: torch.Tensor, sampler: TermSampler) -> None:
         if self.push_interval_s is None:
             return
@@ -150,8 +183,8 @@ class PushRandomizerState(RandomizationTermBase):
 
     def _set_max_push_tensor(self, values: Sequence[float]) -> None:
         tensor = torch.as_tensor(values, dtype=torch.float32, device=self.env.device).flatten()
-        if tensor.numel() == 0:
-            raise ValueError("max_push_vel must contain at least one value.")
+        if tensor.numel() not in (2, 6):
+            raise ValueError(f"max_push_vel needs 2 (planar) or 6 (twist) components, got {tensor.numel()}.")
         self._max_push_vel_tensor = tensor.clone()
 
 
@@ -194,7 +227,8 @@ class ActuatorRandomizerState(RandomizationTermBase):
         self.kd_scale = torch.ones(num_envs, num_dof, dtype=torch.float32, device=device)
         self.rfi_lim_scale = torch.ones(num_envs, num_dof, dtype=torch.float32, device=device)
 
-        term = _get_joint_action_term(env)
+        feature = "ActuatorRandomizerState with enable_pd_gain or enable_rfi_lim"
+        term = _get_joint_action_term(env, feature if self.enable_pd_gain or self.enable_rfi_lim else None)
         if term is not None:
             term.attach_actuator_scales(self.kp_scale, self.kd_scale, self.rfi_lim_scale)
         else:
@@ -290,7 +324,7 @@ def setup_action_delay_buffers(
 
 def setup_torque_rfi(env: Any, sampler: TermSampler, *, enabled: bool = False, rfi_lim: float = 0.1, **_: Any) -> None:
     """Configure torque RFI at startup."""
-    term = _get_joint_action_term(env)
+    term = _get_joint_action_term(env, "Torque RFI" if enabled else None)
     env._pending_torque_rfi = (bool(enabled), float(rfi_lim))
     if term is None:
         return
@@ -327,6 +361,55 @@ def setup_dof_pos_bias(
     env.default_dof_pos = env.default_dof_pos_base + default_dof_pos_bias
 
 
+def randomize_spawn(
+    env: Any,
+    env_ids: Sequence[int] | torch.Tensor | None,
+    *,
+    sampler: TermSampler,
+    base_vel_range: float = 0.5,
+    **_: Any,
+) -> None:
+    """Randomize the reset spawn: offset XY on custom-origin terrains and draw the base velocity in ``±base_vel_range``.
+
+    The offset follows the terrain's ``spawn`` settings (``xy_offset_range``, ``query_terrain_height``). It runs
+    after the task's reset writes the robot state, so resets to explicit ``target_states`` are randomized too.
+    """
+    idx = _ensure_env_ids_tensor(env, env_ids)
+    if idx.numel() == 0 or env.robot_config.asset.fix_base_link:
+        return
+    root_states = env.simulator.robot_root_states
+    terrain_state = env.terrain_manager.get_state("locomotion_terrain")
+    if terrain_state.custom_origins:
+        spawn_cfg = env.terrain_manager.cfg.terrain_term.spawn
+        xy_range = [-spawn_cfg.xy_offset_range, spawn_cfg.xy_offset_range]
+        xy_offsets = sampler.draw(xy_range, env_ids=idx, coords=(0, torch.arange(2)[None, :]), device=env.device)
+        if spawn_cfg.query_terrain_height:
+            new_xy = root_states[idx, :2] + xy_offsets
+            terrain_heights = terrain_state.query_terrain_heights(
+                new_xy,
+                use_grid_sampling=spawn_cfg.use_grid_sampling,
+                grid_size=spawn_cfg.grid_size,
+                grid_spacing=spawn_cfg.grid_spacing,
+            )
+            new_z = terrain_heights + env.robot_config.init_state.position[2]
+            root_states[idx, :3] = torch.cat([new_xy, new_z.unsqueeze(1)], dim=1)
+        else:
+            root_states[idx, :2] += xy_offsets
+    # [7:10]: lin vel, [10:13]: ang vel
+    vel_range = [-base_vel_range, base_vel_range]
+    root_states[idx, 7:13] = sampler.draw(
+        vel_range, env_ids=idx, coords=(1, torch.arange(6)[None, :]), device=env.device
+    )
+
+
+def _require_floating_base_for_pushes(env: Any, state: PushRandomizerState) -> None:
+    if state.enabled and env.robot_config.asset.fix_base_link:
+        raise ValueError(
+            "push_robots changes root velocity and requires a floating base (robot.asset.fix_base_link is True); "
+            "disable the push randomizer for this robot"
+        )
+
+
 def randomize_push_schedule(
     env: Any,
     env_ids: Sequence[int] | torch.Tensor | None,
@@ -343,7 +426,7 @@ def randomize_push_schedule(
         raise AttributeError("PushRandomizerState is not registered with the randomization manager.")
 
     state.configure(enabled=enabled, push_interval_s=push_interval_s, max_push_vel=max_push_vel)
-    env._max_push_vel = state.max_push_vel.clone()
+    _require_floating_base_for_pushes(env, state)
 
     if not state.enabled:
         return
@@ -373,7 +456,7 @@ def randomize_pd_gains(
     sampler through); otherwise it draws directly.
     """
     state = env.randomization_manager.get_state("actuator_randomizer_state")
-    term = _get_joint_action_term(env)
+    term = _get_joint_action_term(env, "PD-gain randomization" if enabled else None)
     if state is None:
         if term is None:
             logger.warning("JointPositionActionTerm not found; PD gain randomization skipped.")
@@ -415,7 +498,7 @@ def randomize_rfi_limits(
     bound sampler.
     """
     state = env.randomization_manager.get_state("actuator_randomizer_state")
-    term = _get_joint_action_term(env)
+    term = _get_joint_action_term(env, "RFI randomization" if enabled else None)
     if state is None:
         if term is None:
             logger.warning("JointPositionActionTerm not found; RFI randomization skipped.")
@@ -455,29 +538,21 @@ def randomize_action_delay(
     """
     if enabled is not None:
         env._randomize_ctrl_delay = bool(enabled)
-    elif not hasattr(env, "_randomize_ctrl_delay"):
-        raise AttributeError(
-            "randomize_action_delay() requires setup_action_delay_buffers to run before it can infer 'enabled'."
-        )
 
     if ctrl_delay_step_range is not None:
         env._ctrl_delay_step_range = list(ctrl_delay_step_range)
-    elif not hasattr(env, "_ctrl_delay_step_range"):
+
+    if not env._randomize_ctrl_delay:
+        return
+    if not hasattr(env, "_ctrl_delay_step_range"):
         raise AttributeError(
             "randomize_action_delay() requires setup_action_delay_buffers "
             "to run before it can infer ctrl_delay_step_range."
         )
 
-    if not env._randomize_ctrl_delay:
-        return
-
     idx = _ensure_env_ids_tensor(env, env_ids)
     if idx.numel() == 0:
         return
-
-    # Reset action queue in the action manager
-    if hasattr(env.action_manager, "action_queue"):
-        env.action_manager.action_queue[idx] *= 0.0
 
     delay_low = int(env._ctrl_delay_step_range[0])
     delay_high = int(env._ctrl_delay_step_range[1])
@@ -525,6 +600,24 @@ def randomize_dof_state(
     env.simulator.dof_vel[idx] = sampler.draw(joint_vel_range, env_ids=idx, coords=(2, dof_ids), device=env.device)
 
 
+def _resolve_one_body(env: Any, spec: str, *, what: str) -> str:
+    """Resolve an exact body name or tag to exactly one body through the task's robot resolver."""
+    names: list[str] = env.robot_names.resolve_body_names([spec])
+    if len(names) != 1:
+        raise ValueError(f"{what} targets one body; {spec!r} resolved to {names}")
+    return names[0]
+
+
+def _robot_body_id_map(simulator: Any) -> dict[str, int]:
+    """Map canonical robot body names to backend-native IDs for one operation."""
+    if len(simulator.body_names) != len(simulator.body_ids):
+        raise RuntimeError(
+            f"Robot body name/ID mappings have different lengths: "
+            f"{len(simulator.body_names)} names and {len(simulator.body_ids)} IDs."
+        )
+    return dict(zip(simulator.body_names, simulator.body_ids, strict=False))
+
+
 @mujoco_required_field("body_ipos")
 def randomize_base_com_startup(
     env: Any,
@@ -532,19 +625,17 @@ def randomize_base_com_startup(
     *,
     sampler: TermSampler,
     base_com_range: BaseComRange | dict[str, DistributionLike],
+    body: str = "#base",
     enabled: bool = True,
     **_: Any,
 ) -> None:
-    """Randomize base (torso) center of mass.
+    """Add sampled offsets in metres to one body's center of mass at startup.
 
-    Note: Uses ADDITION operation to offset CoM position (e.g., x: [-0.01, 0.01] m).
-
-    ``base_com_range`` is a :class:`BaseComRange` (or an equivalent ``{x, y, z}`` dict); each axis is a
-    ``[lo, hi]`` pair (uniform) or a ``{kind, low, high, mean, std}`` spec dict —
-    honored identically on ALL backends (MuJoCo ``randomize_field``, IsaacSim
-    project-owned ``randomize_body_com``), all via the shared keyed
-    :meth:`holosoma.utils.sampler.TermSampler.draw`. A gaussian spec is a truncated normal on
-    ``[lo, hi]``; log_uniform requires positive bounds.
+    ``body`` is an exact name or tag resolving to one body; the default is ``"#base"``.
+    ``base_com_range`` is a :class:`BaseComRange` or equivalent ``{x, y, z}`` dict. Each axis accepts
+    a uniform ``[low, high]`` range or a :class:`DistributionSpec` value. Gaussian draws are truncated
+    to the bounds; log-uniform bounds must be positive. All backends use the supplied keyed sampler.
+    Inertia is preserved. ``enabled=False`` skips the operation.
     """
     if isinstance(base_com_range, BaseComRange):
         base_com_range = {"x": base_com_range.x, "y": base_com_range.y, "z": base_com_range.z}
@@ -561,6 +652,8 @@ def randomize_base_com_startup(
     )
 
     simulator = env.simulator
+    base_name = _resolve_one_body(env, body, what="base CoM DR")
+    base_body_id = _robot_body_id_map(simulator)[base_name]
 
     idx = _ensure_env_ids_tensor(env, env_ids)
     if idx.numel() == 0:
@@ -573,12 +666,11 @@ def randomize_base_com_startup(
             raise RuntimeError("IsaacSim base COM randomization requires isaaclab.") from exc
         from holosoma.simulator.isaacsim.events import randomize_body_com
 
-        torso_name = env.robot_config.torso_name
         env_ids_cpu = idx.to(device="cpu", dtype=torch.long)
 
         # One spec per axis (x, y, z).
         specs = [DistributionSpec.parse(base_com_range[axis]) for axis in ("x", "y", "z")]
-        asset_cfg = SceneEntityCfg("robot", body_names=[torso_name])
+        asset_cfg = SceneEntityCfg("robot", body_ids=[base_body_id])
         asset_cfg.resolve(simulator.scene)  # Required to avoid applying randomization to all bodies
         randomize_body_com(
             simulator,
@@ -600,7 +692,7 @@ def randomize_base_com_startup(
             ranges=base_com_range_remapped,
             sampler=sampler,
             env_ids=idx,
-            entity_names=[env.robot_config.torso_name],
+            entity_ids=torch.tensor([base_body_id], device=simulator.sim_device),
             entity_type="body",
             operation="add",
         )
@@ -618,8 +710,10 @@ def randomize_mass_startup(
     *,
     sampler: TermSampler,
     enable_link_mass: bool = True,
+    link_bodies: Sequence[str] = (),
     link_mass_range: DistributionLike = (1.0, 1.0),
     enable_base_mass: bool = True,
+    base_body: str = "#base",
     added_mass_range: DistributionLike = (0.0, 0.0),
     enabled: bool = True,
     recompute_inertia: bool = True,
@@ -627,21 +721,16 @@ def randomize_mass_startup(
 ) -> None:
     """Randomize link and base masses at startup.
 
-    Note: link_mass_range uses SCALING (e.g., 0.9-1.2 = 90-120% of original),
-          added_mass_range uses ADDITION (e.g., -1.0 to 3.0 kg offset).
+    ``link_mass_range`` scales ``link_bodies``; supply exact names or tags when ``enable_link_mass``.
+    ``added_mass_range`` adds kilograms to ``base_body``, which must resolve to one body when
+    ``enable_base_mass``. The default base is ``"#base"``. Scaling runs before addition.
 
-    ``recompute_inertia`` (default True): each body's inertia is rescaled by the SAME factor its mass
-    changed by (``m_after / m_before``), identically on all backends (explicit multiplicative ratio —
-    NOT a from-geometry recompute — so it commutes with a separate inertia DR term). This mirrors the
-    object mass term's contract. When False, mass changes and inertia is left untouched.
+    With ``recompute_inertia=True``, each mass change scales inertia by ``m_after / m_before``.
+    False preserves inertia. ``enabled=False`` skips both operations.
 
-    Each range is a config range value — a ``[lo, hi]`` pair (uniform) or a ``{kind, low, high, mean, std}``
-    spec dict — honored identically on ALL backends (MuJoCo
-    ``randomize_field``, IsaacSim via the project-owned ``randomize_rigid_body_mass``), all via the
-    shared keyed :meth:`holosoma.utils.sampler.TermSampler.draw`. A gaussian spec is a truncated normal
-    on ``[lo, hi]``; log_uniform requires positive bounds (so it suits the scale operation,
-    ``link_mass_range``, and by design RAISES on a signed ``added_mass_range`` rather than silently
-    mis-sampling).
+    Ranges accept uniform ``[low, high]`` pairs or :class:`DistributionSpec` values. Gaussian draws
+    are truncated to the bounds; log-uniform bounds must be positive, including for additive ranges.
+    All backends use the supplied keyed sampler.
     """
     if not enabled:
         return
@@ -653,10 +742,24 @@ def randomize_mass_startup(
     )
 
     simulator = env.simulator
+    if enable_link_mass and not link_bodies:
+        raise ValueError(
+            "randomize_mass_startup: enable_link_mass=True requires link_bodies; list the link body names "
+            "(exact names or #tags) to scale in the term params."
+        )
+    link_names: list[str] = env.robot_names.resolve_body_names(link_bodies) if enable_link_mass else []
+    base_name = _resolve_one_body(env, base_body, what="base mass DR") if enable_base_mass else None
+    # Validate both distributions before changing any masses.
+    if enable_link_mass:
+        link_mass_range = DistributionSpec.parse(link_mass_range)
+    if enable_base_mass:
+        added_mass_range = DistributionSpec.parse(added_mass_range)
+
     idx = _ensure_env_ids_tensor(env, env_ids)
     if idx.numel() == 0:
         return
 
+    body_id_by_name = _robot_body_id_map(simulator) if link_names or base_name is not None else {}
     env._randomize_link_mass = bool(enable_link_mass)
     env._randomize_base_mass = bool(enable_base_mass)
 
@@ -670,8 +773,8 @@ def randomize_mass_startup(
 
         env_ids_cpu = idx.to(device="cpu", dtype=torch.long)
 
-        if enable_link_mass:
-            asset_cfg = SceneEntityCfg("robot", body_names=env.robot_config.randomize_link_body_names)
+        if link_names:
+            asset_cfg = SceneEntityCfg("robot", body_ids=[body_id_by_name[name] for name in link_names])
             asset_cfg.resolve(simulator.scene)  # Required to avoid applying randomization to all bodies
             randomize_rigid_body_mass(
                 simulator,
@@ -683,8 +786,8 @@ def randomize_mass_startup(
                 recompute_inertia=recompute_inertia,
             )
 
-        if enable_base_mass:
-            asset_cfg = SceneEntityCfg("robot", body_names=[env.robot_config.torso_name])
+        if base_name is not None:
+            asset_cfg = SceneEntityCfg("robot", body_ids=[body_id_by_name[base_name]])
             asset_cfg.resolve(simulator.scene)  # Required to avoid applying randomization to all bodies
             randomize_rigid_body_mass(
                 simulator,
@@ -700,7 +803,6 @@ def randomize_mass_startup(
         from holosoma.simulator.mujoco.backends.randomization import (
             _field_view,
             randomize_field,
-            resolve_entity_ids,
             scale_inertia_by_mass_ratio,
         )
 
@@ -713,7 +815,7 @@ def randomize_mass_startup(
             # same bodies, and snapshot mass BEFORE so the ratio matches the exact write this produced
             # (mirrors the object mass term + the IsaacSim explicit m_after/m_before scale).
             body_ids = torch.tensor(
-                resolve_entity_ids(simulator.backend.model, list(names), "body"),
+                [body_id_by_name[name] for name in names],
                 device=simulator.sim_device,
                 dtype=torch.long,
             )
@@ -732,13 +834,11 @@ def randomize_mass_startup(
                 scale_inertia_by_mass_ratio(simulator, body_ids, mass_before)
 
         # each range is a pair or spec dict, passed to randomize_field which builds the spec.
-        if enable_link_mass:
+        if link_names:
+            _mass_write(link_names, link_mass_range, operation="scale", axis_base=0)  # link-scale stream
+        if base_name is not None:
             _mass_write(
-                env.robot_config.randomize_link_body_names, link_mass_range, operation="scale", axis_base=0
-            )  # link-scale stream
-        if enable_base_mass:
-            _mass_write(
-                [env.robot_config.torso_name], added_mass_range, operation="add", axis_base=1
+                [base_name], added_mass_range, operation="add", axis_base=1
             )  # base-add stream (distinct from link-scale)
 
     else:  # pragma: no cover - defensive
@@ -912,7 +1012,7 @@ def configure_torque_rfi(
     state = env.randomization_manager.get_state("actuator_randomizer_state")
     if state is not None:
         state.enable_rfi_lim = enabled_flag
-    term = _get_joint_action_term(env)
+    term = _get_joint_action_term(env, "Torque RFI" if enabled_flag else None)
     if term is not None:
         term.configure_torque_rfi(enabled=enabled_flag, rfi_lim=rfi_limit)
 
@@ -932,6 +1032,7 @@ def apply_pushes(
         raise AttributeError("PushRandomizerState is not registered with the randomization manager.")
 
     state.configure(enabled=enabled, push_interval_s=push_interval_s, max_push_vel=max_push_vel)
+    _require_floating_base_for_pushes(env, state)
     env._push_robots_enabled = state.enabled
 
     if env.is_evaluating or not state.enabled:
@@ -943,5 +1044,4 @@ def apply_pushes(
 
     state.zero_counters(push_robot_env_ids)
     state.resample(push_robot_env_ids, sampler)
-    env._max_push_vel = state.max_push_vel.clone()
-    env._push_robots(push_robot_env_ids)
+    state.push(push_robot_env_ids, sampler)

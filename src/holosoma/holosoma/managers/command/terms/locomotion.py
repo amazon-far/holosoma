@@ -107,8 +107,7 @@ class LocomotionCommand(CommandTermBase):
 
         if self.stand_prob > 0.0:
             stand_mask = torch.rand(env_ids.shape[0], device=device) <= self.stand_prob
-            if stand_mask.any():
-                commands[env_ids[stand_mask], :3] = 0.0
+            commands[env_ids, :3] = commands[env_ids, :3].masked_fill(stand_mask.unsqueeze(1), 0.0)
 
     def _ensure_index_tensor(self, env_ids: torch.Tensor | Sequence[int] | None) -> torch.Tensor:
         if env_ids is None:
@@ -134,6 +133,7 @@ class LocomotionGait(CommandTermBase):
         self.gait_freq: torch.Tensor | None = None
         self.phase_dt: torch.Tensor | None = None
         self.mean_gait_freq: float = 1.0 / self.gait_period
+        self._in_eval_mode = False
 
     def setup(self) -> None:
         env = self.env
@@ -145,7 +145,7 @@ class LocomotionGait(CommandTermBase):
         self.gait_freq = torch.zeros((num_envs, 1), dtype=torch.float32, device=device)
         self.phase_dt = torch.zeros((num_envs, 1), dtype=torch.float32, device=device)
 
-        self._initialize_indices(None, evaluating=env.is_evaluating)
+        self.set_eval_mode(env.is_evaluating)
 
     def reset(self, env_ids: torch.Tensor | None) -> None:
         self._initialize_indices(env_ids, evaluating=self.env.is_evaluating)
@@ -155,6 +155,8 @@ class LocomotionGait(CommandTermBase):
             return
 
         env = self.env
+        if env.is_evaluating and not self._in_eval_mode:
+            self.set_eval_mode(True)
         phase_tp1 = env.episode_length_buf.unsqueeze(1) * self.phase_dt + self.phase_offset
         self.phase.copy_(torch.fmod(phase_tp1 + torch.pi, 2 * torch.pi) - torch.pi)
 
@@ -166,13 +168,12 @@ class LocomotionGait(CommandTermBase):
             torch.linalg.norm(command_tensor[:, :2], dim=1) < 0.01,
             torch.abs(command_tensor[:, 2]) < 0.01,
         )
-        if stand_mask.any():
-            self.phase[stand_mask] = torch.full(
-                (int(stand_mask.sum().item()), 2), self.stand_phase_value, device=env.device
-            )
+        self.phase.masked_fill_(stand_mask.unsqueeze(1), self.stand_phase_value)
 
     def set_eval_mode(self, evaluating: bool) -> None:
+        """Re-initialize every env's phase offset and frequency for evaluation or training."""
         self._initialize_indices(None, evaluating=evaluating)
+        self._in_eval_mode = evaluating
 
     def resample_frequency(self, env_ids: torch.Tensor) -> None:
         if self.gait_freq is None or self.phase_dt is None:

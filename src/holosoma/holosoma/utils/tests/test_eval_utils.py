@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import io
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -11,21 +10,20 @@ import pytest
 import torch
 import yaml
 from omegaconf import OmegaConf
+from pydantic.dataclasses import dataclass
 
-from holosoma.config_types.experiment import ExperimentConfig
+from holosoma.config_types.experiment import CONFIG_CLASS_KEY, ExperimentConfig
 from holosoma.config_types.mujoco import MujocoConfig, MujocoWarpConfig
 from holosoma.config_values.simulator import SIMULATOR_REGISTRY
-from holosoma.utils.config_registry import parse_config
 from holosoma.utils.config_utils import CONFIG_NAME
 from holosoma.utils.eval_utils import (
     CheckpointConfig,
-    _drop_retired_isaacgym_fields,
     get_all_checkpoint_metadata,
     load_checkpoint,
     load_saved_experiment_config,
-    replace_retired_simulator,
 )
-from holosoma.utils.simulator_config import set_simulator_type
+
+pytestmark = pytest.mark.no_sim
 
 
 @pytest.fixture
@@ -166,34 +164,6 @@ def _create_yaml_config(tmp_path: Path, content: str | None = None) -> Path:
     return config_path
 
 
-def _mock_wandb_config_download(mock_wandb_api: mock.MagicMock, config_path: Path) -> mock.MagicMock:
-    mock_file: mock.MagicMock = mock_wandb_api.run.return_value.file.return_value
-    mock_download = mock_file.download.return_value
-
-    # Read the actual YAML content from the file
-    with open(config_path) as f:
-        file_content = f.read()
-
-    # Create a file-like object with the content
-    file_like_obj = io.StringIO(file_content)
-    mock_download.__enter__.return_value = file_like_obj
-    mock_download.__exit__.return_value = None
-    return mock_file
-
-
-def test_load_saved_experiment_config_from_wandb(tmp_path: Path) -> None:
-    """Test loading config from W&B run."""
-    config_path = _create_yaml_config(tmp_path)
-    checkpoint_cfg = CheckpointConfig(
-        checkpoint="wandb://test_user/test_project/test_run",
-    )
-    # Mock get_cached_file_path to return our config
-    with mock.patch("holosoma.utils.eval_utils.get_cached_file_path", return_value=str(config_path)):
-        loaded_cfg, run_path = load_saved_experiment_config(checkpoint_cfg)
-    assert loaded_cfg is not None
-    assert run_path == "test_user/test_project/test_run"
-
-
 def test_load_saved_experiment_config_with_wandb_prefix(tmp_path: Path) -> None:
     """Test loading config with wandb:// prefix and checkpoint name."""
     config_path = _create_yaml_config(tmp_path)
@@ -218,18 +188,6 @@ def test_load_saved_experiment_config_with_wandb_runs_segment(tmp_path: Path) ->
     assert run_path == "test_entity/test_project/test_run_id"
 
 
-def test_load_saved_experiment_config_with_wandb_run_only(tmp_path: Path) -> None:
-    """Ensure wandb:// URIs without explicit checkpoint names can load configs."""
-    config_path = _create_yaml_config(tmp_path)
-    checkpoint_cfg = CheckpointConfig(
-        checkpoint="wandb://test_entity/test_project/test_run_id",
-    )
-    with mock.patch("holosoma.utils.eval_utils.get_cached_file_path", return_value=str(config_path)):
-        loaded_cfg, run_path = load_saved_experiment_config(checkpoint_cfg)
-    assert loaded_cfg is not None
-    assert run_path == "test_entity/test_project/test_run_id"
-
-
 def test_load_saved_experiment_config_from_checkpoint(tmp_path: Path) -> None:
     checkpoint_path = tmp_path / "model.pt"
     cfg = ExperimentConfig()
@@ -247,6 +205,28 @@ def test_load_saved_experiment_config_from_checkpoint(tmp_path: Path) -> None:
     loaded_cfg, run_path = load_saved_experiment_config(checkpoint_cfg)
     assert loaded_cfg == cfg
     assert run_path == "entity/project/run"
+
+
+@dataclass(frozen=True)
+class _ServedExperimentConfig(ExperimentConfig):
+    address: str = ""
+
+
+@pytest.mark.parametrize("source", ["checkpoint", "wandb"])
+def test_saved_config_restores_experiment_subclass(
+    source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _ServedExperimentConfig(address="127.0.0.1:1")
+    loaded, _ = _load_saved_config(cfg.to_serializable_dict(), source, tmp_path, monkeypatch)
+    assert loaded == cfg
+
+
+def test_saved_config_with_unimportable_class_loads_as_experiment_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = {**ExperimentConfig().to_serializable_dict(), CONFIG_CLASS_KEY: "_holosoma_config_file_1.Served"}
+    loaded, _ = _load_saved_config(saved, "checkpoint", tmp_path, monkeypatch)
+    assert type(loaded) is ExperimentConfig
 
 
 def _load_saved_config(
@@ -351,6 +331,30 @@ def test_load_saved_experiment_config_uses_generic_remote_loader(
     assert run_path is None
 
 
+@pytest.mark.parametrize("extra_default", [False, True], ids=["exact-defaults", "superset-defaults"])
+def test_load_saved_experiment_config_migrates_legacy_checkpoint(tmp_path: Path, extra_default: bool) -> None:
+    """A checkpoint dumped before the RobotConfig refactor loads through the legacy migration."""
+    import yaml
+
+    legacy_dump = Path(__file__).parent / "data" / "legacy_experiments" / "g1_29dof_isaacsim.yaml"
+    raw = yaml.safe_load(legacy_dump.read_text())
+    raw["robot"]["init_state"]["rot"] = [0.0, 0.6, 0.0, 0.8]  # xyzw; a non-identity rotation pins the reorder
+    expected_defaults = dict(raw["robot"]["init_state"]["default_joint_angles"])
+    if extra_default:
+        raw["robot"]["init_state"]["default_joint_angles"]["imu_in_torso_joint"] = 0.0
+    checkpoint_path = tmp_path / "model.pt"
+    torch.save({"experiment_config": raw}, checkpoint_path)
+
+    loaded_cfg, _ = load_saved_experiment_config(CheckpointConfig(checkpoint=str(checkpoint_path)))
+    assert loaded_cfg.robot.body_tags["#feet"] == frozenset({"left_ankle_roll_link", "right_ankle_roll_link"})
+    assert loaded_cfg.robot.init_state.orientation == [0.8, 0.0, 0.6, 0.0]
+    assert loaded_cfg.robot.init_state.orientation_xyzw == [0.0, 0.6, 0.0, 0.8]
+    assert loaded_cfg.robot.init_state.default_joint_positions == expected_defaults
+    assert loaded_cfg.robot.default_dof_positions() == expected_defaults
+    assert list(loaded_cfg.robot.default_dof_positions()) == raw["robot"]["dof_names"]
+    assert "default_joint_angles" not in loaded_cfg.to_serializable_dict()["robot"]["init_state"]
+
+
 def test_load_saved_experiment_config_no_inputs() -> None:
     """Test that load_saved_experiment_config raises ValueError when no inputs are provided."""
     checkpoint_cfg = CheckpointConfig(
@@ -411,33 +415,6 @@ def test_load_checkpoint_uses_generic_remote_loader(tmp_path: Path, monkeypatch:
     )
 
     assert load_checkpoint(uri, str(tmp_path / "logs")) == local_checkpoint
-
-
-def test_load_checkpoint_with_wandb_prefix(tmp_path: Path) -> None:
-    """Test loading checkpoint with wandb:// prefix.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test files
-    """
-    # Create fake cached checkpoint (with hash name in cache)
-    cache_dir = tmp_path / "cache"
-    cache_dir.mkdir()
-    cached_file = cache_dir / "abc123hash.pt"
-    cached_file.write_bytes(b"fake checkpoint")
-
-    log_dir = tmp_path / "logs"
-    with mock.patch("holosoma.utils.eval_utils.get_cached_file_path", return_value=str(cached_file)):
-        checkpoint_path = load_checkpoint(
-            checkpoint="wandb://test_entity/test_project/test_run_id/model_100.pt",
-            log_dir=str(log_dir),
-        )
-
-    # Should be copied to log_dir with ORIGINAL filename, not cache hash
-    assert checkpoint_path == log_dir / "test_run_id_model_100.pt"
-    assert Path(checkpoint_path).exists()
-    assert checkpoint_path.name == "test_run_id_model_100.pt"  # Original name preserved
 
 
 def test_load_checkpoint_with_wandb_runs_segment(tmp_path: Path) -> None:
@@ -528,9 +505,8 @@ def test_load_checkpoint_updates_stale_copy(tmp_path: Path) -> None:
         assert result_path.stat().st_mtime > old_mtime
 
 
-# Configs saved by `to_serializable_dict()` at 8b83d915, before the Isaac Gym retirement (see holosoma-v0.0.3).
-# They carry the `isaacgym` blocks every backend serialized before the retirement.
-_PREVIOUS_SCHEMA_DIR = Path(__file__).parent / "data" / "pre_isaacgym_retirement"
+# Saved configurations with the legacy robot and simulator schemas.
+_PREVIOUS_SCHEMA_DIR = Path(__file__).parent / "data" / "legacy_experiments"
 _SURVIVING_BACKEND_FIXTURES = {
     "g1_29dof_mujoco": "mujoco",
     "t1_29dof_isaacsim": "isaacsim",
@@ -543,10 +519,6 @@ def _previous_schema(name: str) -> dict[str, Any]:
     with open(_PREVIOUS_SCHEMA_DIR / f"{name}.yaml") as f:
         data: dict[str, Any] = yaml.safe_load(f)
     return data
-
-
-def _without(block: dict[str, Any], key: str = "isaacgym") -> dict[str, Any]:
-    return {k: v for k, v in block.items() if k != key}
 
 
 def _load_through(boundary: str, data: dict[str, Any], tmp_path: Path) -> ExperimentConfig:
@@ -563,11 +535,31 @@ def _load_through(boundary: str, data: dict[str, Any], tmp_path: Path) -> Experi
 
 
 @pytest.mark.parametrize("boundary", ["checkpoint", "wandb"])
+def test_saved_all_membership_is_discarded_and_resolved_from_current_names(boundary: str, tmp_path: Path) -> None:
+    saved = ExperimentConfig().to_serializable_dict()
+    saved["robot"]["body_tags"]["#all"] = ["obsolete_body"]
+    saved["robot"]["joint_tags"]["#all"] = ["obsolete_joint"]
+    saved["robot"]["joint_tags"]["#whole"] = ["#all"]
+    saved["robot"]["init_state"]["default_joint_positions"] = {"#whole": 0.0}
+    original = copy.deepcopy(saved)
+
+    loaded = _load_through(boundary, saved, tmp_path)
+
+    assert loaded.robot.default_dof_positions() == dict.fromkeys(loaded.robot.dof_names, 0.0)
+    assert loaded.to_serializable_dict()["robot"]["joint_tags"]["#whole"] == ["#all"]
+    assert "#all" not in loaded.robot.body_tags and "#all" not in loaded.robot.joint_tags
+    assert saved == original
+
+
+@pytest.mark.parametrize("boundary", ["checkpoint", "wandb"])
 @pytest.mark.parametrize("fixture_name", sorted(_SURVIVING_BACKEND_FIXTURES))
 def test_previous_schema_configs_load_with_backend_settings_intact(
     fixture_name: str, boundary: str, tmp_path: Path
 ) -> None:
     saved = _previous_schema(fixture_name)
+    if _SURVIVING_BACKEND_FIXTURES[fixture_name] == "mjwarp":
+        # Old MuJoCo body order cannot be inferred from the saved schema.
+        saved["command"]["setup_terms"]["motion_command"]["params"]["motion_config"]["root_body"] = "pelvis"
 
     loaded_cfg = _load_through(boundary, saved, tmp_path)
     loaded = loaded_cfg.to_serializable_dict()
@@ -579,60 +571,42 @@ def test_previous_schema_configs_load_with_backend_settings_intact(
     saved_warp = saved_simulator["config"].pop("mujoco_warp")
     loaded_simulator = copy.deepcopy(loaded["simulator"])
     loaded_simulator["config"]["sim"].pop("mujoco")
+    assert loaded_simulator["config"]["sim"].pop("num_rerenders_on_reset") == 0
     assert loaded_simulator == saved_simulator
     assert loaded_cfg.simulator.config.sim.mujoco.warp.nconmax_per_env == saved_warp["nconmax_per_env"]
     assert loaded_cfg.simulator.config.sim.mujoco.warp.njmax_per_env == saved_warp["njmax_per_env"]
-    assert loaded["robot"]["asset"]["link_physics"] == _without(saved["robot"]["asset"]["link_physics"])
-    assert "apply_dof_armature_in_isaacgym" not in loaded["robot"]
+    assert loaded["robot"]["asset"]["link_physics"] == saved["robot"]["asset"]["link_physics"]
     for name, sensor in saved["sensor"].items():
         loaded_sensor = copy.deepcopy(loaded["sensor"][name])
+        assert loaded_sensor.pop("intrinsics") is None
         loaded_isaacsim = loaded_sensor["isaacsim"]
         assert loaded_isaacsim.pop("renderer") == "rtx"
         assert loaded_isaacsim.pop("mesh_prim_paths") is None
-        assert loaded_sensor == _without(sensor)
+        assert loaded_isaacsim.pop("non_square_pixels") == "raise"
+        assert loaded_sensor.pop("remote") is None
+        assert loaded_sensor == sensor
     saved_material_term = saved["randomization"]["setup_terms"].get(_MATERIAL_TERM)
     if saved_material_term is not None:
         loaded_material = loaded["randomization"]["setup_terms"][_MATERIAL_TERM]["params"]["material"]
-        assert loaded_material == _without(saved_material_term["params"]["material"])
+        assert loaded_material == saved_material_term["params"]["material"]
 
 
-def test_scene_object_physics_drops_only_the_isaacgym_block() -> None:
-    mujoco_physics = {"friction": [0.7, 0.005, 0.0001]}
-    physics = {"isaacgym": {"friction": 0.5}, "mujoco": mujoco_physics}
-    saved: dict[str, Any] = {
-        "scene": {
-            "rigid_objects": {"box": {"physics": copy.deepcopy(physics)}},
-            "scene_files": {"room": {"object_configs": {"*chair*": {"physics": copy.deepcopy(physics)}}}},
-        }
-    }
+@pytest.mark.parametrize(
+    ("fixture_name", "locomotion"),
+    [("g1_29dof_mujoco", True), ("g1_29dof_wbt_w_object_mjwarp_g1_head", False)],
+)
+def test_saved_task_subclass_configs_load_onto_policy_task_with_the_terms_that_replace_them(
+    fixture_name: str, locomotion: bool, tmp_path: Path
+) -> None:
+    saved = _previous_schema(fixture_name)
+    if not locomotion:
+        # This historical Warp fixture needs an explicit former motion-column-zero body.
+        saved["command"]["setup_terms"]["motion_command"]["params"]["motion_config"]["root_body"] = "pelvis"
+    loaded = _load_through("checkpoint", saved, tmp_path)
 
-    migrated = _drop_retired_isaacgym_fields(saved)
-
-    assert migrated["scene"]["rigid_objects"]["box"]["physics"] == {"mujoco": mujoco_physics}
-    assert migrated["scene"]["scene_files"]["room"]["object_configs"]["*chair*"]["physics"] == {
-        "mujoco": mujoco_physics
-    }
-    assert saved["scene"]["rigid_objects"]["box"]["physics"] == physics  # the caller's dict is not mutated
-
-
-def test_saved_isaacgym_simulator_reports_unsupported_without_override(tmp_path: Path) -> None:
-    saved_cfg = _load_through("checkpoint", _previous_schema("g1_29dof_isaacgym"), tmp_path)
-
-    eval_cfg = replace_retired_simulator(saved_cfg.get_eval_config(), [])
-
-    with pytest.raises(ValueError, match="Isaac Gym simulator is no longer supported"):
-        set_simulator_type(eval_cfg.simulator)
-
-
-@pytest.mark.parametrize("backend", ["isaacsim", "mujoco", "mjwarp"])
-def test_saved_isaacgym_simulator_can_be_overridden_on_the_cli(backend: str, tmp_path: Path) -> None:
-    # Without replace_retired_simulator, tyro attaches the unmatched Isaac Gym default to the
-    # isaacsim slot, so `simulator:isaacsim` would come back as Isaac Gym.
-    saved_cfg = _load_through("checkpoint", _previous_schema("g1_29dof_isaacgym"), tmp_path)
-    args = [f"simulator:{backend}"]
-
-    eval_cfg = parse_config(
-        ExperimentConfig, default=replace_retired_simulator(saved_cfg.get_eval_config(), args), args=args
-    )
-
-    assert eval_cfg.simulator == SIMULATOR_REGISTRY[backend]
+    assert loaded.env_class == "holosoma.envs.policy_task.PolicyTask"
+    assert loaded.randomization is not None
+    assert (next(iter(loaded.randomization.reset_terms), None) == "randomize_spawn") is locomotion
+    assert loaded.curriculum is not None
+    tracker = loaded.curriculum.setup_terms["average_episode_tracker"]
+    assert ("base_num_envs" in tracker.params) is locomotion

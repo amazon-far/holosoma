@@ -41,6 +41,7 @@ add_library(holosoma_cpp_core SHARED
   src/controller.cpp
   src/input.cpp
   src/api.cpp
+  src/robot_config.cpp
   src/holosoma_inference_core.cpp
   src/locomotion_policy.cpp
   src/logging.cpp
@@ -49,6 +50,8 @@ add_library(holosoma_cpp_core SHARED
   src/policy.cpp
   src/terminal.cpp
   src/timing.cpp
+  src/tracker_contract.cpp
+  src/tracker_policy.cpp
   src/trt_cache_key.cpp
   src/urdf_kinematics.cpp
   src/wbt_policy.cpp)

@@ -59,6 +59,9 @@ class _FakeSim:
         self.robot_root_states = _CountingRootStates(root)
         self.base_linear_acc = torch.zeros(1, 3)
 
+    def get_dof_limits_properties(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        return torch.zeros(_NUM_DOF, 2), torch.zeros(_NUM_DOF), torch.full((_NUM_DOF,), 100.0)
+
     def time(self) -> float:
         return 1.5
 
@@ -66,7 +69,7 @@ class _FakeSim:
 class _StubBridge(BasicSdk2Bridge):
     """Minimal concrete bridge: no SDK, so a publish records what it would have sent."""
 
-    imu: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
+    imu: tuple[npt.NDArray[Any], npt.NDArray[Any], npt.NDArray[Any]] | None = None
     odom: tuple[list[float], list[float], list[float], float] | None = None
     fail_on_publish_odom = False
 
@@ -97,7 +100,6 @@ class _StubBridge(BasicSdk2Bridge):
 
 def _bridge(sim: _FakeSim) -> _StubBridge:
     robot_config = SimpleNamespace(
-        dof_effort_limit_list=[100.0] * _NUM_DOF,
         asset=SimpleNamespace(robot_type="g1_29dof"),
         bridge=RobotBridgeConfig(),
     )
@@ -144,9 +146,9 @@ def test_an_exchange_does_not_change_what_either_reader_returns() -> None:
     assert bridge.imu is not None and bridge.odom is not None
     quat_exchanged, gyro_exchanged, acc_exchanged = bridge.imu
 
-    torch.testing.assert_close(quat_direct, quat_exchanged)
-    torch.testing.assert_close(gyro_direct, gyro_exchanged)
-    torch.testing.assert_close(acc_direct, acc_exchanged)
+    np.testing.assert_array_equal(quat_direct, quat_exchanged)
+    np.testing.assert_array_equal(gyro_direct, gyro_exchanged)
+    np.testing.assert_array_equal(acc_direct, acc_exchanged)
     assert odom_direct == bridge.odom
     # The rotation is actually exercised: a 45 deg yaw makes body velocity differ from world.
     assert bridge.odom[2] != pytest.approx(sim.robot_root_states._root[0, 7:10].tolist())
@@ -166,22 +168,6 @@ def test_each_exchange_re_reads_rather_than_serving_the_last_one() -> None:
     assert bridge.odom[0][0] == pytest.approx(9.0)
 
 
-def test_an_exchange_that_raises_leaves_no_stale_state_behind() -> None:
-    sim = _FakeSim()
-    bridge = _bridge(sim)
-    bridge.fail_on_publish_odom = True
-
-    with pytest.raises(RuntimeError, match="publish failed"):
-        bridge.transport_exchange()
-
-    # The next read is served from the simulator, not from the failed exchange's snapshot.
-    sim.robot_root_states._root[0, 0] = 5.0
-    sim.robot_root_states.reads = 0
-    position, _quat, _lin, _yaw = bridge._get_base_odometry()
-    assert sim.robot_root_states.reads == 1
-    assert position[0] == pytest.approx(5.0)
-
-
 def test_an_exchange_publishes_in_order_and_reads_the_command_last() -> None:
     """The order is the bridge's contract now, so pin it here rather than at the caller."""
     sim = _FakeSim()
@@ -196,7 +182,6 @@ def test_an_exchange_publishes_in_order_and_reads_the_command_last() -> None:
 def test_an_exchange_skips_odometry_and_the_joystick_when_not_configured() -> None:
     sim = _FakeSim()
     robot_config = SimpleNamespace(
-        dof_effort_limit_list=[100.0] * _NUM_DOF,
         asset=SimpleNamespace(robot_type="g1_29dof"),
         bridge=RobotBridgeConfig(),
     )

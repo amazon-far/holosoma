@@ -50,7 +50,7 @@ while [[ $# -gt 0 ]]; do
       echo "  # Setup without GPU acceleration (CPU-only)"
       echo "  $0 --no-warp"
       echo ""
-      echo "Note: GPU acceleration requires NVIDIA driver >= 555.58.02"
+      echo "Note: GPU acceleration requires NVIDIA driver >= $MIN_DRIVER_VERSION"
       exit 0
       ;;
     *)
@@ -71,7 +71,7 @@ echo "conda environment name is set to: $CONDA_ENV_NAME"
 source ${SCRIPT_DIR}/source_common.sh
 ENV_ROOT=$CONDA_ROOT/envs/$CONDA_ENV_NAME
 SENTINEL_FILE=${WORKSPACE_DIR}/.env_setup_finished_${CONDA_ENV_NAME}_mujoco-${MUJOCO_VERSION}
-WARP_SENTINEL_FILE=${WORKSPACE_DIR}/.env_setup_finished_${CONDA_ENV_NAME}_mujoco-warp-${MUJOCO_WARP_COMMIT}_warp-${WARP_LANG_VERSION}
+WARP_SENTINEL_FILE=${WORKSPACE_DIR}/.env_setup_finished_${CONDA_ENV_NAME}_mujoco-warp-${MUJOCO_WARP_VERSION}_warp-${WARP_LANG_VERSION}
 
 mkdir -p $WORKSPACE_DIR
 
@@ -240,14 +240,13 @@ if [[ "$INSTALL_WARP" == "true" ]] && [[ ! -f $WARP_SENTINEL_FILE ]]; then
   # Ensure conda environment is activated
   source $CONDA_ROOT/bin/activate $CONDA_ENV_NAME
 
-  # Check NVIDIA driver version (required for CUDA 12.4+)
-  MIN_DRIVER_VERSION="555.58.02"
+  # Check NVIDIA driver version (required for CUDA 13+)
   DRIVER_VERSION=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -n1)
 
   # Check if driver exists and meets minimum version
   if [[ "$SKIP_DRIVER_CHECK" == "true" ]]; then
     echo "Skipping NVIDIA driver check (--skip-driver-check); GPU required at run time"
-  elif [ -z "$DRIVER_VERSION" ] || [[ "$DRIVER_VERSION" < "$MIN_DRIVER_VERSION" ]]; then
+  elif [ -z "$DRIVER_VERSION" ] || ! printf '%s\n' "$MIN_DRIVER_VERSION" "$DRIVER_VERSION" | sort -V -C; then
     echo ""
     echo "❌ ERROR: NVIDIA driver not found or too old!"
     echo ""
@@ -256,11 +255,11 @@ if [[ "$INSTALL_WARP" == "true" ]] && [[ ! -f $WARP_SENTINEL_FILE ]]; then
     else
       echo "Current driver:  $DRIVER_VERSION"
     fi
-    echo "Minimum required: $MIN_DRIVER_VERSION (for CUDA 12.4+ support)"
+    echo "Minimum required: $MIN_DRIVER_VERSION (for CUDA 13+ support)"
     echo ""
     echo "MuJoCo Warp requires:"
-    echo "  - NVIDIA GPU (CUDA-capable)"
-    echo "  - NVIDIA driver >= $MIN_DRIVER_VERSION (for CUDA 12.4+)"
+    echo "  - NVIDIA GPU (Turing or newer)"
+    echo "  - NVIDIA driver >= $MIN_DRIVER_VERSION (for CUDA 13+)"
     echo ""
     echo "Install/Upgrade NVIDIA driver:"
     echo "  1. Check available drivers: ubuntu-drivers devices"
@@ -279,18 +278,10 @@ if [[ "$INSTALL_WARP" == "true" ]] && [[ ! -f $WARP_SENTINEL_FILE ]]; then
     echo "✓ NVIDIA driver version: $DRIVER_VERSION (meets minimum $MIN_DRIVER_VERSION)"
   fi
 
-  if [[ ! -d $WORKSPACE_DIR/mujoco_warp ]]; then
-    git clone https://github.com/google-deepmind/mujoco_warp.git "$WORKSPACE_DIR/mujoco_warp"
-  fi
-  if [[ $(git -C "$WORKSPACE_DIR/mujoco_warp" rev-parse HEAD) != "$MUJOCO_WARP_COMMIT" ]]; then
-    git -C "$WORKSPACE_DIR/mujoco_warp" fetch origin "$MUJOCO_WARP_COMMIT"
-    git -C "$WORKSPACE_DIR/mujoco_warp" checkout "$MUJOCO_WARP_COMMIT"
-  fi
   pip install uv
   # uv resolves only the packages named in this operation and otherwise may
   # upgrade NumPy past Holosoma's <2 requirement through the JAX CUDA extra.
-  # The dev viewer pulls a conflicting mujoco-core into MuJoCo's package namespace.
-  uv pip install -e "$WORKSPACE_DIR/mujoco_warp[cuda]" \
+  uv pip install "mujoco-warp[cuda]==${MUJOCO_WARP_VERSION}" \
     "mujoco==$MUJOCO_VERSION" "warp-lang==$WARP_LANG_VERSION" "numpy>=1.23.5,<2"
 
   touch $WARP_SENTINEL_FILE
