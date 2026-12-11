@@ -13,7 +13,6 @@ isaacsim = SIMULATOR_REGISTRY.add(
     "isaacsim",
     SimulatorConfig(
         _target_="holosoma.simulator.isaacsim.isaacsim.IsaacSim",
-        _recursive_=False,
         config=SimulatorInitConfig(
             name="isaacsim",
             sim=SimEngineConfig(
@@ -26,7 +25,6 @@ isaacsim = SIMULATOR_REGISTRY.add(
                     num_velocity_iterations=4,
                     bounce_threshold_velocity=0.5,
                 ),
-                render_mode="human",
             ),
         ),
     ),
@@ -37,7 +35,6 @@ mujoco = SIMULATOR_REGISTRY.add(
     "mujoco",
     SimulatorConfig(
         _target_="holosoma.simulator.mujoco.mujoco.MuJoCo",
-        _recursive_=False,
         config=SimulatorInitConfig(
             name="mujoco",
             sim=SimEngineConfig(
@@ -50,7 +47,6 @@ mujoco = SIMULATOR_REGISTRY.add(
                     num_velocity_iterations=0,
                     bounce_threshold_velocity=0.5,
                 ),
-                render_mode="fake",
             ),
             mujoco_backend=MujocoBackend.CLASSIC,
         ),
@@ -62,7 +58,6 @@ mjwarp = SIMULATOR_REGISTRY.add(
     "mjwarp",
     SimulatorConfig(
         _target_="holosoma.simulator.mujoco.mujoco.MuJoCo",
-        _recursive_=False,
         config=SimulatorInitConfig(
             name="mujoco",
             sim=SimEngineConfig(
@@ -75,7 +70,6 @@ mjwarp = SIMULATOR_REGISTRY.add(
                     num_velocity_iterations=0,
                     bounce_threshold_velocity=0.5,
                 ),
-                render_mode="fake",
             ),
             mujoco_backend=MujocoBackend.WARP,  # GPU-accelerated backend
         ),

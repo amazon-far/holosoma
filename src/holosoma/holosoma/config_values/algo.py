@@ -24,7 +24,6 @@ ppo = ALGO_REGISTRY.add(
     "ppo",
     PPOAlgoConfig(
         _target_="holosoma.agents.ppo.ppo.PPO",
-        _recursive_=False,
         config=PPOConfig(
             num_learning_epochs=8,
             num_mini_batches=4,
@@ -73,7 +72,6 @@ fast_sac = ALGO_REGISTRY.add(
     "fast_sac",
     FastSACAlgoConfig(
         _target_="holosoma.agents.fast_sac.fast_sac_agent.FastSACAgent",
-        _recursive_=False,
         config=FastSACConfig(
             num_learning_iterations=50000,
             critic_learning_rate=3e-4,
@@ -122,7 +120,6 @@ distillation_ppo = ALGO_REGISTRY.add(
     "distillation_ppo",
     DistillationPPOAlgoConfig(
         _target_="holosoma.agents.distillation_ppo.distillation_ppo.DistillationPPO",
-        _recursive_=False,
         config=DistillationPPOConfig(module=StudentTeacherModuleConfig()),
     ),
 )
@@ -131,7 +128,6 @@ distillation = ALGO_REGISTRY.add(
     "distillation",
     DistillationAlgoConfig(
         _target_="holosoma.agents.distillation.distillation.Distillation",
-        _recursive_=False,
         config=DistillationConfig(module=StudentTeacherModuleConfig()),
     ),
 )

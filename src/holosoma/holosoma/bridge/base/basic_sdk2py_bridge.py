@@ -410,7 +410,7 @@ class BasicSdk2Bridge(ABC):
         """
         # Env 0, like every other simulator read this bridge makes.
         forces = cast("npt.NDArray[np.floating[Any]]", self.simulator.get_dof_forces(0).detach().cpu().numpy())
-        # Force sensors may be disabled (enable_dof_force_sensors=False) -> empty tensor; a
+        # A simulator without DOF force sensors returns an empty tensor; a
         # fancy-index would raise, so pass the empty tensor through as the full-width path does.
         if forces.size == 0 or self._dof_index is None:
             return forces.copy()

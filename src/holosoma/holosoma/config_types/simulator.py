@@ -59,12 +59,6 @@ class PhysxConfig:
     num_velocity_iterations: int
     """Number of velocity iterations per solver step."""
 
-    num_threads: int = 4
-    """Worker thread count used by PhysX."""
-
-    enable_dof_force_sensors: bool = False
-    """Whether to enable force sensors on individual DOFs."""
-
     bounce_threshold_velocity: float = 0.5
     """Velocity threshold below which bounce responses are suppressed."""
 
@@ -137,9 +131,6 @@ class SimEngineConfig:
 
     physx: PhysxConfig
     """PhysX solver configuration."""
-
-    render_mode: str = "human"
-    """Rendering mode requested from the simulator."""
 
     render_interval: DecimationLike | None = None
     """Deprecated, no effect, removed after 2027-03-01: cameras render at their own
@@ -254,9 +245,6 @@ class BridgeConfig:
     bridge's largest performance setting, traded against state freshness. See
     ``holosoma/bridge/README.md``."""
 
-    use_ros: bool = False
-    """Whether to use ROS for communication."""
-
     publish_odom: bool = True
     """Publish base odometry over the SDK (SportModeState on rt/odommodestate) each transport update.
 
@@ -343,9 +331,6 @@ class SimulatorConfig:
 
     _target_: str
     """Fully-qualified simulator factory target."""
-
-    _recursive_: bool
-    """Recursive instantiation flag."""
 
     config: SimulatorInitConfig
     """Structured simulator configuration passed to the factory."""

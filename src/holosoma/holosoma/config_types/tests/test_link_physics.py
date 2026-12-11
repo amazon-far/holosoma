@@ -29,14 +29,11 @@ _BASE: dict[str, Any] = {
     "asset_root": "x",
     "collapse_fixed_joints": True,
     "replace_cylinder_with_capsule": True,
-    "flip_visual_attachments": False,
-    "thickness": 0.01,
     "urdf_file": "u.urdf",
     "usd_file": None,
     "xml_file": "x.xml",
     "robot_type": "r",
     "enable_self_collisions": False,
-    "default_dof_drive_mode": 3,
     "fix_base_link": False,
 }
 

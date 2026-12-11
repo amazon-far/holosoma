@@ -440,9 +440,6 @@ class PPOAlgoConfig:
     _target_: str
     """Target algorithm class."""
 
-    _recursive_: bool
-    """Whether to recursively instantiate."""
-
     config: PPOConfig
     """Algorithm-specific configuration."""
 
@@ -453,9 +450,6 @@ class FastSACAlgoConfig:
 
     _target_: str
     """Target algorithm class."""
-
-    _recursive_: bool
-    """Whether to recursively instantiate."""
 
     config: FastSACConfig
     """Algorithm-specific configuration."""
@@ -604,7 +598,6 @@ class DistillationPPOAlgoConfig:
     """Wrapper paralleling :class:`PPOAlgoConfig`."""
 
     _target_: str
-    _recursive_: bool
     config: DistillationPPOConfig
 
 
@@ -668,7 +661,6 @@ class DistillationAlgoConfig:
     """Wrapper paralleling :class:`DistillationPPOAlgoConfig`."""
 
     _target_: str
-    _recursive_: bool
     config: DistillationConfig
 
 

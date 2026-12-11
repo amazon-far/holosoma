@@ -240,14 +240,11 @@ g1_29dof = RobotConfig(
         asset_root="@holosoma/data/robots",
         collapse_fixed_joints=True,
         replace_cylinder_with_capsule=True,
-        flip_visual_attachments=False,
-        thickness=0.01,
         urdf_file="g1/g1_29dof.urdf",
         usd_file=None,
         xml_file="g1/g1_29dof.xml",
         robot_type="g1_29dof",
         enable_self_collisions=False,
-        default_dof_drive_mode=3,
         fix_base_link=False,
         # PhysX solver knobs for all robot links. The explicit 0.0 damping is required:
         # PhysXPhysicsConfig defaults damping to 0.1.
@@ -585,14 +582,11 @@ t1_29dof_waist_wrist = RobotConfig(
         asset_root="@holosoma/data/robots",
         collapse_fixed_joints=True,
         replace_cylinder_with_capsule=True,
-        flip_visual_attachments=False,
-        thickness=0.01,
         urdf_file="t1/t1_29dof.urdf",
         usd_file=None,
         xml_file="t1/t1_29dof.xml",
         robot_type="t1_29dof",
         enable_self_collisions=False,
-        default_dof_drive_mode=3,
         fix_base_link=False,
         # PhysX solver knobs + density for all robot links. The explicit 0.0 damping is required:
         # PhysXPhysicsConfig defaults damping to 0.1. density is an asset-import fallback
@@ -804,14 +798,11 @@ yam = RobotConfig(
         asset_root="@holosoma/data/robots",
         collapse_fixed_joints=True,
         replace_cylinder_with_capsule=False,
-        flip_visual_attachments=False,
-        thickness=0.01,
         urdf_file="yam/yam.urdf",
         usd_file=None,
         xml_file="yam/yam.xml",
         robot_type="yam",
         enable_self_collisions=False,
-        default_dof_drive_mode=3,
         fix_base_link=True,
         link_physics=PhysicsConfig(
             physx=PhysXPhysicsConfig(

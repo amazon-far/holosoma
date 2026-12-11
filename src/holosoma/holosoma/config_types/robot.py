@@ -103,17 +103,13 @@ class RobotAssetConfig:
     asset_root: str
     collapse_fixed_joints: bool
     replace_cylinder_with_capsule: bool
-    flip_visual_attachments: bool
-    thickness: float
     urdf_file: str
     usd_file: str | None
     xml_file: str
     robot_type: str
     enable_self_collisions: bool
-    default_dof_drive_mode: int
     fix_base_link: bool
     """Weld the robot's root to the world, for example for a fixed-base arm, instead of giving it a free joint."""
-    disable_gravity: bool | None = None
 
     link_physics: PhysicsConfig | None = None
     """Shared physics applied to all robot links (``body_names='.*'``) via the same ``PhysicsConfig``

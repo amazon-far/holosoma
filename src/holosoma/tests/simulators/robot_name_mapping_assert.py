@@ -53,16 +53,6 @@ def build(simulator):
         robot=mapped_robot(),
         device=device,
         training=dataclasses.replace(config.training, num_envs=num_envs, headless=True),
-        simulator=dataclasses.replace(
-            config.simulator,
-            config=dataclasses.replace(
-                config.simulator.config,
-                sim=dataclasses.replace(
-                    config.simulator.config.sim,
-                    physx=dataclasses.replace(config.simulator.config.sim.physx, enable_dof_force_sensors=True),
-                ),
-            ),
-        ),
     )
     env, device, app = launch_simulator(config, device=device)
     import torch

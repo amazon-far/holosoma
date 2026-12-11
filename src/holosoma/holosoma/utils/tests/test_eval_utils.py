@@ -376,6 +376,12 @@ def test_previous_schema_configs_load_with_backend_settings_intact(
     assert (loaded_cfg.simulator._target_, loaded_cfg.simulator.config.name) == (preset._target_, preset.config.name)
     saved_simulator = copy.deepcopy(saved["simulator"])
     saved_simulator["config"].pop("contact_sensor_history_length")
+    # Unread legacy fields; loading drops them.
+    saved_simulator.pop("_recursive_")
+    saved_simulator["config"]["sim"].pop("render_mode")
+    for key in ("num_threads", "enable_dof_force_sensors"):
+        saved_simulator["config"]["sim"]["physx"].pop(key)
+    saved_simulator["config"]["bridge"].pop("use_ros")
     saved_warp = saved_simulator["config"].pop("mujoco_warp")
     loaded_simulator = copy.deepcopy(loaded["simulator"])
     loaded_simulator["config"]["sim"].pop("mujoco")

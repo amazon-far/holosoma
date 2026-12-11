@@ -124,12 +124,6 @@ class VideoConfig:
     use_recording_thread: bool = False
     """Whether to use background thread for video recording."""
 
-    recording_thread_fps: float = 30.0
-    """Target FPS for threaded recording."""
-
-    recording_queue_size: int = 100
-    """Maximum size of the recording queue for threaded mode."""
-
     vertical_fov: float = 45.0
     """Camera vertical field of view in degrees. Used for approximate consistency across simulators."""
 

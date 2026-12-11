@@ -135,12 +135,6 @@ class TerrainTermCfg:
     border_size: int = 40
     """Size of border around terrain in meters."""
 
-    terrain_move_down_ratio: float = 0.0
-    """Ratio for moving to easier terrain levels."""
-
-    terrain_move_up_ratio: float = 0.0
-    """Ratio for moving to harder terrain levels."""
-
     terrain_length: float = 8.0
     """Length of each terrain tile in meters."""
 
