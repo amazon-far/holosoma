@@ -26,6 +26,7 @@ if PROJECT_ROOT not in sys.path:
 from holosoma.hooks import Phase  # noqa: E402
 from tests.simulators._sim_harness import (  # noqa: E402
     build_run_sim_config,
+    finish_build,
     launch_simulator,
     run_and_hard_exit,
     step,
@@ -583,10 +584,6 @@ def main() -> int:
             return 77
 
     sim, device, _app = launch_simulator(config, device=device)
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
 
     import torch
 
@@ -600,8 +597,7 @@ def main() -> int:
         device=device,
         dtype=torch.float32,
     )
-    sim.create_envs(args.num_envs, env_origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, args.num_envs, env_origins, base_init)
     failures = _check_mjwarp_clock(sim) if args.simulator == "mjwarp" else []
 
     env_ids = torch.arange(args.num_envs, device=device)

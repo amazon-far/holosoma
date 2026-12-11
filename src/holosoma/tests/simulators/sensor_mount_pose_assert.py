@@ -13,7 +13,7 @@ from pathlib import Path
 if sys.path and sys.path[0].endswith("simulators"):
     sys.path.pop(0)
 
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit, step
+from tests.simulators._sim_harness import build_run_sim_config, finish_build, launch_simulator, run_and_hard_exit, step
 
 
 def _sensors():
@@ -122,10 +122,6 @@ def main() -> int:
     )
     sim, device, _app = launch_simulator(config, device=device)
     manager = sim.sensor_manager
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
 
     import torch
 
@@ -136,8 +132,7 @@ def main() -> int:
     origins[:, 2] = 0.25 + ids * 0.25
     init = config.robot.init_state
     base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(args.num_envs, origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, args.num_envs, origins, base_init)
     assert sim.sensor_manager is manager, "native setup replaced the public registry"
     initial = {name: manager.get_mount_pose(name) for name in [*manager.camera_names, *manager.lidar_names]}
     offsets = {name: pose.clone() for name, pose in initial.items()}

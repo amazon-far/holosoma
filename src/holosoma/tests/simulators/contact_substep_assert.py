@@ -42,7 +42,7 @@ import sys
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit
+from tests.simulators._sim_harness import build_run_sim_config, finish_build, launch_simulator, run_and_hard_exit
 
 SETTLE_CONTROL_STEPS = 60
 ROBOT = "g1-29dof"
@@ -61,17 +61,12 @@ def _build(simulator: str, num_envs: int, device: str | None = None):
     )
 
     sim, device, _ = launch_simulator(config, device=config.device)
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     origins = torch.zeros(num_envs, 3, device=device)
     if num_envs > 1:
         origins[:, 0] = torch.arange(num_envs, device=device, dtype=torch.float32) * 8.0
     init_state = config.robot.init_state
     base_init = torch.tensor(init_state.root_state_list(), device=device)
-    sim.create_envs(num_envs, origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, num_envs, origins, base_init)
     return sim
 
 

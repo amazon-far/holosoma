@@ -27,6 +27,7 @@ if sys.path and sys.path[0].endswith("simulators"):
 
 from tests.simulators._sim_harness import (
     build_run_sim_config,
+    finish_build,
     launch_simulator,
     run_and_hard_exit,
     step,
@@ -119,18 +120,13 @@ def main() -> int:
     )
 
     sim, device, _app = launch_simulator(config, device=device)
-    sim.set_headless(headless)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     import torch
 
     n = args.num_envs
     env_origins = torch.zeros(n, 3, device=device)
     init = config.robot.init_state
     base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(n, env_origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, n, env_origins, base_init, headless=headless)
 
     # Pin the robot upright at the origin so the camera aligns with the panel ahead.
     robot_states = sim.get_actor_states(["robot"], torch.arange(n, device=device)).clone()

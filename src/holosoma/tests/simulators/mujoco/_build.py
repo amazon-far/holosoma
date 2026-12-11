@@ -49,17 +49,6 @@ def _with_native(sim_cfg, native):
     )
 
 
-def _finish_build(sim, num_envs, env_origins, base_init):
-    """Run the shared headless ``setup -> ... -> prepare_sim`` tail and return the sim."""
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
-    sim.create_envs(num_envs, env_origins, base_init)
-    sim.prepare_sim()
-    return sim
-
-
 def _robot_base_init(robot: RobotConfig):
     """The robot's flattened initial root state ``[pos, rot, lin_vel, ang_vel]`` tensor."""
     return torch.tensor(robot.init_state.root_state_list())
@@ -105,11 +94,11 @@ def build_classic_sim(
 
     ``native``, ``simulator`` and ``robot`` are as for :func:`classic_run_sim_config`.
     """
-    from tests.simulators._sim_harness import launch_simulator
+    from tests.simulators._sim_harness import finish_build, launch_simulator
 
     config = classic_run_sim_config(scene, native=native, simulator=simulator, robot=robot)
     sim, device, _ = launch_simulator(config, device="cpu")
-    return _finish_build(sim, 1, torch.zeros(1, 3, device=device), _robot_base_init(config.robot))
+    return finish_build(sim, 1, torch.zeros(1, 3, device=device), _robot_base_init(config.robot))
 
 
 def build_warp_sim(
@@ -131,7 +120,7 @@ def build_warp_sim(
     pytest.importorskip("mujoco_warp")
     if getattr(run_sim_values.mjwarp.config, "mujoco_backend", None) != MujocoBackend.WARP:
         pytest.skip("mjwarp config is not the Warp backend")
-    from tests.simulators._sim_harness import launch_simulator
+    from tests.simulators._sim_harness import finish_build, launch_simulator
 
     sim_cfg = _with_native(_bridge_gantry_off(run_sim_values.mjwarp), native)
     config = dataclasses.replace(
@@ -146,7 +135,7 @@ def build_warp_sim(
     sim, device, _ = launch_simulator(config, device="cuda:0")
     if env_origins is None:
         env_origins = torch.zeros(num_envs, 3, device=device)
-    return _finish_build(sim, num_envs, env_origins, {})
+    return finish_build(sim, num_envs, env_origins, {})
 
 
 def env_shell(sim, num_envs, **extra):

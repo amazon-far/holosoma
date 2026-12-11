@@ -1,7 +1,8 @@
 """Shared boot/step helpers for the standalone cross-backend assertion harnesses.
 
 Covers the sim-time -> step count conversion, the per-step advance (+ optional render), the
-bridge/gantry-disabled ``RunSimConfig`` build, and the hard-exit entrypoint wrapper.
+headless boot sequence, the bridge/gantry-disabled ``RunSimConfig`` build, and the hard-exit
+entrypoint wrapper.
 """
 
 from __future__ import annotations
@@ -110,6 +111,17 @@ def launch_simulator(config: RunSimConfig, device: str | None = None) -> tuple[A
     hooks = HookRegistry(base_rates=frame_base_rates(config.simulator.config.sim))
     simulator = get_class(config.simulator._target_)(full_config, terrain_manager, device, hooks)
     return simulator, device, simulation_app
+
+
+def finish_build(sim: Any, num_envs: int, env_origins: Any, base_init: Any, *, headless: bool = True) -> Any:
+    """Run ``setup -> setup_terrain -> load_assets -> create_envs -> prepare_sim`` on ``sim`` and return it."""
+    sim.set_headless(headless)
+    sim.setup()
+    sim.setup_terrain()
+    sim.load_assets()
+    sim.create_envs(num_envs, env_origins, base_init)
+    sim.prepare_sim()
+    return sim
 
 
 def build_run_sim_config(

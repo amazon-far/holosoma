@@ -16,7 +16,12 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from holosoma.hooks import Phase  # noqa: E402
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit  # noqa: E402
+from tests.simulators._sim_harness import (  # noqa: E402
+    build_run_sim_config,
+    finish_build,
+    launch_simulator,
+    run_and_hard_exit,
+)
 
 _DATA = Path(__file__).resolve().parent / "data"
 _BALL_RADIUS = 0.08
@@ -132,16 +137,11 @@ def _build(backend: str, num_envs: int, device: str | None) -> Any:
         ),
     )
     sim, device, _ = launch_simulator(config, device=config.device)
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     origins = torch.zeros(num_envs, 3, device=device)
     origins[:, 0] = torch.arange(num_envs, device=device) * 20
     initial = config.robot.init_state
     root = torch.tensor(initial.root_state_list(), device=device)
-    sim.create_envs(num_envs, origins, root)
-    sim.prepare_sim()
+    finish_build(sim, num_envs, origins, root)
     # Place every robot at its own origin before the projectile's first physics step.
     ids = torch.arange(num_envs, device=device)
     robot_states = root.expand(num_envs, -1).clone()

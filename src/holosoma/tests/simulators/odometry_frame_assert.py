@@ -28,7 +28,7 @@ import numpy as np
 
 from holosoma.config_types.plugin import ROS2OdometryPluginConfig
 from holosoma.simulator.shared.ros2_plugins import ROS2OdometryPlugin
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit
+from tests.simulators._sim_harness import build_run_sim_config, finish_build, launch_simulator, run_and_hard_exit
 
 BODY_NAME = "pelvis"
 FRAME_POSITION_B = np.array([0.31, -0.17, 0.23], dtype=np.float64)
@@ -100,18 +100,13 @@ def _build(simulator: str):
     import torch
 
     sim, resolved_device, _ = launch_simulator(config, device=device)
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     origins = torch.zeros(1, 3, device=resolved_device)
     init = config.robot.init_state
     base_init = torch.tensor(
         init.root_state_list(),
         device=resolved_device,
     )
-    sim.create_envs(1, origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, 1, origins, base_init)
     return sim
 
 

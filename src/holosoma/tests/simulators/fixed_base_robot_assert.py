@@ -19,7 +19,13 @@ if sys.path and sys.path[0].endswith("tests/simulators"):
 
 from holosoma.config_types.scene import RigidObjectConfig, SceneConfig
 from tests.simulators import _robot_presets
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit, steps_for_seconds
+from tests.simulators._sim_harness import (
+    build_run_sim_config,
+    finish_build,
+    launch_simulator,
+    run_and_hard_exit,
+    steps_for_seconds,
+)
 
 if TYPE_CHECKING:
     import torch
@@ -70,16 +76,11 @@ def _build(simulator: str, num_envs: int) -> tuple[Any, Any]:
     sim, device, _app = launch_simulator(config, device=device)
     import torch
 
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     origins = torch.zeros(num_envs, 3, device=device)
     if num_envs > 1:
         origins[:, 0] = torch.arange(num_envs, device=device, dtype=torch.float32) * ENV_SPACING
     base_init = torch.tensor(config.robot.init_state.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(num_envs, origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, num_envs, origins, base_init)
     return sim, config
 
 

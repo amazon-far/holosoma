@@ -28,6 +28,7 @@ from holosoma.hooks import Phase  # noqa: E402
 from tests.simulators import _camera_presets, _lidar_presets  # noqa: E402, F401
 from tests.simulators._sim_harness import (  # noqa: E402
     build_run_sim_config,
+    finish_build,
     launch_simulator,
     run_and_hard_exit,
 )
@@ -122,10 +123,6 @@ def main() -> int:
     )
 
     sim, device, _app = launch_simulator(config, device="cuda:0")
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
 
     import torch
 
@@ -134,8 +131,7 @@ def main() -> int:
     env_origins[:, 2] = torch.arange(args.num_envs, device=device, dtype=torch.float32) * 0.25
     init = config.robot.init_state
     base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(args.num_envs, env_origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, args.num_envs, env_origins, base_init)
     sim.hooks.emit(Phase.FRAME_END)
 
     failures = _check_native_target_contract(sim)

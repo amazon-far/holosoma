@@ -42,7 +42,7 @@ from holosoma.config_types.video import FixedCameraConfig
 from holosoma.config_values.plugin import yam_trajectory
 from holosoma.hooks import Phase
 from holosoma.utils.path import resolve_asset_path
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit
+from tests.simulators._sim_harness import build_run_sim_config, finish_build, launch_simulator, run_and_hard_exit
 
 ROBOT_KEY = "yam"
 EE_BODY = "gripper"
@@ -129,14 +129,9 @@ def _build(simulator: str, record_dir: str | None = None) -> tuple[Any, Any]:
     sim, device, _app = launch_simulator(config, device=device)
     import torch
 
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     origins = torch.zeros(1, 3, device=device)
     base_init = torch.tensor(config.robot.init_state.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(1, origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, 1, origins, base_init)
     motion = config.plugin["motion"]
     motion.get_cls()(motion, SimpleNamespace(simulator=sim, hooks=sim.hooks, num_envs=1))
     return sim, config

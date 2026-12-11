@@ -20,6 +20,7 @@ if sys.path and sys.path[0].endswith("simulators"):
 
 from tests.simulators._sim_harness import (
     build_run_sim_config,
+    finish_build,
     launch_simulator,
     run_and_hard_exit,
     step,
@@ -86,10 +87,6 @@ def main() -> int:
     )
 
     sim, device, _app = launch_simulator(config, device=device)
-    sim.set_headless(headless)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     import torch
 
     n = args.num_envs
@@ -99,8 +96,7 @@ def main() -> int:
         env_origins[:, 0] = torch.arange(n, device=device, dtype=torch.float32) * 10.0
     init = config.robot.init_state
     base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(n, env_origins, base_init)
-    sim.prepare_sim()
+    finish_build(sim, n, env_origins, base_init, headless=headless)
     # Use the origins the simulator ACTUALLY placed the envs at: IsaacSim ignores the requested
     # env_origins and clones onto its own env_spacing grid, so pinning the robot relative to the
     # requested spread would land it away from its (grid-placed) panel. sim.env_origins is reconciled

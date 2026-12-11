@@ -16,7 +16,12 @@ if PROJECT_ROOT not in sys.path:
 
 from holosoma.hooks import Phase  # noqa: E402
 from tests.simulators import _robot_presets  # noqa: E402
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit  # noqa: E402
+from tests.simulators._sim_harness import (  # noqa: E402
+    build_run_sim_config,
+    finish_build,
+    launch_simulator,
+    run_and_hard_exit,
+)
 from tests.simulators.robot_name_mapping_assert import mapped_robot  # noqa: E402
 
 
@@ -60,14 +65,9 @@ def _build() -> Any:
         ),
     )
     sim, device, _ = launch_simulator(config, device=config.device)
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
-    sim.create_envs(
-        2, torch.zeros(2, 3, device=device), torch.tensor(config.robot.init_state.root_state_list(), device=device)
+    finish_build(
+        sim, 2, torch.zeros(2, 3, device=device), torch.tensor(config.robot.init_state.root_state_list(), device=device)
     )
-    sim.prepare_sim()
     return sim
 
 

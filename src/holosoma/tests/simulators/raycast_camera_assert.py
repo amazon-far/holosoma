@@ -33,6 +33,7 @@ if sys.path and sys.path[0].endswith("simulators"):
 
 from tests.simulators._sim_harness import (
     build_run_sim_config,
+    finish_build,
     launch_simulator,
     run_and_hard_exit,
     step,
@@ -329,16 +330,11 @@ def main() -> int:
         config, device="cuda:0", training=dataclasses.replace(config.training, num_envs=_NUM_ENVS)
     )
     sim, device, _app = launch_simulator(config, device="cuda:0")
-    sim.set_headless(True)
-    sim.setup()
-    sim.setup_terrain()
-    sim.load_assets()
     import torch
 
     init = config.robot.init_state
     base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
-    sim.create_envs(_NUM_ENVS, torch.zeros(_NUM_ENVS, 3, device=device), base_init)
-    sim.prepare_sim()
+    finish_build(sim, _NUM_ENVS, torch.zeros(_NUM_ENVS, 3, device=device), base_init)
 
     # Pin each robot upright at its env origin, then capture one frame from that state.
     env_ids = torch.arange(_NUM_ENVS, device=device)
