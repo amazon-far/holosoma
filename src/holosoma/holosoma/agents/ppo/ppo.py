@@ -652,8 +652,7 @@ class PPO(BaseAlgo):
                 self.actor_learning_rate = loaded_dict["actor_optimizer_state_dict"]["param_groups"][0]["lr"]
                 self.critic_learning_rate = loaded_dict["critic_optimizer_state_dict"]["param_groups"][0]["lr"]
                 logger.info("Optimizer loaded from checkpoint")
-            # ``iter`` is the last completed iteration; training resumes after it.
-            self.current_learning_iteration = loaded_dict["iter"] + 1
+            self.current_learning_iteration = loaded_dict["iter"]
             self._restore_env_state(loaded_dict.get("env_state"))
             return cast("dict[str, Any] | None", loaded_dict.get("infos"))
         return None
