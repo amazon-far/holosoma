@@ -23,7 +23,7 @@ dependencies = [
     "wandb",
     "zmq",
     "defusedxml",
-    "evdev",
+    "evdev; sys_platform == 'linux'",
     "importlib_metadata>=4.6; python_version<'3.12'",
     "eval_type_backport; python_version<'3.10'",
     # pinocchio, imported by policies/wbt_utils.py.
@@ -77,3 +77,4 @@ HOLOSOMA_BUILD_PYTHON = "ON"
 HOLOSOMA_BUILD_RUNNER = "OFF"
 HOLOSOMA_BUILD_TESTS = "OFF"
 HOLOSOMA_WITH_UNITREE_SDK = "OFF"
+HOLOSOMA_USE_SYSTEM_DEPENDENCIES = "OFF"

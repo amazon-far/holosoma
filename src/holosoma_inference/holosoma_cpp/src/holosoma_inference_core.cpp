@@ -770,6 +770,9 @@ bool WbtPolicy::BuildTermValue(const Term &term, const RobotObservation &obs, co
     case TermKind::kJointPosVelFuture:
     case TermKind::kAnchorPosDelta:
     case TermKind::kPoseValidity:
+    case TermKind::kKeypointPoses:
+    case TermKind::kKeypointMasks:
+    case TermKind::kTrackingMode:
       if (!BuildTrackerTermValue(term, obs, reference, value)) return false;
       break;
   }
@@ -779,6 +782,10 @@ bool WbtPolicy::BuildTermValue(const Term &term, const RobotObservation &obs, co
 
 bool WbtPolicy::ComputeAction(const RobotObservation &obs, const WbtReferenceSequence &reference, float *action_out) {
   if (!initialized_ || action_out == nullptr) return false;
+  if (!TrackerSparseInputValid(obs, reference)) {
+    std::cerr << "[WbtPolicy] unsupported sparse mode or invalid world keypoint poses" << std::endl;
+    return false;
+  }
   if (!IsFinite(obs.dof_pos_mj.data(), obs.dof_pos_mj.size()) ||
       !IsFinite(obs.dof_vel_mj.data(), obs.dof_vel_mj.size()) ||
       !IsFinite(obs.base_ang_vel.data(), obs.base_ang_vel.size()) ||

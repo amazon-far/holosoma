@@ -33,6 +33,22 @@ void copy_quat(const std::array<double, 4>& values, std::array<float, 4>& out) {
   if (norm < 1e-12) throw std::invalid_argument("Reference orientation must be nonzero");
 }
 
+std::vector<live::KeypointPose> copy_keypoints(const std::vector<std::array<double, 3>>& positions,
+                                               const std::vector<std::array<double, 4>>& orientations, size_t count) {
+  if (positions.size() != count || orientations.size() != count)
+    throw std::invalid_argument("Sparse state/reference needs six keypoint poses per frame");
+  std::vector<live::KeypointPose> result(count);
+  for (size_t i = 0; i < count; ++i) {
+    copy_finite(positions[i], result[i].pos);
+    copy_finite(orientations[i], result[i].quat);
+    double norm = 0;
+    for (double value : orientations[i]) norm += value * value;
+    if (std::abs(norm - 1.0) > 1e-3)
+      throw std::invalid_argument("Sparse keypoint orientation must be a unit WXYZ quaternion");
+  }
+  return result;
+}
+
 // Values rounded to float32, as the Python runtime holds startup poses and gains.
 std::vector<double> float32_values(const std::vector<double>& values) {
   std::vector<double> out(values.size());
@@ -213,6 +229,17 @@ std::vector<double> HolosomaTrackerPolicy::rl_inference(const RobotState& state)
     throw std::invalid_argument("This checkpoint tracks the root translation: the reference window needs pos");
   const std::vector<size_t>& index = checkpoint_index();
   live::RobotObservation observation;
+  live::WbtReferenceSequence reference;
+  reference.tracking_mode = reference_->tracking_mode;
+  if (reference.tracking_mode != "full_body") {
+    const auto& modes = core().SparseModes();
+    if (std::find(modes.begin(), modes.end(), reference.tracking_mode) == modes.end())
+      throw std::invalid_argument("Checkpoint does not support requested sparse tracking mode: " +
+                                  reference.tracking_mode);
+    observation.keypoints = copy_keypoints(state.keypoint_pos_w, state.keypoint_quat_wxyz, live::kKeypointCount);
+    reference.keypoints =
+        copy_keypoints(reference_->keypoint_pos_w, reference_->keypoint_quat_wxyz, slots * live::kKeypointCount);
+  }
   copy_permuted(state.dof_pos, index, observation.dof_pos_mj);
   copy_permuted(state.dof_vel, index, observation.dof_vel_mj);
   copy_finite(state.base_quat_wxyz, observation.root_quat_wxyz);
@@ -233,7 +260,6 @@ std::vector<double> HolosomaTrackerPolicy::rl_inference(const RobotState& state)
     copy_finite(*state.projected_gravity, gravity);
     observation.projected_gravity = gravity;
   }
-  live::WbtReferenceSequence reference;
   for (size_t slot = 0; slot < slots; ++slot) {
     live::WbtReferenceFrame frame;
     const size_t start = slot * live::kActionDim;
