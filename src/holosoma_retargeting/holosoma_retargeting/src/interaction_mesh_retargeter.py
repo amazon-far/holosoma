@@ -601,7 +601,7 @@ class InteractionMeshRetargeter:
         target_laplacian: np.ndarray,
         adj_list: list[list[int]],
         obj_pts_local: np.ndarray,
-        foot_sticking: tuple[bool, bool],
+        foot_sticking: dict[str, bool],
         w_nominal_tracking: float = 0.0,
         q_a_nominal: np.ndarray | None = None,
         verbose=False,
@@ -615,7 +615,7 @@ class InteractionMeshRetargeter:
             q_locked: the locked robot and object configuration.
             q_a_n_last: the last optimized robot configuration at current time step.
             q_t_last: the robot and object configuration at the last time step.
-            foot_sticking: a sequence of booleans indicating whether the foot [left, right] is sticking to the ground.
+            foot_sticking: Named left/right foot flags indicating whether each foot is sticking to the ground.
             smpl_joints: the (possibly scaled) SMPL joint positions to match for IK.
             q_ref: the reference robot configuration.
             smpl_joints_original: the original SMPL joint positions (used for contact matching).
@@ -885,7 +885,7 @@ class InteractionMeshRetargeter:
         target_laplacian: np.ndarray,
         adj_list: list[list[int]],
         obj_pts_local: np.ndarray,
-        foot_sticking: tuple[bool, bool],
+        foot_sticking: dict[str, bool],
         w_nominal_tracking: float = 0.0,
         q_a_nominal: np.ndarray | None = None,
         init_t: bool = False,
