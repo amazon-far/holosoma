@@ -75,6 +75,16 @@ class RetargeterConfig:
     foot_lock: FootLockConfig = field(default_factory=FootLockConfig)
     """Configuration for explicit frame-range based foot locking."""
 
+    position_tolerances: dict[str, float] = field(default_factory=dict)
+    """Optional per-axis metre bounds for mapped demonstration landmarks.
+
+    The interaction mesh is a soft objective. Use explicit bounds for landmarks
+    whose object-relative position must be retained, such as a known grasp.
+    Keys name demonstration joints in JOINTS_MAPPING. Empty preserves the
+    original unconstrained behavior. This does not certify contact forces or
+    dynamic feasibility.
+    """
+
     step_size: float = 0.2
     """Trust region for each SQP iteration."""
 

@@ -24,6 +24,33 @@ python examples/robot_retarget.py --data_path demo_data/climb --task-type climbi
 
 **Note**: Add `--augmentation` to run sequences with augmentation. You must first run the original sequence before adding augmentation.
 
+### Bounded contact landmarks
+
+The interaction mesh is a soft objective: matching it does not guarantee that a
+grasp landmark remains at its target. When a contact needs an explicit bound,
+set `RetargeterConfig.position_tolerances` (or the same keyword on
+`InteractionMeshRetargeter`) to a mapping from demonstration joint names to
+positive, finite per-axis tolerances in metres:
+
+```python
+retargeter = InteractionMeshRetargeter(
+    constants,
+    collision_constraints,
+    position_tolerances={"left_contact": 0.002, "right_contact": 0.002},
+)
+```
+
+Names must be keys in `JOINTS_MAPPING`. Targets come from the corresponding
+demonstration landmarks, in the object's frame for interaction motions and the
+world frame for ground-only motions. Three noncollinear landmarks can constrain
+a grasp orientation; the chosen spacing determines its angular tolerance.
+Existing joint limits, collision and foot constraints still apply. The solver
+checks the nonlinear landmark positions after quaternion normalization and
+rejects infeasible or unconverged frames before writing a result. Hard landmarks
+allow up to 50 inner iterations per frame; the default unconstrained path keeps
+its existing iteration budget. These are geometric bounds, not force constraints
+or a guarantee of stable tracking under load. Validate the output in dynamics.
+
 ## Batch Processing for Motion Retargeting
 
 ```bash

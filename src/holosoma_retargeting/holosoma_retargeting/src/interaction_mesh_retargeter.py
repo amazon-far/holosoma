@@ -61,6 +61,8 @@ class InteractionMeshRetargeter:
         debug: bool = False,
         w_nominal_tracking_init: float = 5.0,
         nominal_tracking_tau: float = 10.0,
+        *,
+        position_tolerances: dict[str, float] | None = None,
     ):
         """This kinematic retargeter solves the diffIK problem with hard constraints in SQP style.
         During each SQP iteration, the problem is solved with the following constraints and costs:
@@ -82,6 +84,11 @@ class InteractionMeshRetargeter:
             foot_sticking_tolerance: tolerance for foot sticking constraints in x, y.
             foot_lock: configuration for explicit frame-range based foot locking constraints.
             nominal_tracking_tau: the time constant for the nominal tracking cost.
+            position_tolerances: Optional per-axis position bounds, in metres,
+                for selected DEMO_JOINTS/JOINTS_MAPPING keys. Targets use the
+                same object-relative positions as the interaction mesh (world
+                positions for ground-only motion). Useful for contact landmarks
+                that must not be traded against the soft deformation objective.
         """
 
         self.robot_model_path = task_constants.ROBOT_URDF_FILE
@@ -100,6 +107,11 @@ class InteractionMeshRetargeter:
         self.debug = debug
         self.demo_joints = task_constants.DEMO_JOINTS
         self.laplacian_match_links = task_constants.JOINTS_MAPPING
+        self.position_tolerances = dict(position_tolerances or {})
+        if set(self.position_tolerances) - set(self.laplacian_match_links):
+            raise ValueError("Position constraints must name mapped demonstration joints")
+        if any(not np.isfinite(value) or value <= 0 for value in self.position_tolerances.values()):
+            raise ValueError("Position tolerances must be finite positive metres")
         self.task_constants = task_constants
 
         self.smplh_mapped_joint_indices = [self.demo_joints.index(name) for name in self.laplacian_match_links]
@@ -496,8 +508,14 @@ class InteractionMeshRetargeter:
                     w_nominal_tracking=w_nominal_tracking,
                     q_a_nominal=(q_nominal_list[i, self.q_a_indices] if q_nominal_list is not None else None),
                     init_t=i == 0,
-                    n_iter=50 if i == 0 else 10,
+                    # Hard landmarks need convergence of nonlinear FK, not
+                    # merely a small change in the soft mesh objective.
+                    n_iter=50 if i == 0 or self.position_tolerances else 10,
                     frame_idx=i,
+                    position_targets={
+                        name: human_mapped_joints_in_object[list(self.laplacian_match_links).index(name)]
+                        for name in self.position_tolerances
+                    },
                 )
                 if self.debug:
                     robot_link_positions = self._get_robot_link_positions(
@@ -589,6 +607,8 @@ class InteractionMeshRetargeter:
         verbose=False,
         init_t=False,
         frame_idx: int = 0,
+        *,
+        position_targets: dict[str, np.ndarray] | None = None,
     ):
         """The main function to solve a single iteration of the DiffIK problem.
         Args:
@@ -649,6 +669,19 @@ class InteractionMeshRetargeter:
 
         # Linear equality
         constraints += [cp.Constant(J_L[:, self.q_a_indices]) @ dqa - lap_var == -lap0_vec]
+
+        if set(position_targets or {}) != set(self.position_tolerances):
+            raise ValueError("Every constrained landmark requires a target for this frame")
+        for name, value in (position_targets or {}).items():
+            target = np.asarray(value, dtype=float)
+            if target.shape != (3,) or not np.isfinite(target).all():
+                raise ValueError("Constrained landmark targets must be finite XYZ positions")
+            delta = target - p_OC_dict[name]
+            tolerance = self.position_tolerances[name]
+            constraints += [
+                J_OC_dict[name] @ dqa >= delta - tolerance,
+                J_OC_dict[name] @ dqa <= delta + tolerance,
+            ]
 
         # Foot constraints (sticking + foot lock window Z pinning)
         apply_foot_sticking = (self.q_a_init_idx < 12) and self.activate_foot_sticking
@@ -858,6 +891,8 @@ class InteractionMeshRetargeter:
         init_t: bool = False,
         n_iter: int = 10,
         frame_idx: int = 0,
+        *,
+        position_targets: dict[str, np.ndarray] | None = None,
     ):
         """Iterate the solver for multiple iterations."""
         last_cost = np.inf
@@ -875,11 +910,28 @@ class InteractionMeshRetargeter:
                 w_nominal_tracking=w_nominal_tracking,
                 init_t=init_t,
                 frame_idx=frame_idx,
+                position_targets=position_targets,
             )
-            if np.isclose(cost, last_cost):
+            if np.isclose(cost, last_cost) and self._positions_satisfied(q_n, position_targets):
                 break
             last_cost = cost
+        if not self._positions_satisfied(q_n, position_targets):
+            raise RuntimeError(f"Position constraints did not converge at frame {frame_idx}")
         return q_n, cost
+
+    def _positions_satisfied(self, q: np.ndarray, targets: dict[str, np.ndarray] | None) -> bool:
+        """Check nonlinear FK after the linearized solve, including normalization."""
+        if not self.position_tolerances:
+            return True
+        if set(targets or {}) != set(self.position_tolerances):
+            return False
+        _, positions, _ = self._calc_manipulator_jacobians(
+            q, links=self.laplacian_match_links, obj_frame=(self.object_name != "ground")
+        )
+        return all(
+            np.max(np.abs(positions[name] - target)) <= self.position_tolerances[name] + 1e-5
+            for name, target in (targets or {}).items()
+        )
 
     def _draw_self_collision_geoms(self):
         """Draw collision cylinders for self-collision geom pairs in viser."""
