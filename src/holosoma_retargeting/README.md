@@ -51,6 +51,13 @@ allow up to 50 inner iterations per frame; the default unconstrained path keeps
 its existing iteration budget. These are geometric bounds, not force constraints
 or a guarantee of stable tracking under load. Validate the output in dynamics.
 
+A finite rigid rotation can make the linearized landmark bounds infeasible even
+when the nonlinear pose is reachable. In that case the solver takes a minimum-norm
+contact-error restoration step while retaining the other constraints, then
+relinearizes. Intermediate iterates may miss the landmark bounds; the final FK
+acceptance gate is unchanged and no unconverged frame is exported. Tests cover a
+45-degree rigid rotation and rejection of an actually unreachable contact.
+
 ## Batch Processing for Motion Retargeting
 
 ```bash

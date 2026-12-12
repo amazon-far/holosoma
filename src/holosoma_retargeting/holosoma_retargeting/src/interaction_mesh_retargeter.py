@@ -672,16 +672,20 @@ class InteractionMeshRetargeter:
 
         if set(position_targets or {}) != set(self.position_tolerances):
             raise ValueError("Every constrained landmark requires a target for this frame")
+        position_constraints = []
+        position_residuals = []
         for name, value in (position_targets or {}).items():
             target = np.asarray(value, dtype=float)
             if target.shape != (3,) or not np.isfinite(target).all():
                 raise ValueError("Constrained landmark targets must be finite XYZ positions")
             delta = target - p_OC_dict[name]
             tolerance = self.position_tolerances[name]
-            constraints += [
+            position_constraints += [
                 J_OC_dict[name] @ dqa >= delta - tolerance,
                 J_OC_dict[name] @ dqa <= delta + tolerance,
             ]
+            position_residuals.append(cp.sum_squares((J_OC_dict[name] @ dqa - delta) / tolerance))
+        constraints += position_constraints
 
         # Foot constraints (sticking + foot lock window Z pinning)
         apply_foot_sticking = (self.q_a_init_idx < 12) and self.activate_foot_sticking
@@ -793,6 +797,20 @@ class InteractionMeshRetargeter:
         if (problem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE)) and init_t:
             constraints = [c for c in constraints if not isinstance(c, cp.constraints.second_order.SOC)]
             problem = cp.Problem(cp.Minimize(cp.sum(obj_terms)), constraints)
+            problem.solve(solver=cp.CLARABEL, **solver_kwargs)
+
+        if problem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE) and position_constraints:
+            # A finite rigid rotation may have no solution in the linearized
+            # landmark box. Restore feasibility with a contact-error step,
+            # retaining every non-landmark constraint. iterate() still rejects
+            # the frame unless nonlinear FK meets the original position bounds.
+            landmark_ids = {id(constraint) for constraint in position_constraints}
+            problem = cp.Problem(
+                # Minimum norm resolves unobservable directions, including
+                # the floating quaternion's radial normalization direction.
+                cp.Minimize(cp.sum(position_residuals) + cp.sum_squares(dqa)),
+                [constraint for constraint in constraints if id(constraint) not in landmark_ids],
+            )
             problem.solve(solver=cp.CLARABEL, **solver_kwargs)
 
         if problem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE):
