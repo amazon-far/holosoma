@@ -1,0 +1,1182 @@
+{
+ "format": "holosoma-line-edits-v1",
+ "about": [
+  "Our changes to the sim2real tracking harness for the MotionDecode board of the Holosoma technical report.",
+  "",
+  "Upstream:  https://github.com/EGalahad/sim2real. It publishes no license. This file carries none of its code: each edit",
+  "           of an upstream file names a range of lines by number and the lines we put there, and the new files are",
+  "           ours. setup_harness.sh fetches upstream at the pinned commits on your machine and applies the edits with",
+  "           apply_harness_edits.py, which checks every file by sha256 before and after.",
+  "Base:      commit 7fb055ebe9bf0d96bc79f92fcec94739224d588e, plus three files of commit",
+  "           73b3bec1d4a95c49ed61888a6cf6d59263243f6b of the same repository:",
+  "             sim2real/utils/root_metrics.py                            (checked out from 73b3bec)",
+  "             scripts/tracking_experiment/manifests/motiondecode.json   (checked out from 73b3bec)",
+  "             scripts/tracking_experiment/compute_tracking_metrics_md.py",
+  "                 = scripts/tracking_experiment/compute_tracking_metrics.py of 73b3bec (sha256 b1674d2d...)",
+  "",
+  "What the edits change:",
+  "  scripts/tracking_experiment/compute_tracking_metrics_md.py  WBT_MD_ORI_TERMINATION: 0 = MotionDecode's failure rule",
+  "                                                             (pelvis-height error above 0.30 m only); 1 = also the",
+  "                                                             harness's gravity-z mismatch rule (upstream behaviour)",
+  "  scripts/tracking_experiment/run_tracking_metrics_eval.py    --env-dt/--sim-dt/--motion-target-fps passthrough and",
+  "                                                             orientation-error columns in the summary",
+  "  sim2real/config/robots/{__init__,g1}.py                     the g1-model15 robot (Unitree G1 Model 15 limits,",
+  "                                                             armature and friction from g1_default_model_15.yaml,",
+  "                                                             a copy of holosoma_tracker/robots/g1_model15.yaml) and",
+  "                                                             the plant MJCF pinned to g1_xmls@a57ffbdf",
+  "  sim2real/rl_policy/inference/onnx_module.py                 the \"actions\" output of Holosoma exports read as \"action\"",
+  "  sim2real/rl_policy/observations/holosoma_local.py (new)     the Holosoma-Local observation (2267-D)",
+  "  sim2real/rl_policy/observations/holosoma_global.py (new)    the Holosoma-Global observation (full-body mode)",
+  "  sim2real/rl_policy/observations/__init__.py                 registers the two observation modules",
+  "  sim2real/rl_policy/utils/{motion,reference_velocity}.py     optional explicit reference velocities (off by default)",
+  "  sim2real/sim_env/integrated_sim2sim.py                      graph-driven time_step feeding (a one-input graph gets",
+  "                                                             no time_step), extra trajectory fields, optional",
+  "                                                             environment-gated diagnostics (all off by default)"
+ ],
+ "base": {
+  "commit": "7fb055ebe9bf0d96bc79f92fcec94739224d588e",
+  "graft_commit": "73b3bec1d4a95c49ed61888a6cf6d59263243f6b"
+ },
+ "files": {
+  "scripts/tracking_experiment/compute_tracking_metrics_md.py": {
+   "sha256_before": "b1674d2d2ad268994d22ab2af052b72a63311e7eb7a4f43e34b198814c422ed3",
+   "ops": [
+    {
+     "at": 7,
+     "delete": 0,
+     "insert": [
+      "import os"
+     ]
+    },
+    {
+     "at": 55,
+     "delete": 0,
+     "insert": [
+      "# MotionDecode's published failure rule is the 0.30 m pelvis-height error ALONE. This harness",
+      "# additionally terminates on a pelvis gravity-z mismatch > 0.8 (\"anchor_ori\"), which is not part",
+      "# of that rule. Set WBT_MD_ORI_TERMINATION=0 to score under MotionDecode's criterion only.",
+      "ORI_TERMINATION_ENABLED = os.environ.get(\"WBT_MD_ORI_TERMINATION\", \"1\") != \"0\"",
+      "ANCHOR_ORI_GRAVITY_Z_THRESHOLD = 0.8"
+     ]
+    },
+    {
+     "at": 212,
+     "delete": 1,
+     "insert": [
+      "        np.abs(motion_gravity_b[:, 2] - robot_gravity_b[:, 2])",
+      "        > ANCHOR_ORI_GRAVITY_Z_THRESHOLD"
+     ]
+    },
+    {
+     "at": 214,
+     "delete": 0,
+     "insert": [
+      "    if not ORI_TERMINATION_ENABLED:",
+      "        anchor_ori_failed = np.zeros_like(anchor_pos_failed)"
+     ]
+    },
+    {
+     "at": 362,
+     "delete": 0,
+     "insert": [
+      "        \"ori_termination_enabled\": ORI_TERMINATION_ENABLED,",
+      "        \"failure_rule\": (\"pelvis_height_0.30m OR anchor_ori_gravity_z_0.8\"",
+      "                         if ORI_TERMINATION_ENABLED else \"pelvis_height_0.30m ONLY (MotionDecode)\"),"
+     ]
+    }
+   ],
+   "sha256_after": "5fe11d02fda83aa10f099f3854314c7a0818a121e3e579d7b26e9612fdccd31a"
+  },
+  "scripts/tracking_experiment/run_tracking_metrics_eval.py": {
+   "sha256_before": "6825aa8c4e60fd661893f62d4fddd8ae87685929bbe6829634615c949ca9b124",
+   "ops": [
+    {
+     "at": 36,
+     "delete": 0,
+     "insert": [
+      "    parser.add_argument(",
+      "        \"--env-dt\",",
+      "        type=float,",
+      "        default=None,",
+      "        help=\"Control period (s) forwarded to integrated_sim2sim; sets motion target_fps=round(1/env_dt).\",",
+      "    )",
+      "    parser.add_argument(",
+      "        \"--sim-dt\",",
+      "        type=float,",
+      "        default=None,",
+      "        help=\"Physics timestep (s) forwarded to integrated_sim2sim; must divide env_dt.\",",
+      "    )",
+      "    parser.add_argument(",
+      "        \"--motion-target-fps\",",
+      "        type=int,",
+      "        default=None,",
+      "        help=\"Override motion resample target fps (decoupled from env_dt) for probing.\",",
+      "    )"
+     ]
+    },
+    {
+     "at": 178,
+     "delete": 0,
+     "insert": [
+      "            \"local_body_orientation_error_mean\": _mean_std(",
+      "                [float(row[\"local_body_orientation_error\"]) for row in rows]",
+      "            )[\"mean\"],",
+      "            \"local_body_orientation_error_std\": _mean_std(",
+      "                [float(row[\"local_body_orientation_error\"]) for row in rows]",
+      "            )[\"std\"],"
+     ]
+    },
+    {
+     "at": 184,
+     "delete": 0,
+     "insert": [
+      "            \"wrist_orientation_error_mean\": _mean_std(",
+      "                [float(row[\"wrist_orientation_error\"]) for row in rows]",
+      "            )[\"mean\"],",
+      "            \"wrist_orientation_error_std\": _mean_std(",
+      "                [float(row[\"wrist_orientation_error\"]) for row in rows]",
+      "            )[\"std\"],"
+     ]
+    },
+    {
+     "at": 256,
+     "delete": 0,
+     "insert": [
+      "                    if args.env_dt is not None:",
+      "                        cmd.extend([\"--env-dt\", repr(float(args.env_dt))])",
+      "                    if args.sim_dt is not None:",
+      "                        cmd.extend([\"--sim-dt\", repr(float(args.sim_dt))])",
+      "                    if args.motion_target_fps is not None:",
+      "                        cmd.extend([\"--motion-target-fps\", str(int(args.motion_target_fps))])"
+     ]
+    }
+   ],
+   "sha256_after": "206cfd115870331c59eb2871d0ae910a07c88cece157d8b43744eba570a77526"
+  },
+  "sim2real/config/robots/__init__.py": {
+   "sha256_before": "3e0a7a0f19ef73fed03146948ec43e886e00083ca2873a460cee623c5ac84780",
+   "ops": [
+    {
+     "at": 2,
+     "delete": 1,
+     "insert": [
+      "from sim2real.config.robots.g1 import G1_CFG, G1_MODE_15_CFG, G1_MODEL15_CFG"
+     ]
+    },
+    {
+     "at": 8,
+     "delete": 0,
+     "insert": [
+      "    G1_MODE_15_CFG.name: G1_MODE_15_CFG,",
+      "    G1_MODEL15_CFG.name: G1_MODEL15_CFG,"
+     ]
+    },
+    {
+     "at": 20,
+     "delete": 1,
+     "insert": [
+      "__all__ = [\"RobotCfg\", \"G1_CFG\", \"G1_MODE_15_CFG\", \"G1_MODEL15_CFG\", \"get_robot_cfg\"]"
+     ]
+    }
+   ],
+   "sha256_after": "4ffd2fa860f1dfd8ff536962866890e1b311ef5193cbd470cd5d1834a338facc"
+  },
+  "sim2real/config/robots/g1.py": {
+   "sha256_before": "ed9cf3fba0fe57d6679c8d3e17946dd72ffd8978c1fd5d33acc32c125c309bf1",
+   "ops": [
+    {
+     "at": 3,
+     "delete": 0,
+     "insert": [
+      "from dataclasses import replace",
+      "from pathlib import Path",
+      "",
+      "import yaml",
+      ""
+     ]
+    },
+    {
+     "at": 283,
+     "delete": 1,
+     "insert": [
+      "    mjcf_path=\"hf://elijahgalahad/g1_xmls@a57ffbdfc0a9379a781f37f4513a82b92ea93591/g1-mode_13_15.xml\","
+     ]
+    },
+    {
+     "at": 329,
+     "delete": 0,
+     "insert": [
+      "",
+      "",
+      "_G1_MODE_15_REDUCED_LIMIT_JOINTS = (",
+      "    \"left_ankle_pitch_joint\",",
+      "    \"left_ankle_roll_joint\",",
+      "    \"right_ankle_pitch_joint\",",
+      "    \"right_ankle_roll_joint\",",
+      "    \"waist_roll_joint\",",
+      "    \"waist_pitch_joint\",",
+      ")",
+      "_g1_mode_15_velocity_limit = dict(G1_CFG.joint_velocity_limit)",
+      "_g1_mode_15_effort_limit = dict(G1_CFG.joint_effort_limit)",
+      "for _joint_name in _G1_MODE_15_REDUCED_LIMIT_JOINTS:",
+      "    _g1_mode_15_velocity_limit[_joint_name] = 30.0",
+      "    _g1_mode_15_effort_limit[_joint_name] = 35.0",
+      "",
+      "G1_MODE_15_CFG = replace(",
+      "    G1_CFG,",
+      "    name=\"g1-mode15\",",
+      "    joint_velocity_limit=_g1_mode_15_velocity_limit,",
+      "    joint_effort_limit=_g1_mode_15_effort_limit,",
+      ")",
+      "",
+      "",
+      "# The Holosoma G1 plant (Unitree Model 15). g1_default_model_15.yaml is a copy of the Holosoma release's",
+      "# holosoma_tracker/robots/g1_model15.yaml (the kit's setup script installs it); limits, armature and",
+      "# friction come from it, gains come from the policy.",
+      "_G1_DEFAULT_MODEL_15_PATH = Path(__file__).with_name(\"g1_default_model_15.yaml\")",
+      "_G1_DEFAULT_MODEL_15 = yaml.safe_load(_G1_DEFAULT_MODEL_15_PATH.read_text())",
+      "_g1_model15_joints = {joint[\"name\"]: joint for joint in _G1_DEFAULT_MODEL_15[\"joints\"]}",
+      "assert set(_g1_model15_joints) == set(G1_CFG.joint_names)",
+      "",
+      "G1_MODEL15_CFG = replace(",
+      "    G1_CFG,",
+      "    name=\"g1-model15\",",
+      "    joint_velocity_limit={name: float(joint[\"velocity_limit\"]) for name, joint in _g1_model15_joints.items()},",
+      "    joint_effort_limit={name: float(joint[\"effort_limit\"]) for name, joint in _g1_model15_joints.items()},",
+      "    joint_armature={name: float(joint[\"armature\"]) for name, joint in _g1_model15_joints.items()},",
+      "    joint_frictionloss={",
+      "        name: float(_G1_DEFAULT_MODEL_15[\"simulation\"][\"joint_friction\"]) for name in _g1_model15_joints",
+      "    },",
+      ")"
+     ]
+    }
+   ],
+   "sha256_after": "eea1d0d4f7ce84d696cb7edc7369d697e1d2777bef2edc2f87e437651f8ba3e2"
+  },
+  "sim2real/rl_policy/inference/onnx_module.py": {
+   "sha256_before": "7bba9b0e829c7466ca0d2867379237c558dfe04625666e057d6f62053b7824a2",
+   "ops": [
+    {
+     "at": 31,
+     "delete": 0,
+     "insert": [
+      "    if key == \"actions\":",
+      "        # Holosoma exports name the action head \"actions\"; the harness",
+      "        # consumes \"action\" (same tensor, single alias).",
+      "        return \"action\""
+     ]
+    }
+   ],
+   "sha256_after": "3e6bb41686b11a8613d8452ef7cf2bf46254d417d8532880a37bef75fc76a163"
+  },
+  "sim2real/rl_policy/observations/__init__.py": {
+   "sha256_before": "3b2b96c3196a50628866cd755603166beaad8c883e1cfa361b567e461dd8498e",
+   "ops": [
+    {
+     "at": 16,
+     "delete": 0,
+     "insert": [
+      "from .holosoma_local import *",
+      "from .holosoma_global import *"
+     ]
+    }
+   ],
+   "sha256_after": "7c76a7f283d16445d51d9ee30efd76a1deaaacb4b7aad20dcdea1817786dce04"
+  },
+  "sim2real/rl_policy/observations/holosoma_global.py": {
+   "new": true,
+   "lines": [
+    "from __future__ import annotations",
+    "",
+    "from collections import deque",
+    "from typing import Any, Dict, Sequence",
+    "",
+    "import numpy as np",
+    "",
+    "from sim2real.rl_policy.observations.base import Observation",
+    "from sim2real.rl_policy.observations.common import _get_simulation_joint_selection",
+    "from sim2real.rl_policy.observations.sonic import _SonicMotionObservation",
+    "from sim2real.utils.math import (",
+    "    matrix_from_quat,",
+    "    projected_yaw_quat,",
+    "    quat_conjugate,",
+    "    quat_mul,",
+    "    quat_rotate_inverse_numpy,",
+    "    quat_rotate_numpy,",
+    ")",
+    "",
+    "",
+    "class _HolosomaGlobalHistory(Observation):",
+    "    \"\"\"Zero-padded proprio history, as Holosoma-Global trains and deploys.",
+    "",
+    "    The deque starts empty each reset and is front-padded with zeros until it",
+    "    fills (SONIC's history fills with the first value instead, so it is not",
+    "    reused here).\"\"\"",
+    "",
+    "    def __init__(self, history_length: int = 10, **kwargs):",
+    "        super().__init__(**kwargs)",
+    "        self.history_length = int(history_length)",
+    "        self._buffer: deque = deque(maxlen=self.history_length)",
+    "",
+    "    def reset(self) -> None:",
+    "        self._buffer.clear()",
+    "",
+    "    def _value(self, data: Dict[str, Any]) -> np.ndarray:",
+    "        raise NotImplementedError",
+    "",
+    "    def update(self, data: Dict[str, Any]) -> None:",
+    "        self._buffer.append(np.asarray(self._value(data), dtype=np.float32).reshape(-1).copy())",
+    "",
+    "    def compute(self) -> np.ndarray:",
+    "        frames = list(self._buffer)",
+    "        value = frames[-1]",
+    "        if len(frames) < self.history_length:",
+    "            pad = [np.zeros_like(value)] * (self.history_length - len(frames))",
+    "            frames = pad + frames",
+    "        return np.concatenate(frames).astype(np.float32)",
+    "",
+    "",
+    "class holosoma_global_projected_gravity_history(_HolosomaGlobalHistory, namespace=\"holosoma_global\"):",
+    "    def __init__(self, **kwargs):",
+    "        super().__init__(**kwargs)",
+    "        self.down = np.array([0.0, 0.0, -1.0], dtype=np.float32)",
+    "",
+    "    def _value(self, data: Dict[str, Any]) -> np.ndarray:",
+    "        return quat_rotate_inverse_numpy(",
+    "            self.state_processor.root_quat_w[None, :], self.down[None, :]",
+    "        )[0]",
+    "",
+    "",
+    "class holosoma_global_base_ang_vel_history(_HolosomaGlobalHistory, namespace=\"holosoma_global\"):",
+    "    def _value(self, data: Dict[str, Any]) -> np.ndarray:",
+    "        return self.state_processor.root_ang_vel_b",
+    "",
+    "",
+    "def _policy_order_joint_ids(env, joint_names: Sequence[str] | str) -> list[int]:",
+    "    \"\"\"Joint ids in the REQUESTED order (the ONNX dof_names order), not re-sorted",
+    "    into simulation order: the policy reads dof_pos/dof_vel in the checkpoint's",
+    "    dof_names order.\"\"\"",
+    "    if isinstance(joint_names, str):",
+    "        return _get_simulation_joint_selection(env, joint_names)[0]",
+    "    sim_names = list(env.state_processor.joint_names)",
+    "    return [sim_names.index(name) for name in joint_names]",
+    "",
+    "",
+    "class holosoma_global_joint_pos_rel_history(_HolosomaGlobalHistory, namespace=\"holosoma_global\"):",
+    "    def __init__(self, joint_names: Sequence[str] | str = \".*\", **kwargs):",
+    "        super().__init__(**kwargs)",
+    "        self.joint_ids = _policy_order_joint_ids(self.env, joint_names)",
+    "        self.default = self.env.default_dof_angles[self.joint_ids]",
+    "",
+    "    def _value(self, data: Dict[str, Any]) -> np.ndarray:",
+    "        return self.state_processor.joint_pos[self.joint_ids] - self.default",
+    "",
+    "",
+    "class holosoma_global_joint_vel_history(_HolosomaGlobalHistory, namespace=\"holosoma_global\"):",
+    "    def __init__(self, joint_names: Sequence[str] | str = \".*\", **kwargs):",
+    "        super().__init__(**kwargs)",
+    "        self.joint_ids = _policy_order_joint_ids(self.env, joint_names)",
+    "",
+    "    def _value(self, data: Dict[str, Any]) -> np.ndarray:",
+    "        return self.state_processor.joint_vel[self.joint_ids]",
+    "",
+    "",
+    "class holosoma_global_prev_actions_history(_HolosomaGlobalHistory, namespace=\"holosoma_global\"):",
+    "    def _value(self, data: Dict[str, Any]) -> np.ndarray:",
+    "        return data[\"action\"]",
+    "",
+    "",
+    "class holosoma_global_base_lin_vel_history(_HolosomaGlobalHistory, namespace=\"holosoma_global\"):",
+    "    def _value(self, data: Dict[str, Any]) -> np.ndarray:",
+    "        return quat_rotate_inverse_numpy(",
+    "            self.state_processor.root_quat_w[None, :],",
+    "            self.state_processor.root_lin_vel_w[None, :],",
+    "        )[0]",
+    "",
+    "",
+    "class holosoma_global_dense_targets(_SonicMotionObservation, namespace=\"holosoma_global\"):",
+    "    \"\"\"Holosoma-Global dense target: [joint_pos | joint_vel | delta_root_pos_b |",
+    "    anchor_ori_rot6d], each block frame-major over the future offsets (5 offsets",
+    "    0,2,4,6,8 -> 145 + 145 + 15 + 30 = 335 values), with the pelvis anchor.",
+    "",
+    "    Reference joint velocities are zeroed on the terminal (held) frames, as in",
+    "    training, and the anchor orientation uses the yaw-heading alignment of the",
+    "    reference to the robot at reset.",
+    "",
+    "    root_source='global' (a world pose source such as motion capture): the future",
+    "    reference root positions are yaw-aligned to the robot's start pose (frame-0",
+    "    reference -> robot root at reset), the robot's current root position is",
+    "    subtracted, and the difference is rotated into the robot's raw root frame.",
+    "    root_source='local' has no world pose and zeroes delta_root_pos.\"\"\"",
+    "",
+    "    def __init__(self, root_source: str = \"local\", **kwargs):",
+    "        super().__init__(**kwargs)",
+    "        if root_source not in (\"local\", \"global\"):",
+    "            raise ValueError(f\"root_source must be 'local' or 'global', got {root_source!r}\")",
+    "        self.root_source = root_source",
+    "",
+    "    def reset(self) -> None:",
+    "        super().reset()",
+    "        ref_root_quat_w = self.ref_root_quat_w[0]",
+    "        robot_root_quat_w = self.state_processor.root_quat_w",
+    "        self._heading_offset = quat_mul(",
+    "            projected_yaw_quat(robot_root_quat_w[None, :]),",
+    "            quat_conjugate(projected_yaw_quat(ref_root_quat_w[None, :])),",
+    "        )[0]",
+    "        # Position part of the start-pose alignment: robot_pos - R_yaw @ ref_pos_0.",
+    "        ref_root_pos_w = np.asarray(self.ref_root_pos_w[0], dtype=np.float32).reshape(1, 3)",
+    "        robot_root_pos_w = np.asarray(self.state_processor.root_pos_w, dtype=np.float32).reshape(1, 3)",
+    "        self._align_pos_offset = (",
+    "            robot_root_pos_w - quat_rotate_numpy(self._heading_offset.reshape(1, 4), ref_root_pos_w)",
+    "        ).reshape(3)",
+    "        self._dense = np.zeros(",
+    "            self.n_future_steps * (29 * 2 + 3 + 6), dtype=np.float32",
+    "        )",
+    "",
+    "    def update(self, data: Dict[str, Any]) -> None:",
+    "        if not hasattr(self, \"_heading_offset\"):",
+    "            self.reset()",
+    "        super().update(data)",
+    "",
+    "        joint_pos = self._select(self.ref_joint_pos_future)",
+    "        joint_vel = self._select(self.ref_joint_vel_future).copy()",
+    "",
+    "        motion_t = int(np.asarray(self.env.motion_t).reshape(-1)[0])",
+    "        terminal_idx = int(self.env.state_processor.motion_length) - 1",
+    "        terminal_mask = (motion_t + self.future_steps) >= terminal_idx",
+    "        joint_vel[:, terminal_mask, :] = 0.0",
+    "",
+    "        ref_root_quat_w = self._select(self.ref_root_quat_future_w)",
+    "        heading_offset = np.broadcast_to(",
+    "            self._heading_offset.reshape(1, 1, 4), ref_root_quat_w.shape",
+    "        )",
+    "",
+    "        if self.root_source == \"global\":",
+    "            ref_root_pos_w = self._select(self.ref_root_pos_future_w).astype(np.float32)",
+    "            aligned_pos = (",
+    "                quat_rotate_numpy(heading_offset, ref_root_pos_w)",
+    "                + self._align_pos_offset.reshape(1, 1, 3)",
+    "            )",
+    "            robot_root_pos_w = np.asarray(",
+    "                self.state_processor.root_pos_w, dtype=np.float32",
+    "            ).reshape(1, 1, 3)",
+    "            robot_root_raw = np.broadcast_to(",
+    "                self.state_processor.root_quat_w.reshape(1, 1, 4), ref_root_pos_w.shape[:-1] + (4,)",
+    "            )",
+    "            delta_pos = quat_rotate_inverse_numpy(",
+    "                robot_root_raw, aligned_pos - robot_root_pos_w",
+    "            ).astype(np.float32)",
+    "        else:",
+    "            delta_pos = np.zeros(",
+    "                (joint_pos.shape[0], self.n_future_steps, 3), dtype=np.float32",
+    "            )",
+    "        aligned_ref = quat_mul(heading_offset, ref_root_quat_w)",
+    "        robot_root = np.broadcast_to(",
+    "            self.state_processor.root_quat_w.reshape(1, 1, 4), ref_root_quat_w.shape",
+    "        )",
+    "        rel_quat = quat_mul(quat_conjugate(robot_root), aligned_ref)",
+    "        anchor_ori = matrix_from_quat(rel_quat)[..., :, :2]",
+    "",
+    "        self._dense = np.concatenate(",
+    "            [",
+    "                joint_pos.reshape(-1),",
+    "                joint_vel.reshape(-1),",
+    "                delta_pos.reshape(-1),",
+    "                anchor_ori.reshape(-1),",
+    "            ]",
+    "        ).astype(np.float32)",
+    "",
+    "    def compute(self) -> np.ndarray:",
+    "        return self._dense",
+    "",
+    "",
+    "class holosoma_global_sparse_poses_zero(Observation, namespace=\"holosoma_global\"):",
+    "    def __init__(self, dim: int = 540, **kwargs):",
+    "        super().__init__(**kwargs)",
+    "        self.dim = int(dim)",
+    "",
+    "    def compute(self) -> np.ndarray:",
+    "        return np.zeros(self.dim, dtype=np.float32)",
+    "",
+    "",
+    "class holosoma_global_sparse_masks_zero(Observation, namespace=\"holosoma_global\"):",
+    "    def __init__(self, dim: int = 60, **kwargs):",
+    "        super().__init__(**kwargs)",
+    "        self.dim = int(dim)",
+    "",
+    "    def compute(self) -> np.ndarray:",
+    "        return np.zeros(self.dim, dtype=np.float32)",
+    "",
+    "",
+    "class holosoma_global_encoder_select(Observation, namespace=\"holosoma_global\"):",
+    "    def __init__(self, select: Sequence[float] = (1.0, 0.0), **kwargs):",
+    "        super().__init__(**kwargs)",
+    "        self.select = np.asarray(select, dtype=np.float32)",
+    "",
+    "    def compute(self) -> np.ndarray:",
+    "        return self.select.copy()"
+   ],
+   "sha256_after": "d8954dd8543be94b9f8506cef83afc05e63ef612fb2eda5e37abeaa19e34143c"
+  },
+  "sim2real/rl_policy/observations/holosoma_local.py": {
+   "new": true,
+   "lines": [
+    "\"\"\"Holosoma-Local observation for the released holosoma_local.onnx.",
+    "",
+    "The export is ``actor(normalizer(obs))`` with one flat ``obs`` input of dim 2267 (a graph may also declare an unused",
+    "``time_step`` input) and one ``actions`` output. The 2267 vector concatenates two observation",
+    "groups in sorted term-name order, each term's history flattened oldest -> newest:",
+    "",
+    "  actor_obs (9 frames @50 Hz)               -> 837",
+    "    obs0_projected_gravity     3 * 9 = 27",
+    "    obs1_base_ang_vel          3 * 9 = 27",
+    "    obs2_dof_pos              29 * 9 = 261",
+    "    obs3_dof_vel              29 * 9 = 261",
+    "    obs4_actions              29 * 9 = 261",
+    "  actor_targets (future offsets 0,2,4,6,8)  -> 1430",
+    "    obs05_motion_joint_pos_future            145   (obs05+obs06 == SONIC command_multi_future_nonflat, pos-then-vel)",
+    "    obs06_motion_joint_vel_future            145",
+    "    obs07_motion_future_ref_ori_b             30",
+    "    obs08..obs14 reserved inputs            1107   (zeros)",
+    "    obs15_encoder_index                        3   -> one-hot [1, 0, 0]",
+    "",
+    "The active terms are exactly SONIC's content, so this adapter reuses the harness's SONIC observation builders and only",
+    "re-lays them into the Holosoma order, zero-filling the reserved inputs and setting the encoder index.",
+    "History warmup is repeat-first, as the export declares (``holosoma_tracker_history_initialization``).",
+    "\"\"\"",
+    "",
+    "from __future__ import annotations",
+    "",
+    "from typing import Any, Dict, Sequence",
+    "",
+    "import numpy as np",
+    "",
+    "from sim2real.rl_policy.observations.base import Observation",
+    "from sim2real.rl_policy.observations.sonic import (",
+    "    sonic_command_multi_future_nonflat,",
+    "    sonic_joint_pos_rel_history,",
+    "    sonic_joint_vel_history,",
+    "    sonic_motion_anchor_ori_b_mf_nonflat,",
+    "    sonic_prev_actions_history,",
+    "    sonic_projected_gravity_history,",
+    "    sonic_root_ang_vel_history,",
+    ")",
+    "",
+    "# obs08..obs14: reserved inputs, zeros.",
+    "_RESERVED_ZERO_DIM = 240 + 9 + 12 + 6 + 720 + 60 + 60  # 1107",
+    "",
+    "",
+    "class holosoma_local_obs(Observation, namespace=\"holosoma\"):",
+    "    \"\"\"Build the flat Holosoma-Local actor observation (2267-D for 9 history frames and 5 future frames).\"\"\"",
+    "",
+    "    def __init__(",
+    "        self,",
+    "        history_steps: Sequence[int],",
+    "        future_steps: Sequence[int],",
+    "        joint_names: Sequence[str],",
+    "        root_body_name: str = \"pelvis\",",
+    "        encoder_index: Sequence[float] = (1.0, 0.0, 0.0),",
+    "        **kwargs,",
+    "    ):",
+    "        super().__init__(**kwargs)",
+    "        env = self.env",
+    "        self._gravity = sonic_projected_gravity_history(env=env, history_steps=history_steps)",
+    "        self._ang_vel = sonic_root_ang_vel_history(env=env, history_steps=history_steps)",
+    "        self._joint_pos = sonic_joint_pos_rel_history(",
+    "            env=env, history_steps=history_steps, joint_names=joint_names",
+    "        )",
+    "        self._joint_vel = sonic_joint_vel_history(",
+    "            env=env, history_steps=history_steps, joint_names=joint_names",
+    "        )",
+    "        self._actions = sonic_prev_actions_history(env=env, history_steps=history_steps)",
+    "        self._command = sonic_command_multi_future_nonflat(",
+    "            env=env, future_steps=future_steps, joint_names=joint_names, root_body_name=root_body_name",
+    "        )",
+    "        self._anchor_ori = sonic_motion_anchor_ori_b_mf_nonflat(",
+    "            env=env, future_steps=future_steps, joint_names=joint_names, root_body_name=root_body_name",
+    "        )",
+    "        self._subs = [",
+    "            self._gravity,",
+    "            self._ang_vel,",
+    "            self._joint_pos,",
+    "            self._joint_vel,",
+    "            self._actions,",
+    "            self._command,",
+    "            self._anchor_ori,",
+    "        ]",
+    "        self._encoder_index = np.asarray(encoder_index, dtype=np.float32).reshape(-1)",
+    "        if self._encoder_index.shape[0] != 3:",
+    "            raise ValueError(f\"encoder_index must have 3 entries, got {self._encoder_index.shape}\")",
+    "        self._reserved_zero = np.zeros(_RESERVED_ZERO_DIM, dtype=np.float32)",
+    "        # Layout closure: 93 proprio dims per history frame, (29 pos + 29 vel + 6 anchor-ori) per future frame, the",
+    "        # fixed reserved zeros and the encoder one-hot. 9/5 frames -> 2267 (0.2 s horizon: the history buffers 9",
+    "        # frames at 50 Hz and the actor strides to 5 frames @25 Hz in-graph; the targets are offsets 0,2,4,6,8).",
+    "        self._expected_dim = (",
+    "            93 * len(list(history_steps)) + 64 * len(list(future_steps)) + _RESERVED_ZERO_DIM + 3",
+    "        )",
+    "",
+    "    def reset(self) -> None:",
+    "        for sub in self._subs:",
+    "            sub.reset()",
+    "",
+    "    def update(self, data: Dict[str, Any]) -> None:",
+    "        for sub in self._subs:",
+    "            sub.update(data)",
+    "",
+    "    def compute(self) -> np.ndarray:",
+    "        parts = [",
+    "            self._gravity.compute(),      # obs0",
+    "            self._ang_vel.compute(),      # obs1",
+    "            self._joint_pos.compute(),    # obs2",
+    "            self._joint_vel.compute(),    # obs3",
+    "            self._actions.compute(),      # obs4",
+    "            self._command.compute(),      # obs05+obs06",
+    "            self._anchor_ori.compute(),   # obs07",
+    "            self._reserved_zero,          # obs08..obs14  1107",
+    "            self._encoder_index,          # obs15  3",
+    "        ]",
+    "        out = np.concatenate(",
+    "            [np.asarray(part, dtype=np.float32).reshape(-1) for part in parts], axis=-1",
+    "        )",
+    "        if out.shape[0] != self._expected_dim:",
+    "            raise ValueError(f\"holosoma_local obs dim {out.shape[0]} != {self._expected_dim}\")",
+    "        return out.reshape(1, -1)",
+    "",
+    "",
+    "class holosoma_time_step(Observation, namespace=\"holosoma\"):",
+    "    \"\"\"The ``time_step`` input of two-input exports; ignored by the actor graph.",
+    "",
+    "    The harness binds ONNX inputs by the graph's own input names, so a one-input graph (the released",
+    "    holosoma_local.onnx) never reads this value; a two-input graph gets a value it does not use.",
+    "    \"\"\"",
+    "",
+    "    def __init__(self, dim: int = 1, **kwargs):",
+    "        super().__init__(**kwargs)",
+    "        self.dim = int(dim)",
+    "",
+    "    def compute(self) -> np.ndarray:",
+    "        return np.zeros((1, self.dim), dtype=np.float32)"
+   ],
+   "sha256_after": "4ded7d14ff359576b435151e695d6be7a8509f219460117aab80a5a58a4b48c8"
+  },
+  "sim2real/rl_policy/utils/reference_velocity.py": {
+   "new": true,
+   "lines": [
+    "\"\"\"Explicit joint-velocity overrides for controlled reference replay.\"\"\"",
+    "from __future__ import annotations",
+    "",
+    "import json",
+    "from pathlib import Path",
+    "",
+    "import numpy as np",
+    "",
+    "",
+    "def load_reference_velocity(path, *, joint_names, joint_pos, target_fps, future_steps):",
+    "    \"\"\"Validate the supplied dq against the poses actually loaded by the dataset.",
+    "",
+    "    No resampling, differentiation, implicit joint permutation or fallback is",
+    "    allowed. The file declares when every row is available, including the full",
+    "    preview hold; this reader checks that the policy's actual preview fits that",
+    "    declared budget.",
+    "    \"\"\"",
+    "    path = Path(path)",
+    "    if path.suffix.lower() != \".npz\" or not path.is_file():",
+    "        raise ValueError(\"reference velocity override requires a single NPZ file\")",
+    "    with np.load(path, allow_pickle=False) as data:",
+    "        required = (\"qpos\", \"fps\", \"joint_names\", \"reference_joint_vel\", \"reference_metadata_json\")",
+    "        if any(key not in data for key in required):",
+    "            raise ValueError(\"missing explicit reference velocity fields or metadata\")",
+    "        if data[\"reference_metadata_json\"].shape != () or data[\"fps\"].shape != ():",
+    "            raise ValueError(\"reference metadata and fps must be scalars\")",
+    "        metadata = json.loads(str(data[\"reference_metadata_json\"]))",
+    "        fps = float(data[\"fps\"])",
+    "        names = list(map(str, data[\"joint_names\"]))",
+    "        qpos = np.asarray(data[\"qpos\"], dtype=np.float64)",
+    "        velocity = np.asarray(data[\"reference_joint_vel\"], dtype=np.float64)",
+    "        trace_keys = (\"reference_grid_time_s\", \"reference_available_time_s\",",
+    "                      \"reference_earliest_use_time_s\", \"reference_source_index\",",
+    "                      \"reference_derivative_end_index\", \"reference_zero_both\")",
+    "        if any(key not in data for key in trace_keys):",
+    "            raise ValueError(\"reference override requires per-row availability evidence\")",
+    "        trace = {key: data[key].copy() for key in trace_keys}",
+    "",
+    "    if not isinstance(metadata, dict) or metadata.get(\"schema_version\") != 1:",
+    "        raise ValueError(\"unsupported reference velocity metadata\")",
+    "    if metadata.get(\"mode\") not in (\"logged\", \"reconstructed_forward\"):",
+    "        raise ValueError(\"reference velocity mode must be logged or reconstructed_forward\")",
+    "    if not np.isfinite(fps) or fps <= 0 or not np.isclose(fps, target_fps, rtol=0, atol=1e-9):",
+    "        raise ValueError(\"reference override forbids fps resampling\")",
+    "    if not names or len(names) != len(set(names)) or set(names) != set(joint_names):",
+    "        raise ValueError(\"reference override joint names must match the loaded dataset exactly\")",
+    "    if qpos.ndim != 2 or qpos.shape[1] != len(names) + 7 or velocity.shape != (len(qpos), len(names)):",
+    "        raise ValueError(\"reference override qpos/dq dimensions differ\")",
+    "    if not np.isfinite(qpos).all() or not np.isfinite(velocity).all():",
+    "        raise ValueError(\"reference override cannot discard invalid poses or velocities\")",
+    "    order = [names.index(name) for name in joint_names]",
+    "    positions = qpos[:, 7:][:, order]",
+    "    if positions.shape != joint_pos.shape or not np.allclose(positions, joint_pos, rtol=0, atol=5e-6):",
+    "        raise ValueError(\"dataset changed reference poses, frame count or ordering\")",
+    "",
+    "    offsets = np.asarray(future_steps)",
+    "    if (offsets.ndim != 1 or not np.isfinite(offsets).all()",
+    "            or np.any(offsets < 0) or np.any(offsets != np.floor(offsets))):",
+    "        raise ValueError(\"reference preview offsets must be nonnegative integer frames\")",
+    "    required_preview = float(np.max(offsets, initial=0)) / fps",
+    "    declared_preview = metadata.get(\"preview_hold_s\")",
+    "    shared_hold = metadata.get(\"shared_hold_s\")",
+    "    for name, value in ((\"preview_hold_s\", declared_preview), (\"shared_hold_s\", shared_hold)):",
+    "        if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or value < 0:",
+    "            raise ValueError(f\"explicit finite nonnegative {name} required\")",
+    "    if declared_preview + 1e-9 < required_preview:",
+    "        raise ValueError(\"reference hold does not cover this policy's preview\")",
+    "    if shared_hold <= 0:",
+    "        raise ValueError(\"paired forward derivative needs a positive shared hold budget\")",
+    "    if metadata.get(\"final_slot\") != \"zero_both\" or metadata.get(\"hold\") != \"zero_both\":",
+    "        raise ValueError(\"static reference override requires zero_both boundary conventions\")",
+    "    if any(value.shape != (len(qpos),) for value in trace.values()):",
+    "        raise ValueError(\"reference availability evidence must cover every row\")",
+    "    grid, available, earliest = (trace[key] for key in trace_keys[:3])",
+    "    if any(value.dtype != np.float64 or not np.isfinite(value).all()",
+    "           for value in (grid, available, earliest)):",
+    "        raise ValueError(\"reference availability times must be finite float64 seconds\")",
+    "    if (not np.allclose(grid, np.arange(len(qpos)) / fps, rtol=0, atol=1e-9)",
+    "            or not np.allclose(earliest, np.maximum(0, grid-declared_preview), rtol=0, atol=1e-9)",
+    "            or np.any(available < 0) or np.any(available > earliest + 1e-6)):",
+    "        raise ValueError(\"reference override leaks unavailable source samples\")",
+    "    zero = trace[\"reference_zero_both\"]",
+    "    if zero.dtype != np.bool_ or np.any(velocity[zero] != 0):",
+    "        raise ValueError(\"held and boundary velocities must be zero in both conditions\")",
+    "    for key in (\"reference_source_index\", \"reference_derivative_end_index\"):",
+    "        if not np.issubdtype(trace[key].dtype, np.signedinteger):",
+    "            raise ValueError(\"source availability indices must be signed integers\")",
+    "    source, end = trace[\"reference_source_index\"], trace[\"reference_derivative_end_index\"]",
+    "    if (np.any(source < 0) or np.any(np.diff(source) < 0)",
+    "            or np.any(end[zero] != -1) or np.any(end[~zero] != source[~zero]+1)):",
+    "        raise ValueError(\"invalid source/derivative availability indices\")",
+    "    return velocity[:, order].astype(joint_pos.dtype, copy=False), metadata"
+   ],
+   "sha256_after": "a92913c8258837033a38974f6ed567ffb92748d52a282ecbc6e2af9a74a7db79"
+  },
+  "sim2real/sim_env/integrated_sim2sim.py": {
+   "sha256_before": "4b1ca72a1737e175fa715f0c8b030b250ffd9c46d3ca148fea5147ce961ea66b",
+   "ops": [
+    {
+     "at": 3,
+     "delete": 0,
+     "insert": [
+      "import collections as _collections",
+      "import json",
+      "import os as _os"
+     ]
+    },
+    {
+     "at": 96,
+     "delete": 0,
+     "insert": [
+      "    reference_velocity_source: str = \"dataset\","
+     ]
+    },
+    {
+     "at": 101,
+     "delete": 0,
+     "insert": [
+      "    motion_cfg[\"reference_velocity_source\"] = reference_velocity_source"
+     ]
+    },
+    {
+     "at": 105,
+     "delete": 1,
+     "insert": [
+      "    def __init__(self, robot_cfg: RobotCfg, policy_config: dict[str, Any], target_fps: int = 50,",
+      "                 control_dt: float = 0.02):"
+     ]
+    },
+    {
+     "at": 107,
+     "delete": 0,
+     "insert": [
+      "        self.motion_target_fps = int(target_fps)",
+      "        # Frames of the (already-target_fps-resampled) motion to advance per control",
+      "        # step. 1.0 when motion fps == control rate (the default 50/50 and 30/30",
+      "        # cases). <1.0 lets a native-fps motion play at real-time duration while the",
+      "        # policy controls faster (e.g. 30 fps motion at 50 Hz control -> 0.6).",
+      "        self.motion_step_per_control = float(target_fps) * float(control_dt)",
+      "        self._motion_t_f = 0.0"
+     ]
+    },
+    {
+     "at": 145,
+     "delete": 0,
+     "insert": [
+      "            target_fps=self.motion_target_fps,"
+     ]
+    },
+    {
+     "at": 146,
+     "delete": 0,
+     "insert": [
+      "            reference_velocity_source=self.motion_config.get(\"reference_velocity_source\", \"dataset\"),",
+      "            future_steps=self.motion_future_steps.tolist(),"
+     ]
+    },
+    {
+     "at": 148,
+     "delete": 0,
+     "insert": [
+      "        self._reference_first_frame_pending = self.motion_dataset.reference_velocity_metadata is not None",
+      "        if self._reference_first_frame_pending and not np.isclose(self.motion_step_per_control, 1.0):",
+      "            raise ValueError(\"paired reference replay requires one reference frame per control tick\")"
+     ]
+    },
+    {
+     "at": 161,
+     "delete": 0,
+     "insert": [
+      "        self._motion_t_f = 0.0",
+      "        self._reference_first_frame_pending = self.motion_dataset.reference_velocity_metadata is not None"
+     ]
+    },
+    {
+     "at": 170,
+     "delete": 2,
+     "insert": [
+      "            # A paired replay starts at frame 0. Pre-advancing would consume",
+      "            # every row one tick earlier than its availability contract.",
+      "            if self._reference_first_frame_pending:",
+      "                self._reference_first_frame_pending = False",
+      "            else:",
+      "                self._motion_t_f += self.motion_step_per_control",
+      "            nxt = int(self._motion_t_f)",
+      "            if nxt >= int(self.motion_length):"
+     ]
+    },
+    {
+     "at": 174,
+     "delete": 0,
+     "insert": [
+      "            else:",
+      "                self.motion_t[:] = nxt"
+     ]
+    },
+    {
+     "at": 204,
+     "delete": 0,
+     "insert": [
+      "            reference_velocity_source=args.reference_velocity_source,"
+     ]
+    },
+    {
+     "at": 214,
+     "delete": 1,
+     "insert": [
+      "        _mtf = getattr(args, \"motion_target_fps\", None)",
+      "        if _mtf is None or int(_mtf) <= 0:",
+      "            _mtf = int(round(1.0 / float(args.env_dt)))",
+      "        self.state_processor = IntegratedMotionState(",
+      "            self.robot_cfg,",
+      "            self.policy_config,",
+      "            target_fps=int(_mtf),",
+      "            control_dt=float(args.env_dt),",
+      "        )"
+     ]
+    },
+    {
+     "at": 240,
+     "delete": 0,
+     "insert": [
+      "        # Optional per-joint gain scaling, env-gated and off by default: the scale multiplies the",
+      "        # command gains only, action_scale and q_target are untouched.",
+      "        # Spec: \"left_ankle_pitch_joint,right_ankle_pitch_joint=1.5;waist_pitch_joint=1.2\"",
+      "        self._apply_gain_scale_env(\"S2S_KP_SCALE\", self.joint_kp_unitree)",
+      "        self._apply_gain_scale_env(\"S2S_KD_SCALE\", self.joint_kd_unitree)"
+     ]
+    },
+    {
+     "at": 318,
+     "delete": 0,
+     "insert": [
+      "    def _apply_gain_scale_env(self, key: str, gains: np.ndarray) -> None:",
+      "        spec = _os.environ.get(key, \"\").strip()",
+      "        if not spec:",
+      "            return",
+      "        seen: set[str] = set()",
+      "        for item in spec.split(\";\"):",
+      "            names, sep, factor = item.partition(\"=\")",
+      "            scale = float(factor) if sep else float(\"nan\")",
+      "            if not (0.0 <= scale <= 4.0):",
+      "                raise ValueError(f\"{key}: scale must be in [0, 4]: {item!r}\")",
+      "            for name in names.split(\",\"):",
+      "                name = name.strip()",
+      "                if name not in self.action_joint_names or name in seen:",
+      "                    raise ValueError(f\"{key}: unknown or repeated joint {name!r}\")",
+      "                seen.add(name)",
+      "                gains[self.action_joint_names.index(name)] *= scale",
+      "        logger.info(\"{} applied: {}\", key, spec)",
+      ""
+     ]
+    },
+    {
+     "at": 320,
+     "delete": 0,
+     "insert": [
+      "        self._model_input_shapes: Dict[str, tuple[int, ...]] = {}",
+      "        ort_session = getattr(runtime_module, \"ort_session\", None)",
+      "        if ort_session is not None:",
+      "            for model_input in ort_session.get_inputs():",
+      "                self._model_input_shapes[model_input.name] = tuple(",
+      "                    1 if isinstance(dim, str) or dim == -1 else int(dim)",
+      "                    for dim in model_input.shape",
+      "                )"
+     ]
+    },
+    {
+     "at": 341,
+     "delete": 0,
+     "insert": [
+      "            # Optional actuation delay of S2S_ACTION_DELAY_TICKS control ticks, env-gated and off by default.",
+      "            delay = int(_os.environ.get(\"S2S_ACTION_DELAY_TICKS\", \"0\") or 0)",
+      "            if delay > 0:",
+      "                buf = getattr(self, \"_s2s_delay_buf\", None)",
+      "                if buf is None or len(buf) != delay + 1:",
+      "                    buf = _collections.deque([q_target.copy()] * (delay + 1), maxlen=delay + 1)",
+      "                    self._s2s_delay_buf = buf",
+      "                buf.append(q_target.copy())",
+      "                q_target = buf[0].copy()"
+     ]
+    },
+    {
+     "at": 345,
+     "delete": 0,
+     "insert": [
+      "    def _inject_model_inputs(self) -> None:",
+      "        input_shapes = getattr(self, \"_model_input_shapes\", {})",
+      "        if \"time_step\" in input_shapes:",
+      "            motion_t_value = int(np.asarray(self.state_processor.motion_t).reshape(-1)[0])",
+      "            self.state_dict[\"time_step\"] = np.asarray([[motion_t_value]], dtype=np.float32)",
+      "        for name, shape in input_shapes.items():",
+      "            if name in self.state_dict and len(shape) >= 2:",
+      "                value = np.asarray(self.state_dict[name])",
+      "                if value.ndim == 1:",
+      "                    self.state_dict[name] = value.reshape((1,) + value.shape)",
+      ""
+     ]
+    },
+    {
+     "at": 445,
+     "delete": 0,
+     "insert": [
+      "                        import os as _os",
+      "                        _dump = _os.environ.get(\"S2R_DUMP_OBS\", \"\")",
+      "                        _dump_step = int(_os.environ.get(\"S2R_DUMP_OBS_STEP\", \"0\"))",
+      "                        self._obs_step_counter = getattr(self, \"_obs_step_counter\", -1) + 1",
+      "                        if _dump and not getattr(self, \"_obs_dumped\", False) and self._obs_step_counter >= _dump_step:",
+      "                            import numpy as _np",
+      "                            payload = {str(k): _np.asarray(v) for k, v in obs_dict.items()}",
+      "                            try:",
+      "                                payload[\"_motion_t\"] = _np.asarray(self.motion_t)",
+      "                            except Exception:",
+      "                                pass",
+      "                            _np.savez(_dump, **payload)",
+      "                            self._obs_dumped = True",
+      "                        _trace = _os.environ.get(\"S2R_TRACE\", \"\")",
+      "                        if _trace:",
+      "                            import numpy as _np",
+      "                            rec = getattr(self, \"_trace_records\", None)",
+      "                            if rec is None:",
+      "                                rec = self._trace_records = []",
+      "                            sp = self.state_processor",
+      "                            rec.append({",
+      "                                \"obs\": _np.asarray(obs_dict.get(\"obs\")).copy(),",
+      "                                \"qpos\": _np.asarray(sp.qpos).copy(),",
+      "                                \"qvel\": _np.asarray(sp.qvel).copy() if hasattr(sp, \"qvel\") else _np.zeros(35),",
+      "                                \"root_lin_vel_w\": _np.asarray(sp.root_lin_vel_w).copy(),",
+      "                                \"root_ang_vel_b\": _np.asarray(sp.root_ang_vel_b).copy(),",
+      "                                \"action_prev\": _np.asarray(self.state_dict.get(\"action\", _np.zeros(29))).copy(),",
+      "                                \"motion_t\": int(_np.asarray(self.motion_t).reshape(-1)[0]),",
+      "                            })",
+      "                            if len(rec) == int(_os.environ.get(\"S2R_TRACE_STEPS\", \"60\")):",
+      "                                _np.savez(_trace, **{f\"{k}_{i}\": r[k] for i, r in enumerate(rec) for k in r})",
+      "                                print(\"[TRACE] wrote\", _trace)"
+     ]
+    },
+    {
+     "at": 447,
+     "delete": 0,
+     "insert": [
+      "                        self._inject_model_inputs()"
+     ]
+    },
+    {
+     "at": 922,
+     "delete": 0,
+     "insert": [
+      "        self._command_application_time: float | None = None"
+     ]
+    },
+    {
+     "at": 1001,
+     "delete": 0,
+     "insert": [
+      "        self._command_application_time = None"
+     ]
+    },
+    {
+     "at": 1245,
+     "delete": 0,
+     "insert": [
+      "                \"robot_qpos\": np.asarray(self.sim.mj_data.qpos, dtype=np.float32).copy(),",
+      "                \"robot_qvel\": np.asarray(self.sim.mj_data.qvel, dtype=np.float32).copy(),",
+      "                \"command_application_time\": self._command_application_time,",
+      "                \"motion_qpos\": self._motion_qpos(motion_data),",
+      "                # The PD target the policy commanded this tick, which the measured state does not",
+      "                # give. Additive: it only appears in runs that already asked for --trajectory-output.",
+      "                \"commanded_q_target\": np.asarray(self.sim.cmd_q, dtype=np.float32).copy(),"
+     ]
+    },
+    {
+     "at": 1254,
+     "delete": 0,
+     "insert": [
+      "    def _motion_qpos(self, motion_data) -> np.ndarray:",
+      "        qpos = np.asarray(self.sim.mj_data.qpos, dtype=np.float32).copy()",
+      "        root_body_name = str(",
+      "            self.policy.policy_config.get(\"motion\", {}).get(\"root_body_name\", \"pelvis\")",
+      "        )",
+      "        root_body_idx = self.state_processor.motion_body_names.index(root_body_name)",
+      "        root_qpos = int(self.sim.root_qpos_adr)",
+      "        qpos[root_qpos : root_qpos + 3] = motion_data.body_pos_w[0, 0, root_body_idx]",
+      "        qpos[root_qpos + 3 : root_qpos + 7] = motion_data.body_quat_w[0, 0, root_body_idx]",
+      "        motion_joint_names = list(self.state_processor.motion_joint_names)",
+      "        for unitree_idx, qpos_addr in zip(",
+      "            self.sim.joint_indices_unitree,",
+      "            self.sim.qpos_adrs,",
+      "        ):",
+      "            joint_name = self.sim.robot_cfg.joint_names[unitree_idx]",
+      "            if joint_name not in motion_joint_names:",
+      "                continue",
+      "            motion_idx = motion_joint_names.index(joint_name)",
+      "            qpos[qpos_addr] = motion_data.joint_pos[0, 0, motion_idx]",
+      "        return qpos",
+      ""
+     ]
+    },
+    {
+     "at": 1285,
+     "delete": 1,
+     "insert": [
+      "            dtype=np.float64,"
+     ]
+    },
+    {
+     "at": 1379,
+     "delete": 0,
+     "insert": [
+      "            robot_qpos=np.stack(",
+      "                [frame[\"robot_qpos\"] for frame in self.trajectory],",
+      "                axis=0,",
+      "            ),",
+      "            commanded_q_target=np.stack(",
+      "                [frame[\"commanded_q_target\"] for frame in self.trajectory],",
+      "                axis=0,",
+      "            ),",
+      "            motion_qpos=np.stack(",
+      "                [frame[\"motion_qpos\"] for frame in self.trajectory],",
+      "                axis=0,",
+      "            ),",
+      "            robot_qvel=np.stack([frame[\"robot_qvel\"] for frame in self.trajectory]),",
+      "            command_application_time=np.asarray(",
+      "                [frame[\"command_application_time\"] for frame in self.trajectory], dtype=np.float64),",
+      "            trajectory_schema_version=np.int64(2),",
+      "            command_clock_kind=np.asarray(\"mujoco_sim_time_pre_apply\"),",
+      "            command_period_s=np.float64(self.args.env_dt),",
+      "            observation_clock_kind=np.asarray(\"mujoco_sim_time_post_physics\"),",
+      "            trajectory_sampling=np.asarray(\"first_physics_substep_after_each_new_motion_frame\"),",
+      "            command_joint_names=np.asarray(self.sim.robot_cfg.joint_names),",
+      "            command_kp=np.asarray(self.sim.cmd_kp, dtype=np.float32).copy(),",
+      "            command_kd=np.asarray(self.sim.cmd_kd, dtype=np.float32).copy(),",
+      "            reference_velocity_metadata_json=np.asarray(json.dumps(",
+      "                self.state_processor.motion_dataset.reference_velocity_metadata, allow_nan=False)),"
+     ]
+    },
+    {
+     "at": 1382,
+     "delete": 1,
+     "insert": [
+      "                dtype=np.float64,"
+     ]
+    },
+    {
+     "at": 1403,
+     "delete": 0,
+     "insert": [
+      "        self._command_application_time = float(self.sim.mj_data.time)"
+     ]
+    },
+    {
+     "at": 1481,
+     "delete": 0,
+     "insert": [
+      "    motion_target_fps: int | None = None",
+      "    reference_velocity_source: Literal[\"dataset\", \"npz\"] = \"dataset\""
+     ]
+    }
+   ],
+   "sha256_after": "ec6848a95e7a9a6629a026afa5cbef526d6932cc82c0481b4ec0fa5966605349"
+  },
+  "sim2real/rl_policy/utils/motion.py": {
+   "sha256_before": "83b0f97028fd92dddc1582d8319586aedb55bd3e81fe7d80a4071f6c25e26dba",
+   "ops": [
+    {
+     "at": 319,
+     "delete": 0,
+     "insert": [
+      "        selected.reference_velocity_metadata = getattr(self, \"reference_velocity_metadata\", None)"
+     ]
+    },
+    {
+     "at": 330,
+     "delete": 0,
+     "insert": [
+      "        reference_velocity_source: str = \"dataset\",",
+      "        future_steps: List[int] | None = None,"
+     ]
+    },
+    {
+     "at": 333,
+     "delete": 0,
+     "insert": [
+      "        if reference_velocity_source not in (\"dataset\", \"npz\"):",
+      "            raise ValueError(\"reference_velocity_source must be dataset or npz\")",
+      "        velocity_path = root_path"
+     ]
+    },
+    {
+     "at": 361,
+     "delete": 1,
+     "insert": [
+      "        result = cls("
+     ]
+    },
+    {
+     "at": 368,
+     "delete": 0,
+     "insert": [
+      "        result.reference_velocity_metadata = None",
+      "        if reference_velocity_source == \"npz\":",
+      "            from sim2real.rl_policy.utils.reference_velocity import load_reference_velocity",
+      "",
+      "            velocity, metadata = load_reference_velocity(",
+      "                velocity_path, joint_names=result.joint_names,",
+      "                joint_pos=result._storage[\"joint_pos\"], target_fps=target_fps,",
+      "                future_steps=[] if future_steps is None else future_steps,",
+      "            )",
+      "            result._storage[\"joint_vel\"] = velocity",
+      "            result.reference_velocity_metadata = metadata",
+      "        return result"
+     ]
+    }
+   ],
+   "sha256_after": "3001f7a41c19f623246a0e2b5ab54cf1270347b2db40d4a63745d106e53e3777"
+  }
+ }
+}
