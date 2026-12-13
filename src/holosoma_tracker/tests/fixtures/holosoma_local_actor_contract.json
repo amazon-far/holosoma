@@ -1,0 +1,601 @@
+{
+ "description": "Actor contract of the released Holosoma-Local ONNX: observation layout, robot plant and the training config fields that shape the actor input. Release names; paths and run metadata removed.",
+ "experiment_config": {
+  "algo": {
+   "config": {
+    "module_dict": {
+     "actor": {
+      "input_dim": [
+       "actor_obs",
+       "actor_targets"
+      ],
+      "layer_config": {
+       "activation": "SiLU",
+       "dropout_prob": 0.0,
+       "encoder_activation": "ELU",
+       "encoder_hidden_dims": null,
+       "encoder_input_name": "",
+       "encoder_output_dim": null,
+       "hidden_channels": null,
+       "hidden_dims": [
+        2048,
+        2048,
+        1024,
+        1024,
+        512,
+        512
+       ],
+       "input_channels": 1,
+       "input_height": 1,
+       "input_width": 1,
+       "kernel_size": 3,
+       "module_input_name": [],
+       "padding": "same",
+       "stride": 1,
+       "use_layer_norm": false
+      },
+      "min_mean_noise_std": null,
+      "min_noise_std": 0.001,
+      "output_dim": [
+       29
+      ],
+      "type": "HolosomaLocal"
+     }
+    }
+   }
+  },
+  "command": {
+   "setup_terms": {
+    "motion_command": {
+     "func": "holosoma_tracker.command.motion_command:TrackerMotionCommand",
+     "params": {
+      "motion_config": {
+       "body_name_ref": [
+        "pelvis"
+       ],
+       "body_names_to_track": [
+        "pelvis",
+        "left_hip_roll_link",
+        "left_knee_link",
+        "left_ankle_roll_link",
+        "right_hip_roll_link",
+        "right_knee_link",
+        "right_ankle_roll_link",
+        "torso_link",
+        "left_shoulder_roll_link",
+        "left_elbow_link",
+        "left_wrist_yaw_link",
+        "right_shoulder_roll_link",
+        "right_elbow_link",
+        "right_wrist_yaw_link"
+       ],
+       "recompute_velocities_from_positions": true
+      }
+     }
+    }
+   }
+  },
+  "observation": {
+   "clip_observations": 100.0,
+   "groups": {
+    "actor_obs": {
+     "concatenate": true,
+     "enable_noise": true,
+     "history_length": 9,
+     "history_read_noise": false,
+     "terms": {
+      "obs0_projected_gravity": {
+       "clip": null,
+       "func": "holosoma.managers.observation.terms.wbt:projected_gravity",
+       "noise": 0.05,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      },
+      "obs1_base_ang_vel": {
+       "clip": null,
+       "func": "holosoma.managers.observation.terms.wbt:base_ang_vel",
+       "noise": 0.2,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      },
+      "obs2_dof_pos": {
+       "clip": null,
+       "func": "holosoma.managers.observation.terms.wbt:dof_pos",
+       "noise": 0.01,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      },
+      "obs3_dof_vel": {
+       "clip": null,
+       "func": "holosoma.managers.observation.terms.wbt:dof_vel",
+       "noise": 0.5,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      },
+      "obs4_actions": {
+       "clip": null,
+       "func": "holosoma.managers.observation.terms.wbt:actions",
+       "noise": 0.0,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      }
+     }
+    },
+    "actor_targets": {
+     "concatenate": true,
+     "enable_noise": true,
+     "history_length": 1,
+     "history_read_noise": false,
+     "terms": {
+      "obs05_motion_joint_pos_future": {
+       "clip": null,
+       "func": "holosoma_tracker.terms.observation:motion_joint_pos_future",
+       "noise": 0.0,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      },
+      "obs06_motion_joint_vel_future": {
+       "clip": null,
+       "func": "holosoma_tracker.terms.observation:motion_joint_vel_future",
+       "noise": 0.0,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      },
+      "obs07_motion_future_ref_ori_b": {
+       "clip": null,
+       "func": "holosoma_tracker.terms.observation:motion_future_ref_ori_b",
+       "noise": 0.05,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      },
+      "obs08_teleop_lower_body_future": {
+       "clip": null,
+       "func": "holosoma_tracker.terms.observation:reserved_zeros",
+       "noise": 0.0,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      },
+      "obs09_teleop_tracker_positions": {
+       "clip": null,
+       "func": "holosoma_tracker.terms.observation:reserved_zeros",
+       "noise": 0.0,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      },
+      "obs10_teleop_tracker_quaternions": {
+       "clip": null,
+       "func": "holosoma_tracker.terms.observation:reserved_zeros",
+       "noise": 0.0,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      },
+      "obs11_teleop_anchor_rotation": {
+       "clip": null,
+       "func": "holosoma_tracker.terms.observation:reserved_zeros",
+       "noise": 0.05,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      },
+      "obs12_smpl_joints_local_future": {
+       "clip": null,
+       "func": "holosoma_tracker.terms.observation:reserved_zeros",
+       "noise": 0.05,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      },
+      "obs13_smpl_root_rotation_future": {
+       "clip": null,
+       "func": "holosoma_tracker.terms.observation:reserved_zeros",
+       "noise": 0.05,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      },
+      "obs14_smpl_wrist_joint_positions_future": {
+       "clip": null,
+       "func": "holosoma_tracker.terms.observation:reserved_zeros",
+       "noise": 0.0,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      },
+      "obs15_encoder_index": {
+       "clip": null,
+       "func": "holosoma_tracker.terms.observation:constant",
+       "noise": 0.0,
+       "params": {},
+       "scale": 1.0,
+       "symmetry": null
+      }
+     }
+    }
+   }
+  },
+  "randomization": {
+   "setup_terms": {
+    "ref_pitch_bias": {
+     "func": "holosoma_tracker.terms.randomization:ReferencePitchBias",
+     "params": {
+      "active_prob": 0.7,
+      "enabled": true,
+      "hold_s": [
+       5.0,
+       20.0
+      ],
+      "initial_deg": [
+       -2.0,
+       1.0
+      ],
+      "target_deg": [
+       -8.0,
+       3.0
+      ],
+      "tau_s": 3.0
+     }
+    }
+   }
+  },
+  "robot": {
+   "asset": {
+    "robot_type": "g1_29dof_model15",
+    "urdf_file": "g1/g1_29dof_with_hand.urdf"
+   },
+   "control": {
+    "action_clip_value": 20.0,
+    "action_scale": 0.25,
+    "action_scales_by_effort_limit_over_p_gain": true,
+    "clip_actions": true,
+    "clip_torques": true,
+    "control_mode": "implicit_position_target",
+    "control_type": "P",
+    "damping": {
+     "ankle_pitch": 1.814446,
+     "ankle_roll": 1.814446,
+     "elbow": 0.907223,
+     "hip_pitch": 6.308802,
+     "hip_roll": 6.308802,
+     "hip_yaw": 2.55789,
+     "knee": 6.308802,
+     "shoulder_pitch": 0.907223,
+     "shoulder_roll": 0.907223,
+     "shoulder_yaw": 0.907223,
+     "waist_pitch": 1.814446,
+     "waist_roll": 1.814446,
+     "waist_yaw": 2.55789,
+     "wrist_pitch": 0.548195,
+     "wrist_roll": 0.907223,
+     "wrist_yaw": 0.548195
+    },
+    "implicit_actuator_builder": null,
+    "stiffness": {
+     "ankle_pitch": 28.501246,
+     "ankle_roll": 28.501246,
+     "elbow": 14.250623,
+     "hip_pitch": 99.098428,
+     "hip_roll": 99.098428,
+     "hip_yaw": 40.179238,
+     "knee": 99.098428,
+     "shoulder_pitch": 14.250623,
+     "shoulder_roll": 14.250623,
+     "shoulder_yaw": 14.250623,
+     "waist_pitch": 28.501246,
+     "waist_roll": 28.501246,
+     "waist_yaw": 40.179238,
+     "wrist_pitch": 8.611032,
+     "wrist_roll": 14.250623,
+     "wrist_yaw": 8.611032
+    }
+   },
+   "dof_armature_list": [
+    0.025101925,
+    0.025101925,
+    0.01017752,
+    0.025101925,
+    0.025101925,
+    0.00721945,
+    0.01017752,
+    0.01017752,
+    0.00721945,
+    0.025101925,
+    0.025101925,
+    0.003609725,
+    0.003609725,
+    0.00721945,
+    0.00721945,
+    0.003609725,
+    0.003609725,
+    0.00721945,
+    0.00721945,
+    0.003609725,
+    0.003609725,
+    0.003609725,
+    0.003609725,
+    0.003609725,
+    0.003609725,
+    0.0021812,
+    0.0021812,
+    0.0021812,
+    0.0021812
+   ],
+   "dof_effort_limit_list": [
+    139.0,
+    139.0,
+    88.0,
+    139.0,
+    139.0,
+    35.0,
+    88.0,
+    88.0,
+    35.0,
+    139.0,
+    139.0,
+    25.0,
+    25.0,
+    35.0,
+    35.0,
+    25.0,
+    25.0,
+    35.0,
+    35.0,
+    25.0,
+    25.0,
+    25.0,
+    25.0,
+    25.0,
+    25.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0
+   ],
+   "dof_joint_friction_list": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "dof_names": [
+    "left_hip_pitch_joint",
+    "right_hip_pitch_joint",
+    "waist_yaw_joint",
+    "left_hip_roll_joint",
+    "right_hip_roll_joint",
+    "waist_roll_joint",
+    "left_hip_yaw_joint",
+    "right_hip_yaw_joint",
+    "waist_pitch_joint",
+    "left_knee_joint",
+    "right_knee_joint",
+    "left_shoulder_pitch_joint",
+    "right_shoulder_pitch_joint",
+    "left_ankle_pitch_joint",
+    "right_ankle_pitch_joint",
+    "left_shoulder_roll_joint",
+    "right_shoulder_roll_joint",
+    "left_ankle_roll_joint",
+    "right_ankle_roll_joint",
+    "left_shoulder_yaw_joint",
+    "right_shoulder_yaw_joint",
+    "left_elbow_joint",
+    "right_elbow_joint",
+    "left_wrist_roll_joint",
+    "right_wrist_roll_joint",
+    "left_wrist_pitch_joint",
+    "right_wrist_pitch_joint",
+    "left_wrist_yaw_joint",
+    "right_wrist_yaw_joint"
+   ],
+   "dof_pos_lower_limit_list": [
+    -2.5307,
+    -2.5307,
+    -2.618,
+    -0.5236,
+    -2.9671,
+    -0.52,
+    -2.7576,
+    -2.7576,
+    -0.52,
+    -0.087267,
+    -0.087267,
+    -3.0892,
+    -3.0892,
+    -0.87267,
+    -0.87267,
+    -1.5882,
+    -2.2515,
+    -0.2618,
+    -0.2618,
+    -2.618,
+    -2.618,
+    -1.0472,
+    -1.0472,
+    -1.972222054,
+    -1.972222054,
+    -1.61443,
+    -1.61443,
+    -1.61443,
+    -1.61443
+   ],
+   "dof_pos_upper_limit_list": [
+    2.8798,
+    2.8798,
+    2.618,
+    2.9671,
+    0.5236,
+    0.52,
+    2.7576,
+    2.7576,
+    0.52,
+    2.8798,
+    2.8798,
+    2.6704,
+    2.6704,
+    0.5236,
+    0.5236,
+    2.2515,
+    1.5882,
+    0.2618,
+    0.2618,
+    2.618,
+    2.618,
+    2.0944,
+    2.0944,
+    1.972222054,
+    1.972222054,
+    1.61443,
+    1.61443,
+    1.61443,
+    1.61443
+   ],
+   "dof_vel_limit_list": [
+    20.0,
+    20.0,
+    32.0,
+    20.0,
+    20.0,
+    30.0,
+    32.0,
+    32.0,
+    30.0,
+    20.0,
+    20.0,
+    37.0,
+    37.0,
+    30.0,
+    30.0,
+    37.0,
+    37.0,
+    30.0,
+    30.0,
+    37.0,
+    37.0,
+    37.0,
+    37.0,
+    37.0,
+    37.0,
+    27.0,
+    27.0,
+    27.0,
+    27.0
+   ],
+   "init_state": {
+    "ang_vel": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "default_joint_angles": {
+     "left_ankle_pitch_joint": -0.363,
+     "left_ankle_roll_joint": 0.0,
+     "left_elbow_joint": 0.6,
+     "left_hip_pitch_joint": -0.312,
+     "left_hip_roll_joint": 0.0,
+     "left_hip_yaw_joint": 0.0,
+     "left_knee_joint": 0.669,
+     "left_shoulder_pitch_joint": 0.2,
+     "left_shoulder_roll_joint": 0.2,
+     "left_shoulder_yaw_joint": 0.0,
+     "left_wrist_pitch_joint": 0.0,
+     "left_wrist_roll_joint": 0.0,
+     "left_wrist_yaw_joint": 0.0,
+     "right_ankle_pitch_joint": -0.363,
+     "right_ankle_roll_joint": 0.0,
+     "right_elbow_joint": 0.6,
+     "right_hip_pitch_joint": -0.312,
+     "right_hip_roll_joint": 0.0,
+     "right_hip_yaw_joint": 0.0,
+     "right_knee_joint": 0.669,
+     "right_shoulder_pitch_joint": 0.2,
+     "right_shoulder_roll_joint": -0.2,
+     "right_shoulder_yaw_joint": 0.0,
+     "right_wrist_pitch_joint": 0.0,
+     "right_wrist_roll_joint": 0.0,
+     "right_wrist_yaw_joint": 0.0,
+     "waist_pitch_joint": 0.0,
+     "waist_roll_joint": 0.0,
+     "waist_yaw_joint": 0.0
+    },
+    "lin_vel": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "pos": [
+     0.0,
+     0.0,
+     0.76
+    ],
+    "rot": [
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   }
+  },
+  "simulator": {
+   "config": {
+    "sim": {
+     "control_decimation": 4,
+     "fps": 200
+    }
+   }
+  }
+ },
+ "metadata": {
+  "action_scale": "[0.3506614863872528,0.3506614863872528,0.5475465059280396,0.3506614863872528,0.3506614863872528,0.3070041239261627,0.5475465059280396,0.5475465059280396,0.3070041239261627,0.3506614863872528,0.3506614863872528,0.4385772943496704,0.4385772943496704,0.3070041239261627,0.3070041239261627,0.4385772943496704,0.4385772943496704,0.3070041239261627,0.3070041239261627,0.4385772943496704,0.4385772943496704,0.4385772943496704,0.4385772943496704,0.4385772943496704,0.4385772943496704,0.29032525420188904,0.29032525420188904,0.29032525420188904,0.29032525420188904]",
+  "anchor_body_name": "pelvis",
+  "body_names": "[\"pelvis\",\"left_hip_roll_link\",\"left_knee_link\",\"left_ankle_roll_link\",\"right_hip_roll_link\",\"right_knee_link\",\"right_ankle_roll_link\",\"torso_link\",\"left_shoulder_roll_link\",\"left_elbow_link\",\"left_wrist_yaw_link\",\"right_shoulder_roll_link\",\"right_elbow_link\",\"right_wrist_yaw_link\"]",
+  "command_names": "[\"motion_command\"]",
+  "command_ranges": "null",
+  "default_joint_pos": "[-0.31200000643730164,-0.31200000643730164,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.6690000295639038,0.6690000295639038,0.20000000298023224,0.20000000298023224,-0.3630000054836273,-0.3630000054836273,0.20000000298023224,-0.20000000298023224,0.0,0.0,0.0,0.0,0.6000000238418579,0.6000000238418579,0.0,0.0,0.0,0.0,0.0,0.0]",
+  "dof_names": "[\"left_hip_pitch_joint\", \"right_hip_pitch_joint\", \"waist_yaw_joint\", \"left_hip_roll_joint\", \"right_hip_roll_joint\", \"waist_roll_joint\", \"left_hip_yaw_joint\", \"right_hip_yaw_joint\", \"waist_pitch_joint\", \"left_knee_joint\", \"right_knee_joint\", \"left_shoulder_pitch_joint\", \"right_shoulder_pitch_joint\", \"left_ankle_pitch_joint\", \"right_ankle_pitch_joint\", \"left_shoulder_roll_joint\", \"right_shoulder_roll_joint\", \"left_ankle_roll_joint\", \"right_ankle_roll_joint\", \"left_shoulder_yaw_joint\", \"right_shoulder_yaw_joint\", \"left_elbow_joint\", \"right_elbow_joint\", \"left_wrist_roll_joint\", \"right_wrist_roll_joint\", \"left_wrist_pitch_joint\", \"right_wrist_pitch_joint\", \"left_wrist_yaw_joint\", \"right_wrist_yaw_joint\"]",
+  "export_mode": "actor_only",
+  "history_initialization": "repeat_first",
+  "joint_damping": "[6.308802127838135,6.308802127838135,2.557889938354492,6.308802127838135,6.308802127838135,1.814445972442627,2.557889938354492,2.557889938354492,1.814445972442627,6.308802127838135,6.308802127838135,0.9072229862213135,0.9072229862213135,1.814445972442627,1.814445972442627,0.9072229862213135,0.9072229862213135,1.814445972442627,1.814445972442627,0.9072229862213135,0.9072229862213135,0.9072229862213135,0.9072229862213135,0.9072229862213135,0.9072229862213135,0.5481950044631958,0.5481950044631958,0.5481950044631958,0.5481950044631958]",
+  "joint_names": "[\"left_hip_pitch_joint\",\"right_hip_pitch_joint\",\"waist_yaw_joint\",\"left_hip_roll_joint\",\"right_hip_roll_joint\",\"waist_roll_joint\",\"left_hip_yaw_joint\",\"right_hip_yaw_joint\",\"waist_pitch_joint\",\"left_knee_joint\",\"right_knee_joint\",\"left_shoulder_pitch_joint\",\"right_shoulder_pitch_joint\",\"left_ankle_pitch_joint\",\"right_ankle_pitch_joint\",\"left_shoulder_roll_joint\",\"right_shoulder_roll_joint\",\"left_ankle_roll_joint\",\"right_ankle_roll_joint\",\"left_shoulder_yaw_joint\",\"right_shoulder_yaw_joint\",\"left_elbow_joint\",\"right_elbow_joint\",\"left_wrist_roll_joint\",\"right_wrist_roll_joint\",\"left_wrist_pitch_joint\",\"right_wrist_pitch_joint\",\"left_wrist_yaw_joint\",\"right_wrist_yaw_joint\"]",
+  "joint_stiffness": "[99.09842681884766,99.09842681884766,40.179237365722656,99.09842681884766,99.09842681884766,28.501245498657227,40.179237365722656,40.179237365722656,28.501245498657227,99.09842681884766,99.09842681884766,14.250622749328613,14.250622749328613,28.501245498657227,28.501245498657227,14.250622749328613,14.250622749328613,28.501245498657227,28.501245498657227,14.250622749328613,14.250622749328613,14.250622749328613,14.250622749328613,14.250622749328613,14.250622749328613,8.611031532287598,8.611031532287598,8.611031532287598,8.611031532287598]",
+  "kd": "[6.308802, 6.308802, 2.55789, 6.308802, 6.308802, 1.814446, 2.55789, 2.55789, 1.814446, 6.308802, 6.308802, 0.907223, 0.907223, 1.814446, 1.814446, 0.907223, 0.907223, 1.814446, 1.814446, 0.907223, 0.907223, 0.907223, 0.907223, 0.907223, 0.907223, 0.548195, 0.548195, 0.548195, 0.548195]",
+  "kp": "[99.098428, 99.098428, 40.179238, 99.098428, 99.098428, 28.501246, 40.179238, 40.179238, 28.501246, 99.098428, 99.098428, 14.250623, 14.250623, 28.501246, 28.501246, 14.250623, 14.250623, 28.501246, 28.501246, 14.250623, 14.250623, 14.250623, 14.250623, 14.250623, 14.250623, 8.611032, 8.611032, 8.611032, 8.611032]",
+  "observation_names": "[\"obs0_projected_gravity\",\"obs1_base_ang_vel\",\"obs2_dof_pos\",\"obs3_dof_vel\",\"obs4_actions\",\"obs05_motion_joint_pos_future\",\"obs06_motion_joint_vel_future\",\"obs07_motion_future_ref_ori_b\",\"obs08_teleop_lower_body_future\",\"obs09_teleop_tracker_positions\",\"obs10_teleop_tracker_quaternions\",\"obs11_teleop_anchor_rotation\",\"obs12_smpl_joints_local_future\",\"obs13_smpl_root_rotation_future\",\"obs14_smpl_wrist_joint_positions_future\",\"obs15_encoder_index\"]"
+ },
+ "onnx_obs_dim": 2267
+}

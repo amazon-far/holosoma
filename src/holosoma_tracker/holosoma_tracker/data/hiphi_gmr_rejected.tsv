@@ -1,0 +1,5 @@
+# HiPHI clips of the corpus that the released cascaded retargeting pipeline rejects (a gate fails), although the
+# corpus admitted them. Names only.
+hiphi--Adjusting-adjust_0332.npz
+hiphi--Adjusting-tweak_0303__mirror.npz
+hiphi--Cause_motion-shove_0081.npz
