@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -20,11 +21,35 @@ if TYPE_CHECKING:
     from holosoma.envs.policy_task import PolicyTask
 
 
-def _get_motion_command_and_assert_type(env: PolicyTask) -> MotionCommand:
+def get_motion_command(env: PolicyTask) -> MotionCommand:
+    """The environment's ``motion_command`` term."""
     motion_command = env.command_manager.get_state("motion_command")
     assert motion_command is not None, "motion_command not found in command manager"
     assert isinstance(motion_command, MotionCommand), f"Expected MotionCommand, got {type(motion_command)}"
     return motion_command
+
+
+@functools.lru_cache(maxsize=64)
+def _body_index_tensor(body_names: tuple[str, ...], tracked: tuple[str, ...], device: str) -> torch.Tensor:
+    missing = [name for name in body_names if name not in tracked]
+    if missing:
+        raise ValueError(f"body_names {missing} are not tracked; tracked bodies: {list(tracked)}")
+    return torch.tensor([tracked.index(name) for name in body_names], dtype=torch.long, device=device)
+
+
+def tracked_body_indices(motion_command: MotionCommand, body_names: list[str] | None) -> torch.Tensor | slice:
+    """Indices of ``body_names`` within the tracked bodies (``body_names_to_track``); every tracked body if None."""
+    if body_names is None:
+        return slice(None)
+    tracked = tuple(motion_command.motion_cfg.body_names_to_track)
+    return _body_index_tensor(tuple(body_names), tracked, str(motion_command.device))
+
+
+def body_error_exp(
+    motion_command: MotionCommand, error: torch.Tensor, body_names: list[str] | None, sigma: float
+) -> torch.Tensor:
+    """``exp(-mean error / sigma**2)``, the mean over ``body_names`` (every tracked body if None)."""
+    return torch.exp(-error[:, tracked_body_indices(motion_command, body_names)].mean(-1) / sigma**2)
 
 
 #########################################################################################################
@@ -37,39 +62,59 @@ def _get_motion_command_and_assert_type(env: PolicyTask) -> MotionCommand:
 
 
 def motion_global_ref_position_error_exp(env: PolicyTask, sigma: float) -> torch.Tensor:
-    motion_command = _get_motion_command_and_assert_type(env)
+    motion_command = get_motion_command(env)
     error = torch.sum(torch.square(motion_command.ref_pos_w - motion_command.robot_ref_pos_w), dim=-1)
     return torch.exp(-error / sigma**2)
 
 
 def motion_global_ref_orientation_error_exp(env: PolicyTask, sigma: float) -> torch.Tensor:
-    motion_command = _get_motion_command_and_assert_type(env)
+    motion_command = get_motion_command(env)
     error = quat_error_magnitude(motion_command.ref_quat_w, motion_command.robot_ref_quat_w) ** 2
     return torch.exp(-error / sigma**2)
 
 
 def motion_relative_body_position_error_exp(env: PolicyTask, sigma: float) -> torch.Tensor:
-    motion_command = _get_motion_command_and_assert_type(env)
+    motion_command = get_motion_command(env)
     error = torch.sum(torch.square(motion_command.body_pos_relative_w - motion_command.robot_body_pos_w), dim=-1)
     return torch.exp(-error.mean(-1) / sigma**2)
 
 
-def motion_relative_body_orientation_error_exp(env: PolicyTask, sigma: float) -> torch.Tensor:
-    motion_command = _get_motion_command_and_assert_type(env)
+def motion_relative_body_orientation_error_exp(
+    env: PolicyTask, sigma: float, body_names: list[str] | None = None
+) -> torch.Tensor:
+    motion_command = get_motion_command(env)
     error = quat_error_magnitude(motion_command.body_quat_relative_w, motion_command.robot_body_quat_w) ** 2
-    return torch.exp(-error.mean(-1) / sigma**2)
+    return body_error_exp(motion_command, error, body_names, sigma)
 
 
-def motion_global_body_lin_vel(env: PolicyTask, sigma: float) -> torch.Tensor:
-    motion_command = _get_motion_command_and_assert_type(env)
+def motion_global_body_position_error_exp(
+    env: PolicyTask, sigma: float, body_names: list[str] | None = None
+) -> torch.Tensor:
+    """World-frame body position tracking (no re-anchoring: accumulated root drift is penalized)."""
+    motion_command = get_motion_command(env)
+    error = torch.sum(torch.square(motion_command.body_pos_w - motion_command.robot_body_pos_w), dim=-1)
+    return body_error_exp(motion_command, error, body_names, sigma)
+
+
+def motion_global_body_orientation_error_exp(
+    env: PolicyTask, sigma: float, body_names: list[str] | None = None
+) -> torch.Tensor:
+    """World-frame body orientation tracking."""
+    motion_command = get_motion_command(env)
+    error = quat_error_magnitude(motion_command.body_quat_w, motion_command.robot_body_quat_w) ** 2
+    return body_error_exp(motion_command, error, body_names, sigma)
+
+
+def motion_global_body_lin_vel(env: PolicyTask, sigma: float, body_names: list[str] | None = None) -> torch.Tensor:
+    motion_command = get_motion_command(env)
     error = torch.sum(torch.square(motion_command.body_lin_vel_w - motion_command.robot_body_lin_vel_w), dim=-1)
-    return torch.exp(-error.mean(-1) / sigma**2)
+    return body_error_exp(motion_command, error, body_names, sigma)
 
 
-def motion_global_body_ang_vel(env: PolicyTask, sigma: float) -> torch.Tensor:
-    motion_command = _get_motion_command_and_assert_type(env)
+def motion_global_body_ang_vel(env: PolicyTask, sigma: float, body_names: list[str] | None = None) -> torch.Tensor:
+    motion_command = get_motion_command(env)
     error = torch.sum(torch.square(motion_command.body_ang_vel_w - motion_command.robot_body_ang_vel_w), dim=-1)
-    return torch.exp(-error.mean(-1) / sigma**2)
+    return body_error_exp(motion_command, error, body_names, sigma)
 
 
 # ================================================================================================
@@ -78,13 +123,13 @@ def motion_global_body_ang_vel(env: PolicyTask, sigma: float) -> torch.Tensor:
 
 
 def object_global_ref_position_error_exp(env: PolicyTask, sigma: float) -> torch.Tensor:
-    motion_command = _get_motion_command_and_assert_type(env)
+    motion_command = get_motion_command(env)
     error = torch.sum(torch.square(motion_command.object_pos_w - motion_command.simulator_object_pos_w), dim=-1)
     return torch.exp(-error / sigma**2)
 
 
 def object_global_ref_orientation_error_exp(env: PolicyTask, sigma: float) -> torch.Tensor:
-    motion_command = _get_motion_command_and_assert_type(env)
+    motion_command = get_motion_command(env)
     error = quat_error_magnitude(motion_command.object_quat_w, motion_command.simulator_object_quat_w) ** 2
     return torch.exp(-error / sigma**2)
 

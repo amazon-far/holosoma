@@ -87,6 +87,10 @@ class ObservationManager:
             if group_cfg.history_length > 1 and group_cfg.history_initialization == "repeat_first_valid_obs":
                 self._history_pending[group_name] = torch.ones(self.env.num_envs, dtype=torch.bool, device=self.device)
 
+    def set_noise_generator(self, generator: torch.Generator | None) -> None:
+        """Draw observation noise from ``generator``; None draws it from torch's global random stream."""
+        self._noise_generator = generator
+
     def new_frame(self) -> None:
         """Mark that the simulation advanced, allowing one :meth:`step_terminal` and one :meth:`step`.
 

@@ -14,12 +14,12 @@ from loguru import logger
 from holosoma.agents.base_algo.base_algo import BaseAlgo, require_joint_aligned_actions
 from holosoma.agents.fast_sac.fast_sac import Actor, CNNActor, CNNCritic, Critic
 from holosoma.agents.fast_sac.fast_sac_utils import (
-    EmpiricalNormalization,
     SimpleReplayBuffer,
     save_params,
 )
 from holosoma.agents.modules.augmentation_utils import SymmetryUtils
 from holosoma.agents.modules.logging_utils import LoggingHelper
+from holosoma.agents.modules.normalization import EmpiricalNormalization
 from holosoma.config_types.algo import FastSACConfig
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.utils.average_meters import TensorAverageMeterDict

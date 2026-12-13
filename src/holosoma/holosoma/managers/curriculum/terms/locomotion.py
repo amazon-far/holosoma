@@ -110,9 +110,9 @@ class AverageEpisodeLengthTracker(CurriculumTermBase):
         return self._average_value
 
     def set_average(self, value: float | torch.Tensor, *, suppress_update: bool = True) -> None:
+        """Set the average; ``suppress_update`` sets whether the next episode update is skipped."""
         self.average_episode_length = torch.as_tensor(float(value), device=self.env.device, dtype=torch.float)
-        if suppress_update:
-            self._suppress_next_update = True
+        self._suppress_next_update = suppress_update
 
     def state_dict(self) -> dict[str, Any]:
         return {

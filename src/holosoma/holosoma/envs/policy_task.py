@@ -21,6 +21,10 @@ from holosoma.utils.sim_utils import setup_keyboard_listener
 class PolicyTask(BaseTask):
     """BaseTask specialization for policy training and evaluation."""
 
+    reset_managers_every_frame: bool = True
+    """Run every manager's reset on a control frame without resets (with no environments). False runs only the reward
+    manager's, which refreshes the episode statistics of the logs."""
+
     def __init__(self, tyro_config: EnvConfig) -> None:
         for name in ("observation", "action", "reward", "termination", "command", "curriculum"):
             if getattr(tyro_config, name) is None:
@@ -145,6 +149,8 @@ class PolicyTask(BaseTask):
         self.extras["raw_episode_all"] = reward_extras.get("raw_episode_all", {})
 
         self.extras["time_outs"] = self.time_out_buf
+        if env_ids.numel() == 0 and not self.reset_managers_every_frame:
+            return
 
         # Not super(): it resets the termination manager first, and command terms read
         # termination_manager.terminated for the episode that just ended.

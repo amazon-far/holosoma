@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from glob import has_magic
 from typing import Any
 
@@ -32,6 +33,24 @@ from holosoma.utils.simulator_config import SimulatorType
 #########################################################################################################
 ## MotionLoader and AdaptiveTimestepsSampler
 #########################################################################################################
+def concat_motion_frames(loaders: Sequence[Any], attr_name: str, total_frames: int) -> torch.Tensor:
+    """``torch.cat`` of the loaders' ``attr_name`` along frames, into one preallocated tensor; each source is released
+    once it is copied."""
+    first = getattr(loaders[0], attr_name)
+    out = torch.empty((total_frames, *first.shape[1:]), dtype=first.dtype, device=first.device)
+    offset = 0
+    for loader in loaders:
+        source = getattr(loader, attr_name)
+        if source.shape[1:] != out.shape[1:] or source.dtype != out.dtype:
+            raise ValueError(
+                f"{attr_name}: a clip has shape {tuple(source.shape)}, expected (*, {tuple(out.shape[1:])})"
+            )
+        out[offset : offset + source.shape[0]].copy_(source)
+        offset += source.shape[0]
+        delattr(loader, attr_name)
+    return out
+
+
 class MotionLoader:
     def __init__(
         self,
@@ -163,7 +182,11 @@ class MotionLoader:
                 self._object_pos_w = torch.zeros(0, 3, device=device)
                 self._object_quat_w = torch.zeros(0, 4, device=device)
                 self._object_lin_vel_w = torch.zeros(0, 3, device=device)
+            self._post_load(data, motion_file, device)
         return body_names, joint_names
+
+    def _post_load(self, data: Any, motion_file: str, device: str) -> None:
+        """Run after the arrays of ``data`` (the open NPZ of ``motion_file``) are loaded (no-op)."""
 
     @property
     def joint_pos(self) -> torch.Tensor:
@@ -265,13 +288,22 @@ class MultiMotionLoader:
             motion_files.extend(files)
         assert len(motion_files) > 0, f"No .npz files found in {motion_dir}"
         logger.info(f"MultiMotionLoader: loading {len(motion_files)} total motion files")
+        self._load_clips(motion_files, robot_body_names, robot_joint_names, device=device)
 
+    def _load_clip(
+        self, motion_file: str, robot_body_names: list[str], robot_joint_names: list[str], device: str
+    ) -> MotionLoader:
+        return MotionLoader(motion_file, robot_body_names, robot_joint_names, device=device)
+
+    def _load_clip_list(
+        self, motion_files: list[str], robot_body_names: list[str], robot_joint_names: list[str], device: str
+    ) -> Sequence[MotionLoader]:
+        """One loader per loadable file, in order; files of an incompatible format are skipped."""
         loaders = []
         skipped = 0
         for mf in motion_files:
             try:
-                loader = MotionLoader(mf, robot_body_names, robot_joint_names, device=device)
-                loaders.append(loader)
+                loaders.append(self._load_clip(mf, robot_body_names, robot_joint_names, device))
             except (KeyError, AssertionError, ValueError) as e:  # noqa: PERF203
                 # Skip files with incompatible format (e.g., missing body_names, wrong body count)
                 skipped += 1
@@ -280,6 +312,13 @@ class MultiMotionLoader:
         if skipped > 3:
             logger.warning(f"MultiMotionLoader: skipped {skipped} files total due to format issues")
         assert len(loaders) > 0, f"No compatible motion files found (skipped {skipped})"
+        return loaders
+
+    def _load_clips(
+        self, motion_files: list[str], robot_body_names: list[str], robot_joint_names: list[str], *, device: str
+    ) -> None:
+        """Load ``motion_files`` (``_load_clip_list``) and concatenate them along frames."""
+        loaders = self._load_clip_list(motion_files, robot_body_names, robot_joint_names, device)
 
         # Track per-motion boundaries
         lengths = [loader.time_step_total for loader in loaders]
@@ -290,12 +329,17 @@ class MultiMotionLoader:
 
         # Normalize each clip to the requested robot order before concatenating: raw NPZ column
         # orders (and extra untracked bodies/joints) may differ between files.
-        self._joint_pos = torch.cat([ld.joint_pos for ld in loaders], dim=0)
-        self._joint_vel = torch.cat([ld.joint_vel for ld in loaders], dim=0)
-        self._body_pos_w = torch.cat([ld.body_pos_w for ld in loaders], dim=0)
-        self._body_quat_w = torch.cat([ld.body_quat_w for ld in loaders], dim=0)
-        self._body_lin_vel_w = torch.cat([ld.body_lin_vel_w for ld in loaders], dim=0)
-        self._body_ang_vel_w = torch.cat([ld.body_ang_vel_w for ld in loaders], dim=0)
+        total_frames = int(sum(lengths))
+        for ld in loaders:
+            ld._joint_pos, ld._joint_vel = ld.joint_pos, ld.joint_vel
+            ld._body_pos_w, ld._body_quat_w = ld.body_pos_w, ld.body_quat_w
+            ld._body_lin_vel_w, ld._body_ang_vel_w = ld.body_lin_vel_w, ld.body_ang_vel_w
+        self._joint_pos = concat_motion_frames(loaders, "_joint_pos", total_frames)
+        self._joint_vel = concat_motion_frames(loaders, "_joint_vel", total_frames)
+        self._body_pos_w = concat_motion_frames(loaders, "_body_pos_w", total_frames)
+        self._body_quat_w = concat_motion_frames(loaders, "_body_quat_w", total_frames)
+        self._body_lin_vel_w = concat_motion_frames(loaders, "_body_lin_vel_w", total_frames)
+        self._body_ang_vel_w = concat_motion_frames(loaders, "_body_ang_vel_w", total_frames)
 
         self._joint_indexes = torch.arange(len(robot_joint_names), dtype=torch.long, device=device)
         self._body_indexes = torch.arange(len(robot_body_names), dtype=torch.long, device=device)
@@ -315,15 +359,18 @@ class MultiMotionLoader:
                 f"the object data from those files is discarded. Provide object data in all files or none."
             )
         if self.has_object:
-            self._object_pos_w = torch.cat([ld._object_pos_w for ld in loaders], dim=0)
-            self._object_quat_w = torch.cat([ld._object_quat_w for ld in loaders], dim=0)
-            self._object_lin_vel_w = torch.cat([ld._object_lin_vel_w for ld in loaders], dim=0)
+            for name in ("_object_pos_w", "_object_quat_w", "_object_lin_vel_w"):
+                setattr(self, name, concat_motion_frames(loaders, name, total_frames))
         else:
             self._object_pos_w = torch.zeros(0, 3, device=device)
             self._object_quat_w = torch.zeros(0, 4, device=device)
             self._object_lin_vel_w = torch.zeros(0, 3, device=device)
+        self._post_load(loaders)
 
         logger.info(f"MultiMotionLoader: {self._num_motions} motions, {self.time_step_total} total frames")
+
+    def _post_load(self, loaders: Sequence[Any]) -> None:
+        """Run after the clips of ``loaders`` are concatenated (no-op); their frame arrays are released."""
 
     @property
     def num_motions(self) -> int:
@@ -547,6 +594,14 @@ def get_filtered_body_names(body_list: list[str], pattern: str) -> list[str]:
 
 
 class MotionCommand(CommandTermBase):
+    refresh_targets_on_reset: bool = True
+    """Refresh the relative body targets at the end of a reset outside ``step``. A task that refreshes them itself once
+    the reset scene is in place turns this off."""
+
+    motion_root_anchor_on_episode_start: bool = True
+    """On an episode's first frame, anchor the motion side of the relative body targets at the motion root, as the
+    robot side is. False anchors the motion side at the reference body (``body_name_ref``) on every frame."""
+
     def __init__(self, cfg: Any, env: PolicyTask):
         super().__init__(cfg, env)
 
@@ -594,24 +649,7 @@ class MotionCommand(CommandTermBase):
         robot_joint_names = self._env.simulator.dof_names
 
         # 1. load motion data
-        assert self.motion_cfg.motion_file or self.motion_cfg.motion_dir, (
-            "Either motion_file or motion_dir must be set in MotionConfig"
-        )
-        self.motion: MotionLoader | MultiMotionLoader
-        if self.motion_cfg.motion_dir:
-            self.motion = MultiMotionLoader(
-                self.motion_cfg.motion_dir,
-                robot_body_names_alias,
-                robot_joint_names,
-                device=self.device,
-            )
-        else:
-            self.motion = MotionLoader(
-                self.motion_cfg.motion_file,
-                robot_body_names_alias,
-                robot_joint_names,
-                device=self.device,
-            )
+        self.motion = self._load_motion(robot_body_names_alias, robot_joint_names)
 
         # Store body and joint indexes for interpolation
         self._body_indexes_in_motion = self.motion._body_indexes
@@ -664,12 +702,29 @@ class MotionCommand(CommandTermBase):
         if self._env.viewer and self._env.simulator.get_simulator_type() == SimulatorType.ISAACSIM:
             self._setup_visualization_markers_for_isaacsim()
 
+    def _load_motion(
+        self, robot_body_names: list[str], robot_joint_names: list[str]
+    ) -> MotionLoader | MultiMotionLoader:
+        """Load the configured motion file or directory (``robot_body_names`` with the fake bodies aliased)."""
+        assert self.motion_cfg.motion_file or self.motion_cfg.motion_dir, (
+            "Either motion_file or motion_dir must be set in MotionConfig"
+        )
+        if self.motion_cfg.motion_dir:
+            return MultiMotionLoader(
+                self.motion_cfg.motion_dir, robot_body_names, robot_joint_names, device=self.device
+            )
+        return MotionLoader(self.motion_cfg.motion_file, robot_body_names, robot_joint_names, device=self.device)
+
     def reset(self, env_ids: torch.Tensor | None) -> None:
         """called per reset_idx, reset timesteps and robot/object poses."""
         env_ids = self._ensure_index_tensor(env_ids)
         if env_ids.numel() == 0:
             return
+        self._sample_motion_frames(env_ids)
+        self._initialize_reset_states(env_ids)
 
+    def _sample_motion_frames(self, env_ids: torch.Tensor) -> None:
+        """Set ``motion_ids`` and ``time_steps`` of the resetting environments."""
         n = env_ids.numel()
         num_motions = self.motion.num_motions
 
@@ -719,7 +774,11 @@ class MotionCommand(CommandTermBase):
             end_idx = self.motion.motion_end_idx[self.motion_ids[env_ids]]
             motion_len = end_idx - start_idx
             self.time_steps[env_ids] = start_idx + (phase * (motion_len - 1).float()).long()
+        self._finish_reset_time_steps(env_ids, start_idx, end_idx)
 
+    def _finish_reset_time_steps(self, env_ids: torch.Tensor, start_idx: torch.Tensor, end_idx: torch.Tensor) -> None:
+        """Move the sampled frames of ``env_ids`` (clips ``[start_idx, end_idx)``) to their clip's first frame with
+        ``start_at_timestep_zero_prob``, and off their clip's last frame."""
         # Handle start_at_timestep_zero_prob (reset to start of assigned motion)
         prob = self.motion_cfg.start_at_timestep_zero_prob
         if prob >= 1.0:
@@ -732,9 +791,13 @@ class MotionCommand(CommandTermBase):
 
         # If the motion is at the last timestep, set it to the second last timestep;
         # Otherwise, update_tasks_callback will advance the timestep to the next timestep -> out of bounds error.
+        # A one-frame clip stays on its only frame.
         already_last_timestep_mask = self.time_steps[env_ids] >= end_idx - 1
-        self.time_steps[env_ids] = torch.where(already_last_timestep_mask, end_idx - 2, self.time_steps[env_ids])
+        second_last = torch.maximum(end_idx - 2, start_idx)
+        self.time_steps[env_ids] = torch.where(already_last_timestep_mask, second_last, self.time_steps[env_ids])
 
+    def _initialize_reset_states(self, env_ids: torch.Tensor) -> None:
+        """Write the (noised) reference state at the sampled frames of ``env_ids`` into the simulator."""
         # 1. Get the root/body poses from the motion data
         time_steps = self.time_steps[env_ids]
         root = self._motion_root_body_index
@@ -817,7 +880,7 @@ class MotionCommand(CommandTermBase):
 
         # Observations, terminations and step()'s metrics read the targets before step() refreshes them.
         # A reset from inside step() is followed by that refresh.
-        if not self._stepping:
+        if not self._stepping and self.refresh_targets_on_reset:
             self.update_relative_body_targets()
 
     def step(self) -> None:
@@ -836,7 +899,7 @@ class MotionCommand(CommandTermBase):
                 freeze_mask = (rand_vals < freeze_prob) & zero_mask
                 advance_mask = advance_mask & ~freeze_mask
 
-        self.time_steps += advance_mask.long()
+        self._advance_time_steps(advance_mask)
 
         # BeyondMimic-style behavior: when the clip ends, resample motion and
         # reset robot/object state without terminating the whole episode.
@@ -865,6 +928,14 @@ class MotionCommand(CommandTermBase):
         ### must not decay/fold failure stats into the training sampler).
         if self.motion_cfg.use_adaptive_timesteps_sampler and not self._env.is_evaluating:
             self.adaptive_timesteps_sampler.update_bin_failed_count()
+        self._post_step()
+
+    def _advance_time_steps(self, advance_mask: torch.Tensor) -> None:
+        """Advance the reference frame of every environment selected by ``advance_mask`` by one."""
+        self.time_steps += advance_mask.long()
+
+    def _post_step(self) -> None:
+        """Run at the end of ``step``, after the relative body targets and the sampler are updated (no-op)."""
 
     def update_relative_body_targets(self) -> None:
         """Recompute the tracked bodies' target poses for the current motion frame and robot pose.
@@ -890,18 +961,23 @@ class MotionCommand(CommandTermBase):
         # ------------------------------------------------------------
         # if episode_length_buf == 0, use robot_root_pos_w and robot_root_quat_w as reference body.
         # else, use configured reference body as reference body.
+        # The motion side does the same, unless motion_root_anchor_on_episode_start is off.
         use_root = (self._env.episode_length_buf == 0).unsqueeze(1).float()
 
-        ref_pos_w = self.root_pos_w * use_root + self.ref_pos_w * (1 - use_root)
-        ref_quat_w = self.root_quat_w * use_root + self.ref_quat_w * (1 - use_root)
+        if self.motion_root_anchor_on_episode_start:
+            ref_pos_w = self.root_pos_w * use_root + self.ref_pos_w * (1 - use_root)
+            ref_quat_w = self.root_quat_w * use_root + self.ref_quat_w * (1 - use_root)
+        else:
+            ref_pos_w, ref_quat_w = self.ref_pos_w, self.ref_quat_w
         robot_ref_pos_w = self.robot_root_pos_w * use_root + self.robot_ref_pos_w * (1 - use_root)
         robot_ref_quat_w = self.robot_root_quat_w * use_root + self.robot_ref_quat_w * (1 - use_root)
 
-        ## 1.1 repeat to match the number of body parts
-        ref_pos_w_repeat = ref_pos_w[:, None, :].repeat(1, len(self.motion_cfg.body_names_to_track), 1)
-        ref_quat_w_repeat = ref_quat_w[:, None, :].repeat(1, len(self.motion_cfg.body_names_to_track), 1)
-        robot_ref_pos_w_repeat = robot_ref_pos_w[:, None, :].repeat(1, len(self.motion_cfg.body_names_to_track), 1)
-        robot_ref_quat_w_repeat = robot_ref_quat_w[:, None, :].repeat(1, len(self.motion_cfg.body_names_to_track), 1)
+        ## 1.1 expand to match the number of body parts (a view, no copy)
+        num_bodies = len(self.motion_cfg.body_names_to_track)
+        ref_pos_w_repeat = ref_pos_w[:, None, :].expand(-1, num_bodies, -1)
+        ref_quat_w_repeat = ref_quat_w[:, None, :].expand(-1, num_bodies, -1)
+        robot_ref_pos_w_repeat = robot_ref_pos_w[:, None, :].expand(-1, num_bodies, -1)
+        robot_ref_quat_w_repeat = robot_ref_quat_w[:, None, :].expand(-1, num_bodies, -1)
 
         ## 1.2 compute the relative body poses
         delta_quat_w = yaw_quat(

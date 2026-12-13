@@ -337,16 +337,39 @@ def try_apply_urdf_visual_colors(urdf_path: str, usd_path: str) -> int:
 
 
 def spawn_from_urdf_with_visual_colors(
-    prim_path: str, cfg: Any, translation: Any = None, orientation: Any = None
+    prim_path: str, cfg: Any, translation: Any = None, orientation: Any = None, keep_inertial_fixed_links: bool = False
 ) -> Any:
     """IsaacLab URDF spawn with a best-effort visual-colour pass between conversion and spawning.
 
     Mirrors ``isaaclab.sim.spawners.from_files.spawn_from_urdf`` (convert, then spawn the USD) and must be wrapped
-    with ``isaaclab.sim.utils.clone`` where it is assigned, like the original.
+    with ``isaaclab.sim.utils.clone`` where it is assigned, like the original. ``keep_inertial_fixed_links`` merges
+    fixed joints only into links without inertia (``RobotAssetConfig.keep_inertial_fixed_links``).
     """
     from isaaclab.sim.converters import UrdfConverter
     from isaaclab.sim.spawners.from_files.from_files import _spawn_from_usd_file
 
-    converter = UrdfConverter(cfg)
+    converter = (_inertial_link_urdf_converter() if keep_inertial_fixed_links else UrdfConverter)(cfg)
     try_apply_urdf_visual_colors(cfg.asset_path, converter.usd_path)
     return _spawn_from_usd_file(prim_path, converter.usd_path, cfg, translation, orientation)
+
+
+def spawn_from_urdf_keeping_inertial_links(
+    prim_path: str, cfg: Any, translation: Any = None, orientation: Any = None
+) -> Any:
+    """``spawn_from_urdf_with_visual_colors`` with fixed joints merged only into links without inertia."""
+    return spawn_from_urdf_with_visual_colors(prim_path, cfg, translation, orientation, keep_inertial_fixed_links=True)
+
+
+def _inertial_link_urdf_converter() -> Any:
+    """Isaac Lab's ``UrdfConverter``, importing with fixed joints merged only into links without inertia."""
+    from isaaclab.sim.converters import UrdfConverter
+
+    class InertialLinkUrdfConverter(UrdfConverter):
+        def _get_urdf_import_config(self) -> Any:
+            import_config = super()._get_urdf_import_config()
+            # Isaac Lab sets this from merge_fixed_joints; the importer's own default is False.
+            if hasattr(import_config, "set_merge_fixed_ignore_inertia"):
+                import_config.set_merge_fixed_ignore_inertia(False)
+            return import_config
+
+    return InertialLinkUrdfConverter

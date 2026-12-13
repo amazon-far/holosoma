@@ -115,6 +115,10 @@ class RobotAssetConfig:
     """Weld the robot's root to the world, for example for a fixed-base arm, instead of giving it a free joint."""
     disable_gravity: bool | None = None
 
+    keep_inertial_fixed_links: bool = False
+    """IsaacSim URDF import with ``collapse_fixed_joints``: merge fixed joints only into links without inertia, so a
+    fixed link with mass or inertia stays a body of its own. False merges every fixed joint."""
+
     link_physics: PhysicsConfig | None = None
     """Shared physics applied to all robot links (``body_names='.*'``) via the same ``PhysicsConfig``
     scene objects use. Holds the robot's surface/material/per-rigid-body physics: ``density`` and the

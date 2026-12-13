@@ -15,7 +15,10 @@ from holosoma.simulator.isaacsim.converters import (
     physics_to_mass_props,
     physics_to_rigid_body_props,
 )
-from holosoma.simulator.isaacsim.urdf_visual_colors import spawn_from_urdf_with_visual_colors
+from holosoma.simulator.isaacsim.urdf_visual_colors import (
+    spawn_from_urdf_keeping_inertial_links,
+    spawn_from_urdf_with_visual_colors,
+)
 from holosoma.utils.path import resolve_asset_path
 from holosoma.utils.robot_properties import resolve_dof_properties
 
@@ -231,7 +234,11 @@ def build_robot_articulation_cfg(
         spawn = sim_utils.UrdfFileCfg(
             # IsaacLab's URDF spawn plus the URDF visual colours on the converted meshes (the importer leaves
             # STL visuals white); wrapped with ``clone`` like the stock spawner so env cloning still works.
-            func=clone(spawn_from_urdf_with_visual_colors),
+            func=clone(
+                spawn_from_urdf_keeping_inertial_links
+                if robot_asset_cfg.keep_inertial_fixed_links
+                else spawn_from_urdf_with_visual_colors
+            ),
             usd_dir=usd_conversion_dir,
             asset_path=full_urdf_path,
             fix_base=robot_asset_cfg.fix_base_link,

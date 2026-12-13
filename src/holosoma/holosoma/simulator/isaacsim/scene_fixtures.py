@@ -123,10 +123,16 @@ def build_terrain_fixtures(
     elif terrain_state.mesh_type in ["trimesh", "load_obj"]:
         terrain = terrain_state.terrain
         visual_material = sim_utils.PreviewSurfaceCfg(diffuse_color=(0.0, 0.0, 0.0))
+        combine_mode = terrain_manager.cfg.terrain_term.mesh_material_combine_mode
         physics_material = sim_utils.RigidBodyMaterialCfg(
             static_friction=terrain_state.static_friction,
             dynamic_friction=terrain_state.dynamic_friction,
             restitution=terrain_state.restitution,
+            **(
+                {}
+                if combine_mode is None
+                else {"friction_combine_mode": combine_mode, "restitution_combine_mode": combine_mode}
+            ),
         )
         create_prim_from_mesh(
             TERRAIN_PRIM_PATH,
