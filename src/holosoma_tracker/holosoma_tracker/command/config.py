@@ -26,6 +26,10 @@ class TrackerMotionConfigBase(MotionConfig):
     """Threads used to load the files of a motion directory. ``None`` divides the node's CPUs among its local ranks
     (4 to 32 per rank); ``1`` loads serially."""
 
+    hold_clip_ends: bool = False
+    """Hold a clip's last frame instead of resampling, so that the ``motion_ends_per_clip`` termination (which requires
+    this) ends the episode there."""
+
 
 @dataclass(frozen=True)
 class TrackerMotionConfig(TrackerMotionConfigBase):
@@ -75,7 +79,7 @@ class TrackerMotionConfig(TrackerMotionConfigBase):
 
     freeze_frame_loader_workers: int = 1
     """Make the freeze-frame draws of this many forked loader workers (``augmentation.freeze_frame_draws``), each
-    starting from the same NumPy state; the recipe uses 32. 1 draws every clip from the global stream."""
+    starting from the same NumPy state. 1 draws every clip from the global stream."""
 
     upper_body_replacement_prob: float = 0.0
     """Probability that a loaded recipient clip gets the upper body of a non-recipient clip of the pool."""

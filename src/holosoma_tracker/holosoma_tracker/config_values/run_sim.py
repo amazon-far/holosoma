@@ -1,10 +1,7 @@
 """Simulator preset of the trackers' bridged sim2sim (holosoma/run_sim.py).
 
-``mujoco_tracker_sim2sim`` (``simulator:mujoco-tracker-sim2sim``) is run_sim's MuJoCo preset with a lighter SDK bridge.
-The tracker ticks at its wall-clock rate and plays one reference frame per tick, so the simulation must keep real
-time. Exchanging the SDK state on every 2 kHz physics step, and publishing odometry the tracker does not read, is
-what slows it down. Here the state is exchanged every 4th physics step (500 Hz); the PD torques of the received
-command are still applied on every step, and no odometry is published.
+``mujoco_tracker_sim2sim`` (``simulator:mujoco-tracker-sim2sim``) is run_sim's MuJoCo preset with the SDK state
+exchanged every 4th physics step (500 Hz), the PD torques still applied on every step, and no odometry published.
 """
 
 from __future__ import annotations

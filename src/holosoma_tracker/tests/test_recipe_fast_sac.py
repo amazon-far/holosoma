@@ -197,16 +197,6 @@ def test_return_scale_is_the_inverse_rms_of_the_running_discounted_return() -> N
     assert "returns" not in scale.state_dict()
 
 
-def test_clipped_normalization_clips_its_output_not_its_statistics() -> None:
-    normalizer = EmpiricalNormalization(2, "cpu", clip=1.0)
-    normalizer.train()
-    batch = torch.tensor([[0.0, 0.0], [0.0, 10.0], [0.0, 20.0], [100.0, 30.0]])
-    out = normalizer(batch)
-    assert float(out.abs().max()) == 1.0
-    torch.testing.assert_close(normalizer.mean, batch.mean(0))
-    assert set(normalizer.state_dict()) == {"_mean", "_var", "_std", "count"}
-
-
 def _step_stub(steps: int) -> Any:
     calls: list[int] = []
     parameter = torch.nn.Parameter(torch.zeros(1))

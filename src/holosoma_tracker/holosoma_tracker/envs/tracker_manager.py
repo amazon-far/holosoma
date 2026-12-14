@@ -29,8 +29,6 @@ from holosoma.managers.curriculum.terms.locomotion import AverageEpisodeLengthTr
 from holosoma_tracker import distributed
 from holosoma_tracker.command.motion_command import TrackerMotionCommand
 
-MOTION_SAMPLER_STATE_KEY = "motion_sampler"
-
 
 class TrackerManager(PolicyTask):
     """``PolicyTask`` for the tracker training loop (module docstring)."""
@@ -114,19 +112,12 @@ class TrackerManager(PolicyTask):
     def resume_after_iteration(self, completed_iteration: int) -> None:
         self.motion_command().resume_after_iteration(completed_iteration)
 
-    def get_checkpoint_state(self) -> dict[str, Any]:
-        state: dict[str, Any] = dict(super().get_checkpoint_state())
-        state[MOTION_SAMPLER_STATE_KEY] = self.motion_command().checkpoint_state()
-        return state
-
     def load_checkpoint_state(self, state: dict[str, Any] | None) -> None:
         super().load_checkpoint_state(state)
-        sampler_state = (state or {}).get(MOTION_SAMPLER_STATE_KEY)
-        if sampler_state is None:
+        if "motion_command" not in ((state or {}).get("command") or {}):
             logger.warning("The checkpoint carries no motion sampler counters; sampling starts from uniform counts")
             return
-        self.motion_command().load_checkpoint_state(sampler_state)
         self.reset_all()
 
 
-__all__ = ["MOTION_SAMPLER_STATE_KEY", "TrackerManager"]
+__all__ = ["TrackerManager"]

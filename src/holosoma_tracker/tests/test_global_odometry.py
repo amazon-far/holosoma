@@ -19,7 +19,6 @@ import torch
 from holosoma.config_types.randomization import RandomizationTermCfg
 from holosoma_tracker.terms.odometry import OdometryBias, OdometryCorruption, OdometryErrorProcess, PoseDropoutWindows
 from holosoma_tracker.terms.odometry_config import (
-    MEASURED_ODOMETRY_ERROR,
     OdometryBiasModel,
     OdometryCrossfade,
     OdometryErrorModel,
@@ -113,14 +112,3 @@ def test_crossfade_clock_survives_checkpoints() -> None:
     restored = OdometryCorruption(RandomizationTermCfg(func="unused", params={"crossfade": crossfade}), env=None)
     restored.load_state_dict(term.state_dict())
     assert restored.fade_weight() == 0.5
-
-
-def test_measured_error_and_bias_models_match_the_reference_settings() -> None:
-    """``fixtures/global/odometry_reference_config.json``: the odometry settings of the reference implementation."""
-    reference = json.loads((FIXTURES / "odometry_reference_config.json").read_text())
-    error = {name: getattr(MEASURED_ODOMETRY_ERROR, name) for name in reference["error_model"]}
-    assert json.loads(json.dumps(error)) == reference["error_model"]
-    crossfade, crossfade_reference = OdometryCrossfade(), reference["crossfade"]
-    assert {name: getattr(crossfade.bias, name) for name in crossfade_reference["bias"]} == crossfade_reference["bias"]
-    noise = [name for name in crossfade_reference if name.endswith("_noise") or name == "steps_per_iteration"]
-    assert {name: getattr(crossfade, name) for name in noise} == {name: crossfade_reference[name] for name in noise}

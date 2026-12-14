@@ -11,7 +11,6 @@ import torch
 
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.managers.curriculum.terms.locomotion import AverageEpisodeLengthTracker
-from holosoma.managers.observation.manager import ObservationManager
 
 pytestmark = pytest.mark.no_sim
 
@@ -49,13 +48,6 @@ def test_a_frame_without_resets_resets_every_manager_unless_turned_off(every_fra
     assert task.extras["time_outs"] is task.time_out_buf
 
 
-def test_observation_noise_can_draw_from_the_global_stream() -> None:
-    manager: Any = object.__new__(ObservationManager)
-    manager._noise_generator = torch.Generator()
-    manager.set_noise_generator(None)
-    assert manager._noise_generator is None
-
-
 def test_set_average_sets_whether_the_next_update_is_skipped() -> None:
     tracker: Any = object.__new__(AverageEpisodeLengthTracker)
     tracker.env = SimpleNamespace(device="cpu")
@@ -65,6 +57,30 @@ def test_set_average_sets_whether_the_next_update_is_skipped() -> None:
     tracker.set_average(10.0)
     tracker.update(torch.tensor([0]), torch.tensor([50.0]))
     assert tracker.get_average_value() == 10.0
+    tracker.set_average(11.0)
     tracker.set_average(12.0, suppress_update=False)
     tracker.update(torch.tensor([0]), torch.tensor([50.0]))
     assert tracker.get_average_value() == 50.0
+
+
+def test_command_and_randomization_terms_checkpoint_their_state() -> None:
+    class _Term:
+        value = 3
+
+        def state_dict(self) -> dict[str, int]:
+            return {"value": self.value}
+
+        def load_state_dict(self, state: dict[str, int]) -> None:
+            self.value = state["value"]
+
+    term = _Term()
+    stages = SimpleNamespace(setup_terms={"sampler": None}, reset_terms={"sampler": None}, step_terms={})
+    task: Any = object.__new__(PolicyTask)
+    task.curriculum_manager = SimpleNamespace(state_dict=dict)
+    task.command_manager = SimpleNamespace(cfg=stages, get_state=lambda name: term if name == "sampler" else None)
+    task.randomization_manager = SimpleNamespace(cfg=SimpleNamespace(), get_state=lambda _name: None)
+    state = PolicyTask.get_checkpoint_state(task)
+    assert state == {"command": {"sampler": {"value": 3}}}
+    term.value = 0
+    PolicyTask.load_checkpoint_state(task, state)
+    assert term.value == 3

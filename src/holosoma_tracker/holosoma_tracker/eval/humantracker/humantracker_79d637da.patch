@@ -162,10 +162,10 @@ index 4b2556b..64e8c2c 100644
  }
 diff --git a/src/humantracker/eval/backends/holosoma_global.py b/src/humantracker/eval/backends/holosoma_global.py
 new file mode 100644
-index 0000000..22f2574
+index 0000000..7adcb4c
 --- /dev/null
 +++ b/src/humantracker/eval/backends/holosoma_global.py
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,421 @@
 +"""Holosoma-Global tracker backend for ``eval_parallel_tracker`` (full-body mode).
 +
 +Runs Holosoma-Global exports (a tracker contract of kind ``global`` with the 0.2 s reference frames): one ONNX graph
@@ -237,16 +237,15 @@ index 0000000..22f2574
 +#   POLICY CONSTANTS
 +# ═══════════════════════════════════════════════════════════════════════════
 +
-+# Supported layouts, keyed on the obs dim: the 0.2 s family (variant dense_29dof_5pt_3pt_2pt: 9 raw 50 Hz
-+# history frames newest-last -- the actor gathers its 25 Hz taps in-graph -- future 0,2,4,6,8, history init and
-+# joint order from the export).
++# Supported layouts, keyed on the obs dim: the 0.2 s family (9 raw 50 Hz history frames newest-last -- the actor
++# gathers its 25 Hz taps in-graph -- future 0,2,4,6,8, history init and joint order from the export).
 +_LAYOUTS = {
-+    1501: dict(hist=9, fut=np.array([0, 2, 4, 6, 8]), variant="dense_29dof_5pt_3pt_2pt"),
++    1501: dict(hist=9, fut=np.array([0, 2, 4, 6, 8])),
 +    # 1502 = the 1501 layout plus one trailing actor_targets term, obs4_pose_validity. The policy was trained
 +    # with the root pose randomly dropped and told so by this flag: 1.0 = a world pose is available
 +    # (root_source=global), 0.0 = none (root_source=local, where delta_root_pos AND the base linear velocity
 +    # are dropped together).
-+    1502: dict(hist=9, fut=np.array([0, 2, 4, 6, 8]), variant="dense_29dof_5pt_3pt_2pt", validity=True),
++    1502: dict(hist=9, fut=np.array([0, 2, 4, 6, 8]), validity=True),
 +}
 +
 +# Released tracking mode: the full-body (dense) command; the keypoint modes are not released.
@@ -332,9 +331,9 @@ index 0000000..22f2574
 +            raise ValueError(f"checkpoint modes {modes} do not include {tracking_mode!r}")
 +
 +        dof_names = _json.loads(meta["dof_names"])
-+        variant = holosoma_contract.global_variant(meta)
-+        if variant != layout["variant"]:
-+            raise ValueError(f"obs {self.obs_dim} expects variant {layout['variant']!r}, got {variant!r}")
++        trained = holosoma_contract.future_frames(meta)
++        if trained != tuple(int(v) for v in self.fut_offsets):
++            raise ValueError(f"obs {self.obs_dim} expects reference frames {self.fut_offsets.tolist()}, got {trained}")
 +        if sorted(dof_names) != sorted(G1_JOINT_NAMES):
 +            raise ValueError("policy dof_names are not the 29 G1 joints")
 +        self.history_init = (holosoma_contract.history_initialization(meta, "zero")

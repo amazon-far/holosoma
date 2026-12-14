@@ -193,16 +193,16 @@ def _counter_command(lengths: list[int], fingerprint: int = 7) -> Any:
 def test_counter_state_round_trips_and_checks_the_catalog() -> None:
     command = _counter_command([100, 60])
     command.sampler.record(torch.tensor([0, 1]), torch.tensor([10, 55]), torch.tensor([True, False]))
-    state = command.checkpoint_state()
+    state = command.state_dict()
     restored = _counter_command([100, 60])
-    restored.load_checkpoint_state(state)
+    restored.load_state_dict(state)
     torch.testing.assert_close(restored.sampler.bin_failures, command.sampler.bin_failures)
     torch.testing.assert_close(restored.sampler.bin_exposures, command.sampler.bin_exposures)
     torch.testing.assert_close(restored.sampler.motion_failures, command.sampler.motion_failures)
     with pytest.raises(RuntimeError, match="different motion catalog"):
-        _counter_command([100, 60], fingerprint=8).load_checkpoint_state(state)
+        _counter_command([100, 60], fingerprint=8).load_state_dict(state)
     with pytest.raises(RuntimeError, match="different lengths"):
-        _counter_command([100, 61]).load_checkpoint_state(state)
+        _counter_command([100, 61]).load_state_dict(state)
 
 
 def test_motion_config_validates_its_ranges() -> None:

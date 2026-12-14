@@ -7,11 +7,9 @@
 #   1. clone github.com/EGalahad/sim2real and check out the harness commit;
 #   2. graft two files from the second pinned commit of the same repository (the endpoint root metrics and the
 #      MotionDecode split manifest) and copy its tracking scorer to compute_tracking_metrics_md.py; check all three;
-#   3. apply sim2real_7fb055e_edits.json with apply_harness_edits.py (our changes: the Model 15 robot, the Holosoma
-#      observation adapters, the MotionDecode-only failure switch of the scorer, trajectory fields; line-number edits
-#      that carry only our text, every file checked by sha256 before and after) and install the Model 15 plant yaml
-#      of this repository (holosoma_tracker/robots/g1_model15.yaml);
-#   4. uv sync --frozen --extra inference-cpu (the harness's own lock file) and add huggingface_hub;
+#   3. apply sim2real_7fb055e_edits.json (see its "about" field) and install the Model 15 plant yaml of this
+#      repository (holosoma_tracker/robots/g1_model15.yaml);
+#   4. uv sync --frozen --extra inference-cpu (the harness's own lock file, which pins huggingface_hub);
 #   5. download the four MotionDecode splits at their pinned revisions into MD_DATA (default: md_data next to the
 #      target dir; an MD_DATA you set is used as downloaded, without network), verify them clip by clip and install
 #      them into the harness;
@@ -71,9 +69,8 @@ cp "${PLANT_YAML}" "${TARGET}/$(pin 's["harness"]["plant_yaml"]["to"]')"
 echo "    Model 15 plant yaml installed"
 
 echo "==> environment (uv sync --frozen --extra inference-cpu)"
-mkdir -p third_party/wheels
+mkdir -p third_party/wheels  # a find-links directory of the harness's uv config, which must exist
 uv sync --frozen --extra inference-cpu
-uv pip install --python .venv/bin/python huggingface_hub
 .venv/bin/python -c "import mujoco, onnxruntime, sim2real; print('    mujoco', mujoco.__version__, 'onnxruntime', onnxruntime.__version__)"
 
 echo "==> MotionDecode splits"

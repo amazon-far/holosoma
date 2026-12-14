@@ -148,6 +148,8 @@ class MotionCorpus:
             if catalog:
                 names = read_catalog(resolve_path(catalog))
             else:
+                if "://" in root:
+                    raise ValueError(f"a remote motion_dir ({root}) needs a motion_catalog naming its clips")
                 # Hidden files (e.g. ._*.npz resource forks copied from macOS) are not clips.
                 listed = sorted((Path(path).name, path) for path in resolve_paths(f"{root}/*.npz"))
                 listed = [(name, path) for name, path in listed if not name.startswith(".")]

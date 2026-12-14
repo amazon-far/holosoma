@@ -9,8 +9,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from _contract import KINDS, export_record, release_contract, write_tracker_onnx
+from _contract import KINDS, release_contract, write_tracker_onnx
 
+from holosoma.utils.robot_properties import resolve_dof_properties
+from holosoma_tracker.config_values.experiment import holosoma_local
 from holosoma_tracker.contract import (
     KIND_KEY,
     LAYOUT_KEY,
@@ -27,7 +29,7 @@ from holosoma_tracker.contract import (
 )
 def test_release_contracts_match_the_exported_actor_widths(kind: str, width: int, history_initialization: str) -> None:
     contract = release_contract(kind)
-    assert contract.observation_dim == width == export_record(kind)["onnx_obs_dim"]
+    assert contract.observation_dim == width
     assert [group.history_length for group in contract.groups] == [9, 1]
     assert contract.history_initialization == history_initialization
     assert contract.action_clip == 20.0
@@ -39,8 +41,7 @@ def test_release_contracts_match_the_exported_actor_widths(kind: str, width: int
 def test_release_action_scales_are_a_quarter_of_effort_over_stiffness() -> None:
     for kind in KINDS:
         contract = release_contract(kind)
-        training = json.loads(export_record(kind)["metadata"]["experiment_config"])
-        effort = np.asarray(training["robot"]["dof_effort_limit_list"])
+        effort = np.asarray([resolve_dof_properties(holosoma_local.robot).effort[name] for name in contract.dof_names])
         np.testing.assert_allclose(contract.action_scale, 0.25 * effort / np.asarray(contract.kp), rtol=1e-6)
 
 

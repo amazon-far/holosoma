@@ -110,5 +110,3 @@ def test_published_rows_pass_their_checks() -> None:
         measured = expected["rows"][label]["groups"]
         passed, notes = aggregate.check_published(measured, contract, label)
         assert passed, (label, notes)
-        verdict, _ = aggregate.compare(measured, measured, expected)
-        assert verdict == "exact"

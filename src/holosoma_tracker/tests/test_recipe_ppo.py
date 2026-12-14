@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 import torch
+from torch import nn
 from torch.distributions import Normal, kl_divergence
 
 from holosoma_tracker.agents.config import TrackerPPOConfig
@@ -128,3 +129,17 @@ def test_config_checks_reject_split_optimizers() -> None:
         TrackerPPO._validate_config(dataclasses.replace(config, critic_learning_rate=config.actor_learning_rate * 2))
     with pytest.raises(ValueError, match="empirical_normalization"):
         TrackerPPO._validate_config(dataclasses.replace(config, empirical_normalization=False))
+
+
+def test_multi_gpu_reduce_drops_one_ranks_non_finite_gradient(monkeypatch: pytest.MonkeyPatch) -> None:
+    ppo: Any = object.__new__(TrackerPPO)
+    ppo.actor, ppo.critic, ppo.gpu_world_size = nn.Linear(2, 1), nn.Linear(2, 1), 2
+    ppo._trained_parameters = [*ppo.actor.parameters(), *ppo.critic.parameters()]
+    for parameter in ppo._trained_parameters:
+        parameter.grad = torch.full_like(parameter, 3.0)
+    ppo.actor.weight.grad[0, 0] = float("nan")
+    # The other rank contributes gradients of 1.
+    monkeypatch.setattr(torch.distributed, "all_reduce", lambda tensor, **_: tensor.add_(1.0))
+    TrackerPPO._reduce_parameters(ppo)
+    assert ppo.actor.weight.grad.tolist() == [[0.5, 2.0]]
+    assert all(bool(torch.isfinite(parameter.grad).all()) for parameter in ppo._trained_parameters)

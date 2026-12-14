@@ -33,6 +33,7 @@ data = ["mujoco>=3.1"]
 holosoma-tracker-data = "holosoma_tracker.data.cli:main"
 holosoma-tracker-fetch-checkpoints = "holosoma_tracker.fetch_checkpoints:main"
 holosoma-tracker-expand-pose-validity = "holosoma_tracker.global_checkpoint:main"
+holosoma-tracker-to-trainer-checkpoint = "holosoma_tracker.trainer_checkpoint:main"
 
 # Presets ingested into the core config registries (exp:holosoma-local, robot:g1-29dof-model15, ...).
 [project.entry-points."holosoma.config.experiment"]

@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from _helpers import local_export
 
 from holosoma_tracker.networks import local
 from holosoma_tracker.networks.local import BoundedLatent, HolosomaLocalActor, HolosomaLocalCritic
@@ -77,9 +78,7 @@ def test_bounded_latent_is_zero_at_zero_and_bounded() -> None:
 
 
 def test_the_tracker_export_runs_the_actor(tmp_path: Path) -> None:
-    from test_recipe_export import _export  # export_tracker_onnx of HolosomaLocalActor(OBS_DIM, 29) seeded with 0
-
-    path = _export(tmp_path)
+    path = local_export(tmp_path)
     torch.manual_seed(0)
     actor = HolosomaLocalActor(local.OBS_DIM, 29).eval()
     obs = torch.randn(1, local.OBS_DIM)

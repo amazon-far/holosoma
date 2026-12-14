@@ -4,7 +4,8 @@ At setup each rank reads the corpus metadata, draws ``adaptive_active_motion_poo
 the corpus distribution of a ``FailureAdaptiveSampler``, loads them and applies the load-time augmentations:
 upper-body replacement of recipient clips, freeze-frame, and velocities re-derived from the augmented poses. Resets
 draw a clip, a bin and a frame from the pool. Every environment step credits a visit to each environment's bin, and a
-failure to the bin an environment starts in after a failed episode. At the end of every training iteration the
+failed episode's failure to the bin the environment resets into, not the bin it failed in: the released Holosoma-Local
+checkpoints trained with this credit. At the end of every training iteration the
 distributions are refreshed from the counters, the counters are averaged across ranks every
 ``adaptive_counter_sync_iterations``, and the pool rolls over a slice of its clips (``RollingMotionPool``).
 """
@@ -48,6 +49,8 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
         motion_config = TrackerMotionConfig(**raw) if isinstance(raw, dict) else raw
         if not isinstance(motion_config, TrackerMotionConfig):
             raise TypeError(f"{type(self).__name__} needs a TrackerMotionConfig, got {type(motion_config).__name__}")
+        # The corpus sampler replaces the core's whole-motion sampler, which saved configs may still turn on.
+        motion_config = dataclasses.replace(motion_config, use_adaptive_timesteps_sampler=False)
         super().__init__(dataclasses.replace(cfg, params={**cfg.params, "motion_config": motion_config}), env)
         self._rolling_pool: RollingMotionPool | None = None
 
@@ -190,6 +193,7 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
         self._suppress_reset_credit = False
         self._pending_failures[env_ids] = False
         if not self._env.is_evaluating and not self._in_step and not suppress:
+            # Credited at the next step, to the bin the environment resets into (module docstring).
             had_episode = self._env._pending_episode_lengths[env_ids] > 0
             self._pending_failures[env_ids] = self._terminated_at_reset(env_ids) & had_episode
         super().reset(env_ids)
@@ -202,7 +206,8 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
         self.motion_ids[env_ids] = slots
         start_idx = self.motion.motion_start_idx[slots]
         self.time_steps[env_ids] = start_idx + local_steps
-        # A sampled frame may be its clip's last one: only the start-at-first-frame draw applies.
+        # A reset may start on its clip's last frame: an end index past the clip keeps the hook's last-frame clamp off,
+        # so only its start-at-first-frame draw applies (as the released checkpoints trained).
         self._finish_reset_time_steps(env_ids, start_idx, self.motion.motion_end_idx[slots] + 1)
 
     def step(self) -> None:
@@ -266,7 +271,7 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
         """Align the counter-sync schedule with a run resumed after ``completed_iteration``."""
         self._iterations_since_sync = (int(completed_iteration) + 1) % self.motion_cfg.adaptive_counter_sync_iterations
 
-    def checkpoint_state(self) -> dict[str, Any]:
+    def state_dict(self) -> dict[str, Any]:
         self._raise_range_errors()
         sampler = self.sampler
         return {
@@ -278,7 +283,7 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
             "motion_failure_counts": sampler.motion_failures.detach().cpu().clone(),
         }
 
-    def load_checkpoint_state(self, state: dict[str, Any]) -> None:
+    def load_state_dict(self, state: dict[str, Any]) -> None:
         """Restore the counters and draw a fresh pool from them; pool membership itself is not checkpointed."""
         error: Exception | None = None
         try:

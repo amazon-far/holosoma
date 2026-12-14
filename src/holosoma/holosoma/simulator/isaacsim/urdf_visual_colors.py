@@ -368,8 +368,12 @@ def _inertial_link_urdf_converter() -> Any:
         def _get_urdf_import_config(self) -> Any:
             import_config = super()._get_urdf_import_config()
             # Isaac Lab sets this from merge_fixed_joints; the importer's own default is False.
-            if hasattr(import_config, "set_merge_fixed_ignore_inertia"):
-                import_config.set_merge_fixed_ignore_inertia(False)
+            if not hasattr(import_config, "set_merge_fixed_ignore_inertia"):
+                raise RuntimeError(
+                    "keep_inertial_fixed_links needs a URDF importer with set_merge_fixed_ignore_inertia; this one "
+                    "would merge every fixed joint"
+                )
+            import_config.set_merge_fixed_ignore_inertia(False)
             return import_config
 
     return InertialLinkUrdfConverter

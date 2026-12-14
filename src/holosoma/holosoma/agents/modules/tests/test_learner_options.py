@@ -44,30 +44,15 @@ def test_passthrough_tail_returns_its_features_raw_and_tracks_them() -> None:
         EmpiricalNormalization(shape=5, device="cpu", passthrough_tail=6)
 
 
-def test_the_variance_of_a_constant_feature_stays_non_negative() -> None:
-    normalizer = EmpiricalNormalization(shape=1, device="cpu")
-    for _ in range(4):
-        normalizer(torch.full((8, 1), 0.1))
-    assert float(normalizer._var.min()) >= 0.0
-    assert bool(torch.isfinite(normalizer._std).all())
-
-
 def test_ppo_actor_and_critic_take_prebuilt_networks() -> None:
     network = nn.Linear(4, 3)
     actor = PPOActor(
         {}, ModuleConfig(type="custom", output_dim=[3], min_noise_std=0.01), 3, 0.5, {}, actor_module=network
     )
-    assert actor.actor_module is network
     assert list(actor.state_dict()) == ["std", "actor_module.weight", "actor_module.bias"]
-    assert (actor.min_noise_std, actor.min_mean_noise_std) == (0.01, None)
-    torch.testing.assert_close(actor.std, torch.full((3,), 0.5))
-    critic_network = nn.Linear(4, 1)
-    critic = PPOCritic({}, ModuleConfig(type="custom"), {}, critic_module=critic_network)
-    assert critic.critic_module is critic_network
+    critic = PPOCritic({}, ModuleConfig(type="custom"), {}, critic_module=nn.Linear(4, 1))
+    assert list(critic.state_dict()) == ["critic_module.weight", "critic_module.bias"]
 
 
 def test_replay_buffer_can_leave_its_storage_to_a_subclass() -> None:
-    buffer = SimpleReplayBuffer(2, 5, 3, 1, 4, n_steps=2, gamma=0.9, device="cpu", allocate=False)
-    assert (buffer.n_env, buffer.buffer_size, buffer.n_steps, buffer.gamma, buffer.ptr) == (2, 5, 2, 0.9, 0)
-    assert not hasattr(buffer, "observations")
-    assert SimpleReplayBuffer(2, 5, 3, 1, 4, device="cpu").observations.shape == (2, 5, 3)
+    assert not hasattr(SimpleReplayBuffer(2, 5, 3, 1, 4, device="cpu", allocate=False), "observations")

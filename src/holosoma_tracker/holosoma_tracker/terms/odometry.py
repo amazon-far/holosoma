@@ -2,16 +2,12 @@
 
 ``OdometryCorruption`` simulates, per environment, the errors an onboard root-pose estimator (e.g. lidar-inertial
 odometry) adds to the world-pose inputs; the odometry observation terms (``holosoma_tracker.terms.global_odometry``)
-apply them. Three processes:
+apply them. Three processes (configs in ``holosoma_tracker.terms.odometry_config``):
 
-- ``OdometryErrorProcess``: per episode from its first step, yaw / xy / z random walks, a yaw bias of random sign, an
-  xy drift proportional to the distance travelled, a z bias and a lagged, biased, noisy velocity, the biases ramped in
-  over ``onset_ramp_s`` (``holosoma_tracker.terms.odometry_config.OdometryErrorModel``). Positions are reported
-  relative to the first step; optional stale events freeze the estimate, mark it invalid and re-localize it with a
-  jump that fades out.
-- ``PoseDropoutWindows``: windows in which the world-pose inputs are zeroed or replaced by a slowly drifting belief.
-- ``OdometryBias``: a per-episode constant yaw / position / velocity bias ramped in over the first steps; training can
-  cross-fade from it to the error process (``OdometryCrossfade``).
+- ``OdometryErrorProcess``: the estimator's drift, bias, noise and stale events (``OdometryErrorModel``).
+- ``PoseDropoutWindows``: windows without world-pose inputs (``PoseDropoutModel``).
+- ``OdometryBias``: a per-episode constant bias (``OdometryBiasModel``), cross-faded to the error process
+  (``OdometryCrossfade``).
 
 The processes take their random numbers as arguments; ``OdometryCorruption`` draws them from the manager's keyed
 sampler.

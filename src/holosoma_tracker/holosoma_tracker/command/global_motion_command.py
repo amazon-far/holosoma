@@ -272,6 +272,9 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
     def _sample_motion_frames(self, env_ids: torch.Tensor) -> None:
         if self.sampler is None:
             super()._sample_motion_frames(env_ids)
+            if self._env.is_evaluating:  # environment i plays clip i mod N from its first frame
+                self.motion_ids[env_ids] = env_ids % self.motion.num_motions
+                self.time_steps[env_ids] = self.motion.motion_start_idx[self.motion_ids[env_ids]]
         elif self._env.is_evaluating:
             self._sample_evaluation_frames(env_ids)
         else:
@@ -280,6 +283,7 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
             self.motion_ids[env_ids] = motion_ids
             start_idx = self.motion.motion_start_idx[motion_ids]
             end_idx = self.motion.motion_end_idx[motion_ids]
+            # With the sampler, start_at_timestep_zero_prob does not apply (as the released checkpoints trained).
             self.time_steps[env_ids] = torch.minimum(start_idx + local_frames, end_idx - 2).clamp_min(start_idx)
         self._restart_near_failures()
 

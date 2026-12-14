@@ -90,9 +90,11 @@ class BadTrackingLowPose(BadTracking):
 
 def motion_ends_per_clip(env: Any, **_: Any) -> torch.Tensor:
     """Time out at the last frame of each environment's clip, and at the frames the motion marks as the ends of its
-    source clips (``motion.motion_ends``). While it is configured, ``TrackerMotionCommandBase`` holds a clip's last
-    frame instead of resampling."""
+    source clips (``motion.motion_ends``). It needs ``hold_clip_ends``, with which the command holds a clip's last frame
+    instead of resampling."""
     motion_command = cast("TrackerMotionCommandBase", get_motion_command(env))
+    if not motion_command.motion_cfg.hold_clip_ends:
+        raise ValueError("motion_ends_per_clip needs the motion config's hold_clip_ends=True")
     return motion_clip_ends(env) | motion_command.motion.motion_ends[motion_command.time_steps]
 
 

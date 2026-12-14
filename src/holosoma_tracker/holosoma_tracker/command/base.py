@@ -3,14 +3,13 @@
 ``TrackerMotionCommandBase`` is the core ``MotionCommand`` with what both tracker motion commands build on:
 
 - motions load through ``TrackerMotionLoader`` / ``TrackerMultiMotionLoader`` (``_load_motion``);
-- with the ``motion_ends_per_clip`` termination configured, a clip holds its last frame instead of resampling;
+- with ``hold_clip_ends``, a clip holds its last frame instead of resampling;
 - the motion side of the relative body targets is anchored at the reference body on every frame;
 - a running reference root height (``running_ref_root_height``).
 """
 
 from __future__ import annotations
 
-import functools
 from typing import Any
 
 import torch
@@ -19,8 +18,6 @@ from holosoma.hooks import Phase
 from holosoma.managers.command.terms.wbt import MotionCommand
 from holosoma_tracker.command.config import TrackerMotionConfigBase
 from holosoma_tracker.command.loader import TrackerMotionLoader, TrackerMultiMotionLoader
-
-_PER_CLIP_ENDS_MODULE = "holosoma_tracker.terms.termination"
 
 
 class TrackerMotionCommandBase(MotionCommand):
@@ -99,27 +96,13 @@ class TrackerMotionCommandBase(MotionCommand):
             root_height = self.motion._body_pos_w[self.time_steps[env_ids], self._motion_root_body_index, 2]
             self.running_ref_root_height[env_ids] = root_height
 
-    @functools.cached_property
-    def _motion_end_terminates(self) -> bool:
-        """Whether the ``motion_ends_per_clip`` termination ends episodes on a clip's last frame (else clips
-        resample)."""
-        termination_manager = getattr(self._env, "termination_manager", None)
-        terms = getattr(getattr(termination_manager, "cfg", None), "terms", {})
-        for term_cfg in terms.values():
-            func = getattr(term_cfg, "func", None)
-            if func == f"{_PER_CLIP_ENDS_MODULE}:motion_ends_per_clip" or (
-                getattr(func, "__module__", None) == _PER_CLIP_ENDS_MODULE
-                and getattr(func, "__name__", None) == "motion_ends_per_clip"
-            ):
-                return True
-        return False
-
     def _advance_time_steps(self, advance_mask: torch.Tensor) -> None:
         super()._advance_time_steps(self._hold_clip_ends(advance_mask))
 
     def _hold_clip_ends(self, advance_mask: torch.Tensor) -> torch.Tensor:
-        """With the ``motion_ends_per_clip`` termination, a clip's last frame holds: the episode ends there."""
-        if not self._motion_end_terminates:
+        """With ``hold_clip_ends``, a clip's last frame holds: the ``motion_ends_per_clip`` termination ends the
+        episode there."""
+        if not self.motion_cfg.hold_clip_ends:
             return advance_mask
         return advance_mask & ~self.motion.motion_ends[self.time_steps]
 

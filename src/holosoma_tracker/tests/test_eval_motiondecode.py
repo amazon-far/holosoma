@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 import yaml
+from _contract import write_tracker_onnx
 
 import holosoma_tracker
 from holosoma_tracker import fetch_checkpoints
@@ -274,21 +275,7 @@ def test_released_sha256_are_the_fetch_checksums() -> None:
 
 
 def _actor(path: Path, metadata: dict[str, str], obs_dim: int = 12) -> Path:
-    """A linear actor ``actions = obs @ W`` with the release graph's input and output names."""
-    onnx = pytest.importorskip("onnx")
-    helper, dtype = onnx.helper, onnx.TensorProto.FLOAT
-    graph = helper.make_graph(
-        [helper.make_node("MatMul", ["obs", "W"], ["actions"])],
-        "actor",
-        [helper.make_tensor_value_info("obs", dtype, [1, obs_dim])],
-        [helper.make_tensor_value_info("actions", dtype, [1, 4])],
-        [helper.make_tensor("W", dtype, [obs_dim, 4], [0.0] * (obs_dim * 4))],
-    )
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
-    for key, value in metadata.items():
-        model.metadata_props.add(key=key, value=value)
-    onnx.save(model, str(path))
-    return path
+    return write_tracker_onnx(path, metadata, obs_dim, action_dim=4, time_step=False)
 
 
 def test_staging_checks_the_tracker_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

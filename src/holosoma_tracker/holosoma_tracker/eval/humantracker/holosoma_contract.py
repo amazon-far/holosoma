@@ -1,14 +1,6 @@
-"""The policy contract of a Holosoma tracker ONNX, as the HumanTracker backends read it.
+"""The policy contract of a Holosoma tracker ONNX (its tracker-contract metadata), as the HumanTracker backends read it.
 
-The ``holosoma_local`` and ``holosoma_global`` backends read the Holosoma tracker contract of the released checkpoints
-(``holosoma_tracker_*`` keys plus ``dof_names``, ``kp``, ``kd``, ``action_scale``, ``default_joint_pos`` and
-``observation_names``); ``holosoma_local.onnx`` has one ``obs`` input, the Holosoma-Global files have ``obs`` and an
-unused ``time_step``. The reference frames, the Global kind, variant and tracking modes come from the tracker contract
-alone; the default pose, history initialization and anchor body come from training metadata (``experiment_config``
-and the exporter's own keys) when a file carries it, otherwise from the tracker contract, which gives the same values.
-The effort limits come from the training config when a file carries one, otherwise from the built-in G1 Model 15 table
-``G1_EFFORT_LIMITS``. ``setup_humantracker.sh`` copies this file into the harness as
-``src/humantracker/eval/backends/holosoma_contract.py``; it needs only numpy.
+``setup_humantracker.sh`` copies this file into the harness's backends; it needs only numpy.
 """
 
 from __future__ import annotations
@@ -58,9 +50,6 @@ G1_EFFORT_LIMITS = {
 
 # Release-contract tracking mode -> the backend's mode name (the backend runs the full-body mode only).
 TRACKING_MODE_NAMES = {"full_body": "dense_29dof"}
-GLOBAL_VARIANT = "dense_29dof_5pt_3pt_2pt"
-# Frames of the 0.2 s reference horizon at 50 Hz, the schedule of every released tracker.
-REFERENCE_FRAMES = (0, 2, 4, 6, 8)
 
 
 def _robot_config(meta: Mapping[str, str]) -> dict[str, Any] | None:
@@ -119,11 +108,13 @@ def default_joint_angles(meta: Mapping[str, str]) -> dict[str, float]:
 
 
 def history_initialization(meta: Mapping[str, str], default: str) -> str:
+    """The exporter's ``wbt_history_initialization``, else the tracker contract's, else ``default``."""
     value = meta.get("wbt_history_initialization") or meta.get("holosoma_tracker_history_initialization")
     return _strip(value) if value else default
 
 
 def anchor_body(meta: Mapping[str, str]) -> str:
+    """The exporter's ``anchor_body_name``, else the tracker contract's, else ``pelvis``."""
     value = meta.get("anchor_body_name") or meta.get("holosoma_tracker_anchor_body")
     return _strip(value) if value else "pelvis"
 
@@ -131,11 +122,6 @@ def anchor_body(meta: Mapping[str, str]) -> str:
 def is_global_export(meta: Mapping[str, str]) -> bool:
     """A Holosoma-Global export: a tracker contract of kind ``global``."""
     return _strip(meta.get("holosoma_tracker_kind", "")) == "global"
-
-
-def global_variant(meta: Mapping[str, str]) -> str:
-    """The observation variant of a Global export: the 0.2 s variant when its reference frames are the 0.2 s ones."""
-    return GLOBAL_VARIANT if future_frames(meta) == REFERENCE_FRAMES else ""
 
 
 def tracking_modes(meta: Mapping[str, str]) -> list[str]:

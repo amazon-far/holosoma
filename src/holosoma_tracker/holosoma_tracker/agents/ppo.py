@@ -307,6 +307,16 @@ class TrackerPPO(PPO):
         self._raise_on_nonfinite()
         return {_LOSS_NAMES.get(name, name): float(value) for name, value in zip(names, means, strict=False)}
 
+    def _reduce_parameters(self) -> None:
+        """The core gradient all-reduce, with non-finite gradients zeroed before and after it: one rank's non-finite
+        gradient is dropped rather than spread to every rank."""
+        grads = [parameter.grad for parameter in self._trained_parameters if parameter.grad is not None]
+        for grad in grads:
+            grad.nan_to_num_(nan=0.0, posinf=0.0, neginf=0.0)
+        super()._reduce_parameters()
+        for grad in grads:
+            grad.nan_to_num_(nan=0.0, posinf=0.0, neginf=0.0)
+
     def _update_minibatch(self, minibatch: Minibatch, totals: dict[str, torch.Tensor]) -> None:
         normalized = dict(minibatch)
         normalized["critic_obs"] = self.critic_obs_normalizer(minibatch["critic_obs"], update=True)

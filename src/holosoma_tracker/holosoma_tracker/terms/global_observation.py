@@ -86,10 +86,7 @@ class SparseKeypointTargets(ObservationTermBase):
     key points are visible. For every key point and future frame the term emits the pose of the
     key point's *target* relative to the robot's current key point - position (3) and 6D rotation
     (6) - zeroed for invisible key points (frames x key points x 9); ``sparse_keypoint_masks`` emits
-    the visibility.
-
-    The target pose of a key point is the reference body pose composed with the current offset
-    between the key point and its tracked body on the robot (identity for the default key points).
+    the visibility. Each key point tracks the body ``DEFAULT_KEYPOINT_BODIES`` maps it to.
     """
 
     def __init__(self, cfg: ObsTermCfg, env: Any) -> None:

@@ -9,7 +9,6 @@ import onnx
 import pytest
 import torch
 
-from holosoma.agents.modules.normalization import EmpiricalNormalization
 from holosoma.config_types.observation import ObservationManagerCfg, ObsTermCfg
 from holosoma_tracker.agents.config import TransformerConfig
 from holosoma_tracker.export import export_tracker_onnx
@@ -131,25 +130,6 @@ def test_pose_validity_flag_starts_neutral_and_conditions_every_token() -> None:
     trusted = flagged(torch.cat((obs, torch.ones(3, 1)), dim=-1))
     lost = flagged(torch.cat((obs, torch.zeros(3, 1)), dim=-1))
     assert not torch.allclose(trusted, lost)
-
-
-def test_policy_std_is_the_unbounded_parameter() -> None:
-    actor = HolosomaGlobalPPOActor(_network(), NUM_ACTIONS, init_noise_std=0.05)
-    actor.act({"actor_obs": _observation(2, sparse=False)})
-    torch.testing.assert_close(actor.action_std, torch.full((2, NUM_ACTIONS), 0.05))
-
-
-def test_normalizer_passthrough_tail_keeps_raw_features() -> None:
-    normalizer = EmpiricalNormalization(shape=5, device="cpu", passthrough_tail=2)
-    data = torch.randn(64, 5) * 3.0 + 7.0
-    out = normalizer(data)
-    torch.testing.assert_close(out[:, -2:], data[:, -2:])
-    assert out[:, :3].abs().mean() < 2.0
-    reference = EmpiricalNormalization(shape=5, device="cpu")
-    torch.testing.assert_close(out[:, :3], reference(data)[:, :3], rtol=0.0, atol=0.0)
-    assert list(normalizer.state_dict()) == [*reference.state_dict(), "_keep_raw"]
-    with pytest.raises(ValueError, match="passthrough_tail"):
-        EmpiricalNormalization(shape=5, device="cpu", passthrough_tail=6)
 
 
 def _with_pose_validity(observation: ObservationManagerCfg) -> ObservationManagerCfg:

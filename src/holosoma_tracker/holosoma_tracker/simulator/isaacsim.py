@@ -2,9 +2,7 @@
 
 Environments start at the terrain term's tile origins (``holosoma_tracker.simulator.terrain_origins``).
 ``rigid_body_lin_vel_w`` reports each robot body's center-of-mass velocity (Isaac Lab's ``body_lin_vel_w``) instead of
-the core's link-origin velocity. The recipe imports the robot with ``keep_inertial_fixed_links`` (fixed joints merge
-only into links without inertia, so the G1 keeps the 51 bodies its checkpoints trained on) and builds no height
-scanner (``height_scanner=False``: no term reads it).
+the core's link-origin velocity.
 
 ``rewrite_robot_state`` writes environments' robot root and joint state back to the simulation as it is, one frame
 after a push (``TrackerManager``).

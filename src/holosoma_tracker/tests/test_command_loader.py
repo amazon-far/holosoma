@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 import torch
 
-from holosoma.managers.command.terms.wbt import concat_motion_frames
 from holosoma_tracker.command.base import TrackerMotionCommandBase
 from holosoma_tracker.command.loader import TrackerMotionLoader, TrackerMultiMotionLoader
 from holosoma_tracker.terms.termination import motion_ends_per_clip
@@ -167,27 +166,23 @@ def test_motion_command_properties_respect_raw_body_order() -> None:
     torch.testing.assert_close(command.root_ang_vel_w, torch.tensor([[4.0, 0.0, 0.0]]))
 
 
-def _command_with_terms(terms: dict[str, Any]) -> Any:
+def test_a_clip_end_holds_only_with_hold_clip_ends() -> None:
     command = cast("Any", TrackerMotionCommandBase.__new__(TrackerMotionCommandBase))
-    command._env = SimpleNamespace(termination_manager=SimpleNamespace(cfg=SimpleNamespace(terms=terms)))
-    return command
-
-
-def test_motion_end_termination_is_detected_from_the_termination_config() -> None:
-    func = "holosoma_tracker.terms.termination:motion_ends_per_clip"
-    assert _command_with_terms({"motion_end": SimpleNamespace(func=func)})._motion_end_terminates
-    assert _command_with_terms({"motion_end": SimpleNamespace(func=motion_ends_per_clip)})._motion_end_terminates
-    for other in (
-        "holosoma.managers.termination.terms.wbt:motion_ends",
-        "holosoma_tracker.terms.termination:motion_clip_ends",
-    ):
-        assert not _command_with_terms({"motion_end": SimpleNamespace(func=other)})._motion_end_terminates
-    assert not _command_with_terms({})._motion_end_terminates
+    command.time_steps = torch.tensor([3, 4])
+    command.motion = SimpleNamespace(motion_ends=torch.tensor([False, False, False, False, True]))
+    advance = torch.tensor([True, True])
+    command.motion_cfg = SimpleNamespace(hold_clip_ends=False)
+    assert command._hold_clip_ends(advance).tolist() == [True, True]
+    with pytest.raises(ValueError, match="hold_clip_ends"):
+        motion_ends_per_clip(SimpleNamespace(command_manager=SimpleNamespace(get_state=lambda _name: command)))
+    command.motion_cfg = SimpleNamespace(hold_clip_ends=True)
+    assert command._hold_clip_ends(advance).tolist() == [True, False]
 
 
 def _ends_env(time_steps: list[int], motion_ids: list[int], motion: SimpleNamespace) -> SimpleNamespace:
     command = cast("Any", TrackerMotionCommandBase.__new__(TrackerMotionCommandBase))
     command.time_steps, command.motion_ids, command.motion = torch.tensor(time_steps), torch.tensor(motion_ids), motion
+    command.motion_cfg = SimpleNamespace(hold_clip_ends=True)
     return SimpleNamespace(command_manager=SimpleNamespace(get_state=lambda _name: command))
 
 
@@ -282,14 +277,3 @@ def test_multi_motion_loader_threaded_load_matches_serial_and_torch_cat(tmp_path
         assert loader._body_indexes.tolist() == [0, 1]
         for attr in _MOTION_TENSOR_ATTRS:
             assert torch.equal(getattr(loader, attr), expected[attr]), attr
-
-
-def test_concat_motion_frames_matches_torch_cat_and_releases_sources() -> None:
-    parts = [torch.randn(3, 2, 3), torch.randn(1, 2, 3), torch.randn(4, 2, 3)]
-    loaders = [SimpleNamespace(_body_pos_w=part.clone()) for part in parts]
-
-    out = concat_motion_frames(loaders, "_body_pos_w", 8)
-
-    assert torch.equal(out, torch.cat(parts, dim=0))
-    assert out.is_contiguous()
-    assert all(not hasattr(loader, "_body_pos_w") for loader in loaders)

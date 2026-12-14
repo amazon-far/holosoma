@@ -12,7 +12,7 @@ import pytest
 import torch
 
 from holosoma.config_types.command import NoiseToInitialPoseConfig
-from holosoma.managers.command.terms.wbt import MotionCommand, MotionLoader, MultiMotionLoader
+from holosoma.managers.command.terms.wbt import MotionCommand, MotionLoader, MultiMotionLoader, concat_motion_frames
 
 pytestmark = pytest.mark.no_sim
 
@@ -170,3 +170,14 @@ def test_loaders_call_their_post_load_hooks(tmp_path: Path) -> None:
     multi = _RecordingMultiLoader(str(tmp_path), ["pelvis"], ["joint"])
     assert multi.clip_files == ["a.npz", "b.npz"]
     assert multi.time_step_total == 5 and multi.motion_end_idx.tolist() == [3, 5]
+
+
+def test_concat_motion_frames_matches_torch_cat_and_releases_sources() -> None:
+    parts = [torch.randn(3, 2, 3), torch.randn(1, 2, 3), torch.randn(4, 2, 3)]
+    loaders = [SimpleNamespace(_body_pos_w=part.clone()) for part in parts]
+
+    out = concat_motion_frames(loaders, "_body_pos_w", 8)
+
+    assert torch.equal(out, torch.cat(parts, dim=0))
+    assert out.is_contiguous()
+    assert all(not hasattr(loader, "_body_pos_w") for loader in loaders)

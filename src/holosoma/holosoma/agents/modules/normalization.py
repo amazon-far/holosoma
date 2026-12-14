@@ -76,6 +76,7 @@ class EmpiricalNormalization(nn.Module):
         return normalized
 
     @torch.jit.unused
+    @torch.compiler.disable  # runs eagerly inside a compiled forward: some Triton versions fail on the fused update
     def update(self, x: torch.Tensor) -> None:
         if self.until is not None and self.count >= self.until:
             return

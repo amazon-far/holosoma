@@ -53,6 +53,10 @@ else
     git -C "${TARGET}" fetch origin
     git -C "${TARGET}" checkout --detach "${COMMIT}"
   fi
+  git -C "${TARGET}" apply --check "${PATCH}" 2>/dev/null || {
+    echo "[FAIL] the patch does not apply over ${TARGET} (set up by another kit version?); use a new target" >&2
+    exit 1
+  }
   git -C "${TARGET}" apply "${PATCH}"
   echo "    patch applied"
 fi

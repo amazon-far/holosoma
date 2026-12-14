@@ -131,9 +131,9 @@ resamples other frame rates to 50 Hz with linear interpolation of the root posit
 rotation on `round(T * 50 / fps)` evenly spaced source positions, keeps the 36 robot columns of OMOMO (`qpos_slice`, for
 outputs that also store the object pose), computes bodies with MuJoCo forward kinematics on Holosoma's G1 model, and
 velocities with second-order finite differences (angular ones from the rotation between neighbouring frames), all in
-float64 before storing float32. With `--release` each clip is compared with the catalog and reported as `match` or
-`differs`, and the command fails on `differs` (as it does for clips of another retargeting run); without `--release` the
-clips are written without a comparison.
+float64 before storing float32. With `--release` each clip is compared with the catalog as described above, and the
+command fails on `differs` (as it does for clips of another retargeting run); without `--release` the clips are written
+without a comparison.
 
     holosoma-tracker-data rebuild --source amass --input retargeted/amass --output rebuilt
 

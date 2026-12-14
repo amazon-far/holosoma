@@ -207,7 +207,6 @@ class ReferenceAwareUndesiredContacts(UndesiredContactsRecentSubsteps):
     """
 
     PARAMS = frozenset({"threshold", "undesired_contacts_body_names", "substeps", "reference_contact_margin"})
-    """The parameters the term reads."""
 
     def __init__(self, cfg: RewardTermCfg, env: Any) -> None:
         unknown = sorted(set(cfg.params) - self.PARAMS)

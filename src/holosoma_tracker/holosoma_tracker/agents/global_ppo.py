@@ -41,45 +41,6 @@ EXPORT_SPEC = "holosoma-global"
 EXPORT_SPEC_POSE_VALIDITY = "holosoma-global-pose-validity"
 
 
-_MANAGER_STATE_KEYS = {"command": "command_manager", "randomization": "randomization_manager"}
-"""Checkpoint ``env_state`` keys of the command and randomization terms' state, by environment manager attribute."""
-
-
-def manager_term_states(env: Any) -> dict[str, dict[str, Any]]:
-    """The non-empty ``state_dict()`` of the environment's class-based command and randomization terms, by term name.
-
-    Holosoma-Global's motion command keeps its sampler counters there and the Super Odometry randomization its
-    cross-fade position; the core task checkpoints only the curriculum.
-    """
-    states: dict[str, dict[str, Any]] = {}
-    for key, attribute in _MANAGER_STATE_KEYS.items():
-        manager = getattr(env, attribute, None)
-        if manager is None:
-            continue
-        term_states: dict[str, Any] = {}
-        for stage in ("setup_terms", "reset_terms", "step_terms"):
-            for name in getattr(manager.cfg, stage, {}) or {}:
-                term = manager.get_state(name)
-                state_dict = getattr(term, "state_dict", None)
-                if name not in term_states and callable(state_dict) and (state := state_dict()):
-                    term_states[name] = state
-        if term_states:
-            states[key] = term_states
-    return states
-
-
-def load_manager_term_states(env: Any, env_state: dict[str, Any]) -> None:
-    """Restore the term states ``manager_term_states`` saved; a state for a term the environment lacks is ignored."""
-    for key, attribute in _MANAGER_STATE_KEYS.items():
-        manager = getattr(env, attribute, None)
-        for name, state in (env_state.get(key) or {}).items():
-            term = None if manager is None else manager.get_state(name)
-            if term is None or not callable(getattr(term, "load_state_dict", None)):
-                logger.warning(f"Checkpoint has {key} state for unknown term '{name}'; ignoring it.")
-                continue
-            term.load_state_dict(state)
-
-
 def check_finite_observations(obs: torch.Tensor, group: str) -> None:
     """Raise a ``FloatingPointError`` naming the environments whose ``group`` observations are not finite."""
     raise_if_non_finite(
@@ -192,15 +153,6 @@ class GlobalPPO(PPO):
             **losses,
             "actor_loss": losses["actor_loss"] + aux_loss,
         }
-
-    def _collect_env_state(self) -> dict[str, Any]:
-        return {**super()._collect_env_state(), **manager_term_states(self._unwrap_env())}
-
-    def _restore_env_state(self, env_state: dict[str, Any] | None) -> None:
-        if not env_state:
-            return
-        load_manager_term_states(self._unwrap_env(), env_state)
-        super()._restore_env_state({key: value for key, value in env_state.items() if key not in _MANAGER_STATE_KEYS})
 
     def load(self, ckpt_path: str | None) -> dict[str, Any] | None:  # type: ignore[override]
         if ckpt_path is None or self.config.checkpoint_load_mode == "resume":

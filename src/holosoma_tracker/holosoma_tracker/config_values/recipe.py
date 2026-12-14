@@ -111,7 +111,7 @@ holosoma_local_terrain = replace(
     terrain_locomotion_plane,
     terrain_term=replace(
         terrain_locomotion_plane.terrain_term,
-        height_scanner=False,
+        height_scanner=False,  # no term reads it
         mesh_material_combine_mode="multiply",
         func="holosoma_tracker.terms.terrain:RoughTerrainLocomotion",
         mesh_type=MeshType.TRIMESH,
@@ -129,6 +129,7 @@ holosoma_local_terrain = replace(
     ),
 )
 
+# Fixed joints merge only into links without inertia, so the G1 keeps the 51 bodies the checkpoints trained on.
 holosoma_local_robot = replace(g1_29dof_model15, asset=replace(g1_29dof_model15.asset, keep_inertial_fixed_links=True))
 """The Model 15 G1 with its fixed links that have inertia kept as bodies (51 bodies)."""
 
@@ -348,6 +349,7 @@ holosoma_local_base_motion_config = TrackerMotionConfig(
     body_names_to_track=TRACKED_BODIES,
     body_name_ref=["pelvis"],
     recompute_velocities_from_positions=True,
+    hold_clip_ends=True,
     noise_to_initial_pose=replace(init_pose_config, soft_dof_pos_limit=G1_MODEL15_SOFT_DOF_POS_LIMIT),
     freeze_frame_aug_prob=0.1,
     freeze_frame_loader_workers=32,
