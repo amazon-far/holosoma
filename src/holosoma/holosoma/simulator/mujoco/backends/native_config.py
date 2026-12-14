@@ -16,6 +16,13 @@ from holosoma.simulator.mujoco.native_config import enum_value, validate_value
 UNSUPPORTED_ENABLE_FLAGS = {
     "sleep": "pose and DOF state writes do not wake sleeping trees",
 }
+AUTHORED_OPTIONS_REQUIRING_SUPPORT = ("fricmix", "solmix")
+
+# MJWarp Option annotates these flag masks as plain ints.
+WARP_OPTION_FLAG_TYPES = {
+    "deterministic": "DeterminismType",
+    "warn_overflow": "OverflowType",
+}
 
 
 def validate_warp_options(model: mujoco.MjModel, overrides: dict[str, Any]) -> None:
@@ -33,9 +40,16 @@ def validate_warp_options(model: mujoco.MjModel, overrides: dict[str, Any]) -> N
                 f"simulator.config.sim.mujoco.enableflags: Holosoma's Warp backend does not support {name}: {reason}"
             )
     supported = {f.name for f in fields(mjw.Option)} | {"impratio", "jacobian", "noslip_iterations"}
-    for name in overrides:
-        if name not in supported:
-            raise ValueError(f"simulator.config.sim.mujoco.extra.{name}: not implemented by MJWarp")
+    default = mujoco.MjOption()
+    for name in (*overrides, *AUTHORED_OPTIONS_REQUIRING_SUPPORT):
+        if name in supported:
+            continue
+        if name not in overrides:
+            if getattr(model.opt, name, None) != getattr(default, name, None):
+                raise ValueError(f"MJCF <option> attribute '{name}': not implemented by MJWarp")
+            continue
+        option = name if name in MujocoConfig.__dataclass_fields__ else f"extra.{name}"
+        raise ValueError(f"simulator.config.sim.mujoco.{option}: not implemented by MJWarp")
 
 
 def warp_extra_inputs(cfg: MujocoWarpConfig) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -127,11 +141,13 @@ def warp_option_overrides(cfg: MujocoWarpConfig, *, inputs: dict[str, Any] | Non
             f"{name if name in MujocoWarpConfig.__dataclass_fields__ else 'extras.' + name}"
         )
         native_type = option_types[name]
+        if isinstance(value, str) and name in WARP_OPTION_FLAG_TYPES:
+            native_type = getattr(mjw, WARP_OPTION_FLAG_TYPES[name])
         if hasattr(native_type, "__members__"):
             if issubclass(native_type, Flag) and isinstance(value, str):
                 applied = 0
                 for flag in value.split("|"):
-                    applied |= enum_value(native_type, flag, path)
+                    applied |= enum_value(native_type, flag.strip(), path)
                 result[name] = applied
             else:
                 result[name] = enum_value(native_type, value, path)
