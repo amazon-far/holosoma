@@ -1038,8 +1038,8 @@ class BaseSimulator:
         """Kinematically relocate static (SCENE) scene bodies at runtime.
 
         Convenience over :meth:`set_actor_states` for the common "move a static obstacle" case:
-        it zero-pads the 7-wide pose to a full 13-wide state (static/kinematic bodies ignore the
-        velocity columns, moving by pose target, not commanded velocity) and forwards. Works
+        it zero-pads the 7-wide pose to a full 13-wide state and forwards. Static actors
+        reject nonzero velocity commands. Works
         the same on every backend (MuJoCo via body_pos/body_quat + forward-kinematics; IsaacSim
         via the kinematic rigid-body write).
 

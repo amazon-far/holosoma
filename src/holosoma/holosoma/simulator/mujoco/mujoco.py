@@ -1149,6 +1149,8 @@ class MuJoCo(BaseSimulator):
         ------
         KeyError
             If an actor has no resolved body addressing.
+        ValueError
+            If a static actor receives nonzero velocity.
         """
         assert self.root_data is not None
 
@@ -1170,20 +1172,22 @@ class MuJoCo(BaseSimulator):
         # Incoming angular velocity is world-frame (unified representation); MuJoCo's freejoint qvel
         # wants it body-local. Convert up front using each row's world quat (cols 3:7) so the
         # per-actor slices below write the correct local ang-vel, symmetric with the read path.
-        states = self._freejoint_angvel_to_local(states)
+        local_states = self._freejoint_angvel_to_local(states)
 
         state_offset = 0
         for obj_name, env_ids in resolved_objects:
             num_states = len(env_ids)
-            obj_states = states[state_offset : state_offset + num_states]  # [num_envs, 13]
+            rows = slice(state_offset, state_offset + num_states)
+            obj_states = states[rows]  # [num_envs, 13], world-frame velocity
             state_offset += num_states
 
             if obj_name in self.static_object_body_ids:
+                if torch.any(obj_states[:, 7:13] != 0):
+                    raise ValueError(f"Cannot set nonzero root velocity for static actor '{obj_name}'.")
                 # Static (welded, jointless) body: no qpos slice, so it moves via the model
                 # body_pos/body_quat + forward-kinematics path rather than set_actor_state. This
-                # is a kinematic teleport: the pose is honored (collisions recompute at the new
-                # pose) but the velocity columns (7:13) are ignored (a welded body carries no
-                # qvel). Pose is [pos(0:3), quat(3:7) xyzw]; shape to [len(env_ids), 1, 3/4].
+                # is a kinematic teleport. A welded body carries no qvel.
+                # Pose is [pos(0:3), quat(3:7) xyzw]; shape to [len(env_ids), 1, 3/4].
                 body_id = self.static_object_body_ids[obj_name]
                 self.backend.set_static_body_world_pose(
                     [body_id],
@@ -1197,7 +1201,7 @@ class MuJoCo(BaseSimulator):
             # live backend storage (GPU for WarpBackend), per-env. The CPU render
             # snapshot does not sync back to the GPU, so writes must go to the backend.
             qpos_addr, qvel_addr = self._actor_freejoint_addrs(obj_name)
-            self.backend.set_actor_state(env_ids, obj_states, qpos_addr, qvel_addr)
+            self.backend.set_actor_state(env_ids, local_states[rows], qpos_addr, qvel_addr)
 
     def _write_object_root_states(self, env_ids: torch.Tensor, states: torch.Tensor) -> None:
         """Write ``[len(env_ids), num_objects, 13]`` object roots, in ``object_state_names`` order.
@@ -1207,6 +1211,8 @@ class MuJoCo(BaseSimulator):
         names = list(self.object_state_names)
         static = [column for column, name in enumerate(names) if name in self.static_object_body_ids]
         free = [column for column, name in enumerate(names) if name not in self.static_object_body_ids]
+        if static and torch.any(states[:, static, 7:13] != 0):
+            raise ValueError("Cannot set nonzero root velocity for static actors.")
         if free:
             resolved = [(names[column], env_ids) for column in free]
             self._write_actor_rows(resolved, states[:, free].transpose(0, 1).reshape(-1, 13))

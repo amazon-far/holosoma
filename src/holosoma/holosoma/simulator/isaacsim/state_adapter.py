@@ -148,8 +148,6 @@ class IsaacSimStateAdapter:
     def write_object_states(self, obj_name: str, states: torch.Tensor, env_ids: torch.Tensor) -> None:
         """Write object states with automatic xyzw->wxyz conversion.
 
-        Static actors reject nonzero velocity and write only changed poses.
-
         Parameters
         ----------
         obj_name : str
@@ -158,6 +156,11 @@ class IsaacSimStateAdapter:
             New states in xyzw format, shape [len(env_ids), 13]
         env_ids : torch.Tensor
             Environment IDs to update
+
+        Raises
+        ------
+        ValueError
+            If the object cannot be resolved or a static actor receives nonzero velocity.
         """
         obj_type = self._object_registry.get_object_type(obj_name)
 
@@ -170,16 +173,7 @@ class IsaacSimStateAdapter:
             # including multi-body scene-file bodies, lives under its own name.
             rigid_object = self._scene.rigid_objects[obj_name]
             is_static = self._object_registry.objects[self._object_registry.name_to_index[obj_name]].is_static
-            if is_static and torch.any(states[:, 7:13] != 0):
-                raise ValueError(f"Cannot set nonzero root velocity for static actor '{obj_name}'.")
-            converted_states = fullstate_xyzw_to_wxyz(states)
-            # For now, do NOT apply env origins as WBT does this itself. We need to update WBT first
-            # before uncommenting this.
-            # converted_states[:, 0:3] += self._scene.env_origins[env_ids]  # Apply environment origins
-            if not is_static or root_pose_changed(converted_states[:, :7], rigid_object.data.root_state_w[env_ids, :7]):
-                rigid_object.write_root_pose_to_sim(converted_states[:, :7], env_ids)
-            if not is_static:
-                rigid_object.write_root_velocity_to_sim(converted_states[:, 7:], env_ids)
+            self._write_root_states(rigid_object, states, env_ids, fixed=is_static, label=f"static actor '{obj_name}'")
 
         else:
             raise ValueError(f"Cannot resolve object '{obj_name}' (type '{obj_type}')")
@@ -194,18 +188,28 @@ class IsaacSimStateAdapter:
         and the pose is written (a kinematic teleport) only when it differs from the robot's current
         root pose; a zero-velocity same-pose write is a no-op. Does not mark the adapter dirty.
         """
-        if self._robot_fixed_base and torch.any(states[:, 7:13] != 0):
-            raise ValueError(
-                "Cannot set nonzero root velocity for a fixed-base robot (robot.asset.fix_base_link=True)."
-            )
+        self._write_root_states(
+            self._robot,
+            states,
+            env_ids,
+            fixed=self._robot_fixed_base,
+            label="a fixed-base robot (robot.asset.fix_base_link=True)",
+        )
+
+    def _write_root_states(
+        self, actor: Any, states: torch.Tensor, env_ids: torch.Tensor, *, fixed: bool, label: str
+    ) -> None:
+        """Write xyzw root states without marking the adapter dirty."""
+        if fixed and torch.any(states[:, 7:13] != 0):
+            raise ValueError(f"Cannot set nonzero root velocity for {label}.")
         states_wxyz = fullstate_xyzw_to_wxyz(states)
-        if self._robot_fixed_base:
-            current = self._robot.data.root_state_w[env_ids, :7]  # wxyz, reflects the last write
+        if fixed:
+            current = actor.data.root_state_w[env_ids, :7]
             if root_pose_changed(states_wxyz[:, :7], current):
-                self._robot.write_root_pose_to_sim(states_wxyz[:, :7], env_ids)
+                actor.write_root_pose_to_sim(states_wxyz[:, :7], env_ids)
             return
-        self._robot.write_root_pose_to_sim(states_wxyz[:, :7], env_ids)
-        self._robot.write_root_velocity_to_sim(states_wxyz[:, 7:], env_ids)
+        actor.write_root_pose_to_sim(states_wxyz[:, :7], env_ids)
+        actor.write_root_velocity_to_sim(states_wxyz[:, 7:], env_ids)
 
     def is_dirty(self) -> bool:
         """Check if states have been modified and need synchronization.
