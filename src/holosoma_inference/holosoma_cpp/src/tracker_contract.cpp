@@ -148,6 +148,7 @@ void WbtPolicy::ClearTrackerContract() {
   reference_joint_velocity_.clear();
   uses_root_position_ = false;
   uses_pose_validity_ = false;
+  heading_from_root_ = false;
 }
 
 // The versioned tracker contract (holosoma_tracker_* keys). Per-joint values are in the checkpoint's
@@ -188,8 +189,12 @@ bool WbtPolicy::ParseTrackerContract(const std::unordered_map<std::string, std::
     error = "tracker kind \"" + kind + "\" is not supported by the live WBT core";
     return false;
   }
-  if (Trimmed(metadata.at("holosoma_tracker_anchor_body")) != "pelvis") {
-    error = "tracker anchor body must be pelvis";
+  // The anchor body is the link whose orientation the ref_anchor_ori_6d terms compare (robot vs reference).
+  // A body other than the pelvis is found by URDF FK (robot_urdf metadata) from the root and the joint
+  // positions. The heading latch always measures the root.
+  const std::string anchor_body = Trimmed(metadata.at("holosoma_tracker_anchor_body"));
+  if (anchor_body.empty()) {
+    error = "tracker anchor body must name a robot link";
     return false;
   }
   reference_joint_velocity_ = Trimmed(metadata.at("holosoma_tracker_reference_joint_velocity"));
@@ -389,6 +394,13 @@ bool WbtPolicy::ParseTrackerContract(const std::unordered_map<std::string, std::
     error = "tracker observation layout has no reference term";
     return false;
   }
+  if (anchor_body != "pelvis" && uses_root_position_) {
+    error = "tracker anchor body \"" + anchor_body + "\" cannot be used with ref_anchor_pos_delta (a root position)";
+    return false;
+  }
+  anchor_body_name_ = anchor_body;
+  if (!InitializeAnchorFk(metadata, error)) return false;
+  heading_from_root_ = true;
   // The declared history initialization is part of how the checkpoint was trained: it replaces the runtime's.
   if (*declared_history_ != history_initialization_)
     std::cout << "[WbtPolicy] " << session_->path() << ": the tracker contract's " << ToString(*declared_history_)

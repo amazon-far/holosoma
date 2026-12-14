@@ -151,6 +151,8 @@ class WbtPolicy {
                       std::vector<float> &value) const;
   bool AnchorOrientation(const std::array<float, 4> &root_quat_wxyz, const std::array<float, kActionDim> &dof_pos,
                          math::Quatf &orientation) const;
+  // URDF FK from the root to anchor_body_name_ (robot_urdf metadata, joint_names_ order); no-op for the pelvis.
+  bool InitializeAnchorFk(const std::unordered_map<std::string, std::string> &metadata, std::string &error);
   // tracker_contract.cpp
   void ClearTrackerContract();
   bool ParseTrackerContract(const std::unordered_map<std::string, std::string> &metadata, std::string &error);
@@ -185,6 +187,9 @@ class WbtPolicy {
   std::uint64_t tick_ = 0;
 
   bool heading_initialized_ = false;
+  // Latch the heading on the root (pelvis) instead of the anchor body. The tracker contract does: its anchor
+  // body only selects the orientation the ref_anchor_ori_6d terms compare (e.g. a torso-anchored goal).
+  bool heading_from_root_ = false;
   math::Quatf robot_yaw_inv_ = math::Quatf::Identity();
   math::Quatf motion_yaw_inv_ = math::Quatf::Identity();
 

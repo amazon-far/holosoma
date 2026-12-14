@@ -385,16 +385,7 @@ bool WbtPolicy::ParseMetadata(std::string &error) {
     if (anchor_body_name_.empty()) anchor_body_name_ = "pelvis";
 
     stage = "initializing anchor FK";
-    if (anchor_body_name_ != "pelvis") {
-      try {
-        json urdf_json = json::parse(metadata.at("robot_urdf"), nullptr, false);
-        const std::string urdf = urdf_json.is_string() ? urdf_json.get<std::string>() : metadata.at("robot_urdf");
-        fk_body_ = std::make_unique<FkBody>(urdf, anchor_body_name_, joint_names_);
-      } catch (const std::exception &e) {
-        error = std::string("cannot initialize URDF FK for anchor \"") + anchor_body_name_ + "\": " + e.what();
-        return false;
-      }
-    }
+    if (!InitializeAnchorFk(metadata, error)) return false;
 
     stage = "parsing observation groups";
     json groups;
@@ -649,6 +640,25 @@ bool WbtPolicy::ValidateShapes(std::string &error) {
   return true;
 }
 
+bool WbtPolicy::InitializeAnchorFk(const std::unordered_map<std::string, std::string> &metadata, std::string &error) {
+  fk_body_.reset();
+  if (anchor_body_name_ == "pelvis") return true;
+  const auto raw = metadata.find("robot_urdf");
+  if (raw == metadata.end()) {
+    error = "anchor \"" + anchor_body_name_ + "\" needs the robot_urdf metadata for its FK";
+    return false;
+  }
+  try {
+    json urdf_json = json::parse(raw->second, nullptr, false);
+    const std::string urdf = urdf_json.is_string() ? urdf_json.get<std::string>() : raw->second;
+    fk_body_ = std::make_unique<FkBody>(urdf, anchor_body_name_, joint_names_);
+  } catch (const std::exception &e) {
+    error = std::string("cannot initialize URDF FK for anchor \"") + anchor_body_name_ + "\": " + e.what();
+    return false;
+  }
+  return true;
+}
+
 bool WbtPolicy::AnchorOrientation(const std::array<float, 4> &root_quat_wxyz,
                                   const std::array<float, kActionDim> &dof_pos, math::Quatf &orientation) const {
   if (fk_body_) return fk_body_->Orientation(root_quat_wxyz, dof_pos, orientation);
@@ -774,8 +784,10 @@ bool WbtPolicy::ComputeAction(const RobotObservation &obs, const WbtReferenceSeq
     return false;
   }
   if (!heading_initialized_) {
-    robot_yaw_inv_ = HeadingQuat(robot_raw).inverse();
-    motion_yaw_inv_ = HeadingQuat(motion_raw).inverse();
+    const math::Quatf robot_heading = heading_from_root_ ? SafeQuat(obs.root_quat_wxyz) : robot_raw;
+    const math::Quatf motion_heading = heading_from_root_ ? SafeQuat(reference.current.root_quat_wxyz) : motion_raw;
+    robot_yaw_inv_ = HeadingQuat(robot_heading).inverse();
+    motion_yaw_inv_ = HeadingQuat(motion_heading).inverse();
     heading_initialized_ = true;
   }
   const math::Quatf robot_anchor = (robot_yaw_inv_ * robot_raw).normalized();

@@ -13,7 +13,7 @@ import onnx
 from onnx import TensorProto, helper, numpy_helper
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gen_live_stub_models import ACTION_DIM, DOF_NAMES
+from gen_live_stub_models import ACTION_DIM, DOF_NAMES, _urdf
 
 # The Holosoma tracker contract (tracker_contract.cpp) of the flat 0p2s stub layout.
 CONTRACT_FRAMES = [0, 2, 4, 6, 8]
@@ -173,11 +173,21 @@ def _write_contract_models(output: Path) -> None:
     _write_contract_model(output / "tracker_contract_time_step.onnx", time_step=True)
     _write_contract_model(output / "tracker_contract_ordered.onnx", dof_names=TRACKER_ORDER)
     _write_contract_model(output / "tracker_contract_clip_small.onnx", edits={"holosoma_tracker_action_clip": "0.05"})
+    # A non-root anchor: link_1 of the stub URDF chain (pelvis -> link_0 -> link_1, all yaw joints).
+    torso = {"holosoma_tracker_anchor_body": "link_1", "robot_urdf": json.dumps(_urdf())}
+    _write_contract_model(output / "tracker_contract_torso.onnx", edits=torso)
+    _write_contract_model(
+        output / "tracker_bad_anchor_global.onnx", global_layout=_global_contract_layout(False), edits=torso
+    )
     bad = {
         "version": {"edits": {"holosoma_tracker_contract_version": "2"}},
         "unknown_key": {"edits": {"holosoma_tracker_future": "1"}},
         "missing_rate": {"edits": {"holosoma_tracker_control_rate_hz": None}},
-        "anchor": {"edits": {"holosoma_tracker_anchor_body": "torso_link"}},
+        "anchor": {"edits": {"holosoma_tracker_anchor_body": "torso_link"}},  # no robot_urdf for its FK
+        "anchor_missing_link": {
+            "edits": {"holosoma_tracker_anchor_body": "torso_link", "robot_urdf": json.dumps(_urdf())}
+        },
+        "anchor_empty": {"edits": {"holosoma_tracker_anchor_body": " "}},
         "names": {"edits": {"observation_names": json.dumps(["obs0_projected_gravity"])}},
         "lin_vel": {"layout_edit": _set_term(0, 1, kind="base_lin_vel")},
         "frames": {"layout_edit": _set_term(1, 1, frames=[0, 1, 2, 3, 4])},

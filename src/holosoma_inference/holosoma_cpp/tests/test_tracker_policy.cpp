@@ -122,10 +122,52 @@ TEST(WbtPolicyTrackerContract, ClipsRawActionsAtTheContractBound) {
   EXPECT_TRUE(beyond) << "the stub's raw actions must exceed the bound";
 }
 
+// The flat 0p2s stub: 9 x proprio (3 + 3 + 3 x 29), then 5 position frames, 5 velocity frames, the 5 anchor
+// orientations.
+constexpr std::size_t kContractAnchorOri = 9 * (6 + 3 * kActionDim) + 2 * 5 * kActionDim;
+
+void ExpectYawRot6d(const std::vector<float>& values, std::size_t offset, float yaw) {
+  const float c = std::cos(yaw), s = std::sin(yaw);
+  const std::array<float, 6> expected{{c, -s, s, c, 0, 0}};  // first two columns of R, row-major
+  for (std::size_t i = 0; i < expected.size(); ++i) EXPECT_NEAR(values[offset + i], expected[i], 1e-5f) << i;
+}
+
+TEST(WbtPolicyTrackerContract, NonRootAnchorUsesFkForTheGoalAndTheRootForTheHeading) {
+  WbtPolicy policy;
+  ASSERT_TRUE(policy.Initialize(Model("tracker_contract_torso.onnx")));
+  EXPECT_EQ(policy.AnchorBodyName(), "link_1");
+  // link_1 yaw = root yaw + q0 + q1 (stub URDF). Robot: root 0.3, link_1 0.5. Reference: root -0.5, link_1 0.1.
+  SonicRobotObs robot = Obs(0.3f);
+  robot.dof_pos_mj[0] = 0.1f;
+  robot.dof_pos_mj[1] = 0.1f;
+  WbtReferenceSequence reference;
+  WbtReferenceFrame frame = Frame(0.0f, -0.5f);
+  frame.dof_pos.fill(0.0f);
+  frame.dof_pos[0] = 0.4f;
+  frame.dof_pos[1] = 0.2f;
+  frame.dof_pos[2] = 0.7f;  // downstream of link_1: must not matter
+  reference.current = frame;
+  for (int slot = 0; slot < 5; ++slot) {
+    reference.lookahead.push_back(frame);
+    reference.lookahead.back().dof_pos[1] = 0.2f + 0.1f * slot;
+  }
+  std::array<float, kActionDim> action{};
+  ASSERT_TRUE(policy.ComputeAction(robot, reference, action.data()));
+  // The heading latch removes the ROOT yaws (0.3, -0.5): robot link_1 0.2, reference link_1 0.6 + 0.1 slot.
+  // A latch on link_1 itself would give 0.1 slot instead (zero at slot 0).
+  for (int slot = 0; slot < 5; ++slot)
+    ExpectYawRot6d(policy.LastObservation(), kContractAnchorOri + 6 * slot, 0.4f + 0.1f * slot);
+
+  robot.dof_pos_mj[1] = 0.3f;  // the robot's link_1 turns, the latch stays
+  ASSERT_TRUE(policy.ComputeAction(robot, reference, action.data()));
+  ExpectYawRot6d(policy.LastObservation(), kContractAnchorOri, 0.2f);
+}
+
 TEST(WbtPolicyTrackerContract, RejectsContractsTheCoreCannotHonour) {
   for (const char* name :
        {"tracker_bad_version.onnx", "tracker_bad_unknown_key.onnx", "tracker_bad_missing_rate.onnx",
-        "tracker_bad_anchor.onnx", "tracker_bad_names.onnx", "tracker_bad_lin_vel.onnx", "tracker_bad_frames.onnx",
+        "tracker_bad_anchor.onnx", "tracker_bad_anchor_missing_link.onnx", "tracker_bad_anchor_empty.onnx",
+        "tracker_bad_anchor_global.onnx", "tracker_bad_names.onnx", "tracker_bad_lin_vel.onnx", "tracker_bad_frames.onnx",
         "tracker_bad_dim.onnx", "tracker_bad_frame_order.onnx", "tracker_bad_global_local.onnx"}) {
     SCOPED_TRACE(name);
     WbtPolicy policy;
