@@ -79,26 +79,16 @@ def test_unset_preserves_asset_options_and_contacts_but_fps_owns_dt(yaml_roundtr
     assert model.opt.timestep == 0.01
 
 
-@pytest.mark.parametrize(
-    "integrator",
-    [
-        "euler",
-        "rk4",
-        "implicit",
-        "implicitfast",
-        pytest.param(
-            "discrete",
-            marks=pytest.mark.skipif(
-                not hasattr(mujoco.mjtIntegrator, "mjINT_DISCRETE"), reason="Discrete integration requires MuJoCo 4.1"
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("integrator", ["euler", "rk4", "implicit", "implicitfast", "discrete"])
 def test_all_integrators_are_applied_and_stepped(integrator):
     xml = XML if integrator == "rk4" else XML.replace('integrator="Euler"', 'integrator="RK4"')
     native = TypeAdapter(MujocoConfig).validate_python(
         yaml.safe_load(f"integrator: {integrator}\nextra: {{gravity: [0, 0, -2]}}\ndisableflags: [contact]")
     )
+    if integrator == "discrete" and not hasattr(mujoco.mjtIntegrator, "mjINT_DISCRETE"):
+        with pytest.raises(ValueError, match=r"sim\.mujoco\.integrator='discrete' requires MuJoCo 4\.1"):
+            compiled(native, xml=xml)
+        return
     model = compiled(native, xml=xml)
     assert model.opt.integrator == getattr(mujoco.mjtIntegrator, "mjINT_" + integrator.upper())
     data = mujoco.MjData(model)
@@ -136,6 +126,42 @@ def test_named_contact_solver_settings_override_assets_and_step(solver):
     assert data.ncon > 0
     assert data.qpos[2] > 0.09
     assert data.time == pytest.approx(1)
+
+
+@pytest.mark.parametrize("legacy_extra", [False, True], ids=["named", "saved-extra"])
+def test_world_mixing_rules_change_generated_contacts(legacy_extra):
+    native = (
+        MujocoConfig(extra={"fricmix": 1, "solmix": 1})
+        if legacy_extra
+        else MujocoConfig(fricmix="geometric", solmix="series")
+    )
+    if not hasattr(mujoco.MjOption, "fricmix"):
+        with pytest.raises(ValueError, match=r"sim\.mujoco\.(extra\.)?fricmix"):
+            compiled(native)
+        return
+
+    xml = XML.replace('type="plane"', 'type="plane" friction="1.2 .04 .008" solref=".06 .8"')
+    xml = xml.replace('friction=".3 .01 .002"', 'friction=".3 .01 .002" solref=".12 1.4"')
+    authored_xml = xml.replace("<option ", '<option fricmix="geometric" solmix="series" ')
+    actual = compiled(native, xml=xml)
+    expected = compiled(MujocoConfig(), xml=authored_xml)
+    for model in (actual, expected):
+        assert model.opt.fricmix == mujoco.mjtFricMix.mjFRICMIX_GEOMETRIC
+        assert model.opt.solmix == mujoco.mjtSolMix.mjSOLMIX_SERIES
+
+    def contact_parameters(model):
+        data = mujoco.MjData(model)
+        mujoco.mj_forward(model, data)
+        assert data.ncon == 1
+        return data.contact.friction[0].copy(), data.contact.solref[0].copy()
+
+    friction, solref = contact_parameters(actual)
+    _, expected_solref = contact_parameters(expected)
+    default_friction, default_solref = contact_parameters(compiled(MujocoConfig(), xml=xml))
+    np.testing.assert_allclose(friction, [0.6, 0.6, 0.02, 0.004, 0.004])
+    np.testing.assert_allclose(solref, expected_solref)
+    assert not np.allclose(friction, default_friction)
+    assert not np.allclose(solref, default_solref)
 
 
 def test_explicit_empty_flags_clear_asset_mask_and_invalid_names_fail():
@@ -435,12 +461,13 @@ def test_classic_keeps_warp_only_inputs_inactive_and_preserves_shared_dynamics(s
 
 
 def test_saved_warp_preset_can_override_only_backend_then_initialize_classic():
+    integrator = "discrete" if hasattr(mujoco.mjtIntegrator, "mjINT_DISCRETE") else "rk4"
     warp_config = parse_config(
         RunSimConfig,
         args=[
             "simulator:mjwarp",
             "--simulator.config.sim.mujoco.integrator",
-            "rk4",
+            integrator,
             "--simulator.config.sim.mujoco.cone",
             "elliptic",
             "--simulator.config.sim.mujoco.impratio",
@@ -464,7 +491,7 @@ def test_saved_warp_preset_can_override_only_backend_then_initialize_classic():
     assert classic.simulator.config.sim.mujoco == saved.simulator.config.sim.mujoco
     sim = build_classic_sim(simulator=classic.simulator)
     try:
-        assert sim.root_model.opt.integrator == mujoco.mjtIntegrator.mjINT_RK4
+        assert sim.root_model.opt.integrator == mujoco.mjtIntegrator.__members__[f"mjINT_{integrator.upper()}"]
         assert sim.root_model.opt.cone == mujoco.mjtCone.mjCONE_ELLIPTIC
         assert sim.root_model.opt.impratio == 10
         assert sim.root_model.opt.ccd_iterations == 12
@@ -635,6 +662,12 @@ def test_remaining_warp_only_options_reach_real_cpu_converted_model():
             if hasattr(native_type, "__members__"):
                 expected = next(member for member in native_type if int(member) != int(current))
                 override = expected.name.lower()
+            elif name == "deterministic":
+                override = "contacts|constraint"
+                expected = mjw.DeterminismType.CONTACTS | mjw.DeterminismType.CONSTRAINT
+            elif name == "warn_overflow":
+                override = "iterations|ls_iterations"
+                expected = mjw.OverflowType.ITERATIONS | mjw.OverflowType.LS_ITERATIONS
             else:
                 override = expected = not current if native_type is bool else current + 1
             native = MujocoConfig(warp=MujocoWarpConfig(extras={name: override}))
@@ -704,6 +737,18 @@ def test_warp_rejects_cpu_with_device_argument_in_error():
 
 
 @pytest.mark.parametrize(
+    "integrator",
+    [
+        "euler",
+        pytest.param(
+            "discrete",
+            marks=pytest.mark.skipif(
+                not hasattr(mujoco.mjtIntegrator, "mjINT_DISCRETE"), reason="Discrete integration requires MuJoCo 4.1"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize(
     "device",
     [
         "cpu",
@@ -716,14 +761,14 @@ def test_warp_rejects_cpu_with_device_argument_in_error():
         ),
     ],
 )
-def test_warp_contact_extra_changes_real_kernel_trajectories(device):
+def test_warp_contact_extra_changes_real_kernel_trajectories(device, integrator):
     mjw = pytest.importorskip("mujoco_warp")
     wp = pytest.importorskip("warp")
     steps = 30
     outcomes = {}
     for collision in (True, False):
         native = MujocoConfig(
-            integrator="euler",
+            integrator=integrator,
             cone="elliptic",
             impratio=10,
             extra={"gravity": [0, 0, -2]},
@@ -743,6 +788,7 @@ def test_warp_contact_extra_changes_real_kernel_trajectories(device):
                 if device == "cpu":
                     # Execute real upstream kernels on CPU; CUDA backend/capture is tested in the other case.
                     uploaded = mjw.put_model(model)
+                    assert uploaded.opt.integrator == mjw.IntegratorType[integrator.upper()]
                     apply_warp_model(uploaded, native, warp_option_overrides(native.warp))
                     data = mjw.make_data(model, **allocation_kwargs(model, native.warp, 2))
                     data.qpos.assign(np.tile(initial.qpos, (2, 1)).astype(np.float32))
@@ -752,6 +798,7 @@ def test_warp_contact_extra_changes_real_kernel_trajectories(device):
                     from holosoma.simulator.mujoco.backends.warp_backend import WarpBackend
 
                     backend = WarpBackend(model, initial, config, device)
+                    assert backend.mjw_model.opt.integrator == mjw.IntegratorType[integrator.upper()]
                     backend.initialize_state(model, initial)
                     assert backend.step_graph is not None
                     for _ in range(steps):
@@ -766,30 +813,45 @@ def test_warp_contact_extra_changes_real_kernel_trajectories(device):
                 if backend is not None:
                     backend.close()
     assert np.all(outcomes[True] > 0.09)
-    # Semi-implicit Euler free fall at dt=0.01 under gravity=-2.
+    # Both methods use the updated velocity for each free-fall step at dt=0.01.
     np.testing.assert_allclose(outcomes[False], [0.099 - 2e-4 * steps * (steps + 1) / 2] * 2, atol=1e-5, rtol=0)
 
 
 @pytest.mark.parametrize(
-    ("native", "error", "reason"),
+    ("native", "error", "reason", "xml"),
     [
-        (MujocoConfig(solver="pgs"), NotImplementedError, "mjSOL_PGS"),
-        (MujocoConfig(enableflags=("override",)), NotImplementedError, "mjENBL_OVERRIDE"),
-        (MujocoConfig(extra={"o_margin": 0.01}), ValueError, "not implemented"),
-        (MujocoConfig(warp=MujocoWarpConfig(extras={"impratio_invsqrt": 2})), ValueError, "derived"),
+        (MujocoConfig(solver="pgs"), NotImplementedError, "mjSOL_PGS", XML),
+        (MujocoConfig(enableflags=("override",)), NotImplementedError, "mjENBL_OVERRIDE", XML),
+        (MujocoConfig(extra={"o_margin": 0.01}), ValueError, "not implemented", XML),
+        (MujocoConfig(warp=MujocoWarpConfig(extras={"impratio_invsqrt": 2})), ValueError, "derived", XML),
         (
             MujocoConfig(warp=MujocoWarpConfig(extras={"contact_sensor_maxmatch": -1})),
             ValueError,
             r"simulator\.config\.sim\.mujoco\.warp\.extras\.contact_sensor_maxmatch.*nonnegative",
+            XML,
+        ),
+        pytest.param(
+            MujocoConfig(fricmix="min"),
+            ValueError,
+            r"sim\.mujoco\.fricmix: not implemented by MJWarp",
+            XML,
+            marks=pytest.mark.skipif(not hasattr(mujoco.MjOption, "fricmix"), reason="Requires MuJoCo 4.1 mixing"),
+        ),
+        pytest.param(
+            MujocoConfig(),
+            ValueError,
+            r"sim\.mujoco\.solmix: not implemented by MJWarp",
+            XML.replace("<option ", '<option solmix="series" '),
+            marks=pytest.mark.skipif(not hasattr(mujoco.MjOption, "solmix"), reason="Requires MuJoCo 4.1 mixing"),
         ),
     ],
 )
-def test_warp_unsupported_combinations_are_rejected_by_native_conversion(native, error, reason):
+def test_warp_unsupported_combinations_are_rejected_by_native_conversion(native, error, reason, xml):
     mjw = pytest.importorskip("mujoco_warp")
     wp = pytest.importorskip("warp")
 
     def convert():
-        model = compiled(native, backend=mjwarp)
+        model = compiled(native, backend=mjwarp, xml=xml)
         validate_warp_options(model, effective_options(warp_backend_config(native).simulator))
         warp_option_overrides(native.warp)
         mjw.put_model(model)

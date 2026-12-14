@@ -82,6 +82,7 @@ class MujocoWarpConfig:
     """Use conditional CUDA graph nodes for solver loops; set before capture. None keeps MJWarp's default."""
     extras: ExtraSettings = field(default_factory=dict)
     """Advanced MJWarp Option fields or make_data inputs, using bare names; applied before capture.
+    MJWarp 4.1 accepts flag names for ``deterministic`` and ``warn_overflow``. Join names with ``|``.
     Upstream validation does not guarantee support throughout Holosoma."""
 
     @model_validator(mode="after")
@@ -112,7 +113,7 @@ class MujocoConfig:
 
     integrator: Literal["euler", "rk4", "implicit", "implicitfast", "discrete"] | None = None
     """Native time integration method. None preserves the world setting.
-    Both backends support the first four methods. Classic MuJoCo 4.1 supports discrete integration."""
+    Discrete integration requires the 4.1 stack on either backend."""
     solver: Literal["pgs", "cg", "newton"] | None = None
     """Constraint solver algorithm; MJWarp supports cg/newton. None preserves the world setting."""
     cone: Literal["pyramidal", "elliptic"] | None = None
@@ -143,12 +144,21 @@ class MujocoConfig:
     """Advanced MjOption properties, using bare names; validated and applied before compilation.
     For example, gravity=[0,0,-2] changes acceleration in m/s² on MuJoCo only.
     Upstream validation does not guarantee support throughout Holosoma."""
+    fricmix: Literal["max", "geometric", "min"] | None = None
+    """Rule for combining friction at equal-priority contacts. Requires classic MuJoCo 4.1.
+    None preserves the world setting."""
+    solmix: Literal["average", "series"] | None = None
+    """Rule for combining solver parameters at equal-priority contacts. Requires classic MuJoCo 4.1.
+    None preserves the world setting."""
 
     @model_validator(mode="after")
     def validate_ownership(self) -> MujocoConfig:
         for name in self.extra:
             if name == "timestep":
                 raise ValueError(f"extra.{name}: sim.fps owns timestep; set sim.fps instead")
+            # Existing 4.1 configs can store the native integer rules in extra.
+            if name in {"fricmix", "solmix"} and getattr(self, name) is None:
+                continue
             if name in self.__dataclass_fields__:
                 raise ValueError(f"extra.{name}: use the explicit {name} field")
         return self
