@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import PurePosixPath
 
-import tomllib  # type: ignore[import-not-found]  # mypy targets 3.10; CI runs this script on 3.12
+import tomllib  # type: ignore[import-not-found]  # needs Python 3.11+; mypy targets 3.10
 
 PYPROJECT = "src/holosoma_inference/pyproject.toml"
 TAG_PREFIX = "holosoma-inference-v"

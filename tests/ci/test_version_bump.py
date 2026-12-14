@@ -17,7 +17,7 @@ assert SPEC is not None and SPEC.loader is not None
 gate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(gate)
 
-PYPROJECT = "src/holosoma_inference/pyproject.toml"
+PYPROJECT = gate.PYPROJECT
 PYPROJECT_TEXT = """[build-system]
 requires = ["scikit-build-core"]
 

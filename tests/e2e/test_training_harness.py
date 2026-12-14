@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import io
-import os
 import subprocess
 import sys
 import textwrap
@@ -12,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+from e2e_process import is_alive
 
 pytestmark = pytest.mark.no_sim
 
@@ -19,21 +19,6 @@ SPEC = importlib.util.spec_from_file_location("training_e2e", Path(__file__).wit
 assert SPEC is not None and SPEC.loader is not None
 training_e2e = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(training_e2e)
-
-
-def _alive(pid: int) -> bool:
-    # In a container whose init does not reap, a killed orphan stays a zombie: dead, but signalable.
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
-        return False
-    except OSError:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        return True
-    return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X")
 
 
 def test_teed_call_returns_the_exit_code_and_tees_output():
@@ -72,9 +57,9 @@ def test_teed_call_times_out_and_stops_the_whole_process_group(tmp_path, monkeyp
     assert b"launched" in out.getvalue()
     rank_pid = int(pid_file.read_text())
     deadline = time.monotonic() + 5
-    while _alive(rank_pid) and time.monotonic() < deadline:
+    while is_alive(rank_pid) and time.monotonic() < deadline:
         time.sleep(0.1)
-    assert not _alive(rank_pid), "the child rank outlived the timeout"
+    assert not is_alive(rank_pid), "the child rank outlived the timeout"
 
 
 @pytest.mark.parametrize("multi_gpu", [False, True])
