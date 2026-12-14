@@ -16,6 +16,9 @@ from holosoma.simulator.mujoco.native_config import enum_value, validate_value
 UNSUPPORTED_ENABLE_FLAGS = {
     "sleep": "pose and DOF state writes do not wake sleeping trees",
 }
+AUTHORED_OPTIONS_REQUIRING_SUPPORT = ("fricmix", "solmix")
+
+# MJWarp Option annotates these flag masks as plain ints.
 WARP_OPTION_FLAG_TYPES = {
     "deterministic": "DeterminismType",
     "warn_overflow": "OverflowType",
@@ -38,8 +41,7 @@ def validate_warp_options(model: mujoco.MjModel, overrides: dict[str, Any]) -> N
             )
     supported = {f.name for f in fields(mjw.Option)} | {"impratio", "jacobian", "noslip_iterations"}
     default = mujoco.MjOption()
-    # MJWarp also drops non-default mixing rules authored in MJCF.
-    for name in (*overrides, "fricmix", "solmix"):
+    for name in (*overrides, *AUTHORED_OPTIONS_REQUIRING_SUPPORT):
         if name in supported:
             continue
         if name not in overrides and getattr(model.opt, name, None) == getattr(default, name, None):

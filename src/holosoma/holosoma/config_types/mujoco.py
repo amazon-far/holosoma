@@ -15,6 +15,7 @@ from tyro.constructors import PrimitiveConstructorSpec
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 Count = Annotated[int, Field(ge=0, strict=True)]
 SignedInt = Annotated[int, Field(ge=-2147483648, le=2147483647, strict=True)]
+LEGACY_EXTRA_OPTIONS = frozenset({"fricmix", "solmix"})
 
 
 def _validate_finite_vector(value: list[float]) -> list[float]:
@@ -138,26 +139,26 @@ class MujocoConfig:
     enableflags: tuple[str, ...] | None = None
     """Replace the enable mask with upstream names; () clears it, None preserves it.
     Advanced flags may exceed Holosoma support; Warp rejects sleep because state resets cannot wake trees."""
+    fricmix: Literal["max", "geometric", "min"] | None = field(default=None, kw_only=True)
+    """Rule for combining friction at equal-priority contacts. Requires classic MuJoCo 4.1.
+    None preserves the world setting."""
+    solmix: Literal["average", "series"] | None = field(default=None, kw_only=True)
+    """Rule for combining solver parameters at equal-priority contacts. Requires classic MuJoCo 4.1.
+    None preserves the world setting."""
     warp: MujocoWarpConfig = field(default_factory=MujocoWarpConfig)
     """MJWarp-only allocation and execution settings; retained but unused when the backend is classic."""
     extra: ExtraSettings = field(default_factory=dict)
     """Advanced MjOption properties, using bare names; validated and applied before compilation.
     For example, gravity=[0,0,-2] changes acceleration in m/s² on MuJoCo only.
     Upstream validation does not guarantee support throughout Holosoma."""
-    fricmix: Literal["max", "geometric", "min"] | None = None
-    """Rule for combining friction at equal-priority contacts. Requires classic MuJoCo 4.1.
-    None preserves the world setting."""
-    solmix: Literal["average", "series"] | None = None
-    """Rule for combining solver parameters at equal-priority contacts. Requires classic MuJoCo 4.1.
-    None preserves the world setting."""
 
     @model_validator(mode="after")
     def validate_ownership(self) -> MujocoConfig:
         for name in self.extra:
             if name == "timestep":
                 raise ValueError(f"extra.{name}: sim.fps owns timestep; set sim.fps instead")
-            # Existing 4.1 configs can store the native integer rules in extra.
-            if name in {"fricmix", "solmix"} and getattr(self, name) is None:
+            # Accept saved values from extra when the corresponding named field is unset.
+            if name in LEGACY_EXTRA_OPTIONS and getattr(self, name) is None:
                 continue
             if name in self.__dataclass_fields__:
                 raise ValueError(f"extra.{name}: use the explicit {name} field")

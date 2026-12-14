@@ -22,7 +22,7 @@ import numpy as np
 from holosoma.config_types.mujoco import MujocoConfig, MujocoGeomPhysicsConfig
 
 # MuJoCo exposes these properties as plain ints, without their enum type metadata.
-# Resolve the types on demand because the legacy release lacks some enums.
+# Resolve by name because MuJoCo 3.10 lacks the contact-mixing enums.
 ENUMS = {
     "integrator": "mjtIntegrator",
     "cone": "mjtCone",
@@ -75,16 +75,15 @@ def requested(config: MujocoConfig | MujocoGeomPhysicsConfig) -> dict[str, Any]:
 def enum_value(enum: Any, value: Any, path: str) -> int:
     """Resolve a native enum name or integer, reporting invalid values at ``path``.
 
-    Names accept the upstream spelling or its suffix, case-insensitively. Flag
-    integers may combine defined bits; ordinary enums require an actual member.
+    Names are case-insensitive. An exact name takes precedence over a suffix match.
+    Flag integers can combine defined bits. Ordinary enums require a member value.
     """
     members = enum.__members__
     if isinstance(value, str):
         name = value.lower()
-        for key, member in members.items():
-            if key.lower() == name:
-                return int(member)
-        matches = [v for k, v in members.items() if k.lower().endswith("_" + name)]
+        matches = [v for k, v in members.items() if k.lower() == name] or [
+            v for k, v in members.items() if k.lower().endswith("_" + name)
+        ]
         if len(matches) == 1:
             return int(matches[0])
     elif isinstance(value, int):
@@ -107,7 +106,7 @@ def native_value(name: str, value: Any, path: str) -> Any:
     """
     if name in ENUMS:
         enum = getattr(mujoco, ENUMS[name], None)
-        if enum is None or (name == "integrator" and value == "discrete" and "mjINT_DISCRETE" not in enum.__members__):
+        if enum is None:
             raise ValueError(f"{path}={value!r} requires MuJoCo 4.1 or later")
         return enum_value(enum, value, path)
     if name in ("disableflags", "enableflags"):

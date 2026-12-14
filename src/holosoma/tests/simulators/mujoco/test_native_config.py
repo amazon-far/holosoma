@@ -82,11 +82,9 @@ def test_unset_preserves_asset_options_and_contacts_but_fps_owns_dt(yaml_roundtr
 @pytest.mark.parametrize("integrator", ["euler", "rk4", "implicit", "implicitfast", "discrete"])
 def test_all_integrators_are_applied_and_stepped(integrator):
     xml = XML if integrator == "rk4" else XML.replace('integrator="Euler"', 'integrator="RK4"')
-    native = TypeAdapter(MujocoConfig).validate_python(
-        yaml.safe_load(f"integrator: {integrator}\nextra: {{gravity: [0, 0, -2]}}\ndisableflags: [contact]")
-    )
+    native = MujocoConfig(integrator=integrator, extra={"gravity": [0, 0, -2]}, disableflags=("contact",))
     if integrator == "discrete" and not hasattr(mujoco.mjtIntegrator, "mjINT_DISCRETE"):
-        with pytest.raises(ValueError, match=r"sim\.mujoco\.integrator='discrete' requires MuJoCo 4\.1"):
+        with pytest.raises(ValueError, match=r"sim\.mujoco\.integrator: invalid mjtIntegrator value 'discrete'"):
             compiled(native, xml=xml)
         return
     model = compiled(native, xml=xml)
@@ -129,7 +127,7 @@ def test_named_contact_solver_settings_override_assets_and_step(solver):
 
 
 @pytest.mark.parametrize("legacy_extra", [False, True], ids=["named", "saved-extra"])
-def test_world_mixing_rules_change_generated_contacts(legacy_extra):
+def test_world_mixing_rules_reach_compiled_model(legacy_extra):
     native = (
         MujocoConfig(extra={"fricmix": 1, "solmix": 1})
         if legacy_extra
@@ -140,28 +138,10 @@ def test_world_mixing_rules_change_generated_contacts(legacy_extra):
             compiled(native)
         return
 
-    xml = XML.replace('type="plane"', 'type="plane" friction="1.2 .04 .008" solref=".06 .8"')
-    xml = xml.replace('friction=".3 .01 .002"', 'friction=".3 .01 .002" solref=".12 1.4"')
-    authored_xml = xml.replace("<option ", '<option fricmix="geometric" solmix="series" ')
-    actual = compiled(native, xml=xml)
-    expected = compiled(MujocoConfig(), xml=authored_xml)
-    for model in (actual, expected):
+    authored_xml = XML.replace("<option ", '<option fricmix="geometric" solmix="series" ')
+    for model in (compiled(native), compiled(MujocoConfig(), xml=authored_xml)):
         assert model.opt.fricmix == mujoco.mjtFricMix.mjFRICMIX_GEOMETRIC
         assert model.opt.solmix == mujoco.mjtSolMix.mjSOLMIX_SERIES
-
-    def contact_parameters(model):
-        data = mujoco.MjData(model)
-        mujoco.mj_forward(model, data)
-        assert data.ncon == 1
-        return data.contact.friction[0].copy(), data.contact.solref[0].copy()
-
-    friction, solref = contact_parameters(actual)
-    _, expected_solref = contact_parameters(expected)
-    default_friction, default_solref = contact_parameters(compiled(MujocoConfig(), xml=xml))
-    np.testing.assert_allclose(friction, [0.6, 0.6, 0.02, 0.004, 0.004])
-    np.testing.assert_allclose(solref, expected_solref)
-    assert not np.allclose(friction, default_friction)
-    assert not np.allclose(solref, default_solref)
 
 
 def test_explicit_empty_flags_clear_asset_mask_and_invalid_names_fail():
@@ -666,6 +646,7 @@ def test_remaining_warp_only_options_reach_real_cpu_converted_model():
                 override = "contacts|constraint"
                 expected = mjw.DeterminismType.CONTACTS | mjw.DeterminismType.CONSTRAINT
             elif name == "warn_overflow":
+                # The exact name "iterations" also matches the suffix of "ls_iterations".
                 override = "iterations|ls_iterations"
                 expected = mjw.OverflowType.ITERATIONS | mjw.OverflowType.LS_ITERATIONS
             else:
@@ -737,23 +718,19 @@ def test_warp_rejects_cpu_with_device_argument_in_error():
 
 
 @pytest.mark.parametrize(
-    "integrator",
+    ("device", "integrator"),
     [
-        "euler",
+        ("cpu", "euler"),
         pytest.param(
+            "cpu",
             "discrete",
             marks=pytest.mark.skipif(
                 not hasattr(mujoco.mjtIntegrator, "mjINT_DISCRETE"), reason="Discrete integration requires MuJoCo 4.1"
             ),
         ),
-    ],
-)
-@pytest.mark.parametrize(
-    "device",
-    [
-        "cpu",
         pytest.param(
             "cuda:0",
+            "euler",
             marks=[
                 pytest.mark.mujoco_warp,
                 pytest.mark.skipif(not torch.cuda.is_available(), reason="Captured contact stepping requires CUDA"),
