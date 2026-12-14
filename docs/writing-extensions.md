@@ -347,6 +347,16 @@ Timeout reads alias that query: `task.time_out_buf` is `episode_end_mask_for(TIM
 `termination_manager.time_outs` is the same mask and `termination_manager.terminated` the ended episodes without
 `TIMEOUT_REASON`; the manager's two leave out envs that already reset since the frame's check.
 
+## Resetting every env together
+
+Set `simulator.config.sim.all_envs_reset_together` to start every episode in one batch.
+An env whose episode ends is held until no episode is open, then every env resets in one `reset_envs_idx()` call.
+Per-reset-call costs, such as re-rendering every world, are then paid once per batch.
+Held envs keep stepping and get zero reward. They keep reporting `done`, with the reasons their episode ended with,
+until the batch reset; `EPISODE_END` fires once, on the frame the episode ends.
+Their recorded episode length is the length at the end, but reward-manager episode sums include the held frames.
+Training algorithms reject the setting, because held frames are not transitions to learn from.
+
 ## Tasks with explicit episode resets
 
 An external application can control episode resets through a `PolicyTask` subclass.

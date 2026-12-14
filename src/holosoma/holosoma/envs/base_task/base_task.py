@@ -39,6 +39,8 @@ class BaseTask:
     p_gains: torch.Tensor
     d_gains: torch.Tensor
     action_scales: torch.Tensor
+    all_envs_reset_together = False
+    """``sim.all_envs_reset_together``, read when the managers are built."""
 
     def __init__(self, tyro_config: EnvConfig) -> None:
         self._closed = False
@@ -223,7 +225,10 @@ class BaseTask:
         self._requested_reasons: dict[str, torch.Tensor] = {}
         self._requested_terminations = torch.zeros_like(self._requested_episode_ends)
         self._terminated_buf = torch.zeros_like(self._requested_episode_ends)
+        self._held_terminations = torch.zeros_like(self._requested_episode_ends)
         self._episode_end_requested = False
+        self._ended_episode_length = torch.zeros_like(self.episode_length_buf)
+        self._held_reasons: dict[str, torch.Tensor] = {}
 
         default_joint_angles = self.robot_config.default_dof_positions()
         self.default_dof_pos_base = torch.tensor(
@@ -274,7 +279,17 @@ class BaseTask:
         """Add this frame's requests to ``reset_buf`` and publish their reason and termination masks."""
         self.reset_buf |= self._requested_episode_ends.to(dtype=self.reset_buf.dtype)
         self.episode_end_reason_masks = self._requested_reasons
-        self._terminated_buf = self._requested_terminations.clone()
+        terminations = self._requested_terminations
+        if self.all_envs_reset_together:
+            self._held_terminations |= terminations & self._episode_open
+            terminations = self._held_terminations
+            # Only open episodes can end; held envs keep reporting done, with their ending reasons, until reset.
+            self.reset_buf[~self._episode_open] = 1
+            for reason, mask in self._requested_reasons.items():
+                held = self._held_reasons.setdefault(reason, torch.zeros_like(mask))
+                held |= mask & self._episode_open
+            self.episode_end_reason_masks = {reason: mask.clone() for reason, mask in self._held_reasons.items()}
+        self._terminated_buf = terminations.clone()
         self._requested_episode_ends.zero_()
         self._requested_terminations.zero_()
         self._requested_reasons = {}
@@ -312,7 +327,10 @@ class BaseTask:
         # A request made before this reset belongs to the episode it ends.
         self._requested_episode_ends[env_ids] = False
         self._requested_terminations[env_ids] = False
+        self._held_terminations[env_ids] = False
         for mask in self._requested_reasons.values():
+            mask[env_ids] = False
+        for mask in self._held_reasons.values():
             mask[env_ids] = False
 
         # Initial reset starts an episode without inventing a preceding episode end.
@@ -395,6 +413,7 @@ class BaseTask:
     def _initialize_task_managers(self) -> None:
         """Build the task's managers; specializations extend it to build their own."""
         self.max_episode_length_s = self.config.simulator.config.sim.max_episode_length_s
+        self.all_envs_reset_together = self.config.simulator.config.sim.all_envs_reset_together
         self.max_episode_length = np.ceil(self.max_episode_length_s / self.dt)
         randomization_config = self.config.randomization or RandomizationManagerCfg()
         self.randomization_manager = RandomizationManager(randomization_config, self, self.device)
@@ -520,9 +539,25 @@ class BaseTask:
 
         Tasks with externally controlled episodes can override this operation to end
         episodes without changing their native state. Explicit resets still use
-        reset_envs_idx().
+        reset_envs_idx(). With ``sim.all_envs_reset_together``, ended episodes are held, still
+        reporting done, until none is open; then every env resets with its episode length recorded
+        at its end.
         """
-        self.reset_envs_idx(env_ids)
+        if not self.all_envs_reset_together:
+            self.reset_envs_idx(env_ids)
+            return
+        ended = env_ids[self._episode_open[env_ids]]
+        self._ended_episode_length[ended] = self.episode_length_buf[ended]
+        self._end_episodes(ended)
+        if not self._all_episodes_ended():
+            self.reset_envs_idx(env_ids[:0])
+            return
+        self.episode_length_buf.copy_(self._ended_episode_length)
+        self.reset_envs_idx(torch.arange(self.num_envs, device=self.device))
+
+    def _all_episodes_ended(self) -> bool:
+        """Whether no episode stays open past this frame's reset boundary."""
+        return not bool((self._episode_open & ~self.reset_buf.bool()).any())
 
     def _evaluate_frame(self, env_ids: torch.Tensor) -> None:
         """Evaluate the frame on the state ``env_ids``' episodes ended in, before they reset."""

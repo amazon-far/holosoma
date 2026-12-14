@@ -41,7 +41,9 @@ def test_warmup_uses_absolute_iteration(
     )
     algo._train_mode = lambda: None
     algo.policy = SimpleNamespace(require_loaded_teachers=lambda: None, check_action_std=lambda: None)
-    algo.env = SimpleNamespace(reset_envs_idx=lambda: None, compute_reset_observations=dict)
+    algo.env = SimpleNamespace(
+        reset_envs_idx=lambda: None, compute_reset_observations=dict, all_envs_reset_together=False
+    )
     algo.logging_helper = SimpleNamespace(
         record_collection_time=nullcontext,
         record_learn_time=nullcontext,
@@ -103,6 +105,7 @@ def test_learn_synchronizes_curriculum_every_iteration_on_multi_gpu(
         compute_reset_observations=dict,
         use_reward_penalty_curriculum=True,
         synchronize_curriculum_state=synchronize_curriculum_state,
+        all_envs_reset_together=False,
     )
     algo.device = "cpu"
     algo.is_multi_gpu = True
@@ -118,7 +121,9 @@ def test_learn_synchronizes_curriculum_every_iteration_on_multi_gpu(
 def test_learn_leaves_export_ownership_to_application_save_hook(algo_cls: type[Distillation | DistillationPPO]) -> None:
     events: list[tuple[Any, ...]] = []
     algo = _stub_learn_loop(algo_cls, events)
-    algo.env = SimpleNamespace(reset_envs_idx=lambda: None, compute_reset_observations=dict)
+    algo.env = SimpleNamespace(
+        reset_envs_idx=lambda: None, compute_reset_observations=dict, all_envs_reset_together=False
+    )
     algo.is_multi_gpu = False
     algo.is_main_process = True
     algo._post_epoch_logging = lambda _it, _losses: None
@@ -464,6 +469,7 @@ class _FakeEnv:
     """Random-walk env exposing whatever observation groups it is given."""
 
     num_envs = 4
+    all_envs_reset_together = False
 
     def __init__(self, depth_group: tuple[str, str] | None = None) -> None:
         self.depth_group = depth_group
@@ -586,7 +592,9 @@ def test_learning_in_chunks_continues_after_the_completed_iteration(
 ) -> None:
     algo = _stub_learn_loop(algo_cls, [])
     algo.config.distillation_warmup_steps = 1
-    algo.env = SimpleNamespace(reset_envs_idx=lambda: None, compute_reset_observations=dict)
+    algo.env = SimpleNamespace(
+        reset_envs_idx=lambda: None, compute_reset_observations=dict, all_envs_reset_together=False
+    )
     algo.is_multi_gpu = False
     algo.is_main_process = True
     algo._post_epoch_logging = lambda _it, _losses: None

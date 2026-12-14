@@ -69,7 +69,11 @@ class SimulationTask(BaseTask):
         self._ending_episodes = False
 
     def _check_termination(self) -> None:
-        self._ending_episodes = self.termination_manager.has_terms or self._episode_end_requested
+        self._ending_episodes = (
+            self.termination_manager.has_terms
+            or self._episode_end_requested
+            or (self.all_envs_reset_together and not bool(self._episode_open.all()))
+        )
         if self._ending_episodes:
             super()._check_termination()
             return

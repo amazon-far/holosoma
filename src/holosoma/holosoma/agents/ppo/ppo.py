@@ -354,6 +354,7 @@ class PPO(BaseAlgo):
         self.critic_obs_normalizer.train()
 
     def learn(self) -> None:  # type: ignore[override]
+        self._require_independent_resets()
         self._train_mode()
 
         self.env.reset_envs_idx()

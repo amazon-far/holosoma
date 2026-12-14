@@ -98,3 +98,17 @@ def test_plugin_requests_end_episodes_without_termination_terms() -> None:
     task._check_termination()
 
     assert task._get_reset_env_ids().tolist() == [2]
+
+
+def test_held_envs_report_done_on_frames_without_requests() -> None:
+    task = _task(TerminationManagerCfg())
+    task.all_envs_reset_together = True
+    task._episode_open = torch.ones(3, dtype=torch.bool)
+    task.request_episode_end(torch.tensor([2]), reasons=("ended",))
+    task._check_termination()
+    task._episode_open[2] = False  # held: its episode ended, others are open
+
+    task._check_termination()
+
+    assert task.reset_buf.tolist() == [0, 0, 1]
+    assert task.episode_end_mask_for("ended").tolist() == [False, False, True]

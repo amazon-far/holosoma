@@ -18,6 +18,11 @@ from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.sim_utils import setup_keyboard_listener
 
 
+def _rows(obs: dict[str, Any], env_ids: torch.Tensor) -> dict[str, Any]:
+    """The ``env_ids`` rows of an observation dict, recursing into per-term groups."""
+    return {key: _rows(value, env_ids) if isinstance(value, dict) else value[env_ids] for key, value in obs.items()}
+
+
 class PolicyTask(BaseTask):
     """BaseTask specialization for policy training and evaluation."""
 
@@ -68,6 +73,7 @@ class PolicyTask(BaseTask):
             self.history_length[group_name] = group_cfg.history_length
 
         self.obs_buf_dict: dict[str, Any] = {}
+        self._timeouts_to_observe = torch.empty(0, dtype=torch.long, device=self.device)
         self.rew_buf = torch.zeros(self.num_envs, device=self.device, dtype=torch.float)
         self.extras: dict[str, Any] = {}
         self.log_dict: dict[str, Any] = {}
@@ -212,6 +218,8 @@ class PolicyTask(BaseTask):
         self.observation_manager.new_frame()
         self._pre_compute_observations_callback()
         self._compute_reward()
+        if self.all_envs_reset_together:
+            self.rew_buf[~self._episode_open] = 0.0
         self._update_log_dict()
         self._capture_timeout_observations()
 
@@ -223,13 +231,26 @@ class PolicyTask(BaseTask):
         advances history once, without the reset-dependent step_terminal() path.
         """
         # Time-outs are a subset of resets; only they are bootstrapped from a terminal observation.
-        timeout_ids = self.time_out_buf.nonzero(as_tuple=False).flatten()
+        timed_out = self.time_out_buf
+        if self.all_envs_reset_together:
+            # Envs held since an earlier frame keep the terminal observation stored when their episode ended.
+            timed_out &= self._episode_open
+            if not self._all_episodes_ended():
+                # These rows aren't reset, so this frame's ordinary observation step observes their terminal frame.
+                self._timeouts_to_observe = timed_out.nonzero(as_tuple=False).flatten()
+                return
+        timeout_ids = timed_out.nonzero(as_tuple=False).flatten()
         if timeout_ids.numel() > 0:
             self._store_final_observations(timeout_ids, self.observation_manager.step_terminal(timeout_ids))
 
     def _post_physics_step(self) -> tuple[dict[str, Any], torch.Tensor, torch.Tensor, dict[str, Any]]:
         super()._post_physics_step()
         self.obs_buf_dict = self.observation_manager.step()
+        if self._timeouts_to_observe.numel():
+            self._store_final_observations(
+                self._timeouts_to_observe, _rows(self.obs_buf_dict, self._timeouts_to_observe)
+            )
+            self._timeouts_to_observe = self._timeouts_to_observe[:0]
         self.extras["to_log"] = self.log_dict
         return self.obs_buf_dict, self.rew_buf, self.reset_buf, self.extras
 
