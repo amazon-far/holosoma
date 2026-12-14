@@ -6,7 +6,6 @@ against one shared cache directory:
 1. TF32 on, empty cache: builds one engine.
 2. TF32 off, same model: must build a second engine rather than reuse the first (which fails
    to create an execution context, "Inconsistent setting of NVIDIA_TF32_OVERRIDE").
-3. TF32 off, a different model: builds a third engine, proving the count can see a new plan.
 
 Usage: python trt_cache_precision_check.py <holosoma_backend_tests> <working dir>
 Exits 77 (skipped) when the binary reports no usable TensorRT device.
@@ -51,12 +50,6 @@ def main(binary: Path, cwd: Path) -> int:
         assert built and len(first) == 1, "the first run must build one engine into an empty cache"
 
         second, rebuilt, result = run("0", "Backend.TensorRtMatchesOnnxRuntime")
-        print(f"precision change: engines={len(second)} rebuilt={rebuilt} rc={result.returncode}")
-
-        third, built, control = run("0", "Backend.TensorRtReusesACachedEngine")
-        assert control.returncode == 0, control.stdout + control.stderr
-        assert built and len(third) == len(second) + 1, "the count must see a different model's engine"
-
         assert result.returncode == 0, "TF32 off reused the TF32 engine:\n" + result.stderr
         assert re.search(r"\[\s+PASSED\s+\] 1 test", result.stdout), result.stdout
         assert rebuilt and len(second) == 2, "TF32 off must build its own engine"

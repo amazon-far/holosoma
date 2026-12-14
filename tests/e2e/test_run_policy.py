@@ -18,9 +18,11 @@ import time
 from pathlib import Path
 
 import pytest
+from e2e_process import signal_process_group, stop_process_group
 
 REPO_ROOT = Path(__file__).parent.parent.parent.absolute()
 _SETUP_TIMEOUT = 300
+_TRAIN_TIMEOUT = 900
 _STOP_TIMEOUT = 5
 
 
@@ -49,6 +51,7 @@ def run_mini_training(workflow_name: str) -> str:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=_TRAIN_TIMEOUT,
         check=False,
     )
 
@@ -64,13 +67,6 @@ def run_mini_training(workflow_name: str) -> str:
         return pt_matches[-1].replace(".pt", ".onnx")
 
     raise FileNotFoundError("No ONNX checkpoint path found in training output")
-
-
-def _signal_process_group(process: subprocess.Popen, sig: int) -> None:
-    try:
-        os.killpg(process.pid, sig)
-    except ProcessLookupError:
-        pass
 
 
 def _run_inference_command(command: str, timeout: float) -> tuple[int, str, bool]:
@@ -94,16 +90,12 @@ def _run_inference_command(command: str, timeout: float) -> tuple[int, str, bool
             timed_out = True
         finally:
             # Killing bash alone leaves Python (or pip) holding the output pipe.
-            _signal_process_group(process, signal.SIGTERM)
-            try:
-                output, _ = process.communicate(timeout=_STOP_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                _signal_process_group(process, signal.SIGKILL)
-                output, _ = process.communicate(timeout=_STOP_TIMEOUT)
+            stop_process_group(process, _STOP_TIMEOUT, wait=process.communicate)
+        output, _ = process.communicate(timeout=_STOP_TIMEOUT)
         return process.returncode, output, timed_out
     finally:
         # Also stop descendants that closed their pipes or outlived the leader.
-        _signal_process_group(process, signal.SIGKILL)
+        signal_process_group(process, signal.SIGKILL)
 
 
 def _activate() -> str:
@@ -207,12 +199,7 @@ def low_state_publisher(config_name: str, invalid_after: float | None = None, ti
             yield
             assert process.poll() is None, f"Publisher died during the run. Output: {output()}"
         finally:
-            _signal_process_group(process, signal.SIGTERM)
-            try:
-                process.wait(timeout=_STOP_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                _signal_process_group(process, signal.SIGKILL)
-                process.wait(timeout=_STOP_TIMEOUT)
+            stop_process_group(process, _STOP_TIMEOUT)
 
 
 _INFERENCE_EVIDENCE = ("Received first valid robot state", "Sent first native command", "RL FPS:")

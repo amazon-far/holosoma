@@ -16,16 +16,14 @@ from threading import Thread
 
 import pytest
 import torch
+from e2e_process import signal_process_group, stop_process_group
 
 REPO_ROOT = Path(__file__).parent.parent.parent.absolute()
 
-# A green train or eval call takes well under a minute; these bound a hang to minutes, not hours.
 TRAIN_TIMEOUT_S = 900
 EVAL_TIMEOUT_S = 600
 _STOP_TIMEOUT = 30
-# Under torch.distributed.run, a rank that never reaches the process group otherwise leaves its
-# peers waiting out train_agent.py's 2-hour default. Below TRAIN_TIMEOUT_S, so the ranks' own
-# error reaches the log before the harness kills them.
+# Must stay below TRAIN_TIMEOUT_S, so the ranks' own NCCL error reaches the log first.
 DIST_INIT_TIMEOUT_S = 300
 
 # TODO: Restore whole_body_tracking test after transition to manager-based env
@@ -68,13 +66,6 @@ def tee(infile, *files):
     return t
 
 
-def _signal_process_group(process: subprocess.Popen, sig: int) -> None:
-    try:
-        os.killpg(process.pid, sig)
-    except ProcessLookupError:
-        pass
-
-
 def teed_call(cmd_args, stdout=None, stderr=None, timeout: float | None = None, **kwargs):
     """Run ``cmd_args`` teeing its output, and fail with ``TimeoutExpired`` if it outlives ``timeout``.
 
@@ -96,16 +87,11 @@ def teed_call(cmd_args, stdout=None, stderr=None, timeout: float | None = None, 
     try:
         returncode = p.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        _signal_process_group(p, signal.SIGTERM)
-        try:
-            p.wait(timeout=_STOP_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            _signal_process_group(p, signal.SIGKILL)
-            p.wait()
+        stop_process_group(p, _STOP_TIMEOUT)
         raise
     finally:
         # Descendants that outlived the leader would otherwise keep the tee threads blocked.
-        _signal_process_group(p, signal.SIGKILL)
+        signal_process_group(p, signal.SIGKILL)
         for t in threads:
             t.join(timeout=_STOP_TIMEOUT)  # wait for IO completion
     return returncode

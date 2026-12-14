@@ -11,12 +11,12 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
 
 #include "holosoma_cpp/model_signature.hpp"
-#include "holosoma_cpp/trt_cache_key.hpp"
 
 namespace holosoma {
 namespace {
@@ -65,8 +65,12 @@ std::string cache_key(const std::string& path, const ModelSignature& signature) 
     key << ":" << info.name;
     for (int64_t d : info.shape) key << "x" << (d > 0 ? d : 1);
   }
-  return trt_engine_file_name(std::filesystem::path(path).stem().string(), key.str(),
-                              std::getenv("NVIDIA_TF32_OVERRIDE"));
+  const char* tf32 = std::getenv("NVIDIA_TF32_OVERRIDE");
+  key << ":tf32=" << (tf32 != nullptr ? tf32 : "<unset>");
+  std::ostringstream name;
+  name << std::filesystem::path(path).stem().string() << "-" << std::hex << std::hash<std::string>{}(key.str())
+       << ".engine";
+  return name.str();
 }
 
 std::vector<char> read_file(const std::filesystem::path& path) {

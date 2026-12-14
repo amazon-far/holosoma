@@ -1,8 +1,8 @@
 name: Version Bump
 
-# A change to a published package must bump its version in the same pull request.
-# Add the skip-version-bump label to a pull request that changes shipped files
-# without changing behaviour.
+# A change to holosoma-inference under a version that already has a release tag
+# must bump the version in the same pull request. Add the skip-version-bump label
+# to a pull request that changes shipped files without changing behaviour.
 
 permissions:
   contents: read
@@ -25,6 +25,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Full history and tags: the gate needs the merge base and the release tags.
           fetch-depth: 0
       - name: Check version bump
         if: ${{ !contains(github.event.pull_request.labels.*.name, 'skip-version-bump') }}
