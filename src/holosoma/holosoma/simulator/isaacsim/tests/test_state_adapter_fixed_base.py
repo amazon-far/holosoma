@@ -17,6 +17,7 @@ import torch
 
 from holosoma.simulator.base_simulator.state import SimState
 from holosoma.simulator.isaacsim.state_adapter import IsaacSimStateAdapter
+from holosoma.simulator.shared.object_registry import ObjectRegistry, ObjectType
 
 pytestmark = pytest.mark.no_sim
 
@@ -196,31 +197,64 @@ def test_write_object_states_robot_routes_to_the_root_writer_and_marks_dirty() -
     assert adapter.is_dirty() is True
 
 
-@pytest.mark.parametrize("object_type", ["scene", "individual"])
-@pytest.mark.parametrize("velocity", [[0.0] * 6, VELOCITY], ids=["zero", "nonzero"])
-def test_scene_object_writes_pose_and_only_free_objects_receive_velocity(
-    object_type: str, velocity: list[float]
+@pytest.mark.parametrize("object_type", [ObjectType.SCENE, ObjectType.INDIVIDUAL])
+@pytest.mark.parametrize("is_static", [False, True], ids=["free", "static"])
+@pytest.mark.parametrize(
+    ("pose", "velocity"),
+    [
+        ("same", [0.0] * 6),
+        ("moved", [0.0] * 6),
+        ("negated", [0.0] * 6),
+        ("moved", VELOCITY),
+        ("same", [1e-12, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        ("moved", [0.0, 0.0, 0.0, 0.0, 0.0, -1e-12]),
+    ],
+    ids=["same-pose", "moved-pose", "negated-quaternion", "nonzero-velocity", "tiny-linear", "tiny-angular"],
+)
+def test_rigid_actor_writes_follow_static_flag(
+    object_type: ObjectType, is_static: bool, pose: str, velocity: list[float]
 ) -> None:
     body = _Articulation(_current_wxyz())
+    registry = ObjectRegistry("cpu")
+    registry.setup_ranges(
+        NUM_ENVS,
+        robot_count=0,
+        scene_count=int(object_type == ObjectType.SCENE),
+        individual_count=int(object_type == ObjectType.INDIVIDUAL),
+    )
+    registry.register_object("bag", object_type, 0, _current_xyzw(torch.arange(NUM_ENVS))[:, :7], is_static=is_static)
+    registry.finalize_registration()
     adapter = IsaacSimStateAdapter(
         torch.device("cpu"),
-        cast("Any", SimpleNamespace(get_object_type=lambda _name: object_type)),
+        registry,
         scene=SimpleNamespace(rigid_objects={"bag": body}),
         robot=None,
         state=SimState(),
     )
     states = _current_xyzw(ENV_IDS)
-    states[:, 2] += 0.25
+    expected = _current_wxyz()[ENV_IDS, :7]
+    for root_pose in (states, expected):
+        root_pose[:, 2] += 0.25 if pose == "moved" else 0.0
+        root_pose[:, 3:7] *= -1 if pose == "negated" else 1
     states[:, 7:] = torch.tensor(velocity)
+
+    if is_static and any(velocity):
+        with pytest.raises(ValueError, match="nonzero root velocity.*bag"):
+            adapter.write_object_states("bag", states, ENV_IDS)
+        assert body.pose_writes == []
+        assert body.velocity_writes == []
+        assert adapter.is_dirty() is False
+        return
 
     adapter.write_object_states("bag", states, ENV_IDS)
 
-    expected = _current_wxyz()[ENV_IDS, :7]
-    expected[:, 2] += 0.25
-    assert len(body.pose_writes) == 1
-    assert torch.allclose(body.pose_writes[0][0], expected)
-    assert torch.equal(body.pose_writes[0][1], ENV_IDS)
-    if object_type == "scene":
+    if is_static and pose != "moved":
+        assert body.pose_writes == []
+    else:
+        assert len(body.pose_writes) == 1
+        assert torch.allclose(body.pose_writes[0][0], expected)
+        assert torch.equal(body.pose_writes[0][1], ENV_IDS)
+    if is_static:
         assert body.velocity_writes == []
     else:
         assert len(body.velocity_writes) == 1

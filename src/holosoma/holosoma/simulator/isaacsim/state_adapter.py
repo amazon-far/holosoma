@@ -148,6 +148,8 @@ class IsaacSimStateAdapter:
     def write_object_states(self, obj_name: str, states: torch.Tensor, env_ids: torch.Tensor) -> None:
         """Write object states with automatic xyzw->wxyz conversion.
 
+        Static actors reject nonzero velocity and write only changed poses.
+
         Parameters
         ----------
         obj_name : str
@@ -167,12 +169,16 @@ class IsaacSimStateAdapter:
             # A scene rigid object — free (INDIVIDUAL) or static (SCENE). Every object,
             # including multi-body scene-file bodies, lives under its own name.
             rigid_object = self._scene.rigid_objects[obj_name]
+            is_static = self._object_registry.objects[self._object_registry.name_to_index[obj_name]].is_static
+            if is_static and torch.any(states[:, 7:13] != 0):
+                raise ValueError(f"Cannot set nonzero root velocity for static actor '{obj_name}'.")
             converted_states = fullstate_xyzw_to_wxyz(states)
             # For now, do NOT apply env origins as WBT does this itself. We need to update WBT first
             # before uncommenting this.
             # converted_states[:, 0:3] += self._scene.env_origins[env_ids]  # Apply environment origins
-            rigid_object.write_root_pose_to_sim(converted_states[:, :7], env_ids)
-            if obj_type == "individual":
+            if not is_static or root_pose_changed(converted_states[:, :7], rigid_object.data.root_state_w[env_ids, :7]):
+                rigid_object.write_root_pose_to_sim(converted_states[:, :7], env_ids)
+            if not is_static:
                 rigid_object.write_root_velocity_to_sim(converted_states[:, 7:], env_ids)
 
         else:
