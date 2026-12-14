@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import functools
 import math
-import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -65,18 +64,4 @@ def joint_ranges(dof_names: Sequence[str]) -> tuple[list[float], list[float]]:
     return [float(by_name[name][0]) for name in dof_names], [float(by_name[name][1]) for name in dof_names]
 
 
-def group_gains(key: str) -> dict[str, float]:
-    """kp or kd keyed by the side-free joint group of ``RobotControlConfig`` (e.g. ``wrist_pitch``)."""
-    if key not in ("kp", "kd"):
-        raise KeyError(key)
-    groups: dict[str, float] = {}
-    for joint in load_g1_model15()["joints"]:
-        group = re.sub(r"^(left_|right_)|_joint$", "", joint["name"])
-        value = float(joint[key])
-        if group in groups and not math.isclose(groups[group], value, rel_tol=1e-9):
-            raise ValueError(f"left/right {key} differ for {group}")
-        groups[group] = value
-    return groups
-
-
-__all__ = ["G1_MODEL15_PATH", "JOINT_KEYS", "group_gains", "joint_ranges", "joint_values", "load_g1_model15"]
+__all__ = ["G1_MODEL15_PATH", "JOINT_KEYS", "joint_ranges", "joint_values", "load_g1_model15"]

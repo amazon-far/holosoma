@@ -80,17 +80,24 @@ def motion_command_future(env: Any, frame_offsets: Sequence[int] = FUTURE_FRAMES
     return torch.cat((joint_pos.flatten(start_dim=1), joint_vel.flatten(start_dim=1)), dim=-1)
 
 
-def motion_future_ref_ori_b(env: Any) -> torch.Tensor:
-    """Orientation of the reference anchor at each future frame relative to the robot anchor now, as the first two
-    columns of its rotation matrix (5 x 6)."""
+def future_ref_orientation(
+    env: Any, offsets: Sequence[int] = FUTURE_FRAMES, bias: ReferencePitchBias | None = None
+) -> torch.Tensor:
+    """``rot6d`` of the reference anchor at the future frames ``offsets`` relative to the robot anchor now (frames x 6),
+    the reference pitched by ``bias`` if given."""
     command = get_motion_command(env)
-    frames = future_frame_indices(command)
+    frames = future_frame_indices(command, offsets)
     ref_quat = command.motion._body_quat_w[frames, command._motion_ref_body_index]
-    bias = _pitch_bias(env)
     if bias is not None:
         ref_quat = bias_ref_quat(ref_quat, bias.bias)
     robot_inverse = quat_inverse(command.robot_ref_quat_w, w_last=True).unsqueeze(1).expand_as(ref_quat)
     return rot6d(quat_mul(robot_inverse, ref_quat, w_last=True)).reshape(env.num_envs, -1)
+
+
+def motion_future_ref_ori_b(env: Any) -> torch.Tensor:
+    """Orientation of the reference anchor at each future frame relative to the robot anchor now, as the first two
+    columns of its rotation matrix, with the reference pitch bias (5 x 6)."""
+    return future_ref_orientation(env, FUTURE_FRAMES, _pitch_bias(env))
 
 
 def reserved_zeros(env: Any, dim: int) -> torch.Tensor:
@@ -107,6 +114,7 @@ __all__ = [
     "FUTURE_FRAMES",
     "constant",
     "future_frame_indices",
+    "future_ref_orientation",
     "motion_command_future",
     "motion_future_ref_ori_b",
     "motion_joint_pos_future",

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import torch
@@ -27,12 +28,16 @@ class TrackerMotionCommandBase(MotionCommand):
     motion: TrackerMotionLoader | TrackerMultiMotionLoader
     running_ref_root_height: torch.Tensor
     motion_root_anchor_on_episode_start = False
+    motion_config_class: type[TrackerMotionConfigBase] = TrackerMotionConfigBase
+    """The class of ``params["motion_config"]``: a dict is converted to it, any other value must be one."""
 
     def __init__(self, cfg: Any, env: Any) -> None:
         raw = cfg.params["motion_config"]
-        if isinstance(raw, dict):
-            raise TypeError(f"{type(self).__name__} needs a TrackerMotionConfigBase, got a dict")
-        super().__init__(cfg, env)
+        motion_config = self.motion_config_class(**raw) if isinstance(raw, dict) else raw
+        if not isinstance(motion_config, self.motion_config_class):
+            name = self.motion_config_class.__name__
+            raise TypeError(f"{type(self).__name__} needs a {name}, got {type(motion_config).__name__}")
+        super().__init__(dataclasses.replace(cfg, params={**cfg.params, "motion_config": motion_config}), env)
 
     def setup(self) -> None:
         if self.motion_cfg.enable_default_pose_prepend or self.motion_cfg.enable_default_pose_append:

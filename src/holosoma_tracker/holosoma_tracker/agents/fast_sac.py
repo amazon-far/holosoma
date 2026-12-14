@@ -314,10 +314,6 @@ class TrackerFastSAC(FastSACAgent):
             action_dim=self.actor.n_act,
         )
 
-    def _train_mode(self) -> None:
-        self.actor.train()
-        self.obs_normalizer.train()
-
     def _export_metadata(self) -> dict[str, str]:
         return environment_contract_metadata(
             self.unwrapped_env,

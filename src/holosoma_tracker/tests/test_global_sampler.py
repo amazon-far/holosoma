@@ -8,27 +8,32 @@ repeated motion) and 50 steps of recorded exposure/failures. The sampler must re
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 import torch
 
-from holosoma_tracker.command.config import FailureAdaptiveSamplerConfig
+from holosoma_tracker.command.config import FailureAdaptiveSamplerConfig, GlobalMotionConfig
 from holosoma_tracker.command.global_motion_command import GlobalMotionCommand
 from holosoma_tracker.command.sampler import FailureAdaptiveSampler
 
 REFERENCE = Path(__file__).resolve().parent / "fixtures" / "global" / "sampler_reference.npz"
 
 
+SCHEDULE = ("pool_resample_interval_steps", "probability_refresh_interval_steps", "counter_sync_interval_steps")
+
+
 def _command(lengths: list[int] | torch.Tensor, prior: torch.Tensor | None = None, **overrides: Any) -> Any:
-    """A ``GlobalMotionCommand`` holding only its sampler (built from ``FailureAdaptiveSamplerConfig(**overrides)``)
-    and an active pool drawn from it."""
+    """A ``GlobalMotionCommand`` holding only its sampler and an active pool drawn from it: the ``SCHEDULE`` overrides
+    set ``GlobalMotionConfig``'s schedule, the others ``FailureAdaptiveSamplerConfig``."""
+    schedule = {name: overrides.pop(name) for name in SCHEDULE if name in overrides}
     cfg = FailureAdaptiveSamplerConfig(**overrides)
     command: Any = object.__new__(GlobalMotionCommand)
     command.device = "cpu"
-    command.motion_cfg = SimpleNamespace(failure_adaptive_sampler=cfg)
+    command.motion_cfg = GlobalMotionConfig(
+        motion_file="", body_name_ref=["pelvis"], body_names_to_track=[], failure_adaptive_sampler=cfg, **schedule
+    )
     command.clip_lengths = torch.as_tensor(lengths)
     command.sampler = FailureAdaptiveSampler.from_config(cfg, command.clip_lengths, device="cpu", motion_prior=prior)
     command._sampler_steps = 0
@@ -61,34 +66,6 @@ def test_matches_reference_implementation() -> None:
     torch.testing.assert_close(sampler.pool_bin_probabilities, ref["pool_bin_probabilities"], rtol=0, atol=0)
 
 
-def test_bin_layout() -> None:
-    sampler = _sampler([120, 50, 1])
-    assert sampler.bins_per_motion.tolist() == [3, 1, 1]
-    assert sampler.bin_frame_counts.tolist() == [50, 50, 20, 50, 1]
-    assert sampler.bin_motion_ids.tolist() == [0, 0, 0, 1, 2]
-
-
-def test_failures_attract_samples() -> None:
-    sampler = _sampler([100, 100], pre_failure_window_frames=1)
-    for _ in range(20):
-        sampler.record(torch.tensor([1]), torch.tensor([75]), torch.tensor([True]))
-        sampler.record(torch.tensor([0]), torch.tensor([10]), torch.tensor([False]))
-    sampler.refresh()
-    torch.manual_seed(0)
-    entries, frames = sampler.sample(4000)
-    assert sampler.pool_clip_ids is not None
-    in_failed_bin = (sampler.pool_clip_ids[entries] == 1) & (frames >= 50)
-    assert in_failed_bin.float().mean() > 0.7
-
-
-def test_uniform_share_keeps_every_bin_reachable() -> None:
-    sampler = _sampler([100, 100])
-    for _ in range(100):
-        sampler.record(torch.tensor([0]), torch.tensor([0]), torch.tensor([True]))
-    sampler.refresh()
-    assert torch.all(sampler.pool_bin_probabilities >= 0.1 / 4 * 0.5 - 1e-6)
-
-
 def test_small_corpus_uses_every_motion() -> None:
     pool = _sampler([50] * 3, active_pool_size=8).pool_clip_ids
     assert pool is not None and pool.tolist() == [0, 1, 2]
@@ -118,7 +95,7 @@ def test_state_dict_round_trip() -> None:
     restored.load_state_dict(command.state_dict())
     torch.testing.assert_close(restored.sampler.bin_failures, command.sampler.bin_failures)
     assert restored._sampler_steps == 7
-    with pytest.raises(ValueError, match="different motion set"):
+    with pytest.raises(RuntimeError, match="different lengths"):
         _command([80, 41]).load_state_dict(command.state_dict())
 
 

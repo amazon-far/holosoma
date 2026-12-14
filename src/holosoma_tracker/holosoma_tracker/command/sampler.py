@@ -19,6 +19,8 @@ The commands own the schedule: when to refresh, to average the counters across r
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
+from typing import Any
 
 import torch
 
@@ -225,13 +227,24 @@ class FailureAdaptiveSampler:
         self.bin_exposures.copy_(packed[: self.num_bins])
         self.bin_failures.copy_(packed[self.num_bins :])
 
-    def load_counters(
-        self, exposures: torch.Tensor, failures: torch.Tensor, motion_failures: torch.Tensor | None = None
-    ) -> None:
-        """Restore the counters (validated), then refresh the distributions."""
-        targets = {"exposure": (self.bin_exposures, exposures), "failure": (self.bin_failures, failures)}
-        if motion_failures is not None:
-            targets["clip failure"] = (self.motion_failures, motion_failures)
+    def state_dict(self) -> dict[str, torch.Tensor]:
+        """The clip lengths and the counters, on the CPU."""
+        return {
+            name: getattr(self, name).detach().cpu().clone()
+            for name in ("motion_lengths", "bin_exposures", "bin_failures", "motion_failures")
+        }
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        """Restore the counters of a ``state_dict`` of clips of the same lengths (validated), then refresh the
+        distributions."""
+        lengths = torch.as_tensor(state["motion_lengths"], dtype=torch.long, device=self.device)
+        if not torch.equal(lengths, self.motion_lengths):
+            raise RuntimeError("the checkpointed sampler counters belong to clips of different lengths")
+        targets = {
+            "exposure": (self.bin_exposures, state["bin_exposures"]),
+            "failure": (self.bin_failures, state["bin_failures"]),
+            "clip failure": (self.motion_failures, state["motion_failures"]),
+        }
         loaded = {}
         for name, (target, raw) in targets.items():
             value = torch.as_tensor(raw, dtype=target.dtype, device=self.device)

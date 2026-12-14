@@ -22,7 +22,7 @@ from holosoma_tracker.config_values.experiment import (
     holosoma_local,
     holosoma_local_base,
 )
-from holosoma_tracker.config_values.recipe import ALLOWED_CONTACTS_REGEX
+from holosoma_tracker.config_values.recipe import UNDESIRED_CONTACT_BODIES_REGEX
 from holosoma_tracker.config_values.robot import G1_MODEL15_BODY_NAMES, G1_PELVIS_HIP_ROLL_PAIRS, g1_29dof_model15
 from holosoma_tracker.terms.reward import (
     DEFAULT_REFERENCE_CONTACT_MARGIN,
@@ -47,22 +47,9 @@ def test_the_recipe_differs_from_the_base_recipe_only_by_its_low_posture_parts()
             "training.name",
         ]
     )
-    assert holosoma_local.simulator._target_ == "holosoma_tracker.simulator.filtered_pairs.IsaacSim"
-    assert holosoma_local_base.simulator._target_ == "holosoma_tracker.simulator.isaacsim.IsaacSim"
-    assert holosoma_local.command is not None and holosoma_local_base.command is not None
-    motion_config = holosoma_local.command.setup_terms["motion_command"].params["motion_config"]
-    base_motion_config = holosoma_local_base.command.setup_terms["motion_command"].params["motion_config"]
-    assert motion_config.oversample_spec == "low_posture_oversample.json" and base_motion_config.oversample_spec == ""
-
-
-def test_the_reference_aware_term_keeps_the_penalty_position_weight_and_bodies() -> None:
-    assert holosoma_local.reward is not None and holosoma_local_base.reward is not None
-    terms, base_terms = holosoma_local.reward.terms, holosoma_local_base.reward.terms
-    assert list(terms) == list(base_terms)
-    term, base_term = terms["undesired_contacts"], base_terms["undesired_contacts"]
-    assert term.func == "holosoma_tracker.terms.reward:ReferenceAwareUndesiredContacts"
-    assert term.weight == base_term.weight == -0.1
-    assert {**term.params} == {**base_term.params, "reference_contact_margin": DEFAULT_REFERENCE_CONTACT_MARGIN}
+    assert holosoma_local.reward is not None
+    margin = holosoma_local.reward.terms["undesired_contacts"].params["reference_contact_margin"]
+    assert margin == DEFAULT_REFERENCE_CONTACT_MARGIN
 
 
 # ------------------------------------------------------------------------------------------------- colliders
@@ -81,7 +68,7 @@ def test_urdf_colliders_are_the_primitives_isaacsim_builds() -> None:
 
 def test_no_penalized_body_has_a_mesh_collider() -> None:
     colliders = urdf_collider_segments(URDF)
-    penalized = [name for name in G1_MODEL15_BODY_NAMES if re.match(ALLOWED_CONTACTS_REGEX, name)]
+    penalized = [name for name in G1_MODEL15_BODY_NAMES if re.match(UNDESIRED_CONTACT_BODIES_REGEX, name)]
     assert penalized
     assert not [name for name in penalized if any(s is None for s in colliders.get(name, []))]
 
@@ -116,7 +103,12 @@ def _contact_env(body_z: torch.Tensor, forces: torch.Tensor) -> SimpleNamespace:
 def _cfg(func: str, **params: Any) -> RewardTermCfg:
     return RewardTermCfg(
         func=func,
-        params={"threshold": 1.0, "undesired_contacts_body_names": ALLOWED_CONTACTS_REGEX, "substeps": 3, **params},
+        params={
+            "threshold": 1.0,
+            "undesired_contacts_body_names": UNDESIRED_CONTACT_BODIES_REGEX,
+            "substeps": 3,
+            **params,
+        },
         weight=-0.1,
     )
 

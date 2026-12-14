@@ -24,3 +24,11 @@ def compare_cells(cells: Iterable[tuple[str, float, float, float]], rel: float) 
             table = False
             notes.append(f"{name}: {got:.4f} vs {want:.4f}")
     return ("exact" if exact else "table" if table else "differs"), notes
+
+
+def verdict_text(result: tuple[str, list[str]] | None) -> tuple[str, bool]:
+    """The report text of a ``compare`` result (``None``: the row is not in expected.json) and whether it passes."""
+    if result is None:
+        return "not in expected.json", True
+    verdict, notes = result
+    return verdict + (" (" + "; ".join(notes[:4]) + ")" if notes else ""), verdict in ("exact", "table")

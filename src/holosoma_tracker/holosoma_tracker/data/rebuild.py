@@ -20,7 +20,7 @@ import sys
 import types
 from collections import Counter
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, cast
 
 import joblib
 import numpy as np
@@ -54,7 +54,6 @@ class RebuildJob:
     item: RebuildInput
     output_path: Path
     fmt: str
-    source_fps: float
     groot_wbc: Path | None
     model_path: Path | None
 
@@ -203,10 +202,10 @@ def qpos_training_arrays(
 
 def _qpos_clip(job: RebuildJob) -> dict[str, motion.Array]:
     with np.load(job.item.path, allow_pickle=False) as archive:
-        if "qpos" not in archive.files or ("fps" not in archive.files and not job.source_fps):
-            raise RuntimeError(f"{job.item.relative}: expected qpos and fps arrays, got {archive.files}")
+        if "qpos" not in archive.files:
+            raise RuntimeError(f"{job.item.relative}: expected a qpos array, got {archive.files}")
         qpos = np.asarray(archive["qpos"])
-        source_fps = float(np.asarray(archive["fps"])) if "fps" in archive.files else job.source_fps
+        source_fps = float(np.asarray(archive["fps"])) if "fps" in archive.files else float(job.source.source_fps)
     return qpos_training_arrays(
         qpos,
         source_fps=source_fps,
@@ -334,9 +333,8 @@ def _groot_release(label: str, checkout: Path) -> GrootReleaseForwardKinematics:
 
 
 def _groot_release_clip(job: RebuildJob) -> dict[str, motion.Array]:
-    if job.groot_wbc is None:
-        raise RuntimeError(f"{job.source.label}: --groot-wbc is required")
-    return _groot_release(job.source.label, job.groot_wbc).training_arrays(job.item.path, name=job.item.clip_id)
+    checkout = cast("Path", job.groot_wbc)  # rebuild() requires --groot-wbc for this method
+    return _groot_release(job.source.label, checkout).training_arrays(job.item.path, name=job.item.clip_id)
 
 
 # --- Holosoma retargeting ---------------------------------------------------------------------------------------------
@@ -406,6 +404,11 @@ def compare(row: dict[str, Any], record: ClipRecord, release_format: str) -> str
     return "differs: hashes" if exact else "not compared"
 
 
+def _listed(name: str) -> set[str]:
+    """The clip ids of the package's clip list ``name`` (none for ``""``)."""
+    return set(read_clip_list(SOURCES_PATH.parent / name)) if name else set()
+
+
 def rebuild(
     *,
     source: str,
@@ -437,7 +440,6 @@ def rebuild(
             raise RuntimeError(f"{source}: pass --groot-wbc, a checkout of {spec.rebuild.repository}")
         check_checkout(spec, groot_wbc)
         items = groot_release_inputs(spec, input_dir)
-    source_fps = float(spec.source_fps)
 
     records: dict[str, ClipRecord] = {}
     release_format = ""
@@ -455,16 +457,13 @@ def rebuild(
             item,
             output / source / f"{split_clip_id(item.clip_id)[1]}.npz",
             fmt,
-            source_fps,
             groot_wbc,
             model_path,
         )
         for item in items
     ]
     rows = sorted(release.map_jobs(_rebuild_one, jobs, workers), key=lambda row: str(row["clip_id"]))
-    listed: set[str] = set()
-    if spec.rebuild.known_differences:
-        listed = set(read_clip_list(SOURCES_PATH.parent / spec.rebuild.known_differences))
+    listed = _listed(spec.rebuild.known_differences)
     outcome: Counter[str] = Counter()
     mismatched: list[str] = []
     for row in rows:
@@ -478,12 +477,8 @@ def rebuild(
     output.mkdir(parents=True, exist_ok=True)
     (output / REBUILD_LOG).write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows), "utf-8")
     absent = set(records) - found
-    unavailable = set()
-    if spec.rebuild.fallback_clips:
-        unavailable = absent & set(read_clip_list(SOURCES_PATH.parent / spec.rebuild.fallback_clips))
-    rejected: set[str] = set()
-    if spec.rebuild.known_rejections:
-        rejected = (absent - unavailable) & set(read_clip_list(SOURCES_PATH.parent / spec.rebuild.known_rejections))
+    unavailable = absent & _listed(spec.rebuild.fallback_clips)
+    rejected = (absent - unavailable) & _listed(spec.rebuild.known_rejections)
     missing = sorted(absent - unavailable - rejected)
     result = {
         "source": source,

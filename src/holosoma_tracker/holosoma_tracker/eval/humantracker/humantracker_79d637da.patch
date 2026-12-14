@@ -162,10 +162,10 @@ index 4b2556b..64e8c2c 100644
  }
 diff --git a/src/humantracker/eval/backends/holosoma_global.py b/src/humantracker/eval/backends/holosoma_global.py
 new file mode 100644
-index 0000000..c91846e
+index 0000000..997e5cc
 --- /dev/null
 +++ b/src/humantracker/eval/backends/holosoma_global.py
-@@ -0,0 +1,400 @@
+@@ -0,0 +1,391 @@
 +"""Holosoma-Global tracker backend for ``eval_parallel_tracker`` (full-body mode).
 +
 +Runs Holosoma-Global exports (a tracker contract of kind ``global`` with the 0.2 s reference frames): one ONNX graph
@@ -237,16 +237,10 @@ index 0000000..c91846e
 +#   POLICY CONSTANTS
 +# ═══════════════════════════════════════════════════════════════════════════
 +
-+# Supported layouts, keyed on the obs dim: the 0.2 s family (9 raw 50 Hz history frames newest-last -- the actor
-+# gathers its 25 Hz taps in-graph -- future 0,2,4,6,8, history init and joint order from the export).
-+_LAYOUTS = {
-+    1501: dict(hist=9, fut=np.array([0, 2, 4, 6, 8])),
-+    # 1502 = the 1501 layout plus one trailing actor_targets term, obs4_pose_validity. The policy was trained
-+    # with the root pose randomly dropped and told so by this flag: 1.0 = a world pose is available
-+    # (root_source=global), 0.0 = none (root_source=local, where delta_root_pos AND the base linear velocity
-+    # are dropped together).
-+    1502: dict(hist=9, fut=np.array([0, 2, 4, 6, 8]), validity=True),
-+}
++# The supported layout, the 0.2 s family: 9 raw 50 Hz history frames newest-last (the actor gathers its 25 Hz taps
++# in-graph) and future offsets 0,2,4,6,8; history init and joint order come from the export. 1502 = 1501 + validity.
++_LAYOUT = dict(hist=9, fut=np.array([0, 2, 4, 6, 8]))
++_OBS_DIMS = (1501, 1502)
 +
 +# Released tracking mode: the full-body (dense) command; the keypoint modes are not released.
 +TRACKING_MODES = tuple(holosoma_contract.TRACKING_MODE_NAMES.values())
@@ -294,13 +288,12 @@ index 0000000..c91846e
 +
 +        inputs = {i.name: i.shape for i in self.session.get_inputs()}
 +        self.obs_dim, self.has_time_step = holosoma_contract.policy_inputs(inputs)
-+        if self.obs_dim not in _LAYOUTS:
-+            raise ValueError(f"policy obs {inputs.get('obs')} not in {sorted(_LAYOUTS)}")
-+        layout = _LAYOUTS[self.obs_dim]
-+        self.hist_frames = layout["hist"]
-+        self.fut_offsets = np.asarray(layout["fut"], dtype=int)
++        if self.obs_dim not in _OBS_DIMS:
++            raise ValueError(f"policy obs {inputs.get('obs')} not in {list(_OBS_DIMS)}")
++        self.hist_frames = _LAYOUT["hist"]
++        self.fut_offsets = np.asarray(_LAYOUT["fut"], dtype=int)
 +        self.out_name = self.session.get_outputs()[0].name
-+        self.has_validity = bool(layout.get("validity", False))
++        self.has_validity = self.obs_dim == 1502
 +
 +        meta = self.session.get_modelmeta().custom_metadata_map
 +        if not holosoma_contract.is_global_export(meta):
@@ -366,8 +359,6 @@ index 0000000..c91846e
 +        self.obs_dim = policy.obs_dim
 +        self.history_init = policy.history_init
 +        self.root_source = policy.root_source
-+        # validity-flag policies: the flag follows the pose source, and with no pose (local) the base linear
-+        # velocity is dropped too, exactly as in training. Without the flag the base linear velocity is always fed.
 +        self.has_validity = policy.has_validity
 +        self.pose_valid = 1.0 if self.root_source == "global" else 0.0
 +        self.zero_linvel = self.has_validity and self.root_source == "local"

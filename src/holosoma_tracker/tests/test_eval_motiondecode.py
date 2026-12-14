@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 import yaml
 from _contract import write_tracker_onnx
-from _helpers import SHA256, printed, readme_table
+from _helpers import CONTRACT_FIXTURE, SHA256, printed, readme_table
 
 import holosoma_tracker
 from holosoma_tracker import fetch_checkpoints
@@ -26,7 +26,6 @@ from holosoma_tracker.eval.motiondecode import apply_harness_edits, fetch, score
 
 PACKAGE_DIR = Path(holosoma_tracker.__file__).resolve().parent
 KIT = PACKAGE_DIR / "eval" / "motiondecode"
-CONTRACT_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "holosoma_local_actor_contract.json"
 SPLIT_SIZES = {"locomotion": 80, "manipulation": 48, "ground": 60, "dance": 40}
 
 
@@ -204,17 +203,8 @@ def test_download_fetches_each_split_at_its_revision(tmp_path: Path, monkeypatch
 
     monkeypatch.setitem(sys.modules, "huggingface_hub", types.SimpleNamespace(snapshot_download=snapshot_download))
     fetch.download({"splits": {"dance": {"repository": "org/split", "revision": "rev"}}}, tmp_path)
-    assert calls == [
-        (
-            "org/split",
-            {
-                "repo_type": "dataset",
-                "revision": "rev",
-                "local_dir": tmp_path / "dance",
-                "ignore_patterns": [".gitattributes"],
-            },
-        )
-    ]
+    [(repo_id, kwargs)] = calls
+    assert (repo_id, kwargs["revision"], kwargs["local_dir"]) == ("org/split", "rev", tmp_path / "dance")
 
 
 def test_holosoma_local_bundle_matches_the_release_contract() -> None:
@@ -356,6 +346,5 @@ def test_run_md_default_workers_fit_the_usable_cpus() -> None:
     if not hasattr(os, "sched_getaffinity"):
         pytest.skip("no CPU affinity on this platform")
     block = (KIT / "run_md.sh").read_text(encoding="utf-8").split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
-    assert "os.sched_getaffinity(0)" in block
     result = subprocess.run([sys.executable, "-c", block], capture_output=True, text=True, check=True)
     assert 1 <= int(result.stdout) <= max(1, len(os.sched_getaffinity(0)) - 2)

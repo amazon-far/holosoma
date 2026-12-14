@@ -13,7 +13,7 @@ import concurrent.futures
 import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import Any, cast
 
 import numpy as np
 import torch
@@ -40,20 +40,6 @@ def _motion_load_workers(num_files: int, configured: int | None = None) -> int:
             local_ranks = 1
         workers = min(32, max(4, cpus // local_ranks))
     return max(1, min(workers, num_files))
-
-
-_Loaded = TypeVar("_Loaded")
-
-
-def _map_motion_files(
-    load_one: Callable[[str], _Loaded], motion_files: list[str], workers_cfg: int | None = None
-) -> list[_Loaded]:
-    """Apply ``load_one`` to every file, preserving input order (threaded unless workers == 1)."""
-    workers = _motion_load_workers(len(motion_files), workers_cfg)
-    if workers <= 1:
-        return [load_one(mf) for mf in motion_files]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(load_one, motion_files))
 
 
 def _clip_fps(fps_value: Any, motion_file: str) -> float:
@@ -244,7 +230,12 @@ class TrackerMultiMotionLoader(MultiMotionLoader):
         )
 
     def _map_motion_files(self, load_one: Callable[[str], Any], motion_files: list[str]) -> list[Any]:
-        return _map_motion_files(load_one, motion_files, self._load_workers)
+        """``load_one`` of every file, in order, on ``_motion_load_workers`` threads (serially for one)."""
+        workers = _motion_load_workers(len(motion_files), self._load_workers)
+        if workers <= 1:
+            return [load_one(mf) for mf in motion_files]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(load_one, motion_files))
 
     def _load_clip_list(
         self, motion_files: list[str], robot_body_names: list[str], robot_joint_names: list[str], device: str

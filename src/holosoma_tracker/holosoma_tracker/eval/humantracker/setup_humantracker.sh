@@ -1,22 +1,11 @@
 #!/usr/bin/env bash
-# Set up the HumanTracker harness for the Holosoma board on one Linux x86-64 machine (CPU is enough).
+# Set up the HumanTracker harness for the Holosoma board on one Linux x86-64 machine (CPU is enough). Every pin is read
+# from contract.json next to this script and every step is idempotent; README.md ("HumanTracker") lists the steps.
+# SKIP_SONIC=1 skips the SONIC download.
 #
 #   bash setup_humantracker.sh [target dir]        (default: ./HumanTracker)
 #
-# Steps, each idempotent; every pin is read from contract.json next to this script:
-#   1. clone github.com/GalaxyGeneralRobotics/HumanTracker at the pinned commit, apply
-#      humantracker_79d637da.patch (the holosoma_local / holosoma_global backends and the runner) and copy in
-#      holosoma_contract.py, the contract reader the backends import;
-#   2. uv sync --frozen (the upstream lock file; Python 3.12);
-#   3. download the test split (motions/) of the HumanTracker dataset at the pinned revision into <target>/ht_data
-#      and check test.json, the scene/robot MJCF and the HumanScore weights by sha256;
-#   4. download the SONIC release and v1.1 encoder/decoder pairs from nvidia/GEAR-SONIC into
-#      <target>/checkpoints/sonic/{release,v1_1} and check them (SKIP_SONIC=1 skips this).
-#
-# Requires git, uv and python3. Afterwards, from <target> (see README.md for every row):
-#   POLICIES="holosoma_local=holosoma_local:/path/to/holosoma_local.onnx" \
-#     .venv/bin/python run_holosoma_benchmark.py --out outputs/board
-#   python -m holosoma_tracker.eval.humantracker.aggregate outputs/board --check
+# Requires git, uv and python3. Then run and score the board as README.md shows.
 set -euo pipefail
 
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

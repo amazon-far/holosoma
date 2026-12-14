@@ -37,11 +37,8 @@ class TrackerMotionConfigBase(MotionConfig):
 
 @dataclass(frozen=True)
 class FailureAdaptiveSamplerConfig:
-    """The failure-adaptive reset sampler (``holosoma_tracker.command.sampler``) of both tracker commands, its pool size
-    and ``GlobalMotionCommand``'s schedule (the ``*_interval_steps``). Intervals are counted in environment (control)
-    steps: with ``num_steps_per_env`` steps per PPO iteration, an interval of ``k * num_steps_per_env`` is ``k``
-    iterations.
-    """
+    """The failure-adaptive reset sampler (``holosoma_tracker.command.sampler``) of both tracker commands and its pool
+    size."""
 
     bin_size_frames: int = 50
     """Frames per sampling bin."""
@@ -60,15 +57,6 @@ class FailureAdaptiveSamplerConfig:
 
     active_pool_size: int = 1024
     """Motions in the active pool that resets are drawn from (all motions if the corpus is smaller)."""
-
-    pool_resample_interval_steps: int = 6000
-    """Environment steps between active-pool redraws."""
-
-    probability_refresh_interval_steps: int = 24
-    """Environment steps between refreshes of the sampling distribution."""
-
-    counter_sync_interval_steps: int = 4800
-    """Environment steps between cross-rank averaging of the counters (multi-GPU only)."""
 
     def __post_init__(self) -> None:
         if self.active_pool_size < 1 or self.bin_size_frames < 1 or self.pre_failure_window_frames < 1:
@@ -139,6 +127,16 @@ class GlobalMotionConfig(TrackerMotionConfigBase):
     failure_adaptive_sampler: FailureAdaptiveSamplerConfig | None = None
     """Failure-adaptive reset sampler over the clips in ``motion_dir`` (every ``*.npz``, sorted by name). Takes
     precedence over ``use_adaptive_timesteps_sampler``."""
+
+    pool_resample_interval_steps: int = 6000
+    """Environment steps between the sampler's active-pool redraws. The sampler intervals count environment (control)
+    steps: with ``num_steps_per_env`` steps per PPO iteration, ``k * num_steps_per_env`` is ``k`` iterations."""
+
+    probability_refresh_interval_steps: int = 24
+    """Environment steps between refreshes of the sampling distribution."""
+
+    counter_sync_interval_steps: int = 4800
+    """Environment steps between cross-rank averages of the sampler counters (multi-GPU only)."""
 
     oversample_spec: str = ""
     """Oversampling spec of the sampler's active-pool draw (``holosoma_tracker.command.oversample``): a JSON file, or

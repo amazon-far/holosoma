@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -116,30 +117,22 @@ def test_observation_names_must_match_the_layout() -> None:
         parse_tracker_contract(metadata)
 
 
-def test_term_dims_must_match_their_kind() -> None:
-    metadata = _metadata()
+@pytest.mark.parametrize(
+    ("kind", "term_index", "field", "change", "match"),
+    [
+        ("local", 0, "dim", lambda dim: dim + 1, "declares dim"),
+        ("global", -1, "kind", lambda _: "unknown_kind", "unsupported kind"),
+        ("local", 1, "frames", lambda _: [0, 1, 2, 3, 4], "share one frames list"),
+    ],
+    ids=["dim_of_its_kind", "known_kind", "one_frames_list"],
+)
+def test_a_target_term_must_be_valid(kind: str, term_index: int, field: str, change: Any, match: str) -> None:
+    metadata = _metadata(kind)
     layout = json.loads(metadata[LAYOUT_KEY])
-    layout[1]["terms"][0]["dim"] += 1
+    term = layout[1]["terms"][term_index]
+    term[field] = change(term[field])
     metadata[LAYOUT_KEY] = json.dumps(layout)
-    with pytest.raises(ValueError, match="declares dim"):
-        parse_tracker_contract(metadata)
-
-
-def test_an_unknown_term_kind_is_rejected() -> None:
-    metadata = _metadata("global")
-    layout = json.loads(metadata[LAYOUT_KEY])
-    layout[1]["terms"][-1]["kind"] = "unknown_kind"
-    metadata[LAYOUT_KEY] = json.dumps(layout)
-    with pytest.raises(ValueError, match="unsupported kind"):
-        parse_tracker_contract(metadata)
-
-
-def test_reference_terms_share_one_frames_list() -> None:
-    metadata = _metadata()
-    layout = json.loads(metadata[LAYOUT_KEY])
-    layout[1]["terms"][1]["frames"] = [0, 1, 2, 3, 4]
-    metadata[LAYOUT_KEY] = json.dumps(layout)
-    with pytest.raises(ValueError, match="share one frames list"):
+    with pytest.raises(ValueError, match=match):
         parse_tracker_contract(metadata)
 
 

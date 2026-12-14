@@ -985,7 +985,6 @@ class MotionCommand(CommandTermBase):
         # ------------------------------------------------------------
         # if episode_length_buf == 0, use robot_root_pos_w and robot_root_quat_w as reference body.
         # else, use configured reference body as reference body.
-        # The motion side does the same, unless motion_root_anchor_on_episode_start is off.
         use_root = (self._env.episode_length_buf == 0).unsqueeze(1).float()
 
         if self.motion_root_anchor_on_episode_start:
@@ -1003,20 +1002,16 @@ class MotionCommand(CommandTermBase):
         robot_ref_pos_w_expanded = robot_ref_pos_w[:, None, :].expand(-1, num_bodies, -1)
         robot_ref_quat_w_expanded = robot_ref_quat_w[:, None, :].expand(-1, num_bodies, -1)
 
-        ## 1.2 compute the relative body poses
-        delta_quat_w = yaw_quat(
-            quat_mul(robot_ref_quat_w_expanded, quat_inverse(ref_quat_w_expanded, w_last=True), w_last=True),
-            w_last=True,
-        )
-        ### 1.2.1 body_quat_relative_w
-        self.body_quat_relative_w = quat_mul(delta_quat_w, self.body_quat_w, w_last=True)
-        ### 1.2.2 body_pos_relative_w
+        ## 1.2 compute the relative body poses, anchored at the robot anchor's xy and the reference anchor's height
         delta_pos_w_height = ref_pos_w_expanded - robot_ref_pos_w_expanded
         delta_pos_w_height[..., :2] = 0.0  # adjusting for height differences
-        self.body_pos_relative_w = (
-            robot_ref_pos_w_expanded
-            + delta_pos_w_height
-            + quat_apply(delta_quat_w, self.body_pos_w - ref_pos_w_expanded, w_last=True)
+        self.body_pos_relative_w, self.body_quat_relative_w = anchor_reference_bodies(
+            robot_ref_pos_w_expanded + delta_pos_w_height,
+            robot_ref_quat_w_expanded,
+            ref_pos_w_expanded,
+            ref_quat_w_expanded,
+            self.body_pos_w,
+            self.body_quat_w,
         )
 
     @property
@@ -1631,6 +1626,24 @@ class MotionCommand(CommandTermBase):
             assert name in b_names, f"The specified name ({name}) doesn't exist: {b_names}"
             indexes.append(b_names.index(name))
         return torch.tensor(indexes, dtype=torch.long, device=device)
+
+
+def anchor_reference_bodies(
+    anchor_pos: torch.Tensor,
+    robot_anchor_quat: torch.Tensor,
+    ref_anchor_pos: torch.Tensor,
+    ref_anchor_quat: torch.Tensor,
+    body_pos: torch.Tensor,
+    body_quat: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Reference body poses ``body_pos`` / ``body_quat`` moved from the reference anchor onto the robot anchor: rotated
+    by the yaw from ``ref_anchor_quat`` to ``robot_anchor_quat`` and placed at ``anchor_pos`` (all ``xyzw``, broadcast
+    over the bodies)."""
+    delta_quat = yaw_quat(
+        quat_mul(robot_anchor_quat, quat_inverse(ref_anchor_quat, w_last=True), w_last=True), w_last=True
+    )
+    body_pos_anchored = anchor_pos + quat_apply(delta_quat, body_pos - ref_anchor_pos, w_last=True)
+    return body_pos_anchored, quat_mul(delta_quat, body_quat, w_last=True)
 
 
 def get_motion_command(env: PolicyTask) -> MotionCommand:

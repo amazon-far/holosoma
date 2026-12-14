@@ -36,6 +36,10 @@ def _labels(value: str | None) -> set[str] | None:
     return None if value is None else {label.strip() for label in value.split(",") if label.strip()}
 
 
+def _clip_list(value: str) -> list[str]:
+    return read_clip_list(Path(value))
+
+
 def _workers(value: int) -> int:
     return (os.cpu_count() or 1) if value <= 0 else value
 
@@ -47,7 +51,7 @@ def _build(args: argparse.Namespace) -> dict[str, object]:
         source_dirs=_source_dirs(args.source_dir),
         output=args.output,
         fmt=args.format,
-        only=None if args.only is None else read_clip_list(args.only),
+        only=args.only,
         resume=args.resume,
         hashes_only=args.hashes_only,
         workers=_workers(args.workers),
@@ -65,7 +69,7 @@ def _expand(args: argparse.Namespace) -> dict[str, object]:
     return release.expand_release(
         args.release,
         args.output,
-        clip_ids=None if args.only is None else read_clip_list(args.only),
+        clip_ids=args.only,
         sources=_labels(args.sources),
         skip_existing=args.skip_existing,
         workers=_workers(args.workers),
@@ -80,7 +84,7 @@ def _rebuild(args: argparse.Namespace) -> dict[str, object]:
         output=args.output,
         fmt=args.format,
         release_dir=args.release,
-        only=None if args.only is None else read_clip_list(args.only),
+        only=args.only,
         groot_wbc=args.groot_wbc,
         workers=_workers(args.workers),
         model_path=args.model,
@@ -101,7 +105,7 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--source-dir", action="append", default=[], metavar="SOURCE=DIR", help="repeat per source")
     build.add_argument("--output", type=Path, required=True)
     build.add_argument("--format", choices=motion.FORMATS, default="compact")
-    build.add_argument("--only", type=Path, help="build only the clips of this list")
+    build.add_argument("--only", type=_clip_list, help="build only the clips of this list")
     build.add_argument("--resume", action="store_true", help="continue an interrupted build in --output")
     build.add_argument("--hashes-only", action="store_true", help="write the catalog and hashes but no clip files")
     build.add_argument("--max-position-error", type=float, default=release.DEFAULT_MAX_POSITION_ERROR_M, help="m")
@@ -115,7 +119,7 @@ def build_parser() -> argparse.ArgumentParser:
     expand = commands.add_parser("expand", help="compact release -> Holosoma motion NPZs")
     expand.add_argument("release", type=Path)
     expand.add_argument("output", type=Path)
-    expand.add_argument("--only", type=Path, help="expand only the clips of this list")
+    expand.add_argument("--only", type=_clip_list, help="expand only the clips of this list")
     expand.add_argument("--sources", help="comma-separated sources to expand")
     expand.add_argument("--skip-existing", action="store_true")
     expand.set_defaults(handler=_expand)
@@ -131,7 +135,7 @@ def build_parser() -> argparse.ArgumentParser:
     remake.add_argument("--output", type=Path, required=True)
     remake.add_argument("--format", choices=motion.FORMATS, default="dense", help="write training files or compact")
     remake.add_argument("--release", type=Path, help="release directory whose catalog the clips are compared with")
-    remake.add_argument("--only", type=Path, help="rebuild only the clips of this list")
+    remake.add_argument("--only", type=_clip_list, help="rebuild only the clips of this list")
     remake.add_argument("--groot-wbc", type=Path, help="GR00T-WholeBodyControl checkout (Bones-seed only)")
     remake.set_defaults(handler=_rebuild)
 

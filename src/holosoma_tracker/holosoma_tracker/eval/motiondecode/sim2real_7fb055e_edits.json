@@ -305,11 +305,8 @@
     "",
     "",
     "class _HolosomaGlobalHistory(Observation):",
-    "    \"\"\"Zero-padded proprio history, as Holosoma-Global trains and deploys.",
-    "",
-    "    The deque starts empty each reset and is front-padded with zeros until it",
-    "    fills (SONIC's history fills with the first value instead, so it is not",
-    "    reused here).\"\"\"",
+    "    \"\"\"Zero-padded proprio history, as Holosoma-Global trains and deploys: the deque starts empty each reset and",
+    "    is front-padded with zeros until it fills.\"\"\"",
     "",
     "    def __init__(self, history_length: int = 10, **kwargs):",
     "        super().__init__(**kwargs)",
@@ -514,7 +511,7 @@
     "    def compute(self) -> np.ndarray:",
     "        return self.select.copy()"
    ],
-   "sha256_after": "d8954dd8543be94b9f8506cef83afc05e63ef612fb2eda5e37abeaa19e34143c"
+   "sha256_after": "bdf5611cd321b19f646da755709735b149e3d769a882f0c8a016152d1fa245b2"
   },
   "sim2real/rl_policy/observations/holosoma_local.py": {
    "new": true,
@@ -787,8 +784,7 @@
       "                \"robot_qvel\": np.asarray(self.sim.mj_data.qvel, dtype=np.float32).copy(),",
       "                \"command_application_time\": self._command_application_time,",
       "                \"motion_qpos\": self._motion_qpos(motion_data),",
-      "                # The PD target the policy commanded this tick, which the measured state does not",
-      "                # give. Additive: it only appears in runs that already asked for --trajectory-output.",
+      "                # The PD target the policy commanded this tick.",
       "                \"commanded_q_target\": np.asarray(self.sim.cmd_q, dtype=np.float32).copy(),"
      ]
     },
@@ -877,7 +873,7 @@
      ]
     }
    ],
-   "sha256_after": "8cd3f88889bafb46a5f555f310a1924c124ef044b1fc3aedfeb07097ac23b272"
+   "sha256_after": "150c5d85c4862315e067d8baacb630f047a25f9402613c101fa39ad7251f1885"
   }
  }
 }

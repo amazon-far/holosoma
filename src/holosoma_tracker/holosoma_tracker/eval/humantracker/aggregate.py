@@ -26,10 +26,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING or __package__:
-    from holosoma_tracker.eval.verdict import compare_cells
+    from holosoma_tracker.eval.verdict import compare_cells, verdict_text
 else:  # run as a file: the shared verdict rule is in the parent directory
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from verdict import compare_cells
+    from verdict import compare_cells, verdict_text
 
 KIT_DIR = Path(__file__).resolve().parent
 CONTRACT_PATH = KIT_DIR / "contract.json"
@@ -141,12 +141,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     for label in labels:
         measured = board(load_rows(args.results / f"{label}.json", count))
         measured_all[label] = measured
-        verdict = "not in expected.json"
-        if label in spec["rows"]:
-            verdict, notes = compare(measured, spec["rows"][label]["groups"], spec)
-            ok &= verdict in ("exact", "table")
-            if notes:
-                verdict += " (" + "; ".join(notes[:4]) + ")"
+        expected = spec["rows"].get(label)
+        verdict, passed = verdict_text(None if expected is None else compare(measured, expected["groups"], spec))
+        ok &= passed
         if label in contract["published_checks"]:
             passed, notes = check_published(measured, contract, label)
             ok &= passed

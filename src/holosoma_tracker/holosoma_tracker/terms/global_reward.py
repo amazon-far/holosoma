@@ -10,30 +10,28 @@ from typing import Any
 
 import torch
 
-from holosoma.managers.command.terms.wbt import MotionCommand, get_motion_command
+from holosoma.managers.command.terms.wbt import MotionCommand, anchor_reference_bodies, get_motion_command
 from holosoma.managers.reward.terms.wbt import body_error_exp
-from holosoma.utils.rotations import quat_apply, quat_error_magnitude, quat_inverse, quat_mul, yaw_quat
+from holosoma.utils.rotations import quat_error_magnitude
 
 
 def _anchored_reference_bodies(motion_command: MotionCommand) -> tuple[torch.Tensor, torch.Tensor]:
-    """Reference body poses re-anchored onto the robot's current root.
-
-    The reference is rotated by the yaw difference between the robot and reference anchors and
-    translated so that its anchor sits at the robot anchor's horizontal position (keeping the
-    reference height). Unlike ``body_pos_relative_w``, which is refreshed in the command step, this
-    is evaluated at reward time against the current robot root.
-    """
+    """Reference body poses re-anchored onto the robot's current root (``anchor_reference_bodies``): at the robot
+    anchor's horizontal position and the reference anchor's height. Unlike ``body_pos_relative_w``, which is refreshed
+    in the command step, this is evaluated at reward time against the current robot root."""
     ref_root_pos = motion_command.ref_pos_w
     num_bodies = motion_command.body_pos_w.shape[1]
     robot_root_quat = motion_command.robot_ref_quat_w[:, None, :].expand(-1, num_bodies, -1)
     ref_root_quat = motion_command.ref_quat_w[:, None, :].expand(-1, num_bodies, -1)
-    delta_quat = yaw_quat(quat_mul(robot_root_quat, quat_inverse(ref_root_quat, w_last=True), w_last=True), w_last=True)
     anchor = torch.cat((motion_command.robot_ref_pos_w[:, :2], ref_root_pos[:, 2:3]), dim=-1)
-    body_pos = anchor[:, None, :] + quat_apply(
-        delta_quat, motion_command.body_pos_w - ref_root_pos[:, None, :], w_last=True
+    return anchor_reference_bodies(
+        anchor[:, None, :],
+        robot_root_quat,
+        ref_root_pos[:, None, :],
+        ref_root_quat,
+        motion_command.body_pos_w,
+        motion_command.body_quat_w.contiguous(),
     )
-    body_quat = quat_mul(delta_quat, motion_command.body_quat_w.contiguous(), w_last=True)
-    return body_pos, body_quat
 
 
 def motion_anchored_body_position_error_exp(

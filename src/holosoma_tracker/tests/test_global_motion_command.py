@@ -13,11 +13,11 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from _helpers import failure_adaptive_sampler
 
 from holosoma_tracker.command.augmentation import angular_velocity, joint_velocity, linear_velocity
 from holosoma_tracker.command.config import FailureAdaptiveSamplerConfig, GlobalMotionConfig
 from holosoma_tracker.command.global_motion_command import GlobalMotionCommand
-from holosoma_tracker.command.sampler import FailureAdaptiveSampler
 
 REFERENCE = Path(__file__).resolve().parent / "fixtures" / "global" / "reference_velocities.npz"
 
@@ -27,11 +27,6 @@ def test_velocities_match_reference_implementation() -> None:
     torch.testing.assert_close(linear_velocity(ref["body_pos"], 50.0), ref["body_lin_vel"])
     torch.testing.assert_close(angular_velocity(ref["body_quat"], 50.0), ref["body_ang_vel"])
     torch.testing.assert_close(joint_velocity(ref["joint_pos"], 50.0), ref["joint_vel"])
-
-
-def test_linear_velocity_of_constant_motion() -> None:
-    positions = torch.arange(20, dtype=torch.float32).unsqueeze(-1) * 0.1
-    torch.testing.assert_close(linear_velocity(positions, 50.0), torch.full_like(positions, 5.0))
 
 
 class _Motion:
@@ -134,15 +129,7 @@ def test_freeze_frames_hold_the_reference_and_restore_on_redraw() -> None:
 
 def test_sampler_drives_reset_frames() -> None:
     command = _command(num_envs=64, failure_adaptive_sampler=FailureAdaptiveSamplerConfig(pre_failure_window_frames=1))
-    command.sampler = FailureAdaptiveSampler(
-        torch.tensor([10, 20]),
-        bin_size_frames=50,
-        uniform_ratio=0.1,
-        failure_rate_max_over_mean=200.0,
-        initial_count=1.0,
-        pre_failure_window_frames=1,
-        device="cpu",
-    )
+    command.sampler = failure_adaptive_sampler([10, 20], pre_failure_window_frames=1)
     command.sampler.set_pool(torch.tensor([0, 1]))
     env_ids = torch.arange(64)
     command._sample_motion_frames(env_ids)

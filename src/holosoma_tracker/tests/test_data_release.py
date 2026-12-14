@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from _helpers import yaw_pitch_quaternions
 from scipy.ndimage import gaussian_filter1d
 
 pytest.importorskip("mujoco", reason="the corpus tools need MuJoCo (holosoma-tracker[data])")
@@ -23,12 +24,6 @@ def g1() -> kinematics.G1Kinematics:
     return kinematics.G1Kinematics()
 
 
-def _quat_from_yaw_pitch(yaw: motion.Array, pitch: motion.Array) -> motion.Array:
-    qz = np.stack((np.cos(yaw / 2), np.zeros_like(yaw), np.zeros_like(yaw), np.sin(yaw / 2)), axis=-1)
-    qy = np.stack((np.cos(pitch / 2), np.zeros_like(pitch), np.sin(pitch / 2), np.zeros_like(pitch)), axis=-1)
-    return kinematics.quaternion_multiply(qz, qy)
-
-
 def _largest_component_positive(quaternions: motion.Array) -> motion.Array:
     index = np.argmax(np.abs(quaternions), axis=-1)[..., None]
     return np.where(np.take_along_axis(quaternions, index, axis=-1) < 0, -quaternions, quaternions)
@@ -42,7 +37,7 @@ def _training_clip(
     time = np.arange(frames) / motion.FPS
     qpos = np.zeros((frames, motion.QPOS_DIMS))
     qpos[:, :3] = np.array([0.3, -0.2, 0.78]) + 0.05 * np.sin(time[:, None] * np.array([1.0, 2.0, 3.0]))
-    qpos[:, 3:7] = _quat_from_yaw_pitch(rng.uniform(-np.pi, np.pi) + 2.5 * time, 0.1 * np.sin(time))
+    qpos[:, 3:7] = yaw_pitch_quaternions(rng.uniform(-np.pi, np.pi) + 2.5 * time, 0.1 * np.sin(time))
     phases = rng.uniform(0, 2 * np.pi, len(motion.JOINT_NAMES))
     qpos[:, 7:] = 0.25 * np.sin(2 * np.pi * 0.7 * time[:, None] + phases)
     joint_pos = qpos.astype(np.float32)
@@ -104,7 +99,7 @@ def test_the_corpus_joint_list_is_the_core_g1_dof_list() -> None:
 def test_kinematics_root_and_fingerprint(g1: kinematics.G1Kinematics) -> None:
     qpos = np.zeros((3, motion.QPOS_DIMS))
     qpos[:, :3] = [[0.0, 0.0, 0.8], [1.0, 2.0, 0.7], [-3.0, 0.5, 0.75]]
-    qpos[:, 3:7] = _quat_from_yaw_pitch(np.array([0.0, 1.0, -2.0]), np.array([0.0, 0.2, -0.1]))
+    qpos[:, 3:7] = yaw_pitch_quaternions(np.array([0.0, 1.0, -2.0]), np.array([0.0, 0.2, -0.1]))
     positions, quaternions = g1.forward(qpos)
     np.testing.assert_allclose(positions[:, 0], qpos[:, :3], atol=1e-12)
     np.testing.assert_allclose(quaternions[:, 0], qpos[:, 3:7], atol=1e-12)
@@ -127,7 +122,7 @@ def test_velocity_convention_matches_its_reference_definitions() -> None:
 
     rate = 1.5
     yaw = rate * np.arange(60) / motion.FPS
-    quaternions = _quat_from_yaw_pitch(yaw, np.zeros_like(yaw))[:, None]
+    quaternions = yaw_pitch_quaternions(yaw)[:, None]
     angular = kinematics.angular_velocity(quaternions, motion.FPS)
     np.testing.assert_allclose(angular[:-9, 0], [[0.0, 0.0, rate]] * 51, atol=1e-9)
     flipped = quaternions.copy()

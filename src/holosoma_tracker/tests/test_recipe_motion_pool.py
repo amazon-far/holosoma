@@ -102,6 +102,13 @@ def test_recipient_regex_matches_locomotion_clip_names() -> None:
 # ---------------------------------------------------------------------------------------------------- sampler
 
 
+def test_clips_split_into_bins_of_bin_size_frames() -> None:
+    sampler = _sampler([120, 50, 1])
+    assert sampler.bins_per_motion.tolist() == [3, 1, 1]
+    assert sampler.bin_frame_counts.tolist() == [50, 50, 20, 50, 1]
+    assert sampler.bin_motion_ids.tolist() == [0, 0, 0, 1, 2]
+
+
 def test_corpus_distribution_does_not_favour_long_clips() -> None:
     sampler = _sampler([100, 50, 120])
     # Bins of 50 frames: [50, 50], [50], [50, 50, 20]; each clip scores the mean frame count of its bins.

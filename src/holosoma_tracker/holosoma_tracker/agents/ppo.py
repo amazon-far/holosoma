@@ -309,9 +309,7 @@ class TrackerPPO(PPO):
         return {_LOSS_NAMES.get(name, name): float(value) for name, value in zip(names, means, strict=False)}
 
     def _reduce_parameters(self) -> None:
-        """The core gradient all-reduce with non-finite gradient elements zeroed before it (and after it, should the sum
-        overflow), as the released multi-GPU run trained: the rest of that rank's gradient is still averaged over every
-        rank."""
+        """The core gradient all-reduce, with non-finite gradient elements zeroed before and after it."""
         grads = [parameter.grad for parameter in self._trained_parameters if parameter.grad is not None]
         for grad in grads:
             grad.nan_to_num_(nan=0.0, posinf=0.0, neginf=0.0)

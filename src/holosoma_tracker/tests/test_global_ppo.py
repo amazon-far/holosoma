@@ -1,4 +1,4 @@
-"""``GlobalPPO`` checkpoint loading (``checkpoint_load_mode``: resume or warm start), its loss and its saved config."""
+"""``GlobalPPO`` checkpoint loading (``checkpoint_load_mode``: resume or warm start) and its saved config."""
 
 from __future__ import annotations
 
@@ -95,8 +95,7 @@ def test_warm_start_starts_a_new_run(tmp_path: Path, load_optimizer: bool) -> No
 
 @pytest.mark.parametrize("pose_validity_input", [False, True], ids=["mocap", "super_odometry"])
 def test_a_saved_run_reloads_its_transformer(tmp_path: Path, pose_validity_input: bool) -> None:
-    """A checkpoint's saved config reloads as ``GlobalPPOConfig`` with its own ``TransformerConfig``, so the actor
-    accepts the run's observation (1502-D with the pose-validity input)."""
+    """A checkpoint's saved config reloads as ``GlobalPPOConfig`` with its own ``TransformerConfig``."""
     algo = holosoma_global.algo
     assert isinstance(algo, GlobalPPOAlgoConfig)
     transformer = replace(algo.config.transformer, pose_validity_input=pose_validity_input)
@@ -107,5 +106,4 @@ def test_a_saved_run_reloads_its_transformer(tmp_path: Path, pose_validity_input
 
     config = reloaded.algo.config
     assert isinstance(config, GlobalPPOConfig)
-    assert config.transformer == transformer
     assert config == experiment.algo.config

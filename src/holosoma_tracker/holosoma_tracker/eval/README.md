@@ -50,9 +50,8 @@ Linux x86-64, `git`, `uv`, `curl` and `python3`. From the repository root:
 2. from commit `73b3bec1d4a95c49ed61888a6cf6d59263243f6b` of the same repository: `sim2real/utils/root_metrics.py`
    (endpoint root error), `scripts/tracking_experiment/manifests/motiondecode.json` (the split manifest), and its
    scorer `compute_tracking_metrics.py`, copied to `compute_tracking_metrics_md.py`;
-3. our `sim2real_7fb055e_edits.json`, applied by `apply_harness_edits.py` (its `about` field lists every change;
-   each edit names a range of upstream lines by number and the lines we put there, so the file carries only our
-   text, and every file is checked by sha256 before and after): the `g1-model15` robot (the Model 15 limits,
+3. our `sim2real_7fb055e_edits.json`, applied by `apply_harness_edits.py` (its docstring describes the format; the
+   file's `about` field lists every change): the `g1-model15` robot (the Model 15 limits,
    armature and friction of `holosoma_tracker/robots/g1_model15.yaml`, which the script copies in, with the plant
    MJCF pinned to `hf://elijahgalahad/g1_xmls@a57ffbdfc0a9379a781f37f4513a82b92ea93591/g1-mode_13_15.xml`), the
    Holosoma-Local and Holosoma-Global observation adapters, the scorer switch `WBT_MD_ORI_TERMINATION`, and the
@@ -116,8 +115,8 @@ when its output is already in place and checked.
    contract reader the backends import, is copied in;
 2. `uv sync --frozen` on the upstream lock file;
 3. the test split of the HumanTracker dataset at revision `e93959fe6d898fbe91da0e9000cffd5c71c2c5f0`, with
-   `test.json` (sha256 `fdfb77ef7fce280658f61070722c1a241df1d84ec214a58a4dcb006a743364d2`, 2,500 clips), the scene
-   and robot MJCF and the HumanScore weights `storage/checkpoints/reward_model/best.pt` checked by sha256;
+   `test.json` (2,500 clips), the scene and robot MJCF and the HumanScore weights
+   `storage/checkpoints/reward_model/best.pt` checked by sha256 against `contract.json`;
 4. the SONIC release and v1.1 encoder/decoder pairs from `nvidia/GEAR-SONIC` at
    `9c0ff22b4ffec27c5392e8e284eb2f2df7a5b4e2`, checked by sha256.
 
@@ -219,5 +218,3 @@ The kit downloads, and does not include, the following; each stays under its own
   (https://huggingface.co/datasets/CMRobot/MotionDecode), ChingMu Dataset Access Terms: non-commercial research use,
   attribution required.
 - HumanTracker dataset and HumanScore weights: Apache-2.0.
-- The sim2real harness (https://github.com/EGalahad/sim2real): no license published; you fetch it yourself at the
-  pinned commits, and the kit ships only our edits to it.

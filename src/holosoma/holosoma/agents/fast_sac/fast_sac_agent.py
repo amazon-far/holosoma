@@ -1063,14 +1063,17 @@ class FastSACAgent(BaseAlgo):
 
         # Restore original training state
         if was_training:
-            self.actor.train()
-            if self.obs_normalization:
-                self.obs_normalizer.train()
+            self._train_mode()
 
     def _eval_mode(self) -> None:
         self.actor.eval()
         if self.obs_normalization:
             self.obs_normalizer.eval()
+
+    def _train_mode(self) -> None:
+        self.actor.train()
+        if self.obs_normalization:
+            self.obs_normalizer.train()
 
     @torch.no_grad()
     def evaluate_policy(self, max_eval_steps: int | None = None) -> None:

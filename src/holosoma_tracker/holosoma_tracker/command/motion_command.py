@@ -12,7 +12,6 @@ distributions are refreshed from the counters, the counters are averaged across 
 
 from __future__ import annotations
 
-import dataclasses
 from typing import Any
 
 import torch
@@ -33,7 +32,7 @@ from holosoma_tracker.command.oversample import clip_prior
 from holosoma_tracker.command.rolling_pool import RollingMotionPool
 from holosoma_tracker.command.sampler import FailureAdaptiveSampler
 
-COUNTER_STATE_VERSION = 1
+COUNTER_STATE_VERSION = 2
 
 
 class TrackerMotionCommand(TrackerMotionCommandBase):
@@ -43,14 +42,12 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
     # TrackerManager refreshes the relative body targets once the reset scene is written.
     refresh_targets_on_reset = False
 
+    motion_config_class = TrackerMotionConfig
+
     def __init__(self, cfg: Any, env: Any) -> None:
-        raw = cfg.params["motion_config"]
-        motion_config = TrackerMotionConfig(**raw) if isinstance(raw, dict) else raw
-        if not isinstance(motion_config, TrackerMotionConfig):
-            raise TypeError(f"{type(self).__name__} needs a TrackerMotionConfig, got {type(motion_config).__name__}")
-        if motion_config.use_adaptive_timesteps_sampler:
+        super().__init__(cfg, env)
+        if self.motion_cfg.use_adaptive_timesteps_sampler:
             raise ValueError("use_adaptive_timesteps_sampler must be False: the command draws with its corpus sampler")
-        super().__init__(dataclasses.replace(cfg, params={**cfg.params, "motion_config": motion_config}), env)
         self._rolling_pool: RollingMotionPool | None = None
 
     # ------------------------------------------------------------------ setup
@@ -187,8 +184,7 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
         self.motion_ids[env_ids] = slots
         start_idx = self.motion.motion_start_idx[slots]
         self.time_steps[env_ids] = start_idx + local_steps
-        # A reset may start on its clip's last frame: an end index past the clip keeps the hook's last-frame clamp off,
-        # so only its start-at-first-frame draw applies (as the released checkpoints trained).
+        # ``end_idx + 1`` lets a reset start on the clip's last frame; only the start-at-first-frame draw applies.
         self._finish_reset_time_steps(env_ids, start_idx, self.motion.motion_end_idx[slots] + 1)
 
     def step(self) -> None:
@@ -252,14 +248,10 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
 
     def state_dict(self) -> dict[str, Any]:
         self._raise_range_errors()
-        sampler = self.sampler
         return {
             "version": COUNTER_STATE_VERSION,
             "catalog_fingerprint": self.corpus.fingerprint,
-            "corpus_motion_lengths": sampler.motion_lengths.detach().cpu().clone(),
-            "bin_episode_counts": sampler.bin_exposures.detach().cpu().clone(),
-            "bin_failure_counts": sampler.bin_failures.detach().cpu().clone(),
-            "motion_failure_counts": sampler.motion_failures.detach().cpu().clone(),
+            **self.sampler.state_dict(),
         }
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
@@ -270,12 +262,7 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
                 raise RuntimeError("unsupported adaptive sampler checkpoint version")
             if int(state.get("catalog_fingerprint", -1)) != self.corpus.fingerprint:
                 raise RuntimeError("the checkpointed sampler counters belong to a different motion catalog")
-            lengths = torch.as_tensor(state["corpus_motion_lengths"], dtype=torch.long, device=self.device)
-            if not torch.equal(lengths, self.sampler.motion_lengths):
-                raise RuntimeError("the checkpointed sampler counters belong to clips of different lengths")
-            self.sampler.load_counters(
-                state["bin_episode_counts"], state["bin_failure_counts"], state["motion_failure_counts"]
-            )
+            self.sampler.load_state_dict(state)
         except Exception as caught:
             error = caught
         distributed.raise_collective_error(error, self.device, "Adaptive sampler restore")

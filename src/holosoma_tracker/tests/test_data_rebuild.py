@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from _helpers import yaw_pitch_quaternions
 
 pytest.importorskip("mujoco", reason="the corpus tools need MuJoCo (holosoma-tracker[data])")
 
@@ -13,16 +14,12 @@ from holosoma_tracker.data import cli, kinematics, motion, rebuild
 from holosoma_tracker.data.corpus import SOURCES_PATH, ClipRecord, load_sources, read_catalog, read_clip_list
 
 
-def _yaw_quaternions(yaw: motion.Array) -> motion.Array:
-    return np.stack((np.cos(yaw / 2), np.zeros_like(yaw), np.zeros_like(yaw), np.sin(yaw / 2)), axis=-1)
-
-
 def _qpos(frames: int, seed: int, fps: float) -> motion.Array:
     rng = np.random.default_rng(seed)
     time = np.arange(frames) / fps
     qpos = np.zeros((frames, motion.QPOS_DIMS))
     qpos[:, :3] = np.array([0.2, 0.1, 0.78]) + 0.03 * np.sin(time[:, None] * np.array([1.0, 2.0, 3.0]))
-    quaternions = _yaw_quaternions(2.0 * time + rng.uniform(-1, 1))
+    quaternions = yaw_pitch_quaternions(2.0 * time + rng.uniform(-1, 1))
     quaternions[1::2] *= -1.0  # sign flips the rebuild must remove
     qpos[:, 3:7] = 1.01 * quaternions  # and a norm it must restore
     qpos[:, 7:] = 0.2 * np.sin(2 * np.pi * 0.5 * time[:, None] + rng.uniform(0, 2 * np.pi, len(motion.JOINT_NAMES)))

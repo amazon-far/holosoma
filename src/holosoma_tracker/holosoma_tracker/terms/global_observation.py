@@ -20,10 +20,10 @@ from typing import Any, cast
 import torch
 
 from holosoma.config_types.observation import ObsTermCfg
-from holosoma.managers.command.terms.wbt import MotionCommand, get_motion_command
+from holosoma.managers.command.terms.wbt import get_motion_command
 from holosoma.managers.observation.base import ObservationTermBase
 from holosoma.utils.rotations import quat_apply, quat_inverse, quat_mul
-from holosoma_tracker.terms.observation import FUTURE_FRAMES, future_frame_indices, rot6d
+from holosoma_tracker.terms.observation import FUTURE_FRAMES, future_frame_indices, future_ref_orientation, rot6d
 
 DEFAULT_KEYPOINT_BODIES = {
     "pelvis": "pelvis",
@@ -44,16 +44,12 @@ DEFAULT_TRACKING_MODES = {
 """Tracking mode -> visible key points. The first mode is the dense mode."""
 
 
-def _reference_root_body(motion_command: MotionCommand) -> torch.Tensor:
-    return motion_command.motion._body_indexes[motion_command.ref_body_index]
-
-
 def future_root_position_delta(env: Any, frame_offsets: tuple[int, ...] = FUTURE_FRAMES) -> torch.Tensor:
     """Reference root position minus robot root position, in the robot root frame (frames x 3)."""
     motion_command = get_motion_command(env)
     frames = future_frame_indices(motion_command, tuple(frame_offsets))
     env_origins = env.simulator.scene.env_origins
-    ref_pos = motion_command.motion._body_pos_w[frames, _reference_root_body(motion_command)] + env_origins[:, None]
+    ref_pos = motion_command.motion._body_pos_w[frames, motion_command._motion_ref_body_index] + env_origins[:, None]
     delta = ref_pos - motion_command.robot_ref_pos_w.unsqueeze(1)
     robot_quat_inv = (
         quat_inverse(motion_command.robot_ref_quat_w, w_last=True).unsqueeze(1).expand(-1, frames.shape[1], -1)
@@ -62,12 +58,8 @@ def future_root_position_delta(env: Any, frame_offsets: tuple[int, ...] = FUTURE
 
 
 def future_root_orientation(env: Any, frame_offsets: tuple[int, ...] = FUTURE_FRAMES) -> torch.Tensor:
-    """Reference root orientation relative to the robot root, 6D rotation (frames x 6)."""
-    motion_command = get_motion_command(env)
-    frames = future_frame_indices(motion_command, tuple(frame_offsets))
-    ref_quat = motion_command.motion._body_quat_w[frames, _reference_root_body(motion_command)]
-    robot_quat_inv = quat_inverse(motion_command.robot_ref_quat_w, w_last=True).unsqueeze(1).expand_as(ref_quat)
-    return rot6d(quat_mul(robot_quat_inv, ref_quat, w_last=True)).reshape(env.num_envs, -1)
+    """Reference root orientation relative to the robot root, 6D rotation (frames x 6; ``future_ref_orientation``)."""
+    return future_ref_orientation(env, tuple(frame_offsets))
 
 
 class SparseKeypointTargets(ObservationTermBase):
@@ -139,7 +131,7 @@ class SparseKeypointTargets(ObservationTermBase):
 
         frames = future_frame_indices(motion_command, self.frame_offsets)[rows]
         motion = motion_command.motion
-        motion_bodies = motion._body_indexes[motion_command.tracked_body_indexes[self._body_ids]]
+        motion_bodies = motion_command._motion_tracked_body_indexes[self._body_ids]
         env_origins = env.simulator.scene.env_origins[rows][:, None, None, :]
         ref_pos = motion._body_pos_w[frames[:, :, None], motion_bodies] + env_origins
         ref_quat = motion._body_quat_w[frames[:, :, None], motion_bodies]

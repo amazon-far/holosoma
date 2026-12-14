@@ -25,16 +25,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING or __package__:
-    from holosoma_tracker.eval.verdict import compare_cells
+    from holosoma_tracker.eval.verdict import compare_cells, verdict_text
 else:  # run as a file: the shared verdict rule is in the parent directory
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from verdict import compare_cells
+    from verdict import compare_cells, verdict_text
 
 EXPECTED_PATH = Path(__file__).with_name("expected.json")
 SPLITS = ("md_locomotion", "md_manipulation", "md_ground", "md_dance")
 MD168_SPLITS = ("md_locomotion", "md_manipulation", "md_dance")
 CSV_NAME = "md_metrics_mdonly.csv"
 CELLS = ("body_mm", "wrist_mm", "root_m", "succ_pct")
+POOLED_CELLS = ("body_mm", "wrist_mm", "succ_pct")  # the splits without an endpoint root error, and MD-168
 
 Stats = dict[str, float]
 
@@ -141,19 +142,10 @@ def report(measured: Mapping[str, Any], spec: Mapping[str, Any]) -> tuple[list[s
     for label in sorted(measured):
         entry = measured[label]
         suites = entry["suites"]
-        cells = [
-            _cell(suites.get("md_locomotion"), ("body_mm", "wrist_mm", "root_m", "succ_pct")),
-            _cell(suites.get("md_manipulation"), ("body_mm", "wrist_mm", "succ_pct")),
-            _cell(suites.get("md_ground"), ("body_mm", "wrist_mm", "succ_pct")),
-            _cell(suites.get("md_dance"), ("body_mm", "wrist_mm", "succ_pct")),
-            _cell(entry["md168"], ("body_mm", "wrist_mm", "succ_pct")),
-        ]
-        verdict = "not in expected.json"
-        if label in spec["rows"]:
-            verdict, notes = compare(entry, spec["rows"][label], spec)
-            ok &= verdict in ("exact", "table")
-            if notes:
-                verdict += " (" + "; ".join(notes[:4]) + ")"
+        cells = [_cell(suites.get(split), CELLS if split == "md_locomotion" else POOLED_CELLS) for split in SPLITS]
+        cells.append(_cell(entry["md168"], POOLED_CELLS))
+        verdict, passed = verdict_text(compare(entry, spec["rows"][label], spec) if label in spec["rows"] else None)
+        ok &= passed
         lines.append(f"{label:24s} | " + " | ".join(cells) + f" | {verdict}")
     return lines, ok
 

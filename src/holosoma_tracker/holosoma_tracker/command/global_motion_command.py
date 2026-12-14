@@ -20,7 +20,6 @@ at their defaults it behaves like ``TrackerMotionCommandBase``.
 
 from __future__ import annotations
 
-import dataclasses
 from glob import has_magic
 from pathlib import Path
 from typing import Any
@@ -46,12 +45,10 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
 
     motion_cfg: GlobalMotionConfig
 
+    motion_config_class = GlobalMotionConfig
+
     def __init__(self, cfg: Any, env: Any) -> None:
-        raw = cfg.params["motion_config"]
-        motion_config = GlobalMotionConfig(**raw) if isinstance(raw, dict) else raw
-        if not isinstance(motion_config, GlobalMotionConfig):
-            raise TypeError(f"{type(self).__name__} needs a GlobalMotionConfig, got {type(motion_config).__name__}")
-        super().__init__(dataclasses.replace(cfg, params={**cfg.params, "motion_config": motion_config}), env)
+        super().__init__(cfg, env)
         self.sampler: FailureAdaptiveSampler | None = None
         self.corpus: MotionCorpus | None = None
         self._sampler_steps = 0
@@ -269,7 +266,7 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
             self.motion_ids[env_ids] = motion_ids
             start_idx = self.motion.motion_start_idx[motion_ids]
             end_idx = self.motion.motion_end_idx[motion_ids]
-            # With the sampler, start_at_timestep_zero_prob does not apply (as the released checkpoints trained).
+            # With the sampler, start_at_timestep_zero_prob does not apply.
             self.time_steps[env_ids] = torch.minimum(start_idx + local_frames, end_idx - 2).clamp_min(start_idx)
         self._restart_near_failures()
 
@@ -312,8 +309,8 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
 
     def _advance_sampler_schedule(self) -> None:
         """One environment step of the sampler schedule: counter averaging, distribution refresh, pool redraw."""
-        assert self.sampler is not None and self.motion_cfg.failure_adaptive_sampler is not None
-        cfg = self.motion_cfg.failure_adaptive_sampler
+        assert self.sampler is not None
+        cfg = self.motion_cfg
         self._sampler_steps += 1
         if self._sampler_steps % cfg.counter_sync_interval_steps == 0:
             self.sampler.synchronize()
@@ -346,23 +343,13 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
     def state_dict(self) -> dict[str, Any]:
         if self.sampler is None:
             return {}
-        sampler = self.sampler
-        return {
-            "failure_adaptive_sampler": {
-                "motion_lengths": sampler.motion_lengths.cpu(),
-                "bin_exposures": sampler.bin_exposures.cpu(),
-                "bin_failures": sampler.bin_failures.cpu(),
-                "steps": self._sampler_steps,
-            }
-        }
+        return {"failure_adaptive_sampler": {**self.sampler.state_dict(), "steps": self._sampler_steps}}
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
         if self.sampler is None or "failure_adaptive_sampler" not in state:
             return
         saved = state["failure_adaptive_sampler"]
-        if not torch.equal(torch.as_tensor(saved["motion_lengths"]).to(self.sampler.motion_lengths), self.clip_lengths):
-            raise ValueError("adaptive sampler state was saved for a different motion set")
-        self.sampler.load_counters(saved["bin_exposures"], saved["bin_failures"])
+        self.sampler.load_state_dict(saved)
         self._sampler_steps = int(saved["steps"])
         # The active pool is redrawn from the restored counters; the freeze-frame draw is kept.
         self._redraw_pool()

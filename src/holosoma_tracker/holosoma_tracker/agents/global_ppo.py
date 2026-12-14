@@ -22,13 +22,11 @@ from typing import Any, cast
 
 import torch
 from loguru import logger
-from torch import nn
 
-from holosoma.agents.modules.normalization import EmpiricalNormalization
+from holosoma.agents.modules.ppo_modules import PPOActor, PPOCritic
 from holosoma.agents.ppo.ppo import PPO, Minibatch
 from holosoma.config_types.algo import PPOConfig
 from holosoma.envs.policy_task import PolicyTask
-from holosoma.utils.helpers import instantiate
 from holosoma_tracker.agents.config import GlobalPPOConfig
 from holosoma_tracker.agents.modules import TrackerCritic
 from holosoma_tracker.config_values.robot import ROBOT_PRESET
@@ -87,42 +85,28 @@ class GlobalPPO(PPO):
             raise ValueError(f"GlobalPPO trains the {ACTOR_NETWORK} actor and the {CRITIC_NETWORK} critic")
         super().__init__(env, config, log_dir, device=device, multi_gpu_cfg=multi_gpu_cfg)
 
-    def _setup_models_and_optimizer(self) -> None:
-        actor_obs_dim = self._get_obs_dim(self.actor_obs_keys)
-        critic_obs_dim = self._get_obs_dim(self.critic_obs_keys)
+    def _build_actor_critic(self) -> tuple[PPOActor, PPOCritic]:
         actor_layers = self.config.module_dict.actor.layer_config
         critic_layers = self.config.module_dict.critic.layer_config
         network = HolosomaGlobalActor(
-            actor_obs_dim,
+            self._get_obs_dim(self.actor_obs_keys),
             self.num_act,
             self.config.transformer,
             list(actor_layers.hidden_dims),
             actor_layers.activation,
         )
-        self.actor = HolosomaGlobalPPOActor(network, self.num_act, init_noise_std=self.config.init_noise_std).to(
-            self.device
-        )
-        self.critic = TrackerCritic(
-            HolosomaGlobalCritic(critic_obs_dim, list(critic_layers.hidden_dims), critic_layers.activation)
-        ).to(self.device)
-        if self.empirical_normalization:
-            # The tracking-mode bits and the pose-validity flag are categorical.
-            categorical = network.layout.mode_select_dim + network.layout.pose_validity_dim
-            self.actor_obs_normalizer: nn.Module = EmpiricalNormalization(
-                shape=actor_obs_dim, device=self.device, passthrough_tail=categorical
+        actor = HolosomaGlobalPPOActor(network, self.num_act, init_noise_std=self.config.init_noise_std).to(self.device)
+        critic = TrackerCritic(
+            HolosomaGlobalCritic(
+                self._get_obs_dim(self.critic_obs_keys), list(critic_layers.hidden_dims), critic_layers.activation
             )
-            self.critic_obs_normalizer: nn.Module = EmpiricalNormalization(shape=critic_obs_dim, device=self.device)
-        else:
-            self.actor_obs_normalizer = nn.Identity()
-            self.critic_obs_normalizer = nn.Identity()
-        if self.is_multi_gpu:
-            self._synchronize_model_weights()
-        self.actor_optimizer = instantiate(
-            self.config.actor_optimizer, params=self.actor.parameters(), lr=self.actor_learning_rate
-        )
-        self.critic_optimizer = instantiate(
-            self.config.critic_optimizer, params=self.critic.parameters(), lr=self.critic_learning_rate
-        )
+        ).to(self.device)
+        return actor, critic
+
+    def _actor_obs_passthrough_tail(self) -> int:
+        # The tracking-mode bits and the pose-validity flag are categorical.
+        layout = cast("HolosomaGlobalActor", self.actor.actor_module).layout
+        return int(layout.mode_select_dim + layout.pose_validity_dim)
 
     def _rollout_step(self, obs_dict: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         check_action_std(self.actor)

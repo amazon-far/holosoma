@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import torch
 from torch import nn
 
@@ -70,7 +71,7 @@ def failure_adaptive_sampler(
     return FailureAdaptiveSampler.from_config(config, torch.as_tensor(lengths), device="cpu", motion_prior=motion_prior)
 
 
-class OdometryCommand(MotionCommand):
+class _OdometryCommand(MotionCommand):
     """A ``MotionCommand`` whose robot body orientations are ``body_quat`` (body 0 the reference body)."""
 
     def __init__(self, body_quat: torch.Tensor) -> None:
@@ -96,8 +97,8 @@ def odometry_corruption(process: Any, windows: Any, crossfade: Any, fade_weight:
 
 
 def odometry_env(corruption: Any, body_quat: torch.Tensor, episode_length_buf: torch.Tensor) -> Any:
-    """An environment with an ``OdometryCommand`` and ``corruption`` as its odometry corruption term."""
-    command = OdometryCommand(body_quat)
+    """An environment with an ``_OdometryCommand`` and ``corruption`` as its odometry corruption term."""
+    command = _OdometryCommand(body_quat)
     return SimpleNamespace(
         num_envs=int(body_quat.shape[0]),
         episode_length_buf=episode_length_buf,
@@ -120,6 +121,7 @@ def odometry_term(cls: Any, env: Any) -> Any:
 
 EVAL_README = Path(holosoma_tracker.__file__).resolve().parent / "eval" / "README.md"
 SHA256 = re.compile(r"[0-9a-f]{64}")
+CONTRACT_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "holosoma_local_actor_contract.json"
 
 
 def readme_table(heading: str) -> dict[str, list[str]]:
@@ -135,11 +137,19 @@ def printed(text: str, value: float) -> bool:
     return abs(float(text) - value) <= 0.5 * 10.0 ** -len(text.partition(".")[2]) + 1e-9
 
 
+def yaw_pitch_quaternions(yaw: Any, pitch: Any = 0.0) -> Any:
+    """wxyz quaternions of a rotation by ``yaw`` about z, then by ``pitch`` about the rotated y."""
+    half_yaw = np.asarray(yaw, dtype=float) / 2
+    half_pitch = np.broadcast_to(np.asarray(pitch, dtype=float), half_yaw.shape) / 2
+    cz, sz, cy, sy = np.cos(half_yaw), np.sin(half_yaw), np.cos(half_pitch), np.sin(half_pitch)
+    return np.stack((cz * cy, -sz * sy, cz * sy, sz * cy), axis=-1)
+
+
 __all__ = [
+    "CONTRACT_FIXTURE",
     "EVAL_README",
     "MOTION",
     "SHA256",
-    "OdometryCommand",
     "bare_global_ppo",
     "config_differences",
     "failure_adaptive_sampler",
@@ -148,4 +158,5 @@ __all__ = [
     "odometry_term",
     "printed",
     "readme_table",
+    "yaw_pitch_quaternions",
 ]

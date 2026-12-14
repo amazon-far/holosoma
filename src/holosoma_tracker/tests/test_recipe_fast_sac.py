@@ -21,10 +21,8 @@ from holosoma.agents.fast_sac.fast_sac import Actor
 from holosoma.agents.fast_sac.fast_sac_agent import FastSACAgent
 from holosoma.agents.fast_sac.fast_sac_utils import SimpleReplayBuffer
 from holosoma.agents.modules.normalization import EmpiricalNormalization
-from holosoma.config_values.experiment import get_annotated_experiment_config
-from holosoma.utils.config_registry import parse_config
 from holosoma.utils.robot_properties import resolve_dof_properties
-from holosoma_tracker.agents.config import TrackerFastSACAlgoConfig, TrackerFastSACConfig
+from holosoma_tracker.agents.config import TrackerFastSACConfig
 from holosoma_tracker.agents.fast_sac import (
     HeldNoise,
     ReturnScale,
@@ -75,18 +73,6 @@ def test_preset_is_the_ppo_recipe_with_the_fast_sac_learner() -> None:
     assert differences
     assert all(path.startswith("algo.") for path in differences if path not in ("training.name", "training.num_envs"))
     assert holosoma_local_fastsac.training.num_envs == 512
-
-
-def test_cli_resolves_the_preset_with_its_typed_configs() -> None:
-    parsed = parse_config(
-        get_annotated_experiment_config, args=["exp:holosoma-local-fastsac", "--training.num_envs=32768"]
-    )
-    assert isinstance(parsed.algo, TrackerFastSACAlgoConfig)
-    assert isinstance(parsed.algo.config, TrackerFastSACConfig)
-    expected = dataclasses.replace(
-        holosoma_local_fastsac, training=dataclasses.replace(holosoma_local_fastsac.training, num_envs=32768)
-    )
-    assert parsed.to_serializable_dict() == expected.to_serializable_dict()
 
 
 # ---------------------------------------------------------------------------------------------- learner pieces

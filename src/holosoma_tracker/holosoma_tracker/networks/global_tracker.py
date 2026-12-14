@@ -320,7 +320,7 @@ class HolosomaGlobalActor(nn.Module):
         pooled = dense_pool * dense_drive + tokens[:, -1, :] * sparse_drive
         return action, self.recon_head(pooled), dense_embedded, sparse_embedded.squeeze(1)
 
-    def _forward(self, obs: torch.Tensor, with_aux: bool) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+    def _forward(self, obs: torch.Tensor, with_aux: bool) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         if not torch.jit.is_tracing() and obs.shape[-1] != self.obs_dim:
             raise ValueError(f"expected a {self.obs_dim}-D observation, got {obs.shape[-1]}")
         leading_shape = obs.shape[:-1]
@@ -332,7 +332,7 @@ class HolosomaGlobalActor(nn.Module):
             action, reconstruction, dense_embedded, sparse_embedded = self._run(
                 history, dense_frames, sparse_target, sparse_drive, validity
             )
-        aux_losses = None
+        aux_losses: dict[str, torch.Tensor] = {}
         if with_aux:
             sparse_rows = sparse_drive.float().squeeze(-1)
             alignment = (sparse_embedded.float() - dense_embedded.float().mean(dim=1)).pow(2).mean(dim=-1)
@@ -350,8 +350,7 @@ class HolosomaGlobalActor(nn.Module):
 
     def forward_with_aux(self, obs: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         """The actions and the two auxiliary losses (module docstring)."""
-        action, aux_losses = self._forward(obs, with_aux=True)
-        return action, cast("dict[str, torch.Tensor]", aux_losses)
+        return self._forward(obs, with_aux=True)
 
 
 class HolosomaGlobalCritic(nn.Module):

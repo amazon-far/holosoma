@@ -10,12 +10,12 @@ import onnxruntime as ort
 import pytest
 import yaml
 from _contract import write_tracker_onnx
+from _helpers import CONTRACT_FIXTURE
 
 import holosoma_tracker
 from holosoma_tracker.eval.humantracker import holosoma_contract as contract
 
 PACKAGE_DIR = Path(holosoma_tracker.__file__).resolve().parent
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "holosoma_local_actor_contract.json"
 OBS_DIM, ACTION_DIM = 12, 4
 
 
@@ -51,7 +51,7 @@ RELEASE_KEYS = ("dof_names", "kp", "kd", "action_scale", "default_joint_pos", "o
 
 def _release_and_training_metadata() -> tuple[dict[str, str], dict[str, str]]:
     """Release-contract metadata (no training config) and training metadata of the same Holosoma-Local actor."""
-    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    fixture = json.loads(CONTRACT_FIXTURE.read_text(encoding="utf-8"))
     training = {**fixture["metadata"], "experiment_config": json.dumps(fixture["experiment_config"])}
     release = {key: fixture["metadata"][key] for key in RELEASE_KEYS}
     return release, training

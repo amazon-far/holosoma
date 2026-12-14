@@ -144,8 +144,9 @@ def test_upper_body_replacement_moves_the_donor_upper_body_onto_the_recipient_pe
 
     UpperBodyReplacer(recipient, list(G1_MODEL15_DOF_NAMES), bodies).replace(recipient, 0, donor, 0, offset_seed=1)
 
-    upper = [index for index, name in enumerate(G1_MODEL15_DOF_NAMES) if "hip" not in name and "knee" not in name]
-    upper = [index for index in upper if "ankle" not in G1_MODEL15_DOF_NAMES[index]]
+    upper = [
+        i for i, name in enumerate(G1_MODEL15_DOF_NAMES) if not any(part in name for part in ("hip", "knee", "ankle"))
+    ]
     assert len(upper) == 17
     torch.testing.assert_close(recipient._joint_pos[:, upper], torch.tensor(upper, dtype=torch.float32).expand(4, -1))
     lower = sorted(set(range(29)) - set(upper))

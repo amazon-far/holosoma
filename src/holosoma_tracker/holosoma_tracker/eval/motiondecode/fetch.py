@@ -34,10 +34,10 @@ HARNESS_MANIFEST = "scripts/tracking_experiment/manifests/motiondecode.json"
 MOTION_LIST = "motion-list.txt"
 
 
-def load_suites(path: Path = SUITES_PATH) -> dict[str, Any]:
-    suites = json.loads(path.read_text(encoding="utf-8"))
+def load_suites() -> dict[str, Any]:
+    suites = json.loads(SUITES_PATH.read_text(encoding="utf-8"))
     if not isinstance(suites, dict) or suites.get("schema_version") != 1:
-        raise ValueError(f"{path}: unexpected MotionDecode suite pins")
+        raise ValueError(f"{SUITES_PATH}: unexpected MotionDecode suite pins")
     return suites
 
 

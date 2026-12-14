@@ -1,24 +1,10 @@
 #!/usr/bin/env bash
-# Build the MotionDecode harness of the technical report on one Linux x86-64 machine (CPU only).
+# Build the MotionDecode harness of the technical report on one Linux x86-64 machine (CPU only). Every pin is read from
+# suites.json next to this script and every step is idempotent; README.md ("MotionDecode") lists the steps and options.
 #
 #   bash setup_harness.sh [target dir]          (default: ./sim2real)
 #
-# Steps, each idempotent; every pin is read from suites.json next to this script:
-#   1. clone github.com/EGalahad/sim2real and check out the harness commit;
-#   2. graft two files from the second pinned commit of the same repository (the endpoint root metrics and the
-#      MotionDecode split manifest) and copy its tracking scorer to compute_tracking_metrics_md.py; check all three;
-#   3. apply sim2real_7fb055e_edits.json (see its "about" field) and install the Model 15 plant yaml of this
-#      repository (holosoma_tracker/robots/g1_model15.yaml);
-#   4. uv sync --frozen --extra inference-cpu (the harness's own lock file, which pins huggingface_hub);
-#   5. download the four MotionDecode splits at their pinned revisions into MD_DATA (default: md_data next to the
-#      target dir; an MD_DATA you set is used as downloaded, without network), verify them clip by clip and install
-#      them into the harness;
-#   6. stage the SONIC release bundle (the control row); with HOLOSOMA_LOCAL / HOLOSOMA_LOCAL_FASTSAC /
-#      HOLOSOMA_GLOBAL_MOCAP set to the released ONNX files, stage those bundles too;
-#      BASELINES="all" (or a comma list) stages the baselines.
-#
-# Requires git, uv, curl and python3. Then:
-#   POLICIES=... bash run_md.sh <target> <output dir> (see README.md).
+# Requires git, uv, curl and python3. Then: POLICIES=... bash run_md.sh <target> <output dir> (see README.md).
 set -euo pipefail
 
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

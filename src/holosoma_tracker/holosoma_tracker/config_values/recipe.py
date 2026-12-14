@@ -211,8 +211,8 @@ holosoma_local_observation = ObservationManagerCfg(
     clip_observations=100.0,
 )
 
-# Contacts are allowed on the feet, the wrists and the elbows.
-ALLOWED_CONTACTS_REGEX = (
+# Every body but the feet, wrists and elbows; contacts on these are penalized.
+UNDESIRED_CONTACT_BODIES_REGEX = (
     "^(?!left_foot_contact_point$)(?!right_foot_contact_point$)"
     "(?!left_ankle_roll_link$)(?!right_ankle_roll_link$)"
     "(?!left_wrist_yaw_link$)(?!right_wrist_yaw_link$)"
@@ -250,7 +250,7 @@ holosoma_local_base_reward = RewardManagerCfg(
             "undesired_contacts",
             f"{_REWARD_TRACKER}:UndesiredContactsRecentSubsteps",
             threshold=UNDESIRED_CONTACT_THRESHOLD,
-            undesired_contacts_body_names=ALLOWED_CONTACTS_REGEX,
+            undesired_contacts_body_names=UNDESIRED_CONTACT_BODIES_REGEX,
             substeps=UNDESIRED_CONTACT_SUBSTEPS,
         ),
         "motion_5point_local_ee": _reward(
@@ -347,7 +347,6 @@ holosoma_local_base_motion_config = TrackerMotionConfig(
     motion_dir="",
     body_names_to_track=TRACKED_BODIES,
     body_name_ref=["pelvis"],
-    recompute_velocities_from_positions=True,
     hold_clip_ends=True,
     noise_to_initial_pose=replace(init_pose_config, soft_dof_pos_limit=G1_MODEL15_SOFT_DOF_POS_LIMIT),
     freeze_frame_aug_prob=0.1,
@@ -418,10 +417,10 @@ def as_base_recipe(experiment: ExperimentConfig, name: str) -> ExperimentConfig:
 
 
 __all__ = [
-    "ALLOWED_CONTACTS_REGEX",
     "FULL_BODY_SELECTOR",
     "RESERVED_TARGET_DIMS",
     "RESERVED_TARGET_NOISE",
+    "UNDESIRED_CONTACT_BODIES_REGEX",
     "holosoma_local_action",
     "holosoma_local_base_command",
     "holosoma_local_base_isaacsim",

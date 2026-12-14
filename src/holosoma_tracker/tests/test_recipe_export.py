@@ -10,6 +10,7 @@ from typing import Any
 
 import onnx
 from _contract import ROBOT_PRESET, local_export, local_export_env, release_metadata
+from _helpers import CONTRACT_FIXTURE
 
 from holosoma_tracker.agents.config import TrackerPPOConfig
 from holosoma_tracker.agents.ppo import TrackerPPO
@@ -17,7 +18,6 @@ from holosoma_tracker.config_values.experiment import holosoma_local
 from holosoma_tracker.contract import parse_tracker_contract
 from holosoma_tracker.networks import local
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "holosoma_local_actor_contract.json"
 assert holosoma_local.observation is not None
 OBSERVATION = holosoma_local.observation
 
@@ -29,7 +29,7 @@ def _config() -> TrackerPPOConfig:
 
 
 def test_export_records_the_released_policy_interface(tmp_path: Path) -> None:
-    released = json.loads(FIXTURE.read_text(encoding="utf-8"))["metadata"]
+    released = json.loads(CONTRACT_FIXTURE.read_text(encoding="utf-8"))["metadata"]
     path = local_export(tmp_path)
     metadata = {entry.key: entry.value for entry in onnx.load(str(path)).metadata_props}
     contract = parse_tracker_contract(metadata, observation_dim=local.OBS_DIM, action_dim=29)

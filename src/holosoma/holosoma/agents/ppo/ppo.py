@@ -23,6 +23,7 @@ from holosoma.agents.modules.module_utils import (
     setup_ppo_critic_module,
 )
 from holosoma.agents.modules.normalization import EmpiricalNormalization
+from holosoma.agents.modules.ppo_modules import PPOActor, PPOCritic
 from holosoma.config_types.algo import PPOConfig
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.utils.helpers import instantiate
@@ -178,8 +179,9 @@ class PPO(BaseAlgo):
         logger.info("Setting up Storage")
         self._setup_storage()
 
-    def _setup_models_and_optimizer(self) -> None:
-        self.actor = setup_ppo_actor_module(
+    def _build_actor_critic(self) -> tuple[PPOActor, PPOCritic]:
+        """The actor and the critic, built in this order; a subclass overrides it to train other networks."""
+        actor = setup_ppo_actor_module(
             obs_dim_dict=self.algo_obs_dim_dict,
             module_config=self.config.module_dict.actor,
             num_actions=self.num_act,
@@ -187,17 +189,27 @@ class PPO(BaseAlgo):
             device=self.device,
             history_length=self.algo_history_length_dict,
         )
-        self.critic = setup_ppo_critic_module(
+        critic = setup_ppo_critic_module(
             obs_dim_dict=self.algo_obs_dim_dict,
             module_config=self.config.module_dict.critic,
             device=self.device,
             history_length=self.algo_history_length_dict,
         )
+        return actor, critic
+
+    def _actor_obs_passthrough_tail(self) -> int:
+        """Trailing actor observation features the empirical normalizer returns unnormalized (``passthrough_tail``)."""
+        return 0
+
+    def _setup_models_and_optimizer(self) -> None:
+        self.actor, self.critic = self._build_actor_critic()
 
         actor_obs_dim = self._get_obs_dim(self.actor_obs_keys)
         critic_obs_dim = self._get_obs_dim(self.critic_obs_keys)
         if self.empirical_normalization:
-            self.actor_obs_normalizer: nn.Module = EmpiricalNormalization(shape=actor_obs_dim, device=self.device)
+            self.actor_obs_normalizer: nn.Module = EmpiricalNormalization(
+                shape=actor_obs_dim, device=self.device, passthrough_tail=self._actor_obs_passthrough_tail()
+            )
             self.critic_obs_normalizer: nn.Module = EmpiricalNormalization(shape=critic_obs_dim, device=self.device)
         else:
             self.actor_obs_normalizer = nn.Identity()

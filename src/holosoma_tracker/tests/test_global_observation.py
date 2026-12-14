@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from _helpers import odometry_corruption
 
 from holosoma.config_types.observation import ObsTermCfg
 from holosoma.managers.command.terms.wbt import MotionCommand
@@ -31,7 +32,7 @@ from holosoma_tracker.terms.global_observation import (
     tracking_mode_select,
 )
 from holosoma_tracker.terms.observation import motion_command_future
-from holosoma_tracker.terms.odometry import OdometryBias, OdometryCorruption, OdometryErrorProcess, PoseDropoutWindows
+from holosoma_tracker.terms.odometry import OdometryErrorProcess, PoseDropoutWindows
 from holosoma_tracker.terms.odometry_config import OdometryCrossfade, OdometryErrorModel, PoseDropoutModel
 
 REFERENCE = Path(__file__).resolve().parent / "fixtures" / "global" / "observation_reference.npz"
@@ -54,10 +55,11 @@ class _StateMotionCommand(MotionCommand):
         )
         self.motion_ids = state["motion_ids"]
         self.time_steps = state["time_steps"]
-        self.ref_body_index = 0
+        self.ref_body_index = self.root_body_index = 0
         self.tracked_body_indexes = torch.arange(len(TRACKED_BODIES))
         self.motion_cfg = SimpleNamespace(body_names_to_track=TRACKED_BODIES)  # type: ignore[assignment]
         self.device = "cpu"
+        self.refresh_motion_indexes()
 
     @property
     def robot_body_pos_w(self) -> torch.Tensor:
@@ -164,16 +166,6 @@ def _build_terms(env: Any, terms: dict[str, ObsTermCfg]) -> dict[str, Observatio
     return built
 
 
-def _odometry_corruption(num_envs: int) -> OdometryCorruption:
-    corruption: Any = OdometryCorruption.__new__(OdometryCorruption)
-    corruption.crossfade = OdometryCrossfade(iterations=500)
-    corruption.process = OdometryErrorProcess(num_envs, "cpu", 0.02, OdometryErrorModel())
-    corruption.windows = PoseDropoutWindows(num_envs, "cpu", PoseDropoutModel())
-    corruption.bias = OdometryBias(num_envs, "cpu", corruption.crossfade.bias)
-    corruption._train_steps = 250 * corruption.crossfade.steps_per_iteration  # mid-fade: bias and process channels
-    return corruption
-
-
 @pytest.mark.parametrize("super_odometry", [False, True], ids=["holosoma_global", "super_odometry"])
 def test_every_target_term_reads_zero_rows(monkeypatch: pytest.MonkeyPatch, super_odometry: bool) -> None:
     """PPO setup measures each term's width by reading zero environments (``ObservationTermBase.shape``); terminal
@@ -186,7 +178,12 @@ def test_every_target_term_reads_zero_rows(monkeypatch: pytest.MonkeyPatch, supe
         # The Super Odometry world-pose targets, and its odometry base velocity among the proprioception.
         terms["obs5_base_lin_vel"] = observation.groups["actor_obs"].terms["obs5_base_lin_vel"]
         monkeypatch.setattr(global_odometry, "base_lin_vel", lambda env: torch.zeros(env.num_envs, 3))
-        corruption = _odometry_corruption(env.num_envs)
+        corruption = odometry_corruption(  # mid-fade: bias and process channels
+            OdometryErrorProcess(env.num_envs, "cpu", 0.02, OdometryErrorModel()),
+            PoseDropoutWindows(env.num_envs, "cpu", PoseDropoutModel()),
+            OdometryCrossfade(iterations=500),
+            0.5,
+        )
         env.randomization_manager = SimpleNamespace(get_state=lambda _: corruption)
         env.simulator.base_quat = state["robot_body_quat_w"][:, 0]
         env.episode_length_buf = torch.arange(env.num_envs) * 50

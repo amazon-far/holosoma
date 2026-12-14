@@ -62,11 +62,6 @@ class _Batch:
     future: Future[tuple[TrackerMultiMotionLoader, TrackerMultiMotionLoader | None]] | None = None
 
 
-def load_clips_cpu(paths: list[str], body_names: list[str], dof_names: list[str]) -> TrackerMultiMotionLoader:
-    """Load clips into CPU memory, in order and with repeats; velocities are recomputed after augmentation."""
-    return TrackerMultiMotionLoader.from_files(paths, body_names, dof_names, device="cpu")
-
-
 def move_to_device(loader: TrackerMultiMotionLoader, device: str) -> TrackerMultiMotionLoader:
     for name, value in list(vars(loader).items()):
         if isinstance(value, torch.Tensor):
@@ -203,12 +198,16 @@ class RollingMotionPool:
         )
 
     def _load(self, batch: _Batch) -> tuple[TrackerMultiMotionLoader, TrackerMultiMotionLoader | None]:
-        clips = load_clips_cpu(
-            [self.corpus.path(i) for i in batch.global_ids.tolist()], self._body_names, self._dof_names
+        """The batch's clips and donors in CPU memory, in order and with repeats; velocities are recomputed after
+        augmentation."""
+        names, dofs = self._body_names, self._dof_names
+        clips = TrackerMultiMotionLoader.from_files(
+            [self.corpus.path(i) for i in batch.global_ids.tolist()], names, dofs, device="cpu"
         )
         donors = None
         if batch.donor_ids:
-            donors = load_clips_cpu([self.corpus.path(i) for i in batch.donor_ids], self._body_names, self._dof_names)
+            paths = [self.corpus.path(i) for i in batch.donor_ids]
+            donors = TrackerMultiMotionLoader.from_files(paths, names, dofs, device="cpu")
         return clips, donors
 
     def _start_load(self, batch: _Batch) -> None:
@@ -301,4 +300,4 @@ class RollingMotionPool:
         self.sampling = new_sampling
 
 
-__all__ = ["RollingMotionPool", "load_clips_cpu", "retirement_quota", "splice_pool"]
+__all__ = ["RollingMotionPool", "retirement_quota", "splice_pool"]

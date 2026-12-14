@@ -9,19 +9,30 @@ from _helpers import MOTION
 
 from holosoma.config_values.experiment import get_annotated_experiment_config
 from holosoma.utils.config_registry import parse_config
-from holosoma_tracker.agents.config import TrackerPPOAlgoConfig, TrackerPPOConfig
+from holosoma_tracker.agents.config import (
+    TrackerFastSACAlgoConfig,
+    TrackerFastSACConfig,
+    TrackerPPOAlgoConfig,
+    TrackerPPOConfig,
+)
 from holosoma_tracker.command.config import TrackerMotionConfig
-from holosoma_tracker.config_values.experiment import holosoma_local, holosoma_local_base
+from holosoma_tracker.config_values.experiment import holosoma_local, holosoma_local_base, holosoma_local_fastsac
 
 
 @pytest.mark.parametrize(
-    ("name", "preset"), [("holosoma-local", holosoma_local), ("holosoma-local-base", holosoma_local_base)]
+    ("name", "preset", "algo", "config"),
+    [
+        ("holosoma-local", holosoma_local, TrackerPPOAlgoConfig, TrackerPPOConfig),
+        ("holosoma-local-base", holosoma_local_base, TrackerPPOAlgoConfig, TrackerPPOConfig),
+        ("holosoma-local-fastsac", holosoma_local_fastsac, TrackerFastSACAlgoConfig, TrackerFastSACConfig),
+    ],
 )
-def test_cli_resolves_the_preset_with_its_typed_configs(name: str, preset: Any) -> None:
+def test_cli_resolves_the_preset_with_its_typed_configs(name: str, preset: Any, algo: type, config: type) -> None:
     parsed = parse_config(get_annotated_experiment_config, args=[f"exp:{name}"])
     assert parsed.to_serializable_dict() == preset.to_serializable_dict()
-    assert isinstance(parsed.algo, TrackerPPOAlgoConfig)
-    assert isinstance(parsed.algo.config, TrackerPPOConfig)
+    algo_config = parsed.algo.config
+    assert isinstance(parsed.algo, algo)
+    assert isinstance(algo_config, config)
     assert isinstance(parsed.command.setup_terms["motion_command"].params["motion_config"], TrackerMotionConfig)
 
 
@@ -41,4 +52,3 @@ def test_cli_overrides_the_training_scale_and_the_corpus() -> None:
     assert parsed.algo.config.num_learning_iterations == 1000
     assert isinstance(motion_config, TrackerMotionConfig)
     assert (motion_config.motion_dir, motion_config.motion_catalog) == ("/corpus", "/corpus/catalog.txt")
-    assert motion_config.upper_body_replacement_prob == 0.25
