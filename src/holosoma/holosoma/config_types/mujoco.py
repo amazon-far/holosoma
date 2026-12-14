@@ -141,10 +141,10 @@ class MujocoConfig:
     Advanced flags may exceed Holosoma support; Warp rejects sleep because state resets cannot wake trees."""
     fricmix: Literal["max", "geometric", "min"] | None = field(default=None, kw_only=True)
     """Rule for combining friction at equal-priority contacts. Requires classic MuJoCo 4.1.
-    None preserves the world setting."""
+    None preserves the world setting. MJWarp rejects explicit overrides and non-default values in the model XML."""
     solmix: Literal["average", "series"] | None = field(default=None, kw_only=True)
     """Rule for combining solver parameters at equal-priority contacts. Requires classic MuJoCo 4.1.
-    None preserves the world setting."""
+    None preserves the world setting. MJWarp rejects explicit overrides and non-default values in the model XML."""
     warp: MujocoWarpConfig = field(default_factory=MujocoWarpConfig)
     """MJWarp-only allocation and execution settings; retained but unused when the backend is classic."""
     extra: ExtraSettings = field(default_factory=dict)

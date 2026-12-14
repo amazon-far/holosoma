@@ -44,7 +44,9 @@ def validate_warp_options(model: mujoco.MjModel, overrides: dict[str, Any]) -> N
     for name in (*overrides, *AUTHORED_OPTIONS_REQUIRING_SUPPORT):
         if name in supported:
             continue
-        if name not in overrides and getattr(model.opt, name, None) == getattr(default, name, None):
+        if name not in overrides:
+            if getattr(model.opt, name, None) != getattr(default, name, None):
+                raise ValueError(f"MJCF <option> attribute '{name}': not implemented by MJWarp")
             continue
         option = name if name in MujocoConfig.__dataclass_fields__ else f"extra.{name}"
         raise ValueError(f"simulator.config.sim.mujoco.{option}: not implemented by MJWarp")

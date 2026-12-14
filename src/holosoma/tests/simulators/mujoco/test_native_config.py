@@ -817,7 +817,7 @@ def test_warp_contact_extra_changes_real_kernel_trajectories(device, integrator)
         pytest.param(
             MujocoConfig(),
             ValueError,
-            r"sim\.mujoco\.solmix: not implemented by MJWarp",
+            "MJCF <option> attribute 'solmix': not implemented by MJWarp",
             XML.replace("<option ", '<option solmix="series" '),
             marks=pytest.mark.skipif(not hasattr(mujoco.MjOption, "solmix"), reason="Requires MuJoCo 4.1 mixing"),
         ),
