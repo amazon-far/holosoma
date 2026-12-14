@@ -172,7 +172,8 @@ class IsaacSimStateAdapter:
             # before uncommenting this.
             # converted_states[:, 0:3] += self._scene.env_origins[env_ids]  # Apply environment origins
             rigid_object.write_root_pose_to_sim(converted_states[:, :7], env_ids)
-            rigid_object.write_root_velocity_to_sim(converted_states[:, 7:], env_ids)
+            if obj_type == "individual":
+                rigid_object.write_root_velocity_to_sim(converted_states[:, 7:], env_ids)
 
         else:
             raise ValueError(f"Cannot resolve object '{obj_name}' (type '{obj_type}')")

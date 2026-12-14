@@ -194,3 +194,36 @@ def test_write_object_states_robot_routes_to_the_root_writer_and_marks_dirty() -
     assert len(robot.pose_writes) == 1
     assert robot.velocity_writes == []
     assert adapter.is_dirty() is True
+
+
+@pytest.mark.parametrize("object_type", ["scene", "individual"])
+@pytest.mark.parametrize("velocity", [[0.0] * 6, VELOCITY], ids=["zero", "nonzero"])
+def test_scene_object_writes_pose_and_only_free_objects_receive_velocity(
+    object_type: str, velocity: list[float]
+) -> None:
+    body = _Articulation(_current_wxyz())
+    adapter = IsaacSimStateAdapter(
+        torch.device("cpu"),
+        cast("Any", SimpleNamespace(get_object_type=lambda _name: object_type)),
+        scene=SimpleNamespace(rigid_objects={"bag": body}),
+        robot=None,
+        state=SimState(),
+    )
+    states = _current_xyzw(ENV_IDS)
+    states[:, 2] += 0.25
+    states[:, 7:] = torch.tensor(velocity)
+
+    adapter.write_object_states("bag", states, ENV_IDS)
+
+    expected = _current_wxyz()[ENV_IDS, :7]
+    expected[:, 2] += 0.25
+    assert len(body.pose_writes) == 1
+    assert torch.allclose(body.pose_writes[0][0], expected)
+    assert torch.equal(body.pose_writes[0][1], ENV_IDS)
+    if object_type == "scene":
+        assert body.velocity_writes == []
+    else:
+        assert len(body.velocity_writes) == 1
+        assert torch.equal(body.velocity_writes[0][0], states[:, 7:])
+        assert torch.equal(body.velocity_writes[0][1], ENV_IDS)
+    assert adapter.is_dirty() is True
