@@ -18,9 +18,11 @@ import time
 from pathlib import Path
 
 import pytest
+from e2e_process import signal_process_group, stop_process_group
 
 REPO_ROOT = Path(__file__).parent.parent.parent.absolute()
 _SETUP_TIMEOUT = 300
+_TRAIN_TIMEOUT = 900
 _STOP_TIMEOUT = 5
 
 
@@ -34,10 +36,7 @@ def run_mini_training(workflow_name: str) -> str:
             "python",
             f"{REPO_ROOT}/src/holosoma/holosoma/train_agent.py",
             f"exp:{workflow_name}",
-            # Pin the backend instead of inheriting the preset default: this job trains in the
-            # combined image's MuJoCo env, so an implicit default would try to build whatever
-            # backend the preset happens to name and fail on a missing SDK. mjwarp (not classic
-            # mujoco) keeps this on the GPU, which ClassicBackend cannot do -- it is single-env only.
+            # The combined image's MuJoCo env only has mjwarp; pin it so a preset default can't pick another backend.
             "simulator:mjwarp",
             # A plane skips the heightfield collision kernels, the slowest Warp compile in this run.
             "terrain:terrain-locomotion-plane",
@@ -49,6 +48,7 @@ def run_mini_training(workflow_name: str) -> str:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=_TRAIN_TIMEOUT,
         check=False,
     )
 
@@ -64,13 +64,6 @@ def run_mini_training(workflow_name: str) -> str:
         return pt_matches[-1].replace(".pt", ".onnx")
 
     raise FileNotFoundError("No ONNX checkpoint path found in training output")
-
-
-def _signal_process_group(process: subprocess.Popen, sig: int) -> None:
-    try:
-        os.killpg(process.pid, sig)
-    except ProcessLookupError:
-        pass
 
 
 def _run_inference_command(command: str, timeout: float) -> tuple[int, str, bool]:
@@ -92,18 +85,12 @@ def _run_inference_command(command: str, timeout: float) -> tuple[int, str, bool
             process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
-        finally:
-            # Killing bash alone leaves Python (or pip) holding the output pipe.
-            _signal_process_group(process, signal.SIGTERM)
-            try:
-                output, _ = process.communicate(timeout=_STOP_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                _signal_process_group(process, signal.SIGKILL)
-                output, _ = process.communicate(timeout=_STOP_TIMEOUT)
+        # Killing bash alone leaves Python (or pip) holding the output pipe.
+        output, _ = stop_process_group(process, _STOP_TIMEOUT, wait=process.communicate)
         return process.returncode, output, timed_out
     finally:
         # Also stop descendants that closed their pipes or outlived the leader.
-        _signal_process_group(process, signal.SIGKILL)
+        signal_process_group(process, signal.SIGKILL)
 
 
 def _activate() -> str:
@@ -120,9 +107,7 @@ def setup_hsinference() -> None:
     assert setup_code == 0, f"Setup exited with {setup_code}. Output: {setup_output}"
 
 
-def run_policy_with_hsinference(
-    config_name: str, model_path: str, timeout: float = 15, extra_args: tuple[str, ...] = ()
-) -> tuple[int, str, bool]:
+def run_policy_with_hsinference(config_name: str, model_path: str, timeout: float = 15) -> tuple[int, str, bool]:
     """Run run_policy in the hsinference environment; return (exit code, output, timed out)."""
     return _run_inference_command(
         _activate()
@@ -134,7 +119,6 @@ def run_policy_with_hsinference(
                 f"--task.model-path={model_path}",
                 "--secondary",
                 "none",
-                *extra_args,
             ]
         ),
         timeout=timeout,
@@ -173,7 +157,7 @@ def assert_run_policy_with_hsinference(
 
 
 @contextlib.contextmanager
-def low_state_publisher(config_name: str, invalid_after: float | None = None, timeout: float = 60):
+def low_state_publisher(config_name: str, timeout: float = 60):
     """Publish an upright standing low state for the policy, as the simulator bridge would."""
     import holosoma_inference
 
@@ -182,8 +166,6 @@ def low_state_publisher(config_name: str, invalid_after: float | None = None, ti
     for joint, motor in enumerate(robot.joint2motor):
         motor_q[motor] = robot.default_dof_angles[joint]
     args = ["python", str(Path(__file__).with_name("low_state_publisher.py")), "--motor-q", json.dumps(motor_q)]
-    if invalid_after is not None:
-        args += ["--invalid-after", str(invalid_after)]
     with tempfile.TemporaryFile("w+", encoding="utf-8") as log:
         process = subprocess.Popen(
             ["/bin/bash", "-c", _activate() + shlex.join(args)],
@@ -207,12 +189,7 @@ def low_state_publisher(config_name: str, invalid_after: float | None = None, ti
             yield
             assert process.poll() is None, f"Publisher died during the run. Output: {output()}"
         finally:
-            _signal_process_group(process, signal.SIGTERM)
-            try:
-                process.wait(timeout=_STOP_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                _signal_process_group(process, signal.SIGKILL)
-                process.wait(timeout=_STOP_TIMEOUT)
+            stop_process_group(process, _STOP_TIMEOUT)
 
 
 _INFERENCE_EVIDENCE = ("Received first valid robot state", "Sent first native command", "RL FPS:")
