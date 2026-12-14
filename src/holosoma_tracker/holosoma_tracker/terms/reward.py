@@ -12,8 +12,8 @@ from typing import Any, Literal
 import torch
 
 from holosoma.config_types.reward import RewardTermCfg
+from holosoma.managers.command.terms.wbt import get_motion_command
 from holosoma.managers.reward.terms.wbt import UndesiredContacts, tracked_body_indices
-from holosoma.managers.reward.terms.wbt import get_motion_command as motion_command
 from holosoma.utils.path import resolve_asset_path
 from holosoma.utils.rotations import quat_apply, quat_inverse
 from holosoma_tracker.finite_check import raise_if_non_finite
@@ -37,7 +37,7 @@ def motion_local_body_position_error_exp(
     """``exp(-mean squared error / sigma^2)`` of body points, each expressed in its own anchor frame (position and
     full orientation of the reference anchor for the reference, of the robot anchor for the robot). ``body_offsets``
     move each point along its body frame."""
-    command = motion_command(env)
+    command = get_motion_command(env)
     indices = tracked_body_indices(command, list(body_names))
     reference = command.body_pos_w[:, indices]
     robot = command.robot_body_pos_w[:, indices]
@@ -73,7 +73,7 @@ def anti_shake_ang_vel_l2(
     ``max_excess``. Slow tracking motion costs nothing."""
     if reduction not in ("sum", "mean"):
         raise ValueError(f"reduction must be 'sum' or 'mean', got {reduction!r}")
-    command = motion_command(env)
+    command = get_motion_command(env)
     indices = tracked_body_indices(command, list(body_names))
     angular_velocity = command.robot_body_ang_vel_w[:, indices]
     raise_if_non_finite(angular_velocity, "body angular velocities", synchronize=False)
@@ -160,10 +160,9 @@ def urdf_collider_segments(urdf_path: str | Path) -> dict[str, list[ColliderSegm
                 continue
             shape = geometry[0]
             origin = collision.find("origin")
-            xyz = [float(v) for v in (origin.get("xyz", "0 0 0") if origin is not None else "0 0 0").split()]
-            rotation = _rpy_matrix(
-                [float(v) for v in (origin.get("rpy", "0 0 0") if origin is not None else "0 0 0").split()]
-            )
+            attrs = origin.attrib if origin is not None else {}
+            xyz = [float(v) for v in attrs.get("xyz", "0 0 0").split()]
+            rotation = _rpy_matrix([float(v) for v in attrs.get("rpy", "0 0 0").split()])
             if shape.tag == "cylinder":
                 half = float(shape.get("length", "0")) / 2
                 axis = [rotation[0][2], rotation[1][2], rotation[2][2]]
@@ -199,11 +198,9 @@ class ReferenceAwareUndesiredContacts(UndesiredContactsRecentSubsteps):
 
     A penalized body's contact does not count on frames where the reference puts that body on the ground: its lowest
     collider point, from the reference body pose, at most ``reference_contact_margin`` above the clip's ground (z = 0
-    of the motion frame). Kneeling, sitting, lying and crawling clips need exactly those contacts. The colliders are
-    read from the robot's URDF as IsaacSim builds them (``urdf_collider_segments``), so the test matches the simulated
-    geometry; a penalized body without a collider never touches anything and is never exempt.
-
-    A body the reference holds higher than the margin is penalized.
+    of the motion frame). The colliders are read from the robot's URDF as IsaacSim builds them
+    (``urdf_collider_segments``), so the test matches the simulated geometry; a penalized body without a collider never
+    touches anything and is never exempt.
     """
 
     PARAMS = frozenset({"threshold", "undesired_contacts_body_names", "substeps", "reference_contact_margin"})
@@ -243,7 +240,7 @@ class ReferenceAwareUndesiredContacts(UndesiredContactsRecentSubsteps):
     def reference_lowest_collider_z(self) -> torch.Tensor:
         """``(num_envs, num_penalized)``: lowest collider point of each penalized body in the reference, in the motion
         frame."""
-        command = motion_command(self.env)
+        command = get_motion_command(self.env)
         motion = command.motion
         robot_indexes = self.undesired_contacts_body_indexes
         motion_indexes = motion._body_indexes.to(robot_indexes.device)[robot_indexes]

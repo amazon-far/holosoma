@@ -67,7 +67,6 @@ holosoma_local_ppo = TrackerPPOAlgoConfig(
         num_learning_iterations=40000,
         save_interval=500,
         max_noise_std=0.5,
-        frame_order="tracker",
     ),
 )
 

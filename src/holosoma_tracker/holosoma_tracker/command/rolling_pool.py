@@ -23,13 +23,11 @@ import numpy as np
 import torch
 from loguru import logger
 
-from holosoma.managers.command.terms.wbt import FAKE_BODY_NAME_ALIASES
 from holosoma_tracker.command.augmentation import (
     UpperBodyReplacer,
-    freeze_frames,
     plan_upper_body_replacements,
-    recompute_velocities,
 )
+from holosoma_tracker.command.corpus import CLIP_FRAME_ARRAYS, OBJECT_FRAME_ARRAYS
 from holosoma_tracker.command.loader import TrackerMultiMotionLoader
 
 if TYPE_CHECKING:
@@ -37,16 +35,8 @@ if TYPE_CHECKING:
     from holosoma_tracker.command.motion_command import TrackerMotionCommand
     from holosoma_tracker.command.sampler import FailureAdaptiveSampler
 
-FRAME_FIELDS = (
-    "_joint_pos",
-    "_joint_vel",
-    "_body_pos_w",
-    "_body_quat_w",
-    "_body_lin_vel_w",
-    "_body_ang_vel_w",
-    "motion_ends",
-)
-OBJECT_FRAME_FIELDS = ("_object_pos_w", "_object_quat_w", "_object_lin_vel_w")
+FRAME_FIELDS = (*(f"_{name}" for name in CLIP_FRAME_ARRAYS), "motion_ends")
+OBJECT_FRAME_FIELDS = tuple(f"_{name}" for name in OBJECT_FRAME_ARRAYS)
 BOUNDARY_FIELDS = ("_motion_start_idx", "_motion_end_idx", "motion_idxs")
 ROBOT_INDEX_FIELDS = ("_body_indexes", "_joint_indexes")
 """Robot body and joint maps of the loader, shared by all its clips."""
@@ -143,16 +133,12 @@ class RollingMotionPool:
         self.command = command
         self.sampler = sampler
         self.corpus = corpus
-        self.pool_size = int(command.motion_cfg.adaptive_active_motion_pool_size)
+        self.pool_size = int(command.motion_cfg.failure_adaptive_sampler.active_pool_size)
         self.interval = int(interval)
-        simulator = command._env.simulator
-        self._body_names = [FAKE_BODY_NAME_ALIASES.get(name, name) for name in simulator.body_names]
-        self._dof_names = list(simulator.dof_names)
-        self._recipient = corpus.recipient_mask(command.motion_cfg.upper_body_replacement_recipient_filename_regex)
+        self._body_names, self._dof_names = command._robot_names
+        self._recipient = command._recipients
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rolling-pool") if prefetch else None
         self._pending: _Batch | None = None
-        self.retired_total = 0
-        self.evicted_total = 0
         self.reset_after_full_reload()
 
     def reset_after_full_reload(self) -> None:
@@ -262,10 +248,7 @@ class RollingMotionPool:
             replacer = UpperBodyReplacer(clips, list(simulator.dof_names), list(simulator.body_names))
             for donor_index, (recipient, seed) in enumerate(zip(batch.recipients, batch.offset_seeds, strict=False)):
                 replacer.replace(clips, recipient, donors, donor_index, seed)
-        if not command._env.is_evaluating:
-            config = command.motion_cfg
-            freeze_frames(clips, config.freeze_frame_aug_prob, loader_workers=config.freeze_frame_loader_workers)
-        recompute_velocities(clips)
+        command._freeze_and_recompute_velocities(clips)
         return clips
 
     def _install(self, batch: _Batch, completed_iteration: int) -> None:
@@ -284,7 +267,6 @@ class RollingMotionPool:
         # 2. Evict retired slots no environment is on any more.
         occupied = torch.bincount(command.motion_ids.detach().cpu(), minlength=loaded) > 0
         evict = ~sampling & ~occupied
-        self.retired_total += int(retired.numel())
         if count == 0 and not bool(evict.any()):
             self.sampling = sampling
             return
@@ -312,12 +294,11 @@ class RollingMotionPool:
         with torch.inference_mode(False):
             command.motion_ids.copy_(new_slot_ids.to(command.motion_ids.device))
             command.time_steps.copy_(new_time_steps.to(command.time_steps.device))
-        command.refresh_motion_caches()
+        command.refresh_motion_indexes()
         command.install_pool(new_motion, new_global_ids, new_sampling.to(self.sampler.device))
 
         self.birth = torch.cat((self.birth[keep], torch.full((count,), completed_iteration, dtype=torch.long)))
         self.sampling = new_sampling
-        self.evicted_total += int(evict.sum())
 
 
 __all__ = ["RollingMotionPool", "load_clips_cpu", "retirement_quota", "splice_pool"]

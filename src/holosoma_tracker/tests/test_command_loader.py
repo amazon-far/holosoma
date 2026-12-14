@@ -58,24 +58,20 @@ def _load(path: Path, *, recompute: bool = False) -> TrackerMotionLoader:
     )
 
 
-def test_motion_loader_validates_boundary_metadata(tmp_path: Path) -> None:
-    motion_file = tmp_path / "bad_ends.npz"
-    _write_motion(motion_file, [0.0, 1.0], motion_ends=[True, False])
-
-    with pytest.raises(ValueError, match="mark the final frame"):
-        _load(motion_file)
-
-
-def test_motion_loader_rejects_source_id_changes_inside_a_clip(tmp_path: Path) -> None:
-    motion_file = tmp_path / "bad_ids.npz"
-    _write_motion(
-        motion_file,
-        [0.0, 1.0, 2.0],
-        motion_ends=[False, False, True],
-        motion_idxs=[0, 1, 1],
-    )
-
-    with pytest.raises(ValueError, match="change only after"):
+@pytest.mark.parametrize(
+    ("positions", "motion_ends", "motion_idxs", "match"),
+    [
+        ([0.0, 1.0], [True, False], None, "mark the final frame"),
+        ([0.0, 1.0, 2.0], [False, False, True], [0, 1, 1], "change only after"),
+    ],
+    ids=["last_frame_unmarked", "source_id_changes_inside_a_clip"],
+)
+def test_motion_loader_validates_boundary_metadata(
+    tmp_path: Path, positions: list[float], motion_ends: list[bool], motion_idxs: list[int] | None, match: str
+) -> None:
+    motion_file = tmp_path / "bad.npz"
+    _write_motion(motion_file, positions, motion_ends=motion_ends, motion_idxs=motion_idxs)
+    with pytest.raises(ValueError, match=match):
         _load(motion_file)
 
 
@@ -261,11 +257,8 @@ def test_multi_motion_loader_threaded_load_matches_serial_and_torch_cat(tmp_path
         for attr in _MOTION_TENSOR_ATTRS
     }
 
-    loaders = {}
     for workers in (1, 4):
-        loaders[workers] = TrackerMultiMotionLoader(str(tmp_path), body_names, joint_names, load_workers=workers)
-
-    for loader in loaders.values():
+        loader = TrackerMultiMotionLoader(str(tmp_path), body_names, joint_names, load_workers=workers)
         assert loader.motion_filenames == ["m0", "m1", "m2", "m3"]
         assert loader.motion_start_idx.tolist() == [0, 3, 8, 10]
         assert loader.motion_end_idx.tolist() == [3, 8, 10, 14]

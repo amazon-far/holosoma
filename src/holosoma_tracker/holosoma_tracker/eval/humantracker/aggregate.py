@@ -53,7 +53,7 @@ def valid_rows(rows: Sequence[Row]) -> list[Row]:
 def summarize(rows: Sequence[Row]) -> Summary:
     """Succ (%), MPJPE (rad) and HumanScore (0-100) over ``rows``; only the counts when no clip is valid."""
     valid = valid_rows(rows)
-    if not rows or not valid:
+    if not valid:
         return {"total": len(rows), "valid": len(valid)}
     success = sum(1 for row in valid if _finite(row.get("length_ratio")) and row["length_ratio"] >= 1.0)
     frames = sum(int(row["total_frames"]) for row in valid)

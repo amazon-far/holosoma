@@ -3,14 +3,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import onnxruntime as ort
 import pytest
 import torch
-from _helpers import local_export
+from _contract import local_export
 
 from holosoma_tracker.networks import local
 from holosoma_tracker.networks.local import BoundedLatent, HolosomaLocalActor, HolosomaLocalCritic
-
-ort = pytest.importorskip("onnxruntime")
 
 
 @pytest.fixture
@@ -77,10 +76,18 @@ def test_bounded_latent_is_zero_at_zero_and_bounded() -> None:
     assert bound.state_dict() == {}
 
 
-def test_the_tracker_export_runs_the_actor(tmp_path: Path) -> None:
-    path = local_export(tmp_path)
-    torch.manual_seed(0)
-    actor = HolosomaLocalActor(local.OBS_DIM, 29).eval()
+def test_bounded_latent_matches_the_per_channel_bound_bit_for_bit() -> None:
+    levels = torch.full((32,), 32.0)
+    half_l = (levels - 1) * (1 + 1e-3) / 2
+    offset = torch.full((32,), 0.5)
+    latent = torch.randn(64, 2, 32, generator=torch.Generator().manual_seed(0)) * 4.0
+    expected = (torch.tanh(latent + torch.atanh(offset / half_l)) * half_l - offset) / levels.floor_divide(2)
+    assert torch.equal(BoundedLatent()(latent), expected)
+
+
+def test_the_tracker_export_runs_the_actor(tmp_path: Path, actor: HolosomaLocalActor) -> None:
+    path = local_export(tmp_path)  # the export of the same seed-0 actor
+    actor.eval()
     obs = torch.randn(1, local.OBS_DIM)
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     (actions,) = session.run(None, {"obs": obs.numpy()})

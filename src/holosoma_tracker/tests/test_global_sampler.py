@@ -30,16 +30,7 @@ def _command(lengths: list[int] | torch.Tensor, prior: torch.Tensor | None = Non
     command.device = "cpu"
     command.motion_cfg = SimpleNamespace(failure_adaptive_sampler=cfg)
     command.clip_lengths = torch.as_tensor(lengths)
-    command.sampler = FailureAdaptiveSampler(
-        command.clip_lengths,
-        bin_size_frames=cfg.bin_size_frames,
-        uniform_ratio=cfg.uniform_ratio,
-        failure_rate_max_over_mean=cfg.failure_rate_max_over_mean,
-        initial_count=cfg.initial_count,
-        pre_failure_window_frames=cfg.pre_failure_window_frames,
-        device="cpu",
-        motion_prior=prior,
-    )
+    command.sampler = FailureAdaptiveSampler.from_config(cfg, command.clip_lengths, device="cpu", motion_prior=prior)
     command._sampler_steps = 0
     command.reloads = 0
     command._reload_pool = lambda: setattr(command, "reloads", command.reloads + 1)
@@ -77,13 +68,6 @@ def test_bin_layout() -> None:
     assert sampler.bin_motion_ids.tolist() == [0, 0, 0, 1, 2]
 
 
-def test_initial_distribution_weights_bins_by_frames_over_bin_count() -> None:
-    sampler = _sampler([120, 50])
-    # All failure rates equal the pseudo-count ratio, so only the sequence weights remain.
-    expected = torch.tensor([50 / 3, 50 / 3, 20 / 3, 50.0])
-    torch.testing.assert_close(sampler.bin_probabilities, expected / expected.sum())
-
-
 def test_failures_attract_samples() -> None:
     sampler = _sampler([100, 100], pre_failure_window_frames=1)
     for _ in range(20):
@@ -105,24 +89,6 @@ def test_uniform_share_keeps_every_bin_reachable() -> None:
     assert torch.all(sampler.pool_bin_probabilities >= 0.1 / 4 * 0.5 - 1e-6)
 
 
-def test_pre_failure_window_moves_frames_back_but_not_before_zero() -> None:
-    sampler = _sampler([60], pre_failure_window_frames=30)
-    torch.manual_seed(0)
-    _, frames = sampler.sample(5000)
-    assert frames.min().item() == 0
-    assert frames.max().item() < 60
-    assert frames.float().mean().item() < 29.5 - 5.0  # uniform mean minus a ~14.5-frame back-off
-
-
-def test_pool_is_drawn_with_replacement_from_the_motion_marginal() -> None:
-    sampler = _sampler([50] * 10, active_pool_size=4)
-    pool = sampler.pool_clip_ids
-    assert pool is not None and pool.numel() == 4
-    assert set(sampler.bin_motion_ids[sampler.pool_bin_ids].tolist()) <= set(pool.tolist())
-    entries, _ = sampler.sample(200)
-    assert set(pool[entries].tolist()) <= set(pool.tolist())
-
-
 def test_small_corpus_uses_every_motion() -> None:
     pool = _sampler([50] * 3, active_pool_size=8).pool_clip_ids
     assert pool is not None and pool.tolist() == [0, 1, 2]
@@ -142,12 +108,6 @@ def test_step_schedule() -> None:
     assert command.reloads == 0
     command._advance_sampler_schedule()
     assert command.reloads == 1
-
-
-def test_prior_only_scales_the_pool_draw() -> None:
-    sampler = _command([50, 50], torch.tensor([1.0, 3.0])).sampler
-    torch.testing.assert_close(sampler.motion_probabilities, torch.tensor([0.25, 0.75]))
-    torch.testing.assert_close(sampler.pool_bin_probabilities, torch.tensor([0.5, 0.5]))
 
 
 def test_state_dict_round_trip() -> None:

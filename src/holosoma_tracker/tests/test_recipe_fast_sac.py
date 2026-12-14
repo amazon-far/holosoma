@@ -13,6 +13,7 @@ import onnx
 import onnxruntime as ort
 import pytest
 import torch
+from _contract import local_export_env
 from _helpers import config_differences
 from tensordict import TensorDict
 
@@ -53,7 +54,9 @@ OBSERVATION = holosoma_local.observation
 
 
 def _tanh_bound(scales: torch.Tensor, leg_torque_headroom: bool) -> torch.Tensor:
-    return tanh_bound(ROBOT.dof_names, DOF_POS_LIMITS, DEFAULTS, scales, EFFORTS, STIFFNESS, leg_torque_headroom)
+    return tanh_bound(
+        ROBOT.dof_names, DOF_POS_LIMITS, DEFAULTS, scales, EFFORTS, STIFFNESS if leg_torque_headroom else None
+    )
 
 
 def _config() -> TrackerFastSACConfig:
@@ -80,7 +83,6 @@ def test_cli_resolves_the_preset_with_its_typed_configs() -> None:
     )
     assert isinstance(parsed.algo, TrackerFastSACAlgoConfig)
     assert isinstance(parsed.algo.config, TrackerFastSACConfig)
-    assert parsed.training.num_envs == 32768
     expected = dataclasses.replace(
         holosoma_local_fastsac, training=dataclasses.replace(holosoma_local_fastsac.training, num_envs=32768)
     )
@@ -144,8 +146,8 @@ def test_learning_rate_warms_up_then_follows_a_cosine() -> None:
 
 def test_learning_rate_follows_the_schedule_horizon_not_the_run_length() -> None:
     long_run = _step_stub(0)
+    short = dataclasses.replace(_config(), lr_schedule_iterations=None)
     for step in (1001, 30000, 99999):
-        short = dataclasses.replace(_config(), lr_schedule_iterations=None)
         for config, horizon in ((_config(), 120000), (short, 100000)):
             long_run.config, long_run.global_step = config, step
             TrackerFastSAC._after_env_step(long_run, torch.ones(2), torch.zeros(2))
@@ -261,14 +263,12 @@ def test_export_bakes_in_the_normalizer_and_carries_the_tracker_contract(tmp_pat
     normalizer(torch.randn(64, local.OBS_DIM) * 3.0 + 1.0)
     actor.eval()
     normalizer.eval()
-    env = SimpleNamespace(
-        robot_config=ROBOT,
-        action_scales=torch.tensor(configured_action_scales(ROBOT, ACTION)),
-        action_manager=SimpleNamespace(cfg=ACTION),
-        observation_manager=SimpleNamespace(cfg=OBSERVATION),
-    )
     stub: Any = SimpleNamespace(
-        actor=actor, obs_normalizer=normalizer, obs_normalization=True, config=_config(), unwrapped_env=env
+        actor=actor,
+        obs_normalizer=normalizer,
+        obs_normalization=True,
+        config=_config(),
+        unwrapped_env=local_export_env(),
     )
     metadata = TrackerFastSAC._export_metadata(stub)
     path = tmp_path / "fastsac.onnx"

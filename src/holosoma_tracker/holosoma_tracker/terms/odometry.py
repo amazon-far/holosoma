@@ -384,9 +384,7 @@ class OdometryCorruption(RandomizationTermBase):
         self.process = OdometryErrorProcess(env.num_envs, env.device, float(env.dt), self.error_model)
         self.windows = PoseDropoutWindows(env.num_envs, env.device, self.dropout_model)
         self.bias = OdometryBias(env.num_envs, env.device, self.crossfade.bias)
-        all_envs = torch.arange(env.num_envs, device=env.device)
-        self.windows.resample(all_envs, self._window_draws(sampler, all_envs, 6, stream=0))
-        self.bias.resample(all_envs, self._uniforms(sampler, all_envs, 7, stream=3))
+        self.reset(None, sampler)
 
     def reset(self, env_ids: torch.Tensor | None, sampler: TermSampler) -> None:
         if self.process is None or self.windows is None or self.bias is None:

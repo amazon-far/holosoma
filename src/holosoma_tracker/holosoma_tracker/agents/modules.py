@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import torch
-import torch.distributed as dist
 from torch import nn
 from torch.distributions import Normal
 
@@ -40,7 +41,7 @@ class TrackerActor(PPOActor):
             return self.std
         with torch.no_grad():
             self.std.clamp_(min=self.min_noise_std, max=self.max_noise_std)
-        return self.std.clamp(min=self.min_noise_std, max=self.max_noise_std)
+        return self.std
 
     def update_distribution(self, actor_obs: torch.Tensor) -> None:
         if self._aux_requested:
@@ -68,6 +69,20 @@ class TrackerActor(PPOActor):
         if losses is None:
             raise RuntimeError("auxiliary losses were requested but the policy was not evaluated")
         return losses
+
+    def losses_with_aux(self, compute_losses: Callable[[], dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
+        """``compute_losses()`` with the auxiliary losses of the policy evaluation inside it added to ``actor_loss``,
+        each logged as ``aux_<name>`` and their sum as ``aux_loss``."""
+        self.request_aux_losses()
+        losses = compute_losses()
+        aux = self.take_aux_losses()
+        aux_loss = torch.stack(list(aux.values())).sum()
+        return {
+            **{f"aux_{name}": value for name, value in aux.items()},
+            "aux_loss": aux_loss,
+            **losses,
+            "actor_loss": losses["actor_loss"] + aux_loss,
+        }
 
 
 class TrackerCritic(PPOCritic):
@@ -132,9 +147,7 @@ class RunningMeanStd(nn.Module):
         """Average the means and the variances across ranks."""
         if not distributed.is_distributed():
             return
-        packed = torch.cat((self.running_mean, self.running_var))
-        dist.all_reduce(packed, op=dist.ReduceOp.SUM)
-        packed /= distributed.world_size()
+        packed = distributed.mean_across_ranks(torch.cat((self.running_mean, self.running_var)))
         features = self.running_mean.numel()
         self.running_mean.copy_(packed[:features])
         self.running_var.copy_(packed[features:])

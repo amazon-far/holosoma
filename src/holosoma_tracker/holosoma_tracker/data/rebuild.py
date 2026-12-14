@@ -1,25 +1,12 @@
 """Regenerate training clips from each source's public release, for users who hold their own licensed copy.
 
-- ``groot-wbc-release`` (Bones-seed): the robot PKLs that SONIC's release makes from the Bones-SEED G1 CSVs with its
-  convert and filter steps, put through that release's forward kinematics and its interpolation to 50 Hz. This
-  needs a checkout of GR00T-WholeBodyControl at the revision in ``sources.json`` (``--groot-wbc``), the
-  requirements of its ``gear_sonic`` package, and PyTorch.
-- ``holosoma-retargeting`` (HiPHI): the clips that ``holosoma-retarget-cascaded`` (the cascaded retargeting pipeline)
-  writes from a licensed copy of HiPHI at the revision in ``sources.json`` (one training-format NPZ per admitted
-  clip). This step checks and hashes them; the retargeting itself runs in ``holosoma_retargeting``. Clips of the
-  source's ``fallback_clips`` list (the training clips of a SoMA-based fallback solver) that the input lacks are
-  counted apart from missing inputs.
-- ``robot-qpos`` (AMASS, 100STYLE, OMOMO): G1 trajectories with a ``qpos`` array each (root position, root
-  quaternion wxyz, 29 joints in the G1 joint order) and their frame rate, as an ``fps`` array in each NPZ (for
-  example ``holosoma_retargeting``'s robot-only outputs) or in a ``manifest.json`` beside a ``motions/`` directory of
-  NPZs. The root quaternion is normalized and made sign-continuous; other frame rates are resampled to 50 Hz (linear
-  for the root position and joints, slerp for the root rotation); bodies are MuJoCo forward kinematics on Holosoma's
-  G1 model; velocities are second-order finite differences (``numpy.gradient``), angular ones from the rotation
-  between neighbouring frames. Everything is computed in float64 and stored as float32. The corpus' clips of these
-  sources come from public G1 retargets.
+- ``groot-wbc-release`` (Bones-seed): the robot PKLs of SONIC's release through that release's forward kinematics.
+- ``holosoma-retargeting`` (HiPHI): the training-format clips that ``holosoma-retarget-cascaded`` writes.
+- ``robot-qpos`` (AMASS, 100STYLE, OMOMO): G1 ``qpos`` trajectories, resampled to 50 Hz, with MuJoCo bodies.
 
-Outputs are compared with a release catalog by content hash (``training_content_sha256``: names, dtypes, shapes and
-bytes of the arrays) and by the sha256 of the compact clip, since an NPZ container embeds its write time.
+DATASET_CARD.md ("Rebuilding from the sources") gives the inputs and the steps of each method. Outputs are compared with
+a release catalog by content hash (``training_content_sha256``: names, dtypes, shapes and bytes of the arrays) and by
+the sha256 of the compact clip, since an NPZ container embeds its write time.
 """
 
 from __future__ import annotations

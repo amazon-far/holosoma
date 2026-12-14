@@ -2,18 +2,28 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import torch
 from torch import nn
 
-from holosoma_tracker.agents.config import GlobalPPOConfig, TrackerPPOConfig
+import holosoma_tracker
+from holosoma.config_types.observation import ObsTermCfg
+from holosoma.managers.command.terms.wbt import MotionCommand
+from holosoma_tracker.agents.config import GlobalPPOConfig
 from holosoma_tracker.agents.global_ppo import GlobalPPO
-from holosoma_tracker.config_values.experiment import holosoma_local
-from holosoma_tracker.config_values.recipe import holosoma_local_action
-from holosoma_tracker.export import configured_action_scales, export_tracker_onnx, tracker_contract_metadata
-from holosoma_tracker.networks import local
+from holosoma_tracker.command.config import MOTION_COMMAND_TERM, FailureAdaptiveSamplerConfig
+from holosoma_tracker.command.sampler import FailureAdaptiveSampler
+from holosoma_tracker.config_values.tracking_recipe import TRACKED_BODIES
+from holosoma_tracker.terms.global_observation import DEFAULT_KEYPOINT_BODIES, SparseKeypointTargets
+from holosoma_tracker.terms.observation import FUTURE_FRAMES
+from holosoma_tracker.terms.odometry import OdometryBias, OdometryCorruption
+
+MOTION = f"command.setup_terms.{MOTION_COMMAND_TERM}.params.motion_config"
+"""Dotted config path of the motion command's motion config."""
 
 
 def config_differences(left: Any, right: Any, path: str = "") -> list[str]:
@@ -52,30 +62,90 @@ def bare_global_ppo(
     return ppo
 
 
-__all__ = ["bare_global_ppo", "config_differences"]
+def failure_adaptive_sampler(
+    lengths: Any, *, motion_prior: torch.Tensor | None = None, **overrides: Any
+) -> FailureAdaptiveSampler:
+    """A ``FailureAdaptiveSampler`` over clips of ``lengths`` frames (``FailureAdaptiveSamplerConfig(**overrides)``)."""
+    config = FailureAdaptiveSamplerConfig(**overrides)
+    return FailureAdaptiveSampler.from_config(config, torch.as_tensor(lengths), device="cpu", motion_prior=motion_prior)
 
 
-def local_contract_metadata(observation: Any = None) -> dict[str, str]:
-    """The contract metadata of a Holosoma-Local export (``observation`` defaults to the preset's)."""
-    config = holosoma_local.algo.config
-    assert isinstance(config, TrackerPPOConfig)
-    observation = observation or holosoma_local.observation
-    assert observation is not None
-    return tracker_contract_metadata(
-        spec_name=config.export_spec,
-        robot_preset=config.export_robot,
-        robot=holosoma_local.robot,
-        action=holosoma_local_action,
-        observation=observation,
-        actor_obs_keys=config.module_dict.actor.input_dim,
-        action_scale=configured_action_scales(holosoma_local.robot, holosoma_local_action),
+class OdometryCommand(MotionCommand):
+    """A ``MotionCommand`` whose robot body orientations are ``body_quat`` (body 0 the reference body)."""
+
+    def __init__(self, body_quat: torch.Tensor) -> None:
+        self._body_quat = body_quat
+
+    @property
+    def robot_body_quat_w(self) -> torch.Tensor:
+        return self._body_quat
+
+    @property
+    def robot_ref_quat_w(self) -> torch.Tensor:
+        return self._body_quat[:, 0]
+
+
+def odometry_corruption(process: Any, windows: Any, crossfade: Any, fade_weight: float) -> Any:
+    """An ``OdometryCorruption`` holding only ``process``, ``windows``, ``crossfade``, zero biases and a fixed
+    cross-fade weight."""
+    corruption: Any = OdometryCorruption.__new__(OdometryCorruption)
+    corruption.process, corruption.windows, corruption.crossfade = process, windows, crossfade
+    corruption.bias = OdometryBias(int(process.e_pos_w.shape[0]), "cpu", crossfade.bias)
+    corruption.fade_weight = lambda: fade_weight
+    return corruption
+
+
+def odometry_env(corruption: Any, body_quat: torch.Tensor, episode_length_buf: torch.Tensor) -> Any:
+    """An environment with an ``OdometryCommand`` and ``corruption`` as its odometry corruption term."""
+    command = OdometryCommand(body_quat)
+    return SimpleNamespace(
+        num_envs=int(body_quat.shape[0]),
+        episode_length_buf=episode_length_buf,
+        simulator=SimpleNamespace(base_quat=body_quat[:, 0]),
+        command_manager=SimpleNamespace(get_state=lambda _: command),
+        randomization_manager=SimpleNamespace(get_state=lambda _: corruption),
     )
 
 
-def local_export(tmp_path: Path) -> Path:
-    """``export_tracker_onnx`` of ``HolosomaLocalActor(OBS_DIM, 29)`` seeded with 0."""
-    torch.manual_seed(0)
-    actor = local.HolosomaLocalActor(local.OBS_DIM, 29).eval()
-    path = tmp_path / "release.onnx"
-    export_tracker_onnx(actor, path, local_contract_metadata(), observation_dim=local.OBS_DIM, action_dim=29)
-    return path
+def odometry_term(cls: Any, env: Any) -> Any:
+    """The odometry observation term ``cls`` on ``env`` with default params (the recipe's key points for the sparse
+    term)."""
+    term = cls.__new__(cls)
+    term.cfg, term.env = ObsTermCfg(func="unused"), env
+    if issubclass(cls, SparseKeypointTargets):
+        term.frame_offsets, term.keypoint_names = FUTURE_FRAMES, list(DEFAULT_KEYPOINT_BODIES)
+        term._body_ids = torch.tensor([TRACKED_BODIES.index(body) for body in DEFAULT_KEYPOINT_BODIES.values()])
+    return term
+
+
+EVAL_README = Path(holosoma_tracker.__file__).resolve().parent / "eval" / "README.md"
+SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def readme_table(heading: str) -> dict[str, list[str]]:
+    """``{label: cells after the model name}`` of the evaluation kit README's table under ``heading``."""
+    section = EVAL_README.read_text(encoding="utf-8").split(f"\n{heading}\n", 1)[1].split("\n#", 1)[0]
+    rows = [line.strip("|").split("|") for line in section.splitlines() if line.startswith("| `")]
+    return {cells[0].strip().strip("`"): [cell.strip() for cell in cells[2:]] for cells in rows}
+
+
+def printed(text: str, value: float) -> bool:
+    """Whether ``text`` is ``value`` rounded to the decimals ``text`` shows."""
+    text = text.strip()
+    return abs(float(text) - value) <= 0.5 * 10.0 ** -len(text.partition(".")[2]) + 1e-9
+
+
+__all__ = [
+    "EVAL_README",
+    "MOTION",
+    "SHA256",
+    "OdometryCommand",
+    "bare_global_ppo",
+    "config_differences",
+    "failure_adaptive_sampler",
+    "odometry_corruption",
+    "odometry_env",
+    "odometry_term",
+    "printed",
+    "readme_table",
+]

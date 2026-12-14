@@ -21,12 +21,12 @@ from __future__ import annotations
 from typing import Any
 
 import torch
-import torch.distributed as dist
 from loguru import logger
 
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.managers.curriculum.terms.locomotion import AverageEpisodeLengthTracker
 from holosoma_tracker import distributed
+from holosoma_tracker.command.config import MOTION_COMMAND_TERM
 from holosoma_tracker.command.motion_command import TrackerMotionCommand
 
 
@@ -53,7 +53,7 @@ class TrackerManager(PolicyTask):
         super()._after_reset_synchronization(env_ids)
 
     def motion_command(self) -> TrackerMotionCommand:
-        command = self.command_manager.get_state("motion_command")
+        command = self.command_manager.get_state(MOTION_COMMAND_TERM)
         if not isinstance(command, TrackerMotionCommand):
             raise TypeError(f"TrackerManager needs a TrackerMotionCommand, got {type(command).__name__}")
         return command
@@ -106,15 +106,14 @@ class TrackerManager(PolicyTask):
         if not isinstance(tracker, AverageEpisodeLengthTracker):
             raise RuntimeError("AverageEpisodeLengthTracker is not registered with the curriculum manager.")
         average = tracker.get_average().detach().to(device=self.device, dtype=torch.float32).clone()
-        dist.all_reduce(average, op=dist.ReduceOp.SUM)
-        tracker.set_average(average / distributed.world_size(), suppress_update=False)
+        tracker.set_average(distributed.mean_across_ranks(average), suppress_update=False)
 
     def resume_after_iteration(self, completed_iteration: int) -> None:
         self.motion_command().resume_after_iteration(completed_iteration)
 
     def load_checkpoint_state(self, state: dict[str, Any] | None) -> None:
         super().load_checkpoint_state(state)
-        if "motion_command" not in ((state or {}).get("command") or {}):
+        if MOTION_COMMAND_TERM not in ((state or {}).get("command") or {}):
             logger.warning("The checkpoint carries no motion sampler counters; sampling starts from uniform counts")
             return
         self.reset_all()

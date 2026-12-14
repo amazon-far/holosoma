@@ -22,6 +22,13 @@ def world_size() -> int:
     return dist.get_world_size() if is_distributed() else 1
 
 
+def mean_across_ranks(tensor: torch.Tensor) -> torch.Tensor:
+    """``tensor`` averaged over the ranks in place (an ``all_reduce`` sum divided by the world size)."""
+    dist.all_reduce(tensor, op=dist.ReduceOp.SUM)
+    tensor /= world_size()
+    return tensor
+
+
 def raise_collective_error(error: Exception | None, device: str | torch.device, operation: str) -> None:
     """Raise on every rank if ``error`` is set on any rank; a no-op when all ranks succeeded."""
     if not is_distributed():
@@ -55,4 +62,4 @@ def require_identical(values: list[int], device: str | torch.device, what: str) 
         raise RuntimeError(f"{what} differs across ranks: local={values}, min={low.tolist()}, max={high.tolist()}")
 
 
-__all__ = ["is_distributed", "raise_collective_error", "rank", "require_identical", "world_size"]
+__all__ = ["is_distributed", "mean_across_ranks", "raise_collective_error", "rank", "require_identical", "world_size"]

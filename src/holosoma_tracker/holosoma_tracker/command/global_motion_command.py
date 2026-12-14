@@ -108,14 +108,9 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
         self.corpus = MotionCorpus.scan(cfg.motion_dir, "", expected_fps=env_fps, device=self.device)
         self._validate_corpus(robot_body_names, robot_joint_names)
         self.clip_lengths = self.corpus.motion_lengths
-        sampler_cfg = cfg.failure_adaptive_sampler
-        self.sampler = FailureAdaptiveSampler(
+        self.sampler = FailureAdaptiveSampler.from_config(
+            cfg.failure_adaptive_sampler,
             self.clip_lengths,
-            bin_size_frames=sampler_cfg.bin_size_frames,
-            uniform_ratio=sampler_cfg.uniform_ratio,
-            failure_rate_max_over_mean=sampler_cfg.failure_rate_max_over_mean,
-            initial_count=sampler_cfg.initial_count,
-            pre_failure_window_frames=sampler_cfg.pre_failure_window_frames,
             device=self.device,
             motion_prior=clip_prior(cfg.oversample_spec, self.corpus.names, self.device),
         )
@@ -132,12 +127,7 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
     def _redraw_pool(self) -> None:
         """Draw a new active pool from the corpus distribution (every clip if the corpus is small)."""
         assert self.sampler is not None and self.motion_cfg.failure_adaptive_sampler is not None
-        size = self.motion_cfg.failure_adaptive_sampler.active_pool_size
-        if self.sampler.num_motions <= size:
-            pool = torch.arange(self.sampler.num_motions, dtype=torch.long, device=self.device)
-        else:
-            pool = self.sampler.draw_clips(size)
-        self.sampler.set_pool(pool)
+        self.sampler.set_pool(self.sampler.draw_pool(self.motion_cfg.failure_adaptive_sampler.active_pool_size))
 
     def _validate_corpus(self, robot_body_names: list[str], robot_joint_names: list[str]) -> None:
         """Check every corpus clip loads (``corpus.validate_clip``) at startup, not when a pool first draws it; each
@@ -247,8 +237,7 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
             return
         failed = torch.zeros(env_ids.numel(), dtype=torch.bool, device=self.device)
         if not self._env.is_evaluating:
-            had_episode = self._env._pending_episode_lengths[env_ids] > 0
-            failed = self._terminated_at_reset(env_ids) & had_episode
+            failed = self._terminated_at_reset(env_ids)
         failed_env_ids = env_ids[failed]
         self._failed_motion_ids = self.motion_ids[failed_env_ids].clone()
         self._failed_time_steps = self.time_steps[failed_env_ids].clone()
@@ -270,13 +259,10 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
         self._time_warp_residual[env_ids] = 0.0
 
     def _sample_motion_frames(self, env_ids: torch.Tensor) -> None:
-        if self.sampler is None:
-            super()._sample_motion_frames(env_ids)
-            if self._env.is_evaluating:  # environment i plays clip i mod N from its first frame
-                self.motion_ids[env_ids] = env_ids % self.motion.num_motions
-                self.time_steps[env_ids] = self.motion.motion_start_idx[self.motion_ids[env_ids]]
-        elif self._env.is_evaluating:
+        if self._env.is_evaluating:
             self._sample_evaluation_frames(env_ids)
+        elif self.sampler is None:
+            super()._sample_motion_frames(env_ids)
         else:
             entries, local_frames = self.sampler.sample(env_ids.numel())
             motion_ids = self._slot_of[self._pool_clips()[entries]]
@@ -288,10 +274,10 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
         self._restart_near_failures()
 
     def _sample_evaluation_frames(self, env_ids: torch.Tensor) -> None:
-        """Environment ``i`` restarts corpus clip ``i mod N`` at its first frame; the core draws are kept."""
-        assert self.corpus is not None
-        clips = env_ids % self.corpus.num_clips
-        if not bool(torch.isin(clips, self.clip_ids).all()):
+        """Environment ``i`` restarts clip ``i mod N`` of the corpus (of the loaded clips without one) at its first
+        frame; the core draws are kept."""
+        clips = env_ids % (self.corpus.num_clips if self.corpus is not None else self.motion.num_motions)
+        if self.corpus is not None and not bool(torch.isin(clips, self.clip_ids).all()):
             self._reload_pool(clips)
         super()._sample_motion_frames(env_ids)
         motion_ids = self._slot_of[clips]

@@ -3,7 +3,7 @@
 Every split is a Hugging Face dataset repository pinned in ``suites.json`` (repository, revision, clip list and every
 clip's sha256). ``--download`` fetches each split at its pinned revision into ``<data>/<split>`` with
 ``huggingface_hub.snapshot_download`` (files already present are kept, so an interrupted download resumes; ``HF_TOKEN``
-and ``HF_ENDPOINT`` apply) and checks the pinned files against their sha256.
+and ``HF_ENDPOINT`` apply).
 Run with the harness's own Python, which has ``huggingface_hub`` (``setup_harness.sh`` does this):
 
     <harness>/.venv/bin/python fetch.py --harness <harness> --data <data> --download
@@ -49,30 +49,19 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def download_split(repository: str, revision: str, dest: Path, pinned: Mapping[str, str]) -> None:
-    """Download ``repository`` at ``revision`` into ``dest`` (without ``.gitattributes``); the files in ``pinned`` must
-    be there and match their sha256."""
+def download(suites: Mapping[str, Any], data: Path) -> None:
+    """Download the pinned MotionDecode splits into ``data/<split>`` (without ``.gitattributes``); ``main`` then
+    checks them."""
     from huggingface_hub import snapshot_download
 
-    snapshot_download(
-        repository, repo_type="dataset", revision=revision, local_dir=dest, ignore_patterns=[".gitattributes"]
-    )
-    for path, want in pinned.items():
-        if not (dest / path).is_file():
-            raise ValueError(f"{repository}@{revision}: pinned file {path} is missing")
-        if sha256_file(dest / path) != want:
-            raise ValueError(f"{repository}@{revision}: {path}: sha256 differs from the pinned file")
-
-
-def split_pins(split: Mapping[str, Any]) -> dict[str, str]:
-    """The sha256 pins of a MotionDecode split: its clip list and every clip."""
-    return {MOTION_LIST: split["motion_list_sha256"], **{c["path"]: c["sha256"] for c in split["clips"]}}
-
-
-def download(suites: Mapping[str, Any], data: Path) -> None:
-    """Download the pinned MotionDecode splits into ``data/<split>``."""
     for name, split in suites["splits"].items():
-        download_split(split["repository"], split["revision"], data / name, split_pins(split))
+        snapshot_download(
+            split["repository"],
+            repo_type="dataset",
+            revision=split["revision"],
+            local_dir=data / name,
+            ignore_patterns=[".gitattributes"],
+        )
         print(f"[OK] downloaded {name} at {split['revision'][:12]}")
 
 

@@ -34,6 +34,7 @@ from holosoma_tracker.contract import (
     parse_tracker_contract,
     term_width,
 )
+from holosoma_tracker.terms.observation import FUTURE_FRAMES
 
 OPSET_VERSION = 13
 
@@ -41,7 +42,6 @@ OPSET_VERSION = 13
 # settings, and the observation layout as groups of term kinds). Each spec term stands for one observation term of the
 # policy, in order; a term with ``parts`` splits it into consecutive contract terms named ``<name><suffix>``. All
 # released trackers read the reference 0.2 s ahead: five frames at 25 Hz of a 50 Hz clip.
-FUTURE_FRAMES_0P2S = [0, 2, 4, 6, 8]
 
 _PROPRIOCEPTION = [
     {"kind": "projected_gravity"},
@@ -72,9 +72,9 @@ HOLOSOMA_LOCAL: dict[str, Any] = {
             "name": "actor_targets",
             "history_length": 1,
             "terms": [
-                {"kind": "ref_joint_pos", "frames": FUTURE_FRAMES_0P2S},
-                {"kind": "ref_joint_vel", "frames": FUTURE_FRAMES_0P2S},
-                {"kind": "ref_anchor_ori_6d", "frames": FUTURE_FRAMES_0P2S},
+                {"kind": "ref_joint_pos", "frames": list(FUTURE_FRAMES)},
+                {"kind": "ref_joint_vel", "frames": list(FUTURE_FRAMES)},
+                {"kind": "ref_anchor_ori_6d", "frames": list(FUTURE_FRAMES)},
                 {"kind": "zeros", "dim": 240},
                 {"kind": "zeros", "dim": 9},
                 {"kind": "zeros", "dim": 12},
@@ -106,12 +106,12 @@ HOLOSOMA_GLOBAL: dict[str, Any] = {
             "terms": [
                 {
                     "parts": [
-                        {"suffix": "_pos", "kind": "ref_joint_pos", "frames": FUTURE_FRAMES_0P2S},
-                        {"suffix": "_vel", "kind": "ref_joint_vel", "frames": FUTURE_FRAMES_0P2S},
+                        {"suffix": "_pos", "kind": "ref_joint_pos", "frames": list(FUTURE_FRAMES)},
+                        {"suffix": "_vel", "kind": "ref_joint_vel", "frames": list(FUTURE_FRAMES)},
                     ]
                 },
-                {"kind": "ref_anchor_pos_delta", "frames": FUTURE_FRAMES_0P2S},
-                {"kind": "ref_anchor_ori_6d", "frames": FUTURE_FRAMES_0P2S},
+                {"kind": "ref_anchor_pos_delta", "frames": list(FUTURE_FRAMES)},
+                {"kind": "ref_anchor_ori_6d", "frames": list(FUTURE_FRAMES)},
                 {"kind": "zeros", "dim": 270},
                 {"kind": "zeros", "dim": 30},
                 {"kind": "constant", "value": [1.0, 0.0]},
@@ -292,8 +292,7 @@ def tracker_contract_metadata(
         tracking_modes=tuple(spec.get("tracking_modes", ())),
         robot=robot_preset,
     )
-    metadata: dict[str, str] = contract.to_metadata()
-    return metadata
+    return contract.to_metadata()
 
 
 def environment_contract_metadata(
@@ -359,12 +358,39 @@ def export_tracker_onnx(
     onnx.save(model, str(path))
 
 
+def export_learner_onnx(
+    learner: Any,
+    onnx_file_path: str,
+    metadata: dict[str, str],
+    *,
+    observation_dim: int,
+    action_dim: int,
+    device: str | torch.device = "cpu",
+) -> None:
+    """Export ``learner.actor_onnx_wrapper`` in evaluation mode with ``metadata``, upload it to the learner's logger,
+    then restore training mode if the actor was training."""
+    was_training = learner.actor.training
+    learner._eval_mode()
+    export_tracker_onnx(
+        learner.actor_onnx_wrapper,
+        onnx_file_path,
+        metadata,
+        observation_dim=observation_dim,
+        action_dim=action_dim,
+        device=device,
+    )
+    learner.logging_helper.save_to_wandb(onnx_file_path)
+    if was_training:
+        learner._train_mode()
+
+
 __all__ = [
     "CONTRACT_HISTORY_INITIALIZATION",
     "OPSET_VERSION",
     "SPECS",
     "configured_action_scales",
     "environment_contract_metadata",
+    "export_learner_onnx",
     "export_tracker_onnx",
     "history_initialization",
     "joint_control_term",

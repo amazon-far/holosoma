@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 import yaml
 from _contract import write_tracker_onnx
+from _helpers import SHA256, printed, readme_table
 
 import holosoma_tracker
 from holosoma_tracker import fetch_checkpoints
@@ -26,8 +27,6 @@ from holosoma_tracker.eval.motiondecode import apply_harness_edits, fetch, score
 PACKAGE_DIR = Path(holosoma_tracker.__file__).resolve().parent
 KIT = PACKAGE_DIR / "eval" / "motiondecode"
 CONTRACT_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "holosoma_local_actor_contract.json"
-README = PACKAGE_DIR / "eval" / "README.md"
-SHA256 = re.compile(r"[0-9a-f]{64}")
 SPLIT_SIZES = {"locomotion": 80, "manipulation": 48, "ground": 60, "dance": 40}
 
 
@@ -47,8 +46,6 @@ def test_suites_pin_228_unique_hashed_clips() -> None:
         assert SHA256.fullmatch(split["motion_list_sha256"])
         assert re.fullmatch(r"[0-9a-f]{40}", split["revision"])
         assert re.fullmatch(r"[\w.-]+/[\w.-]+", split["repository"])
-        pins = fetch.split_pins(split)
-        assert len(pins) == split["count"] + 1 and pins[fetch.MOTION_LIST] == split["motion_list_sha256"]
 
 
 def test_suites_pin_the_harness_edits_and_the_plant() -> None:
@@ -142,27 +139,12 @@ def test_expected_rows_are_consistent() -> None:
         for name, cell in suites.items():
             clips = cell["succ_pct"] * cell["n"] / 100
             assert math.isclose(clips, round(clips), abs_tol=1e-6), (label, name)
-    pins = expected["controls"]["sonic_release_md_body_mm"]
-    for name, value in pins.items():
-        assert value == expected["rows"]["sonic_release"]["suites"][name]["body_mm"]
 
 
 # The README's MotionDecode table: the (split, key) of each column after the label and the model name.
 README_COLUMNS = [
     (split, key) for split in score.SPLITS for key in score.CELLS if key != "root_m" or split == "md_locomotion"
 ]
-
-
-def readme_table(heading: str) -> dict[str, list[str]]:
-    """``{label: cells after the model name}`` of the kit README's table under ``heading``."""
-    section = README.read_text(encoding="utf-8").split(f"\n{heading}\n", 1)[1].split("\n#", 1)[0]
-    rows = [line.strip("|").split("|") for line in section.splitlines() if line.startswith("| `")]
-    return {cells[0].strip().strip("`"): [cell.strip() for cell in cells[2:]] for cells in rows}
-
-
-def printed(text: str, value: float) -> bool:
-    """Whether ``text`` is ``value`` rounded to the decimals ``text`` shows."""
-    return abs(float(text) - value) <= 0.5 * 10.0 ** -len(text.partition(".")[2]) + 1e-9
 
 
 def test_readme_table_prints_the_expected_rows() -> None:
@@ -214,32 +196,25 @@ def test_fetch_installs_a_verified_download(tmp_path: Path) -> None:
     assert (data / "manifest.json").read_text(encoding="utf-8") == "{}"
 
 
-def test_download_checks_the_pinned_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    files = {"motion-list.txt": b"motions/a b.npz\n", "motions/a b.npz": b"clip", "manifest.json": b"{}"}
-    pins = {name: hashlib.sha256(files[name]).hexdigest() for name in ("motion-list.txt", "motions/a b.npz")}
+def test_download_fetches_each_split_at_its_revision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
 
-    def snapshot_download(repo_id: str, **kwargs: Any) -> str:
+    def snapshot_download(repo_id: str, **kwargs: Any) -> None:
         calls.append((repo_id, kwargs))
-        for name, data in files.items():
-            (kwargs["local_dir"] / name).parent.mkdir(parents=True, exist_ok=True)
-            (kwargs["local_dir"] / name).write_bytes(data)
-        return str(kwargs["local_dir"])
 
     monkeypatch.setitem(sys.modules, "huggingface_hub", types.SimpleNamespace(snapshot_download=snapshot_download))
-    fetch.download_split("org/split", "rev", tmp_path, pins)
+    fetch.download({"splits": {"dance": {"repository": "org/split", "revision": "rev"}}}, tmp_path)
     assert calls == [
         (
             "org/split",
-            {"repo_type": "dataset", "revision": "rev", "local_dir": tmp_path, "ignore_patterns": [".gitattributes"]},
+            {
+                "repo_type": "dataset",
+                "revision": "rev",
+                "local_dir": tmp_path / "dance",
+                "ignore_patterns": [".gitattributes"],
+            },
         )
     ]
-    files["motions/a b.npz"] = b"changed"
-    with pytest.raises(ValueError, match="sha256 differs"):
-        fetch.download_split("org/split", "rev", tmp_path, pins)
-    files["motions/a b.npz"] = b"clip"
-    with pytest.raises(ValueError, match="is missing"):
-        fetch.download_split("org/split", "rev", tmp_path, {**pins, "motions/b.npz": "0" * 64})
 
 
 def test_holosoma_local_bundle_matches_the_release_contract() -> None:

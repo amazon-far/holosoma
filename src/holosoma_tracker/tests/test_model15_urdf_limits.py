@@ -14,8 +14,6 @@ from holosoma.utils.path import resolve_path
 from holosoma_tracker.robots.g1_model15 import load_g1_model15
 from holosoma_tracker.robots.urdf import G1_WITH_HAND_PATH, G1_WITH_HAND_URDF
 
-pytestmark = pytest.mark.no_sim
-
 G1_DIR = Path(holosoma.__file__).resolve().parent / "data" / "robots" / "g1"
 
 

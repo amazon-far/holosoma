@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from glob import has_magic
 from typing import Any
 
@@ -271,6 +271,16 @@ class MultiMotionLoader:
     Compatible with the same interface as MotionLoader.
     """
 
+    _skip_invalid: bool = True
+    """Skip motion files that cannot be loaded (else raise)."""
+
+    _joint_pos: torch.Tensor
+    _joint_vel: torch.Tensor
+    _body_pos_w: torch.Tensor
+    _body_quat_w: torch.Tensor
+    _body_lin_vel_w: torch.Tensor
+    _body_ang_vel_w: torch.Tensor
+
     def __init__(
         self,
         motion_dir: str,
@@ -290,6 +300,10 @@ class MultiMotionLoader:
         logger.info(f"MultiMotionLoader: loading {len(motion_files)} total motion files")
         self._load_clips(motion_files, robot_body_names, robot_joint_names, device=device)
 
+    def _map_motion_files(self, load_one: Callable[[str], Any], motion_files: list[str]) -> list[Any]:
+        """``load_one`` of every file, in order."""
+        return [load_one(mf) for mf in motion_files]
+
     def _load_clip(
         self, motion_file: str, robot_body_names: list[str], robot_joint_names: list[str], device: str
     ) -> MotionLoader:
@@ -298,17 +312,27 @@ class MultiMotionLoader:
     def _load_clip_list(
         self, motion_files: list[str], robot_body_names: list[str], robot_joint_names: list[str], device: str
     ) -> Sequence[MotionLoader]:
-        """One loader per loadable file, in order; files of an incompatible format are skipped."""
+        """One loader per loadable file, in order; files of an incompatible format are skipped (``_skip_invalid``) or
+        raise."""
+
+        def load_one(mf: str) -> MotionLoader | Exception:
+            try:
+                return self._load_clip(mf, robot_body_names, robot_joint_names, device)
+            except (KeyError, AssertionError, ValueError) as e:
+                return e
+
         loaders = []
         skipped = 0
-        for mf in motion_files:
-            try:
-                loaders.append(self._load_clip(mf, robot_body_names, robot_joint_names, device))
-            except (KeyError, AssertionError, ValueError) as e:  # noqa: PERF203
+        for mf, loaded in zip(motion_files, self._map_motion_files(load_one, motion_files), strict=True):
+            if isinstance(loaded, Exception):
+                if not self._skip_invalid:
+                    raise ValueError(f"MultiMotionLoader: cannot load {mf}: {loaded}") from loaded
                 # Skip files with incompatible format (e.g., missing body_names, wrong body count)
                 skipped += 1
                 if skipped <= 3:
-                    logger.warning(f"MultiMotionLoader: skipping {mf}: {e}")
+                    logger.warning(f"MultiMotionLoader: skipping {mf}: {loaded}")
+                continue
+            loaders.append(loaded)
         if skipped > 3:
             logger.warning(f"MultiMotionLoader: skipped {skipped} files total due to format issues")
         assert len(loaders) > 0, f"No compatible motion files found (skipped {skipped})"
@@ -330,16 +354,10 @@ class MultiMotionLoader:
         # Normalize each clip to the requested robot order before concatenating: raw NPZ column
         # orders (and extra untracked bodies/joints) may differ between files.
         total_frames = int(sum(lengths))
-        for ld in loaders:
-            ld._joint_pos, ld._joint_vel = ld.joint_pos, ld.joint_vel
-            ld._body_pos_w, ld._body_quat_w = ld.body_pos_w, ld.body_quat_w
-            ld._body_lin_vel_w, ld._body_ang_vel_w = ld.body_lin_vel_w, ld.body_ang_vel_w
-        self._joint_pos = concat_motion_frames(loaders, "_joint_pos", total_frames)
-        self._joint_vel = concat_motion_frames(loaders, "_joint_vel", total_frames)
-        self._body_pos_w = concat_motion_frames(loaders, "_body_pos_w", total_frames)
-        self._body_quat_w = concat_motion_frames(loaders, "_body_quat_w", total_frames)
-        self._body_lin_vel_w = concat_motion_frames(loaders, "_body_lin_vel_w", total_frames)
-        self._body_ang_vel_w = concat_motion_frames(loaders, "_body_ang_vel_w", total_frames)
+        for name in ("joint_pos", "joint_vel", "body_pos_w", "body_quat_w", "body_lin_vel_w", "body_ang_vel_w"):
+            for ld in loaders:
+                setattr(ld, f"_{name}", getattr(ld, name))
+            setattr(self, f"_{name}", concat_motion_frames(loaders, f"_{name}", total_frames))
 
         self._joint_indexes = torch.arange(len(robot_joint_names), dtype=torch.long, device=device)
         self._body_indexes = torch.arange(len(robot_body_names), dtype=torch.long, device=device)
@@ -666,10 +684,7 @@ class MotionCommand(CommandTermBase):
         self.tracked_body_indexes = self._get_index_of_a_in_b(
             self.motion_cfg.body_names_to_track, robot_body_names, self.device
         )
-        # Same bodies, indexed into the loader's raw (motion-file) body axis.
-        self._motion_tracked_body_indexes = self._body_indexes_in_motion[self.tracked_body_indexes]
-        self._motion_ref_body_index = int(self._body_indexes_in_motion[self.ref_body_index])
-        self._motion_root_body_index = int(self._body_indexes_in_motion[self.root_body_index])
+        self.refresh_motion_indexes()
 
         # 3. get the name of the object, or indices of the object
         if self.motion.has_object:
@@ -701,6 +716,15 @@ class MotionCommand(CommandTermBase):
         # 6. visualization markers for isaacsim
         if self._env.viewer and self._env.simulator.get_simulator_type() == SimulatorType.ISAACSIM:
             self._setup_visualization_markers_for_isaacsim()
+
+    def refresh_motion_indexes(self) -> None:
+        """Read the loaded motion's body and joint index tables, and the reference, root and tracked bodies on its raw
+        (motion-file) body axis; call again after replacing ``self.motion``."""
+        self._body_indexes_in_motion = self.motion._body_indexes
+        self._joint_indexes_in_motion = self.motion._joint_indexes
+        self._motion_tracked_body_indexes = self._body_indexes_in_motion[self.tracked_body_indexes]
+        self._motion_ref_body_index = int(self._body_indexes_in_motion[self.ref_body_index])
+        self._motion_root_body_index = int(self._body_indexes_in_motion[self.root_body_index])
 
     def _load_motion(
         self, robot_body_names: list[str], robot_joint_names: list[str]
@@ -972,26 +996,27 @@ class MotionCommand(CommandTermBase):
         robot_ref_pos_w = self.robot_root_pos_w * use_root + self.robot_ref_pos_w * (1 - use_root)
         robot_ref_quat_w = self.robot_root_quat_w * use_root + self.robot_ref_quat_w * (1 - use_root)
 
-        ## 1.1 expand to match the number of body parts (a view, no copy)
+        ## 1.1 expand to match the number of body parts
         num_bodies = len(self.motion_cfg.body_names_to_track)
-        ref_pos_w_repeat = ref_pos_w[:, None, :].expand(-1, num_bodies, -1)
-        ref_quat_w_repeat = ref_quat_w[:, None, :].expand(-1, num_bodies, -1)
-        robot_ref_pos_w_repeat = robot_ref_pos_w[:, None, :].expand(-1, num_bodies, -1)
-        robot_ref_quat_w_repeat = robot_ref_quat_w[:, None, :].expand(-1, num_bodies, -1)
+        ref_pos_w_expanded = ref_pos_w[:, None, :].expand(-1, num_bodies, -1)
+        ref_quat_w_expanded = ref_quat_w[:, None, :].expand(-1, num_bodies, -1)
+        robot_ref_pos_w_expanded = robot_ref_pos_w[:, None, :].expand(-1, num_bodies, -1)
+        robot_ref_quat_w_expanded = robot_ref_quat_w[:, None, :].expand(-1, num_bodies, -1)
 
         ## 1.2 compute the relative body poses
         delta_quat_w = yaw_quat(
-            quat_mul(robot_ref_quat_w_repeat, quat_inverse(ref_quat_w_repeat, w_last=True), w_last=True), w_last=True
+            quat_mul(robot_ref_quat_w_expanded, quat_inverse(ref_quat_w_expanded, w_last=True), w_last=True),
+            w_last=True,
         )
         ### 1.2.1 body_quat_relative_w
         self.body_quat_relative_w = quat_mul(delta_quat_w, self.body_quat_w, w_last=True)
         ### 1.2.2 body_pos_relative_w
-        delta_pos_w_height = ref_pos_w_repeat - robot_ref_pos_w_repeat
+        delta_pos_w_height = ref_pos_w_expanded - robot_ref_pos_w_expanded
         delta_pos_w_height[..., :2] = 0.0  # adjusting for height differences
         self.body_pos_relative_w = (
-            robot_ref_pos_w_repeat
+            robot_ref_pos_w_expanded
             + delta_pos_w_height
-            + quat_apply(delta_quat_w, self.body_pos_w - ref_pos_w_repeat, w_last=True)
+            + quat_apply(delta_quat_w, self.body_pos_w - ref_pos_w_expanded, w_last=True)
         )
 
     @property
@@ -1606,3 +1631,11 @@ class MotionCommand(CommandTermBase):
             assert name in b_names, f"The specified name ({name}) doesn't exist: {b_names}"
             indexes.append(b_names.index(name))
         return torch.tensor(indexes, dtype=torch.long, device=device)
+
+
+def get_motion_command(env: PolicyTask) -> MotionCommand:
+    """The environment's ``motion_command`` term."""
+    motion_command = env.command_manager.get_state("motion_command")
+    assert motion_command is not None, "motion_command not found in command manager"
+    assert isinstance(motion_command, MotionCommand), f"Expected MotionCommand, got {type(motion_command)}"
+    return motion_command

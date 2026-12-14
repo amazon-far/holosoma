@@ -38,7 +38,7 @@ from holosoma.config_values.simulator import isaacsim
 from holosoma.config_values.terrain import terrain_locomotion_plane
 from holosoma.config_values.wbt.g1.command import init_pose_config
 from holosoma.config_values.wbt.g1.curriculum import g1_29dof_wbt_curriculum
-from holosoma_tracker.command.config import LOCOMOTION_RECIPIENT_REGEX, TrackerMotionConfig
+from holosoma_tracker.command.config import MOTION_COMMAND_TERM, TrackerMotionConfig
 from holosoma_tracker.config_values.robot import (
     G1_LOCAL_MASS_BODIES,
     G1_MODEL15_ACTION_CLIP,
@@ -129,9 +129,8 @@ holosoma_local_terrain = replace(
     ),
 )
 
-# Fixed joints merge only into links without inertia, so the G1 keeps the 51 bodies the checkpoints trained on.
 holosoma_local_robot = replace(g1_29dof_model15, asset=replace(g1_29dof_model15.asset, keep_inertial_fixed_links=True))
-"""The Model 15 G1 with its fixed links that have inertia kept as bodies (51 bodies)."""
+"""The Model 15 G1 with its fixed links that have inertia kept as bodies: the 51 bodies the checkpoints trained on."""
 
 holosoma_local_base_isaacsim = replace(
     isaacsim,
@@ -286,7 +285,7 @@ holosoma_local_reward = replace(
     },
 )
 
-_push_state = RandomizationTermCfg(func=f"{_DR_CORE}:PushRandomizerState")
+_push_state = RandomizationTermCfg(func=f"{_DR_TRACKER}:GlobalStreamPushRandomizerState")
 _reference_pitch_bias = RandomizationTermCfg(func=f"{_DR_TRACKER}:ReferencePitchBias", params=REFERENCE_PITCH_BIAS)
 
 holosoma_local_randomization = RandomizationManagerCfg(
@@ -308,7 +307,7 @@ holosoma_local_randomization = RandomizationManagerCfg(
             func=f"{_DR_CORE}:setup_dof_pos_bias", params={"dof_pos_bias_range": [-0.01, 0.01], "enabled": True}
         ),
         "push_randomizer_state": RandomizationTermCfg(
-            func=f"{_DR_CORE}:PushRandomizerState",
+            func=f"{_DR_TRACKER}:GlobalStreamPushRandomizerState",
             params={**PUSH_PARAMS, "enabled": True},
         ),
         # The action term reads the delay buffers even with delay off.
@@ -336,7 +335,7 @@ holosoma_local_randomization = RandomizationManagerCfg(
     },
     step_terms={
         "push_randomizer_state": _push_state,
-        "apply_pushes": RandomizationTermCfg(func=f"{_DR_TRACKER}:apply_pushes"),
+        "apply_pushes": RandomizationTermCfg(func=f"{_DR_CORE}:apply_pushes"),
         "ref_pitch_bias": _reference_pitch_bias,
     },
 )
@@ -354,7 +353,6 @@ holosoma_local_base_motion_config = TrackerMotionConfig(
     freeze_frame_aug_prob=0.1,
     freeze_frame_loader_workers=32,
     upper_body_replacement_prob=0.25,
-    upper_body_replacement_recipient_filename_regex=LOCOMOTION_RECIPIENT_REGEX,
 )
 
 holosoma_local_motion_config = replace(holosoma_local_base_motion_config, oversample_spec="low_posture_oversample.json")
@@ -362,9 +360,9 @@ holosoma_local_motion_config = replace(holosoma_local_base_motion_config, oversa
 
 def _motion_command(motion_config: TrackerMotionConfig) -> CommandManagerCfg:
     return CommandManagerCfg(
-        setup_terms={"motion_command": CommandTermCfg(func=_COMMAND, params={"motion_config": motion_config})},
-        reset_terms={"motion_command": CommandTermCfg(func=_COMMAND)},
-        step_terms={"motion_command": CommandTermCfg(func=_COMMAND)},
+        setup_terms={MOTION_COMMAND_TERM: CommandTermCfg(func=_COMMAND, params={"motion_config": motion_config})},
+        reset_terms={MOTION_COMMAND_TERM: CommandTermCfg(func=_COMMAND)},
+        step_terms={MOTION_COMMAND_TERM: CommandTermCfg(func=_COMMAND)},
     )
 
 

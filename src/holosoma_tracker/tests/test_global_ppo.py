@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -12,8 +13,10 @@ from torch import nn
 
 from holosoma.agents.modules.normalization import EmpiricalNormalization
 from holosoma.config_types.algo import ModuleConfig, PPOModuleDictConfig
+from holosoma.utils.eval_utils import CheckpointConfig, load_saved_experiment_config
 from holosoma_tracker.agents.config import GlobalPPOAlgoConfig, GlobalPPOConfig
 from holosoma_tracker.agents.global_ppo import GlobalPPO
+from holosoma_tracker.config_values.experiment import holosoma_global
 
 CONFIGURED_LR = 2e-5
 CHECKPOINT_LR = 7e-4
@@ -94,11 +97,6 @@ def test_warm_start_starts_a_new_run(tmp_path: Path, load_optimizer: bool) -> No
 def test_a_saved_run_reloads_its_transformer(tmp_path: Path, pose_validity_input: bool) -> None:
     """A checkpoint's saved config reloads as ``GlobalPPOConfig`` with its own ``TransformerConfig``, so the actor
     accepts the run's observation (1502-D with the pose-validity input)."""
-    from dataclasses import replace
-
-    from holosoma.utils.eval_utils import CheckpointConfig, load_saved_experiment_config
-    from holosoma_tracker.config_values.experiment import holosoma_global
-
     algo = holosoma_global.algo
     assert isinstance(algo, GlobalPPOAlgoConfig)
     transformer = replace(algo.config.transformer, pose_validity_input=pose_validity_input)

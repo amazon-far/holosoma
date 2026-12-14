@@ -23,10 +23,8 @@ from isaaclab.terrains import TerrainGenerator
 from isaaclab.terrains.terrain_generator_cfg import TerrainGeneratorCfg
 
 from holosoma.config_types.terrain import TerrainTermCfg
-from holosoma.managers.terrain.base import TerrainTermBase
 from holosoma.managers.terrain.terms.locomotion import TerrainLocomotion
 from holosoma.simulator.shared.terrain import Terrain
-from holosoma.utils import warp_utils
 
 MAX_INIT_LEVEL = 10
 BOX_GRID_WIDTH = 0.45
@@ -102,14 +100,8 @@ class IsaacLabRoughTerrain(Terrain):
 class RoughTerrainLocomotion(TerrainLocomotion):
     """Terrain term on ``IsaacLabRoughTerrain``."""
 
-    def __init__(self, cfg: Any, env: Any) -> None:
-        TerrainTermBase.__init__(self, cfg, env)
-        self._terrain = IsaacLabRoughTerrain(self._cfg, self.num_envs, self.device)
-        self._warp_mesh = warp_utils.convert_to_wp_mesh(
-            self._terrain.mesh.vertices, self._terrain.mesh.faces, self.device
-        )
-        self._env_origins = torch.zeros(self.num_envs, 3, device=self.device, requires_grad=False)
-        self._get_env_origins()
+    def _build_terrain(self) -> Terrain:
+        return IsaacLabRoughTerrain(self._cfg, self.num_envs, self.device)
 
 
 __all__ = ["IsaacLabRoughTerrain", "RoughTerrainLocomotion"]

@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 import torch
-from _helpers import config_differences
+from _helpers import MOTION, config_differences, failure_adaptive_sampler
 
 from holosoma.config_types.reward import RewardTermCfg
 from holosoma.managers.command.terms.wbt import MotionCommand
@@ -31,7 +31,6 @@ from holosoma_tracker.terms.reward import (
     urdf_collider_segments,
 )
 
-MOTION = "command.setup_terms.motion_command.params.motion_config"
 URDF = resolve_asset_path(g1_29dof_model15.asset.urdf_file, g1_29dof_model15.asset.asset_root)
 
 # ------------------------------------------------------------------------------------------------------ presets
@@ -114,10 +113,10 @@ def _contact_env(body_z: torch.Tensor, forces: torch.Tensor) -> SimpleNamespace:
     )
 
 
-def _cfg(func: str) -> RewardTermCfg:
+def _cfg(func: str, **params: Any) -> RewardTermCfg:
     return RewardTermCfg(
         func=func,
-        params={"threshold": 1.0, "undesired_contacts_body_names": ALLOWED_CONTACTS_REGEX, "substeps": 3},
+        params={"threshold": 1.0, "undesired_contacts_body_names": ALLOWED_CONTACTS_REGEX, "substeps": 3, **params},
         weight=-0.1,
     )
 
@@ -153,10 +152,8 @@ def test_contacts_older_than_the_last_substeps_are_not_counted() -> None:
 def test_a_parameter_the_term_does_not_read_is_rejected() -> None:
     bodies = len(G1_MODEL15_BODY_NAMES)
     env = _contact_env(torch.full((2, bodies), 1.0), torch.zeros(2, 4, bodies, 3))
-    stale = _cfg("aware")
-    stale = RewardTermCfg(func=stale.func, params={**stale.params, "contact_margin_v0": 0.02}, weight=stale.weight)
     with pytest.raises(ValueError, match=r"unknown parameters \['contact_margin_v0'\]"):
-        ReferenceAwareUndesiredContacts(stale, env)
+        ReferenceAwareUndesiredContacts(_cfg("aware", contact_margin_v0=0.02), env)
 
 
 # ---------------------------------------------------------------------------------------------- oversampling
@@ -214,16 +211,7 @@ def test_the_shipped_spec_belongs_to_the_released_catalog() -> None:
 
 
 def _sampler(prior: torch.Tensor | None) -> FailureAdaptiveSampler:
-    return FailureAdaptiveSampler(
-        torch.tensor([120, 50, 75, 300]),
-        device="cpu",
-        bin_size_frames=50,
-        initial_count=1.0,
-        pre_failure_window_frames=10,
-        uniform_ratio=0.1,
-        failure_rate_max_over_mean=200.0,
-        motion_prior=prior,
-    )
+    return failure_adaptive_sampler([120, 50, 75, 300], motion_prior=prior, pre_failure_window_frames=10)
 
 
 def test_the_prior_shapes_the_corpus_distribution_but_not_the_pool_distribution() -> None:

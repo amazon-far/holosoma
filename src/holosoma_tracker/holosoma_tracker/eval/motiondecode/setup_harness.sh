@@ -23,7 +23,6 @@ set -euo pipefail
 
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUITES="${KIT}/suites.json"
-PLANT_YAML="$(cd "${KIT}/../.." && pwd)/robots/g1_model15.yaml"
 TARGET="$(mkdir -p "${1:-sim2real}" && cd "${1:-sim2real}" && pwd)"
 
 # shellcheck source=../_pins.sh
@@ -35,6 +34,7 @@ pin() {  # pin <python expression over the suites dict s>
 }
 
 REPO="$(pin 's["harness"]["repository"]')"
+PLANT_YAML="$(cd "${KIT}/../../.." && pwd)/$(pin 's["harness"]["plant_yaml"]["from"]')"
 COMMIT="$(pin 's["harness"]["commit"]')"
 GRAFT="$(pin 's["harness"]["graft_commit"]')"
 EDITS="${KIT}/$(pin 's["harness"]["edits"]')"
@@ -44,17 +44,11 @@ SCORER_DST="$(pin 's["harness"]["scorer"]["copy"]')"
 check_sha256 "${EDITS}" "$(pin 's["harness"]["edits_sha256"]')" "$(basename "${EDITS}")"
 
 echo "==> harness ${REPO} @ ${COMMIT}"
-if [ ! -e "${TARGET}/.git" ]; then
-  git clone "${REPO}" "${TARGET}"
-fi
+checkout_pinned "${TARGET}" "${REPO}" "${COMMIT}"
 cd "${TARGET}"
 if python3 "${KIT}/apply_harness_edits.py" "${EDITS}" . --check; then
   echo "    already patched"
 else
-  if [ "$(git rev-parse HEAD)" != "${COMMIT}" ]; then
-    git fetch origin
-    git checkout --detach "${COMMIT}"
-  fi
   echo "==> grafts from ${GRAFT}"
   pin '"\n".join(s["harness"]["grafted_files"])' | while read -r rel; do git checkout "${GRAFT}" -- "${rel}"; done
   git show "${GRAFT}:${SCORER_SRC}" > "${SCORER_DST}"

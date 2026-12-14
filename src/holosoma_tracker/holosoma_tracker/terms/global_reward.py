@@ -10,9 +10,8 @@ from typing import Any
 
 import torch
 
-from holosoma.managers.command.terms.wbt import MotionCommand
+from holosoma.managers.command.terms.wbt import MotionCommand, get_motion_command
 from holosoma.managers.reward.terms.wbt import body_error_exp
-from holosoma.managers.reward.terms.wbt import get_motion_command as _motion_command
 from holosoma.utils.rotations import quat_apply, quat_error_magnitude, quat_inverse, quat_mul, yaw_quat
 
 
@@ -41,7 +40,7 @@ def motion_anchored_body_position_error_exp(
     env: Any, sigma: float, body_names: list[str] | None = None
 ) -> torch.Tensor:
     """Body position tracking against the reference re-anchored onto the current robot root."""
-    motion_command = _motion_command(env)
+    motion_command = get_motion_command(env)
     body_pos, _ = _anchored_reference_bodies(motion_command)
     error = torch.sum(torch.square(body_pos - motion_command.robot_body_pos_w), dim=-1)
     return body_error_exp(motion_command, error, body_names, sigma)
@@ -51,19 +50,15 @@ def motion_anchored_body_orientation_error_exp(
     env: Any, sigma: float, body_names: list[str] | None = None
 ) -> torch.Tensor:
     """Body orientation tracking against the reference re-anchored onto the current robot root."""
-    motion_command = _motion_command(env)
+    motion_command = get_motion_command(env)
     _, body_quat = _anchored_reference_bodies(motion_command)
     error = quat_error_magnitude(body_quat, motion_command.robot_body_quat_w) ** 2
     return body_error_exp(motion_command, error, body_names, sigma)
 
 
 def motion_global_ref_position_error_l1_exp(env: Any, sigma: float) -> torch.Tensor:
-    """World-frame anchor position tracking with a linear kernel ``exp(-||error|| / sigma)``.
-
-    Unlike the squared kernel this keeps a useful gradient far from the reference
-    (sigma 0.5: 0.61 at 0.25 m, 0.37 at 0.5 m, 0.14 at 1 m).
-    """
-    motion_command = _motion_command(env)
+    """World-frame anchor position tracking with a linear kernel ``exp(-||error|| / sigma)``."""
+    motion_command = get_motion_command(env)
     error = torch.norm(motion_command.ref_pos_w - motion_command.robot_ref_pos_w, dim=-1)
     return torch.exp(-error / sigma)
 

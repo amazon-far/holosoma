@@ -93,15 +93,20 @@ def joint_velocity(joint_pos: torch.Tensor, fps: float) -> torch.Tensor:
     return torch.cat((differences, terminal), dim=0)
 
 
-def linear_velocity(positions: torch.Tensor, fps: float) -> torch.Tensor:
-    velocity = torch.zeros_like(positions)
-    if positions.shape[0] < 2:
+def central_difference(values: torch.Tensor, fps: float) -> torch.Tensor:
+    """Central differences along axis 0, one-sided at the ends (zero for a single frame)."""
+    velocity = torch.zeros_like(values)
+    if values.shape[0] < 2:
         return velocity
-    velocity[0] = (positions[1] - positions[0]) * fps
-    velocity[-1] = (positions[-1] - positions[-2]) * fps
-    if positions.shape[0] > 2:
-        velocity[1:-1] = (positions[2:] - positions[:-2]) * (fps / 2.0)
-    return gaussian_filter_time(velocity)
+    velocity[0] = (values[1] - values[0]) * fps
+    velocity[-1] = (values[-1] - values[-2]) * fps
+    if values.shape[0] > 2:
+        velocity[1:-1] = (values[2:] - values[:-2]) * (fps / 2.0)
+    return velocity
+
+
+def linear_velocity(positions: torch.Tensor, fps: float) -> torch.Tensor:
+    return gaussian_filter_time(central_difference(positions, fps))
 
 
 def angular_velocity(quaternions: torch.Tensor, fps: float) -> torch.Tensor:
@@ -306,6 +311,7 @@ __all__ = [
     "ClipFrames",
     "UpperBodyReplacer",
     "angular_velocity",
+    "central_difference",
     "freeze_frames",
     "freeze_range",
     "gaussian_filter_time",

@@ -6,10 +6,11 @@ from dataclasses import replace
 from pathlib import Path
 
 import onnx
+import onnxruntime as ort
 import pytest
 import torch
+from _contract import ROBOT_PRESET, release_metadata
 
-from holosoma.config_types.observation import ObservationManagerCfg, ObsTermCfg
 from holosoma_tracker.agents.config import TransformerConfig
 from holosoma_tracker.export import export_tracker_onnx
 from holosoma_tracker.networks.global_tracker import (
@@ -23,11 +24,18 @@ NUM_ACTIONS = 29
 SMALL_TRANSFORMER = TransformerConfig(d_model=32, n_heads=2, n_layers=2, mlp_ratio=2, recon_hidden_dims=[16])
 
 
-def _network(seed: int = 0) -> HolosomaGlobalActor:
+def _network(
+    seed: int = 0,
+    *,
+    obs_dim: int = LAYOUT.obs_dim,
+    transformer: TransformerConfig = SMALL_TRANSFORMER,
+    visible_head: bool = True,
+) -> HolosomaGlobalActor:
     torch.manual_seed(seed)
-    network = HolosomaGlobalActor(LAYOUT.obs_dim, NUM_ACTIONS, SMALL_TRANSFORMER, [32, 16])
-    # Undo the near-zero action-head init so that input changes are visible in the output.
-    torch.nn.init.normal_(network.action_head[-1].weight)
+    network = HolosomaGlobalActor(obs_dim, NUM_ACTIONS, transformer, [32, 16])
+    if visible_head:
+        # Undo the near-zero action-head init so that input changes are visible in the output.
+        torch.nn.init.normal_(network.action_head[-1].weight)
     return network
 
 
@@ -114,10 +122,8 @@ def test_forward_with_aux_returns_the_forward_actions() -> None:
 def test_pose_validity_flag_starts_neutral_and_conditions_every_token() -> None:
     flagged_config = replace(SMALL_TRANSFORMER, pose_validity_input=True)
     assert HolosomaGlobalObservationLayout(pose_validity_dim=1).obs_dim == LAYOUT.obs_dim + 1
-    torch.manual_seed(0)
-    plain = HolosomaGlobalActor(LAYOUT.obs_dim, NUM_ACTIONS, SMALL_TRANSFORMER, [32, 16])
-    torch.manual_seed(0)
-    flagged = HolosomaGlobalActor(LAYOUT.obs_dim + 1, NUM_ACTIONS, flagged_config, [32, 16])
+    plain = _network(visible_head=False)
+    flagged = _network(obs_dim=LAYOUT.obs_dim + 1, transformer=flagged_config, visible_head=False)
     assert flagged.validity_embed is not None
     assert set(flagged.state_dict()) - set(plain.state_dict()) == {"validity_embed.weight", "validity_embed.bias"}
     plain.load_state_dict({k: v for k, v in flagged.state_dict().items() if k in plain.state_dict()})
@@ -132,47 +138,16 @@ def test_pose_validity_flag_starts_neutral_and_conditions_every_token() -> None:
     assert not torch.allclose(trusted, lost)
 
 
-def _with_pose_validity(observation: ObservationManagerCfg) -> ObservationManagerCfg:
-    """Holosoma-Global's observation with the Super Odometry pose-validity target appended."""
-    targets = observation.groups["actor_targets"]
-    validity = ObsTermCfg(func="holosoma_tracker.terms.global_odometry:pose_validity")
-    terms = {**targets.terms, "obs4_pose_validity": validity}
-    return replace(observation, groups={**observation.groups, "actor_targets": replace(targets, terms=terms)})
-
-
-@pytest.mark.parametrize(
-    ("pose_validity", "spec_name"), [(False, "holosoma-global"), (True, "holosoma-global-pose-validity")]
-)
-def test_export_carries_the_holosoma_global_contract(tmp_path: Path, pose_validity: bool, spec_name: str) -> None:
-    from holosoma_tracker.config_values.experiment import holosoma_global
-    from holosoma_tracker.export import configured_action_scales, tracker_contract_metadata
-
-    robot, observation = holosoma_global.robot, holosoma_global.observation
-    action = holosoma_global.action
-    assert action is not None
-    assert observation is not None
-    if pose_validity:
-        observation = _with_pose_validity(observation)
-    metadata = tracker_contract_metadata(
-        spec_name=spec_name,
-        robot_preset="g1-29dof-model15",
-        robot=robot,
-        action=action,
-        observation=observation,
-        actor_obs_keys=["actor_obs", "actor_targets"],
-        action_scale=configured_action_scales(robot, action),
-    )
+@pytest.mark.parametrize("pose_validity", [False, True])
+def test_export_carries_the_holosoma_global_contract(tmp_path: Path, pose_validity: bool) -> None:
+    metadata = release_metadata("global-pose-validity" if pose_validity else "global", robot_preset=ROBOT_PRESET)
     transformer = replace(SMALL_TRANSFORMER, pose_validity_input=pose_validity)
-    torch.manual_seed(0)
-    network = HolosomaGlobalActor(LAYOUT.obs_dim + int(pose_validity), NUM_ACTIONS, transformer, [32])
-    torch.nn.init.normal_(network.action_head[-1].weight)
-    network.eval()
+    network = _network(obs_dim=LAYOUT.obs_dim + int(pose_validity), transformer=transformer).eval()
     path = tmp_path / "holosoma_global.onnx"
     export_tracker_onnx(network, path, metadata, observation_dim=network.obs_dim, action_dim=NUM_ACTIONS)
     model = onnx.load(str(path))
     assert {entry.key: entry.value for entry in model.metadata_props} == metadata
 
-    ort = pytest.importorskip("onnxruntime")
     obs = _observation(1, sparse=False)
     if pose_validity:
         obs = torch.cat((obs, torch.ones(1, 1)), dim=-1)

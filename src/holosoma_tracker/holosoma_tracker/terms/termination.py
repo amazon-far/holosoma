@@ -7,8 +7,7 @@ from typing import Any, cast
 import torch
 
 from holosoma.config_types.termination import TerminationTermCfg
-from holosoma.managers.command.terms.wbt import MotionCommand
-from holosoma.managers.reward.terms.wbt import get_motion_command
+from holosoma.managers.command.terms.wbt import MotionCommand, get_motion_command
 from holosoma.managers.termination.terms.wbt import BadTracking
 from holosoma.utils.rotations import quat_error_magnitude
 from holosoma_tracker.command.base import TrackerMotionCommandBase

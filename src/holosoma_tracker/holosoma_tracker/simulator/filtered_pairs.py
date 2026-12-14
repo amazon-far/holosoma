@@ -23,11 +23,10 @@ from holosoma_tracker.simulator.isaacsim import IsaacSim as TrackerIsaacSim
 ENV0_ROBOT = "/World/envs/env_0/Robot"
 
 
-def author_filtered_pairs(stage: Any, robot_prim_path: str, pairs: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Filter collisions between each ``(body_a, body_b)`` under ``robot_prim_path``; returns the authored pairs."""
+def author_filtered_pairs(stage: Any, robot_prim_path: str, pairs: Sequence[tuple[str, str]]) -> None:
+    """Filter collisions between each ``(body_a, body_b)`` under ``robot_prim_path``."""
     from pxr import Sdf, UsdPhysics
 
-    authored = []
     for body_a, body_b in pairs:
         prim_a = stage.GetPrimAtPath(f"{robot_prim_path}/{body_a}")
         prim_b = stage.GetPrimAtPath(f"{robot_prim_path}/{body_b}")
@@ -35,8 +34,6 @@ def author_filtered_pairs(stage: Any, robot_prim_path: str, pairs: Sequence[tupl
             raise ValueError(f"filtered pair {body_a}/{body_b}: no such body under {robot_prim_path}")
         relationship = UsdPhysics.FilteredPairsAPI.Apply(prim_a).CreateFilteredPairsRel()
         relationship.AddTarget(Sdf.Path(f"{robot_prim_path}/{body_b}"))
-        authored.append((body_a, body_b))
-    return authored
 
 
 class IsaacSim(TrackerIsaacSim):
@@ -49,8 +46,8 @@ class IsaacSim(TrackerIsaacSim):
         super()._bind_robot_link_material()
         import isaacsim.core.utils.stage as stage_utils
 
-        authored = author_filtered_pairs(stage_utils.get_current_stage(), ENV0_ROBOT, self.filtered_body_pairs)
-        logger.info(f"Filtered robot self-collision pairs on {ENV0_ROBOT}: {authored}")
+        author_filtered_pairs(stage_utils.get_current_stage(), ENV0_ROBOT, self.filtered_body_pairs)
+        logger.info(f"Filtered robot self-collision pairs on {ENV0_ROBOT}: {list(self.filtered_body_pairs)}")
 
 
 __all__ = ["IsaacSim", "author_filtered_pairs"]

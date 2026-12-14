@@ -12,8 +12,7 @@ from typing import Any, cast
 
 import torch
 
-from holosoma.managers.command.terms.wbt import MotionCommand
-from holosoma.managers.reward.terms.wbt import get_motion_command as motion_command
+from holosoma.managers.command.terms.wbt import MotionCommand, get_motion_command
 from holosoma.utils.rotations import quat_inverse, quat_mul, quaternion_to_matrix
 from holosoma_tracker.command.loader import TrackerMultiMotionLoader
 from holosoma_tracker.terms.randomization import (
@@ -49,7 +48,7 @@ def rot6d(quat: torch.Tensor) -> torch.Tensor:
 
 
 def _future_joint_states(env: Any, offsets: Sequence[int] = FUTURE_FRAMES) -> tuple[torch.Tensor, torch.Tensor]:
-    command = motion_command(env)
+    command = get_motion_command(env)
     frames = future_frame_indices(command, offsets)
     num_envs, num_frames = frames.shape
     flat = frames.reshape(-1)
@@ -84,7 +83,7 @@ def motion_command_future(env: Any, frame_offsets: Sequence[int] = FUTURE_FRAMES
 def motion_future_ref_ori_b(env: Any) -> torch.Tensor:
     """Orientation of the reference anchor at each future frame relative to the robot anchor now, as the first two
     columns of its rotation matrix (5 x 6)."""
-    command = motion_command(env)
+    command = get_motion_command(env)
     frames = future_frame_indices(command)
     ref_quat = command.motion._body_quat_w[frames, command._motion_ref_body_index]
     bias = _pitch_bias(env)

@@ -51,13 +51,14 @@ class TrackerMotionCommandBase(MotionCommand):
         self._terminated_at_episode_end[env_ids] = self._env.termination_manager.terminated[env_ids]
 
     def _terminated_at_reset(self, env_ids: torch.Tensor) -> torch.Tensor:
-        """Whether each environment's last episode ended in a termination (``termination_manager.terminated`` as of
-        the end of the episode, for the environments whose episode just ended)."""
-        terminated = self._env.termination_manager.terminated[env_ids]
-        ended = getattr(self, "_ended_episode", None)
-        if ended is None:
-            return terminated
-        return torch.where(ended[env_ids], self._terminated_at_episode_end[env_ids], terminated)
+        """Whether each environment had an episode and it ended in a termination (``termination_manager.terminated``
+        as of the end of the episode, for the environments whose episode just ended)."""
+        terminated = torch.where(
+            self._ended_episode[env_ids],
+            self._terminated_at_episode_end[env_ids],
+            self._env.termination_manager.terminated[env_ids],
+        )
+        return terminated & (self._env._pending_episode_lengths[env_ids] > 0)
 
     def _load_motion(
         self, robot_body_names: list[str], robot_joint_names: list[str]
@@ -85,16 +86,12 @@ class TrackerMotionCommandBase(MotionCommand):
     def reset(self, env_ids: torch.Tensor | None) -> None:
         env_ids = self._ensure_index_tensor(env_ids)
         super().reset(env_ids)
-        ended = getattr(self, "_ended_episode", None)
-        if ended is not None:
-            ended[env_ids] = False
+        self._ended_episode[env_ids] = False
 
     def _initialize_reset_states(self, env_ids: torch.Tensor) -> None:
         super()._initialize_reset_states(env_ids)
-        # The running reference root height restarts at the reset frame's root height.
-        if hasattr(self, "running_ref_root_height"):
-            root_height = self.motion._body_pos_w[self.time_steps[env_ids], self._motion_root_body_index, 2]
-            self.running_ref_root_height[env_ids] = root_height
+        root_height = self.motion._body_pos_w[self.time_steps[env_ids], self._motion_root_body_index, 2]
+        self.running_ref_root_height[env_ids] = root_height
 
     def _advance_time_steps(self, advance_mask: torch.Tensor) -> None:
         super()._advance_time_steps(self._hold_clip_ends(advance_mask))

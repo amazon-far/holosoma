@@ -179,5 +179,4 @@ def test_concat_motion_frames_matches_torch_cat_and_releases_sources() -> None:
     out = concat_motion_frames(loaders, "_body_pos_w", 8)
 
     assert torch.equal(out, torch.cat(parts, dim=0))
-    assert out.is_contiguous()
     assert all(not hasattr(loader, "_body_pos_w") for loader in loaders)

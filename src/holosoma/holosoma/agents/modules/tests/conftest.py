@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from holosoma.agents.modules.module_utils import setup_ppo_actor_module
-from holosoma.agents.ppo.ppo import EmpiricalNormalization
+from holosoma.agents.modules.normalization import EmpiricalNormalization
 from holosoma.config_types.algo import LayerConfig, ModuleConfig
 from holosoma.utils.safe_torch_import import torch
 

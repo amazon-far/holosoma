@@ -10,14 +10,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _helpers import SHA256, printed, readme_table
 
 import holosoma_tracker
 from holosoma_tracker.eval.humantracker import aggregate
 
 KIT = Path(holosoma_tracker.__file__).resolve().parent / "eval" / "humantracker"
 PATCH = KIT / "humantracker_79d637da.patch"
-README = KIT.parent / "README.md"
-SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def _json(name: str) -> dict[str, Any]:
@@ -87,18 +86,14 @@ def test_aggregate_refuses_a_partial_run(tmp_path: Path) -> None:
 
 
 def test_readme_table_prints_the_expected_rows() -> None:
-    section = README.read_text(encoding="utf-8").split("\n### HumanTracker (2,500-clip test split)\n", 1)[1]
-    lines = [line for line in section.split("\n#", 1)[0].splitlines() if line.startswith("| `")]
-    table = {cells[1].strip().strip("`"): cells[3:-1] for cells in (line.split("|") for line in lines)}
+    table = readme_table("### HumanTracker (2,500-clip test split)")
     expected = _json("expected.json")["rows"]
     assert set(table) == set(expected)
     for label, cells in table.items():
         assert len(cells) == len(aggregate.GROUPS), label
         for group, cell in zip(aggregate.GROUPS, cells, strict=True):
             for text, key in zip(cell.split("/"), aggregate.CELLS, strict=True):
-                value = expected[label]["groups"][group][key]
-                decimals = len(text.strip().partition(".")[2])
-                assert abs(float(text) - value) <= 0.5 * 10.0**-decimals + 1e-9, (label, group, key)
+                assert printed(text, expected[label]["groups"][group][key]), (label, group, key)
 
 
 def test_published_rows_pass_their_checks() -> None:

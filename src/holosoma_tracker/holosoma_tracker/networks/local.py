@@ -72,25 +72,18 @@ def pack_reference(reference: torch.Tensor) -> torch.Tensor:
     return frames.reshape(-1, REFERENCE_DIM)
 
 
+# float32 values, as the trained bound computed them.
+_HALF_L = float(torch.tensor(LATENT_LEVELS - 1.0) * (1 + 1e-3) / 2)
+_OFFSET = 0.5  # an even level count
+_SHIFT = float(torch.atanh(torch.tensor(_OFFSET) / torch.tensor(_HALF_L)))
+_HALF_WIDTH = LATENT_LEVELS // 2
+
+
 class BoundedLatent(nn.Module):
     """Smooth bound on each latent value: a shifted tanh scaled to a 32-level grid, without rounding to it."""
 
-    def __init__(self) -> None:
-        super().__init__()
-        levels_tensor = torch.full((TOKEN_DIM,), float(LATENT_LEVELS))
-        half_l = (levels_tensor - 1) * (1 + 1e-3) / 2
-        offset = torch.where(levels_tensor.remainder(2) == 0, 0.5, 0.0)
-        self.register_buffer("_half_l", half_l, persistent=False)
-        self.register_buffer("_offset", offset, persistent=False)
-        self.register_buffer("_shift", torch.atanh(offset / half_l), persistent=False)
-        self.register_buffer("_half_width", levels_tensor.floor_divide(2), persistent=False)
-
     def forward(self, latent: torch.Tensor) -> torch.Tensor:
-        half_l = self._half_l.to(dtype=latent.dtype)
-        offset = self._offset.to(dtype=latent.dtype)
-        shift = self._shift.to(dtype=latent.dtype)
-        half_width = self._half_width.to(dtype=latent.dtype)
-        return (torch.tanh(latent + shift) * half_l - offset) / half_width
+        return (torch.tanh(latent + _SHIFT) * _HALF_L - _OFFSET) / _HALF_WIDTH
 
 
 class HolosomaLocalActor(nn.Module):

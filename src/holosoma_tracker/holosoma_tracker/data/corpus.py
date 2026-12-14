@@ -32,16 +32,11 @@ class Rebuild:
     mjcf: str = ""
     files: dict[str, str] = dataclasses.field(default_factory=dict)
     fallback_clips: str = ""
-    """Clip list in this package of the source's clips that came from an optional fallback retargeter (HiPHI: SoMA);
-    a rebuild without that retargeter counts the ones it lacks as ``fallback_not_rebuilt_count``, not as missing."""
+    """Clip list in this package: the source's clips from an optional fallback retargeter (HiPHI: SoMA)."""
     known_differences: str = ""
-    """Table in this package (clip id in the first tab-separated column, ``#`` comments allowed) of the source's clips
-    that the released pipeline is known to rebuild differently from the corpus; ``rebuild`` reports them as ``listed
-    difference`` and fails only on other differences."""
+    """Clip list in this package: the source's clips that the released pipeline rebuilds differently from the corpus."""
     known_rejections: str = ""
-    """Table in this package, in the same format, of the source's clips that the released pipeline rejects on rebuild
-    although training admitted them; a rebuild counts the ones it lacks as ``rejected_not_rebuilt_count``, not as
-    missing."""
+    """Clip list in this package: the source's clips the released pipeline rejects although training admitted them."""
 
 
 @dataclasses.dataclass(frozen=True)

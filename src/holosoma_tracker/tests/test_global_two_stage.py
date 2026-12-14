@@ -13,9 +13,9 @@ from typing import Any
 
 import pytest
 import torch
-from _helpers import bare_global_ppo
+from _helpers import MOTION, bare_global_ppo
 
-from holosoma.agents.ppo.ppo import EmpiricalNormalization
+from holosoma.agents.modules.normalization import EmpiricalNormalization
 from holosoma.config_values.experiment import get_annotated_experiment_config
 from holosoma.utils.config_registry import parse_config
 from holosoma_tracker.agents.global_ppo import GlobalPPO
@@ -23,7 +23,6 @@ from holosoma_tracker.agents.modules import TrackerCritic
 from holosoma_tracker.global_checkpoint import expand_pose_validity
 from holosoma_tracker.networks.global_tracker import HolosomaGlobalActor, HolosomaGlobalCritic, HolosomaGlobalPPOActor
 
-MOTION = "command.setup_terms.motion_command.params.motion_config"
 TARGETS = "observation.groups.actor_targets.terms."
 # Every leaf stage 2 may change, with the stage-1 -> stage-2 values (None: any; new terms are listed by prefix).
 STAGE2_CHANGES = {

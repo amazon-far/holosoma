@@ -79,6 +79,15 @@ def _corpus(tmp_path: Path, g1: kinematics.G1Kinematics) -> tuple[Path, Path, li
     return catalog, artifacts, sorted(rows)
 
 
+def _rehash(artifacts: Path, path: Path) -> None:
+    """Point the training checksum manifest's line of ``path`` at the file's current content."""
+    lines = [
+        f"{motion.sha256_file(path)}\t{path.stat().st_size}\t{path.name}" if line.endswith(f"\t{path.name}") else line
+        for line in artifacts.read_text().splitlines()
+    ]
+    artifacts.write_text("".join(f"{line}\n" for line in lines))
+
+
 def _build_args(tmp_path: Path, catalog: Path, artifacts: Path, output: Path, *extra: str) -> list[str]:
     args = ["build", "--catalog", str(catalog), "--artifacts", str(artifacts), "--output", str(output)]
     for source in ("bones", "hiphi", "hundredstyle"):
@@ -128,25 +137,27 @@ def test_velocity_convention_matches_its_reference_definitions() -> None:
     np.testing.assert_allclose(difference[:, 0, 2].sum(), -2.0 * rate, atol=1e-9)
 
 
-def test_compact_round_trip_reproduces_the_training_view(g1: kinematics.G1Kinematics) -> None:
-    for largest_positive in (False, True):
-        original = _training_clip(g1, 120, 3, largest_positive=largest_positive)
-        compact, position_error, rotation_error = release.compact_from_training(original, g1)
-        assert position_error < 1e-6 and rotation_error < 1e-6
-        assert motion.validate_compact(compact, name="clip") == 120
-        expanded = kinematics.expand(compact, g1)
-        assert motion.validate_dense(expanded, name="clip") == 120
-        assert expanded["joint_pos"].tobytes() == original["joint_pos"].tobytes()
-        np.testing.assert_allclose(expanded["body_pos_w"], original["body_pos_w"], atol=1e-6)
-        np.testing.assert_allclose(expanded["body_quat_w"], original["body_quat_w"], atol=1e-6)
-        reference = kinematics.dense_arrays(original["joint_pos"], original["body_pos_w"], original["body_quat_w"])
-        for key in ("joint_vel", "body_lin_vel_w", "body_ang_vel_w"):
-            np.testing.assert_allclose(expanded[key], reference[key], atol=1e-3)
-    flips = motion.unpack_flips(compact["body_quat_flip"])
-    assert flips.any() and not flips.all()
+@pytest.mark.parametrize("largest_positive", [False, True])
+def test_compact_round_trip_reproduces_the_training_view(g1: kinematics.G1Kinematics, largest_positive: bool) -> None:
+    original = _training_clip(g1, 120, 3, largest_positive=largest_positive)
+    compact, position_error, rotation_error = release.compact_from_training(original, g1)
+    assert position_error < 1e-6 and rotation_error < 1e-6
+    assert motion.validate_compact(compact, name="clip") == 120
+    expanded = kinematics.expand(compact, g1)
+    assert motion.validate_dense(expanded, name="clip") == 120
+    assert expanded["joint_pos"].tobytes() == original["joint_pos"].tobytes()
+    np.testing.assert_allclose(expanded["body_pos_w"], original["body_pos_w"], atol=1e-6)
+    np.testing.assert_allclose(expanded["body_quat_w"], original["body_quat_w"], atol=1e-6)
+    reference = kinematics.dense_arrays(original["joint_pos"], original["body_pos_w"], original["body_quat_w"])
+    for key in ("joint_vel", "body_lin_vel_w", "body_ang_vel_w"):
+        np.testing.assert_allclose(expanded[key], reference[key], atol=1e-3)
+    if largest_positive:  # re-signed quaternions: the compact clip flips some bodies' signs, not all
+        flips = motion.unpack_flips(compact["body_quat_flip"])
+        assert flips.any() and not flips.all()
 
 
-def test_motion_loader_sees_the_same_clip(tmp_path: Path, g1: kinematics.G1Kinematics) -> None:
+@pytest.mark.parametrize("recompute", [False, True])
+def test_motion_loader_sees_the_same_clip(tmp_path: Path, g1: kinematics.G1Kinematics, recompute: bool) -> None:
     pytest.importorskip("torch")
     from holosoma_tracker.command.loader import TrackerMotionLoader as MotionLoader
 
@@ -155,25 +166,20 @@ def test_motion_loader_sees_the_same_clip(tmp_path: Path, g1: kinematics.G1Kinem
     paths = {"original": tmp_path / "original.npz", "expanded": tmp_path / "expanded.npz"}
     np.savez(paths["original"], **original)
     motion.write_npz(paths["expanded"], kinematics.expand(compact, g1))
-    for recompute in (False, True):
-        loaded = {
-            label: MotionLoader(
-                str(path),
-                list(motion.BODY_NAMES),
-                list(motion.JOINT_NAMES),
-                recompute_velocities_from_positions=recompute,
-            )
-            for label, path in paths.items()
-        }
-        for field in ("joint_pos", "body_pos_w", "body_quat_w"):
-            np.testing.assert_allclose(
-                getattr(loaded["expanded"], field).numpy(), getattr(loaded["original"], field).numpy(), atol=1e-6
-            )
-        if recompute:
-            for field in ("joint_vel", "body_lin_vel_w", "body_ang_vel_w"):
-                np.testing.assert_allclose(
-                    getattr(loaded["expanded"], field).numpy(), getattr(loaded["original"], field).numpy(), atol=1e-3
-                )
+    loaded = {
+        label: MotionLoader(
+            str(path), list(motion.BODY_NAMES), list(motion.JOINT_NAMES), recompute_velocities_from_positions=recompute
+        )
+        for label, path in paths.items()
+    }
+    fields = ["joint_pos", "body_pos_w", "body_quat_w"]
+    if recompute:  # the velocities derived from positions agree too
+        fields += ["joint_vel", "body_lin_vel_w", "body_ang_vel_w"]
+    for field in fields:
+        atol = 1e-3 if "vel" in field else 1e-6
+        np.testing.assert_allclose(
+            getattr(loaded["expanded"], field).numpy(), getattr(loaded["original"], field).numpy(), atol=atol
+        )
 
 
 def test_build_verify_expand_round_trip(tmp_path: Path, g1: kinematics.G1Kinematics) -> None:
@@ -230,11 +236,7 @@ def test_build_rejects_clips_whose_bodies_are_not_their_kinematics(tmp_path: Pat
     arrays = motion.load_npz(path)
     arrays["body_pos_w"][10, 20] += 0.01
     np.savez_compressed(path, **arrays)
-    lines = [
-        f"{motion.sha256_file(path)}\t{path.stat().st_size}\t{path.name}" if line.endswith(f"\t{path.name}") else line
-        for line in artifacts.read_text().splitlines()
-    ]
-    artifacts.write_text("".join(f"{line}\n" for line in lines))
+    _rehash(artifacts, path)
     with pytest.raises(SystemExit, match="forward kinematics differs"):
         cli.main(_build_args(tmp_path, catalog, artifacts, tmp_path / "release"))
     cli.main(_build_args(tmp_path, catalog, artifacts, tmp_path / "dense", "--format", "dense"))
@@ -245,11 +247,7 @@ def test_dense_build_keeps_training_files_and_strips_extra_keys(tmp_path: Path, 
     path = tmp_path / "training" / "hundredstyle" / "Aeroplane_FW__000000_000300.npz"
     arrays = motion.load_npz(path)
     np.savez_compressed(path, **arrays, source_path=np.asarray("/private/location/clip.npz"))
-    lines = [
-        f"{motion.sha256_file(path)}\t{path.stat().st_size}\t{path.name}" if line.endswith(f"\t{path.name}") else line
-        for line in artifacts.read_text().splitlines()
-    ]
-    artifacts.write_text("".join(f"{line}\n" for line in lines))
+    _rehash(artifacts, path)
     output = tmp_path / "release"
     cli.main(_build_args(tmp_path, catalog, artifacts, output, "--format", "dense"))
     for record in read_catalog(output / "catalog.jsonl"):

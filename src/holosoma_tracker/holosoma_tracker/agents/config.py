@@ -12,8 +12,7 @@ from holosoma.config_types.algo import FastSACAlgoConfig, FastSACConfig, PPOAlgo
 
 @dataclass(frozen=True)
 class TrackerLearnerConfig:
-    """Learner settings the tracker PPO and FastSAC share: matmul precision, the exported contract and the frame
-    order."""
+    """Learner settings the tracker PPO and FastSAC share: matmul precision and the exported contract."""
 
     allow_tf32: bool = True
     """Run float32 matmuls and convolutions on TF32 tensor cores (set when the learner is built)."""
@@ -23,10 +22,6 @@ class TrackerLearnerConfig:
 
     export_robot: str = "g1-29dof-model15"
     """Robot preset the exported contract records as the policy's plant (``holosoma_tracker_robot``)."""
-
-    frame_order: Literal["tracker"] = "tracker"
-    """Control-frame order of the ``TrackerManager``: the frame, reset and random-draw order of the Holosoma tracker
-    recipe, the one order it runs (see ``envs.tracker_manager``)."""
 
 
 # The learner configs list TrackerLearnerConfig first among their bases and their own fields in a base of their own,

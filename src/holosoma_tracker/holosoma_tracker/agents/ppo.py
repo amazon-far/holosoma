@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from functools import partial
 from typing import Any, cast
 
 import torch
@@ -38,7 +39,7 @@ from holosoma_tracker import distributed
 from holosoma_tracker.agents.config import TrackerLearnerConfig, TrackerPPOConfig
 from holosoma_tracker.agents.modules import PassThroughNormalizer, RunningMeanStd, TrackerActor, TrackerCritic
 from holosoma_tracker.envs.tracker_manager import TrackerManager
-from holosoma_tracker.export import environment_contract_metadata, export_tracker_onnx
+from holosoma_tracker.export import environment_contract_metadata, export_learner_onnx
 from holosoma_tracker.networks.local import HolosomaLocalActor, HolosomaLocalCritic
 
 ACTOR_NETWORKS = ("HolosomaLocal",)
@@ -308,8 +309,9 @@ class TrackerPPO(PPO):
         return {_LOSS_NAMES.get(name, name): float(value) for name, value in zip(names, means, strict=False)}
 
     def _reduce_parameters(self) -> None:
-        """The core gradient all-reduce, with non-finite gradients zeroed before and after it: one rank's non-finite
-        gradient is dropped rather than spread to every rank."""
+        """The core gradient all-reduce with non-finite gradient elements zeroed before it (and after it, should the sum
+        overflow), as the released multi-GPU run trained: the rest of that rank's gradient is still averaged over every
+        rank."""
         grads = [parameter.grad for parameter in self._trained_parameters if parameter.grad is not None]
         for grad in grads:
             grad.nan_to_num_(nan=0.0, posinf=0.0, neginf=0.0)
@@ -343,14 +345,7 @@ class TrackerPPO(PPO):
             totals[name] = detached.clone() if name not in totals else totals[name] + detached
 
     def _compute_ppo_loss(self, minibatch: Minibatch) -> dict[str, torch.Tensor]:
-        actor = cast("TrackerActor", self.actor)
-        actor.request_aux_losses()
-        losses = super()._compute_ppo_loss(minibatch)
-        aux = actor.take_aux_losses()
-        for name, value in aux.items():
-            losses["actor_loss"] = losses["actor_loss"] + value
-            losses[f"aux_{name}"] = value
-        return losses
+        return cast("TrackerActor", self.actor).losses_with_aux(partial(super()._compute_ppo_loss, minibatch))
 
     def _compute_kl_div(
         self,
@@ -411,19 +406,14 @@ class TrackerPPO(PPO):
     def export(self, onnx_file_path: str) -> None:
         """Write the actor (``obs`` -> ``actions``) as ONNX carrying the release tracker contract (see
         ``holosoma_tracker.export``), so the deploy runtimes load it as exported."""
-        was_training = self.actor.training
-        self._eval_mode()
-        export_tracker_onnx(
-            self.actor_onnx_wrapper,
+        export_learner_onnx(
+            self,
             onnx_file_path,
             self._export_metadata(),
             observation_dim=self._get_obs_dim(self.actor_obs_keys),
             action_dim=self.num_act,
             device=self.device,
         )
-        self.logging_helper.save_to_wandb(onnx_file_path)
-        if was_training:
-            self._train_mode()
 
     def _export_metadata(self) -> dict[str, str]:
         """The tracker contract of this policy: the configured deploy spec and robot preset, and the joint order,

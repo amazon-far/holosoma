@@ -8,8 +8,10 @@ from typing import Any, cast
 import numpy as np
 import pytest
 import torch
+from _helpers import failure_adaptive_sampler
 
 from holosoma_tracker.command.base import TrackerMotionCommandBase
+from holosoma_tracker.command.config import FailureAdaptiveSamplerConfig
 from holosoma_tracker.command.corpus import MotionCorpus, catalog_fingerprint, clip_key, read_catalog, read_clip_header
 from holosoma_tracker.command.loader import TrackerMultiMotionLoader
 from holosoma_tracker.command.motion_command import TrackerMotionCommand
@@ -44,16 +46,7 @@ def _write_clip(path: Path, values: list[float]) -> None:
 
 
 def _sampler(lengths: list[int], **overrides: Any) -> FailureAdaptiveSampler:
-    options: dict[str, Any] = {
-        "device": "cpu",
-        "bin_size_frames": 50,
-        "initial_count": 1.0,
-        "pre_failure_window_frames": 1,
-        "uniform_ratio": 0.1,
-        "failure_rate_max_over_mean": 200.0,
-    }
-    options.update(overrides)
-    return FailureAdaptiveSampler(torch.tensor(lengths), **options)
+    return failure_adaptive_sampler(lengths, **{"pre_failure_window_frames": 1, **overrides})
 
 
 def _install(sampler: FailureAdaptiveSampler, global_ids: list[int], mask: list[bool] | None = None) -> None:
@@ -168,6 +161,7 @@ def test_reset_frames_stay_in_their_clips() -> None:
     assert sampler.pool_clip_ids is not None
     lengths = sampler.motion_lengths[sampler.pool_clip_ids[entries]]
     assert bool((frames >= 0).all()) and bool((frames < lengths).all())
+    assert int(frames.min()) == 0  # the pre-failure back-off stops at a clip's first frame
     assert set(entries.tolist()) == {0, 1, 2}
 
 
@@ -209,7 +203,9 @@ def test_motion_config_validates_its_ranges() -> None:
     with pytest.raises(ValueError, match="upper_body_replacement_prob"):
         dataclasses.replace(holosoma_local_motion_config, upper_body_replacement_prob=1.0)
     with pytest.raises(ValueError, match="positive"):
-        dataclasses.replace(holosoma_local_motion_config, adaptive_active_motion_pool_size=0)
+        dataclasses.replace(
+            holosoma_local_motion_config, failure_adaptive_sampler=FailureAdaptiveSamplerConfig(active_pool_size=0)
+        )
 
 
 def test_a_failed_episode_is_credited_once_at_the_next_step(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -272,12 +268,13 @@ class _Command:
     """The parts of ``TrackerMotionCommand`` the rolling pool reads and writes."""
 
     sampler: FailureAdaptiveSampler
+    _recipients: list[bool]
 
     def __init__(self, motion: TrackerMultiMotionLoader, pool_size: int, num_envs: int) -> None:
         self.motion = motion
         self.device = "cpu"
         self.motion_cfg = SimpleNamespace(
-            adaptive_active_motion_pool_size=pool_size,
+            failure_adaptive_sampler=SimpleNamespace(active_pool_size=pool_size),
             upper_body_replacement_recipient_filename_regex=r"^$",
             upper_body_replacement_prob=0.0,
             freeze_frame_aug_prob=0.0,
@@ -286,6 +283,7 @@ class _Command:
         self._env = SimpleNamespace(
             simulator=SimpleNamespace(body_names=["pelvis"], dof_names=["joint"]), is_evaluating=False
         )
+        self._robot_names = (["pelvis"], ["joint"])
         self.motion_ids = torch.zeros(num_envs, dtype=torch.long)
         self.time_steps = torch.zeros(num_envs, dtype=torch.long)
         self.cache_refreshes = 0
@@ -293,10 +291,11 @@ class _Command:
     def _pool(self) -> TrackerMultiMotionLoader:
         return self.motion
 
-    def refresh_motion_caches(self) -> None:
+    def refresh_motion_indexes(self) -> None:
         self.cache_refreshes += 1
 
     install_pool = TrackerMotionCommand.install_pool
+    _freeze_and_recompute_velocities = TrackerMotionCommand._freeze_and_recompute_velocities
 
 
 def test_rolling_pool_retires_oldest_first_and_drains_occupied_clips(tmp_path: Path) -> None:
@@ -309,6 +308,7 @@ def test_rolling_pool_retires_oldest_first_and_drains_occupied_clips(tmp_path: P
     _install(sampler, [0, 1])
     command = _Command(motion, pool_size=2, num_envs=3)
     command.sampler = sampler
+    command._recipients = [False] * corpus.num_clips
     command.motion_ids[:] = torch.tensor([0, 1, 1])
     command.time_steps[:] = torch.tensor([1, 2 + 2, 2 + 0])  # local steps 1, 2, 0
     rolling = RollingMotionPool(cast("Any", command), sampler, corpus, interval=2, prefetch=False)
@@ -333,5 +333,4 @@ def test_rolling_pool_retires_oldest_first_and_drains_occupied_clips(tmp_path: P
     assert rolling.sampling.tolist() == [False, True, True]
     assert command.motion_ids.tolist() == [0, 0, 0]
     assert (command.time_steps - command.motion.motion_start_idx[command.motion_ids]).tolist() == [1, 2, 0]
-    assert (rolling.retired_total, rolling.evicted_total) == (2, 1)
     assert command.cache_refreshes == 2

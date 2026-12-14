@@ -5,14 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from _helpers import MOTION
 
 from holosoma.config_values.experiment import get_annotated_experiment_config
 from holosoma.utils.config_registry import parse_config
 from holosoma_tracker.agents.config import TrackerPPOAlgoConfig, TrackerPPOConfig
 from holosoma_tracker.command.config import TrackerMotionConfig
 from holosoma_tracker.config_values.experiment import holosoma_local, holosoma_local_base
-
-MOTION = "command.setup_terms.motion_command.params.motion_config"
 
 
 @pytest.mark.parametrize(

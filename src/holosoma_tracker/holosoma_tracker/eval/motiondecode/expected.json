@@ -156,13 +156,5 @@
     }
    }
   }
- },
- "controls": {
-  "sonic_release_md_body_mm": {
-   "md_locomotion": 29.726650868542492,
-   "md_manipulation": 45.62303082396587,
-   "md_ground": 78.18033440659443,
-   "md_dance": 48.51626306772232
-  }
  }
 }

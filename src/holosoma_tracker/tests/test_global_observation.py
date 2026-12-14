@@ -19,17 +19,18 @@ from holosoma.config_types.observation import ObsTermCfg
 from holosoma.managers.command.terms.wbt import MotionCommand
 from holosoma.managers.observation.base import FunctionTerm, ObservationTermBase
 from holosoma.managers.utils import resolve_callable
+from holosoma_tracker.config_values.experiment import holosoma_global, holosoma_global_superodom
 from holosoma_tracker.config_values.tracking_recipe import TRACKED_BODIES
 from holosoma_tracker.terms import global_odometry
 from holosoma_tracker.terms.global_observation import (
     DEFAULT_TRACKING_MODES,
     SparseKeypointTargets,
-    future_joint_targets,
     future_root_orientation,
     future_root_position_delta,
     sparse_keypoint_masks,
     tracking_mode_select,
 )
+from holosoma_tracker.terms.observation import motion_command_future
 from holosoma_tracker.terms.odometry import OdometryBias, OdometryCorruption, OdometryErrorProcess, PoseDropoutWindows
 from holosoma_tracker.terms.odometry_config import OdometryCrossfade, OdometryErrorModel, PoseDropoutModel
 
@@ -92,7 +93,7 @@ def _setup() -> tuple[Any, dict[str, torch.Tensor], dict[str, torch.Tensor]]:
 @pytest.mark.parametrize(
     ("name", "term"),
     [
-        ("future_joint_targets", future_joint_targets),
+        ("future_joint_targets", motion_command_future),
         ("future_root_position_delta", future_root_position_delta),
         ("future_root_orientation", future_root_orientation),
     ],
@@ -163,17 +164,6 @@ def _build_terms(env: Any, terms: dict[str, ObsTermCfg]) -> dict[str, Observatio
     return built
 
 
-_ODOMETRY = "holosoma_tracker.terms.global_odometry"
-# The Super Odometry inputs: Holosoma-Global's world-pose terms replaced by their odometry-corrupted versions.
-SUPER_ODOMETRY_TERMS = {
-    "obs0b_dense_root_pos": ObsTermCfg(func=f"{_ODOMETRY}:OdometryRootPositionDelta"),
-    "obs0c_dense_root_ori": ObsTermCfg(func=f"{_ODOMETRY}:OdometryRootOrientation"),
-    "obs1_sparse_poses": ObsTermCfg(func=f"{_ODOMETRY}:OdometrySparseKeypointTargets"),
-    "obs4_pose_validity": ObsTermCfg(func=f"{_ODOMETRY}:pose_validity"),
-    "obs5_base_lin_vel": ObsTermCfg(func=f"{_ODOMETRY}:OdometryBaseLinVel"),
-}
-
-
 def _odometry_corruption(num_envs: int) -> OdometryCorruption:
     corruption: Any = OdometryCorruption.__new__(OdometryCorruption)
     corruption.crossfade = OdometryCrossfade(iterations=500)
@@ -188,18 +178,18 @@ def _odometry_corruption(num_envs: int) -> OdometryCorruption:
 def test_every_target_term_reads_zero_rows(monkeypatch: pytest.MonkeyPatch, super_odometry: bool) -> None:
     """PPO setup measures each term's width by reading zero environments (``ObservationTermBase.shape``); terminal
     observations read a subset of the environments."""
-    from holosoma_tracker.config_values.experiment import holosoma_global
-
-    assert holosoma_global.observation is not None
+    observation = (holosoma_global_superodom if super_odometry else holosoma_global).observation
+    assert observation is not None
     env, state, _ = _setup()
-    terms = dict(holosoma_global.observation.groups["actor_targets"].terms)
+    terms = dict(observation.groups["actor_targets"].terms)
     if super_odometry:
+        # The Super Odometry world-pose targets, and its odometry base velocity among the proprioception.
+        terms["obs5_base_lin_vel"] = observation.groups["actor_obs"].terms["obs5_base_lin_vel"]
         monkeypatch.setattr(global_odometry, "base_lin_vel", lambda env: torch.zeros(env.num_envs, 3))
         corruption = _odometry_corruption(env.num_envs)
         env.randomization_manager = SimpleNamespace(get_state=lambda _: corruption)
         env.simulator.base_quat = state["robot_body_quat_w"][:, 0]
         env.episode_length_buf = torch.arange(env.num_envs) * 50
-        terms |= SUPER_ODOMETRY_TERMS
     built = _build_terms(env, terms)
     env.observation_manager = SimpleNamespace(get_term=lambda _group, name: built[name])
     rows = torch.tensor([1, 4])

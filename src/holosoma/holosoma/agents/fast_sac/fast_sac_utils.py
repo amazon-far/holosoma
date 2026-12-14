@@ -10,7 +10,8 @@ from tensordict import TensorDict
 from torch import nn
 from torch.amp import GradScaler
 
-from holosoma.agents.modules.normalization import EmpiricalNormalization  # noqa: F401 (re-exported)
+# Importable from here for code outside the repo.
+from holosoma.agents.modules.normalization import EmpiricalNormalization  # noqa: F401
 from holosoma.config_types.algo import FastSACConfig
 
 

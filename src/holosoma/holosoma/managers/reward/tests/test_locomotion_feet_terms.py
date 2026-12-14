@@ -200,8 +200,9 @@ def test_limits_dof_pos_reads_dof_pos_limits() -> None:
     mid = (limits[:, 0] + limits[:, 1]) / 2
     half = 0.5 * (limits[:, 1] - limits[:, 0]) * soft
     lower, upper = mid - half, mid + half
-    expected = torch.sum(
-        (lower - env.simulator.dof_pos).clip(min=0.0) + (env.simulator.dof_pos - upper).clip(min=0.0), dim=1
-    )
-    assert torch.allclose(out, expected)
+    excess = (lower - env.simulator.dof_pos).clip(min=0.0) + (env.simulator.dof_pos - upper).clip(min=0.0)
+    assert torch.allclose(out, excess.sum(dim=1))
     assert (out > 0).any(), "test data should put some DOFs outside the soft range"
+    capped = limits_dof_pos(env, soft_dof_pos_limit=soft, max_excess=0.5)
+    assert torch.allclose(capped, excess.clamp(max=0.5).sum(dim=1))
+    assert (excess > 0.5).any(), "test data should put some DOFs more than max_excess outside the soft range"

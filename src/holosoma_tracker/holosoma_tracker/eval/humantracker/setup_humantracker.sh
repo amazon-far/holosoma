@@ -43,16 +43,10 @@ DATASET_REVISION="${DATASET_REVISION%%/*}"
 check_sha256 "${PATCH}" "$(pin 'c["benchmark"]["harness_patch_sha256"]')" "$(basename "${PATCH}")"
 
 echo "==> harness ${REPO_URL} @ ${COMMIT}"
-if [ ! -e "${TARGET}/.git" ]; then
-  git clone "${REPO_URL}" "${TARGET}"
-fi
+checkout_pinned "${TARGET}" "${REPO_URL}" "${COMMIT}"
 if git -C "${TARGET}" apply --reverse --check "${PATCH}" 2>/dev/null; then
   echo "    patch already applied"
 else
-  if [ "$(git -C "${TARGET}" rev-parse HEAD)" != "${COMMIT}" ]; then
-    git -C "${TARGET}" fetch origin
-    git -C "${TARGET}" checkout --detach "${COMMIT}"
-  fi
   git -C "${TARGET}" apply --check "${PATCH}" 2>/dev/null || {
     echo "[FAIL] the patch does not apply over ${TARGET} (set up by another kit version?); use a new target" >&2
     exit 1

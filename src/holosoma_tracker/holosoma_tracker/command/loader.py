@@ -13,14 +13,15 @@ import concurrent.futures
 import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 import numpy as np
 import torch
-from loguru import logger
 
 from holosoma.managers.command.terms.wbt import MotionLoader, MultiMotionLoader
 from holosoma.utils.rotations import quat_conjugate, quat_mul, quat_to_angle_axis
+from holosoma_tracker.command.augmentation import central_difference
+from holosoma_tracker.command.corpus import CLIP_FRAME_ARRAYS, OBJECT_FRAME_ARRAYS
 
 
 def _motion_load_workers(num_files: int, configured: int | None = None) -> int:
@@ -65,20 +66,6 @@ def _clip_fps(fps_value: Any, motion_file: str) -> float:
     return fps
 
 
-_FRAME_ARRAYS = {
-    "joint_vel": "_joint_vel",
-    "body_pos_w": "_body_pos_w",
-    "body_quat_w": "_body_quat_w",
-    "body_lin_vel_w": "_body_lin_vel_w",
-    "body_ang_vel_w": "_body_ang_vel_w",
-}
-_OBJECT_FRAME_ARRAYS = {
-    "object_pos_w": "_object_pos_w",
-    "object_quat_w": "_object_quat_w",
-    "object_lin_vel_w": "_object_lin_vel_w",
-}
-
-
 class TrackerMotionLoader(MotionLoader):
     """``MotionLoader`` with clip boundaries, recomputed velocities and validated arrays (module docstring)."""
 
@@ -99,9 +86,8 @@ class TrackerMotionLoader(MotionLoader):
         num_frames = int(self._joint_pos.shape[0])
         if num_frames == 0:
             raise ValueError(f"{motion_file}: motion must contain at least one frame")
-        arrays = {**_FRAME_ARRAYS, **(_OBJECT_FRAME_ARRAYS if self.has_object else {})}
-        for name, attribute in arrays.items():
-            frames = int(getattr(self, attribute).shape[0])
+        for name in CLIP_FRAME_ARRAYS + (OBJECT_FRAME_ARRAYS if self.has_object else ()):
+            frames = int(getattr(self, f"_{name}").shape[0])
             if frames != num_frames:
                 raise ValueError(f"{motion_file}: {name} has {frames} frames, expected {num_frames}")
         self.motion_ends, self.motion_idxs = self._load_motion_metadata(
@@ -111,7 +97,7 @@ class TrackerMotionLoader(MotionLoader):
             device=device,
         )
         if self._recompute_velocities:
-            self._recompute_velocity_fields(motion_file)
+            self._recompute_velocity_fields()
 
     @staticmethod
     def _load_motion_metadata(
@@ -159,7 +145,7 @@ class TrackerMotionLoader(MotionLoader):
     def motion_filenames(self) -> list[str]:
         return [self._motion_filename]
 
-    def _recompute_velocity_fields(self, motion_file: str) -> None:
+    def _recompute_velocity_fields(self) -> None:
         """Replace stored velocity arrays with finite-difference estimates from positions.
 
         Each source clip is differentiated independently so a discontinuity
@@ -170,15 +156,8 @@ class TrackerMotionLoader(MotionLoader):
 
         def _finite_difference(values: torch.Tensor) -> torch.Tensor:
             result = torch.zeros_like(values)
-            start = 0
-            for end in clip_ends:
-                clip_length = end - start
-                if clip_length >= 2:
-                    result[start] = (values[start + 1] - values[start]) * fps
-                    result[end - 1] = (values[end - 1] - values[end - 2]) * fps
-                if clip_length >= 3:
-                    result[start + 1 : end - 1] = (values[start + 2 : end] - values[start : end - 2]) * (fps / 2.0)
-                start = end
+            for start, end in zip([0, *clip_ends[:-1]], clip_ends, strict=True):
+                result[start:end] = central_difference(values[start:end], fps)
             return result
 
         jv_recomputed = _finite_difference(self._joint_pos)
@@ -208,17 +187,6 @@ class TrackerMotionLoader(MotionLoader):
                 bav_recomputed[start + 1 : end - 1] = rotvec_middle * (fps / 2.0)
             start = end
 
-        if self._joint_vel.numel() and jv_recomputed.numel():
-            old_jv_max = float(self._joint_vel.abs().max())
-            new_jv_max = float(jv_recomputed.abs().max())
-        else:
-            old_jv_max = new_jv_max = 0.0
-        if old_jv_max > new_jv_max * 2.0 + 5.0:
-            logger.info(
-                f"[recompute_velocities] {motion_file}: stored joint_vel disagreed with "
-                f"joint_pos delta; max|joint_vel| {old_jv_max:.2f} -> {new_jv_max:.2f} rad/s"
-            )
-
         self._joint_vel = jv_recomputed
         self._body_lin_vel_w = blv_recomputed
         self._body_ang_vel_w = bav_recomputed
@@ -229,7 +197,6 @@ class TrackerMultiMotionLoader(MultiMotionLoader):
 
     _recompute_velocities: bool = False
     _load_workers: int | None = None
-    _skip_invalid: bool = True
 
     def __init__(
         self,
@@ -276,37 +243,19 @@ class TrackerMultiMotionLoader(MultiMotionLoader):
             recompute_velocities_from_positions=self._recompute_velocities,
         )
 
+    def _map_motion_files(self, load_one: Callable[[str], Any], motion_files: list[str]) -> list[Any]:
+        return _map_motion_files(load_one, motion_files, self._load_workers)
+
     def _load_clip_list(
         self, motion_files: list[str], robot_body_names: list[str], robot_joint_names: list[str], device: str
-    ) -> list[TrackerMotionLoader]:
-        def _load_one(mf: str) -> TrackerMotionLoader | Exception:
-            try:
-                return self._load_clip(mf, robot_body_names, robot_joint_names, device)
-            except (KeyError, AssertionError, ValueError) as e:
-                return e
-
-        loaders: list[TrackerMotionLoader] = []
-        skipped = 0
-        for mf, loaded in zip(
-            motion_files, _map_motion_files(_load_one, motion_files, self._load_workers), strict=True
-        ):
-            if isinstance(loaded, Exception):
-                if not self._skip_invalid:
-                    raise ValueError(f"MultiMotionLoader: cannot load {mf}: {loaded}") from loaded
-                # Skip files with incompatible format (e.g., missing body_names, wrong body count)
-                skipped += 1
-                if skipped <= 3:
-                    logger.warning(f"MultiMotionLoader: skipping {mf}: {loaded}")
-                continue
-            loaders.append(loaded)
-        if skipped > 3:
-            logger.warning(f"MultiMotionLoader: skipped {skipped} files total due to format issues")
-        if not loaders:
-            raise ValueError(f"No compatible motion files found (skipped {skipped})")
+    ) -> Sequence[MotionLoader]:
+        loaders = super()._load_clip_list(motion_files, robot_body_names, robot_joint_names, device)
         expected_fps = loaders[0].fps
         mismatched_fps = [loader for loader in loaders if not np.isclose(loader.fps, expected_fps)]
         if mismatched_fps:
-            sample = ", ".join(f"{ld._motion_filename}={ld.fps:g}" for ld in mismatched_fps[:3])
+            sample = ", ".join(
+                f"{cast('TrackerMotionLoader', ld)._motion_filename}={ld.fps:g}" for ld in mismatched_fps[:3]
+            )
             raise ValueError(f"All motion files must use the same fps ({expected_fps:g}); mismatches: {sample}")
         return loaders
 

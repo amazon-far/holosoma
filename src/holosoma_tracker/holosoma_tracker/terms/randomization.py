@@ -10,7 +10,7 @@ import torch
 from loguru import logger
 
 from holosoma.managers.randomization.base import RandomizationTermBase
-from holosoma.managers.randomization.terms.locomotion import randomize_mass_startup
+from holosoma.managers.randomization.terms.locomotion import PushRandomizerState, randomize_mass_startup
 from holosoma.simulator.shared.field_decorators import mujoco_required_field
 from holosoma.utils.rotations import quat_mul
 from holosoma.utils.sampler import TermSampler
@@ -56,7 +56,8 @@ class ReferencePitchBias(RandomizationTermBase):
         self.active_prob = float(params.get("active_prob", 0.7))
         degree = torch.pi / 180.0
         self.initial_range = [float(value) * degree for value in params.get("initial_deg", [-2.0, 1.0])]
-        self.target_range = [float(value) * degree for value in params.get("target_deg", [-8.0, 3.0])]
+        target_deg = params.get("target_deg", [-8.0, 3.0])
+        self.target_range = [float(value) * degree for value in target_deg]
         self.hold_range_s = [float(value) for value in params.get("hold_s", [5.0, 20.0])]
         self.tau_s = float(params.get("tau_s", 3.0))
         if not 0.0 <= self.active_prob <= 1.0 or self.tau_s <= 0.0:
@@ -64,7 +65,7 @@ class ReferencePitchBias(RandomizationTermBase):
         self._ankle_indices: list[int] | None = None
         logger.info(
             f"[Randomization] ReferencePitchBias (enabled={self.enabled}, active_prob={self.active_prob}, "
-            f"target_deg={params.get('target_deg', [-8.0, 3.0])}, hold_s={self.hold_range_s}, tau_s={self.tau_s})"
+            f"target_deg={target_deg}, hold_s={self.hold_range_s}, tau_s={self.tau_s})"
         )
 
     def ankle_pitch_indices(self) -> list[int]:
@@ -222,53 +223,28 @@ def randomize_material_buckets_startup(
     asset.root_physx_view.set_material_properties(materials, ids)
 
 
-def apply_pushes(
-    env: Any,
-    *,
-    sampler: TermSampler,
-    enabled: bool | None = None,
-    push_interval_s: Sequence[float] | None = None,
-    max_push_vel: Sequence[float] | None = None,
-    **_: Any,
-) -> None:
-    """The core ``apply_pushes`` schedule, with each push drawn from the global random stream.
+class GlobalStreamPushRandomizerState(PushRandomizerState):
+    """``PushRandomizerState`` whose push is drawn from the global random stream (``torch.rand``) rather than the term
+    sampler, added to the root twist (``max_push_vel`` has 6 components, linear then angular). An environment with
+    ``note_pushed_envs`` (the tracker environment) is told which environments were pushed."""
 
-    An environment due for a push gets a base-velocity twist uniform in ``±max_push_vel`` per component, added to its
-    root velocity; the draw comes from the global random stream (``torch.rand``), where the core term draws from the
-    term sampler. ``max_push_vel`` has 6 components (linear, angular). An environment with ``note_pushed_envs`` (the
-    tracker environment) is told which environments were pushed.
-    """
-    state = env.randomization_manager.get_state("push_randomizer_state")
-    if state is None:
-        raise AttributeError("PushRandomizerState is not registered with the randomization manager.")
-
-    state.configure(enabled=enabled, push_interval_s=push_interval_s, max_push_vel=max_push_vel)
-    env._push_robots_enabled = state.enabled
-
-    if env.is_evaluating or not state.enabled:
-        return
-
-    env_ids = state.due_envs(env.dt)
-    if env_ids.numel() == 0:
-        return
-
-    state.zero_counters(env_ids)
-    state.resample(env_ids, sampler)
-    max_vel = state.max_push_vel.clone().to(env.device)
-    if max_vel.numel() != 6:
-        raise ValueError(f"the tracker push needs a 6-component max_push_vel, got {max_vel.numel()}")
-    unit = torch.rand(len(env_ids), 6, device=env.device) * 2 - 1
-    env.simulator.robot_root_states[env_ids, 7:13] += unit * max_vel.unsqueeze(0)
-    note_pushed_envs = getattr(env, "note_pushed_envs", None)
-    if note_pushed_envs is not None:
-        note_pushed_envs(env_ids)
+    def push(self, env_ids: torch.Tensor, sampler: TermSampler) -> None:
+        env = self.env
+        max_vel = self.max_push_vel.clone().to(env.device)
+        if max_vel.numel() != 6:
+            raise ValueError(f"the tracker push needs a 6-component max_push_vel, got {max_vel.numel()}")
+        unit = torch.rand(len(env_ids), 6, device=env.device) * 2 - 1
+        env.simulator.robot_root_states[env_ids, 7:13] += unit * max_vel.unsqueeze(0)
+        note_pushed_envs = getattr(env, "note_pushed_envs", None)
+        if note_pushed_envs is not None:
+            note_pushed_envs(env_ids)
 
 
 __all__ = [
     "ANKLE_PITCH_JOINTS",
     "REFERENCE_PITCH_BIAS_TERM",
+    "GlobalStreamPushRandomizerState",
     "ReferencePitchBias",
-    "apply_pushes",
     "bias_joint_pos",
     "bias_ref_quat",
     "randomize_mass_split_startup",

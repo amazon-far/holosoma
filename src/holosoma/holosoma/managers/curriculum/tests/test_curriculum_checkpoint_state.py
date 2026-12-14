@@ -211,6 +211,17 @@ def test_first_reset_after_restore_keeps_tracker_average(env_cls: type) -> None:
     assert float(resumed.tracker.get_average()) == pytest.approx(300.0)
 
 
+def test_set_average_sets_whether_the_next_update_is_skipped() -> None:
+    tracker = _TrackerOnlyEnv().tracker
+    tracker.set_average(10.0)
+    tracker.update(torch.tensor([0]), torch.tensor([50.0]))
+    assert tracker.get_average_value() == 10.0
+    tracker.set_average(11.0)
+    tracker.set_average(12.0, suppress_update=False)
+    tracker.update(torch.tensor([0]), torch.tensor([50.0]))
+    assert tracker.get_average_value() == 50.0
+
+
 def _sync_worker(rank: int, init_file: str, results: Any) -> None:
     dist.init_process_group(
         "gloo", init_method=f"file://{init_file}", rank=rank, world_size=2, timeout=timedelta(seconds=60)

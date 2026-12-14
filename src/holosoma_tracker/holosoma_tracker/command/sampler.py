@@ -21,9 +21,9 @@ from __future__ import annotations
 import math
 
 import torch
-import torch.distributed as dist
 
 from holosoma_tracker import distributed
+from holosoma_tracker.command.config import FailureAdaptiveSamplerConfig
 
 
 class FailureAdaptiveSampler:
@@ -128,6 +128,32 @@ class FailureAdaptiveSampler:
         probabilities = scores / scores.sum() * self.motion_prior
         return probabilities / probabilities.sum()
 
+    @classmethod
+    def from_config(
+        cls,
+        config: FailureAdaptiveSamplerConfig,
+        motion_lengths: torch.Tensor,
+        *,
+        device: str | torch.device,
+        motion_prior: torch.Tensor | None = None,
+    ) -> FailureAdaptiveSampler:
+        return cls(
+            motion_lengths,
+            bin_size_frames=config.bin_size_frames,
+            uniform_ratio=config.uniform_ratio,
+            failure_rate_max_over_mean=config.failure_rate_max_over_mean,
+            initial_count=config.initial_count,
+            pre_failure_window_frames=config.pre_failure_window_frames,
+            device=device,
+            motion_prior=motion_prior,
+        )
+
+    def draw_pool(self, size: int, probabilities: torch.Tensor | None = None) -> torch.Tensor:
+        """A pool of ``size`` clips: every clip if the corpus has no more, else ``draw_clips(size, probabilities)``."""
+        if self.num_motions <= size:
+            return torch.arange(self.num_motions, dtype=torch.long, device=self.device)
+        return self.draw_clips(size, probabilities)
+
     def draw_clips(self, count: int, probabilities: torch.Tensor | None = None) -> torch.Tensor:
         """``count`` clip ids drawn with replacement from ``probabilities`` (default: the corpus distribution)."""
         return torch.multinomial(
@@ -195,9 +221,7 @@ class FailureAdaptiveSampler:
         """Average the bin counters across ranks (no-op on a single rank)."""
         if not distributed.is_distributed():
             return
-        packed = torch.cat((self.bin_exposures, self.bin_failures))
-        dist.all_reduce(packed, op=dist.ReduceOp.SUM)
-        packed /= distributed.world_size()
+        packed = distributed.mean_across_ranks(torch.cat((self.bin_exposures, self.bin_failures)))
         self.bin_exposures.copy_(packed[: self.num_bins])
         self.bin_failures.copy_(packed[self.num_bins :])
 

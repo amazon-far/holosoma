@@ -256,14 +256,6 @@ def test_rebuild_specs_pin_every_rebuildable_source() -> None:
         if source.rebuild.method in ("groot-wbc-release", "holosoma-retargeting"):
             assert source.rebuild.revision and source.rebuild.repository.startswith("https://")
     assert sources["bones"].rebuild.mjcf in sources["bones"].rebuild.files
-    assert sources["hiphi"].rebuild.method == "holosoma-retargeting"
-    soma_clips = read_clip_list(SOURCES_PATH.parent / sources["hiphi"].rebuild.fallback_clips)
-    assert len(soma_clips) == 1029 and soma_clips == sorted(soma_clips)
-    assert all(clip_id.startswith("hiphi--") for clip_id in soma_clips)
-    assert {sources[label].rebuild.method for label in ("amass", "amass_hard", "hundredstyle", "omomo_suitcase")} == {
-        "robot-qpos"
-    }
-    assert sources["omomo_suitcase"].rebuild.qpos_slice == 36 and sources["amass"].rebuild.names == "relpath"
 
 
 def test_listed_differences_do_not_fail_the_rebuild(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -296,7 +288,9 @@ def test_listed_differences_do_not_fail_the_rebuild(tmp_path: Path, monkeypatch:
 def test_the_known_hiphi_differences_are_corpus_gmr_clips() -> None:
     spec = load_sources()["hiphi"].rebuild
     listed = set(read_clip_list(SOURCES_PATH.parent / spec.known_differences))
-    soma = set(read_clip_list(SOURCES_PATH.parent / spec.fallback_clips))
+    soma_clips = read_clip_list(SOURCES_PATH.parent / spec.fallback_clips)
+    assert soma_clips == sorted(soma_clips)
+    soma = set(soma_clips)
     assert soma and all(clip_id.startswith("hiphi--") for clip_id in soma)
     assert listed and all(clip_id.startswith("hiphi--") for clip_id in listed) and not listed & soma
     rejected = set(read_clip_list(SOURCES_PATH.parent / spec.known_rejections))

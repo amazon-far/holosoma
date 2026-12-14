@@ -159,7 +159,7 @@ platform.
 ### Controls
 
 - **SONIC release, MotionDecode** (run on every `run_md.sh` invocation): `score.py` prints the difference of its body
-  error from the value pinned for each split (`controls` in `motiondecode/expected.json`).
+  error from its expected row for each split (`sonic_release` in `motiondecode/expected.json`).
 - **HumanTracker:** SONIC v1.1 must reproduce the row that the benchmark's README publishes at the pinned commit,
   within 0.3 points of success per motion family; `aggregate.py` checks it with the tolerances of `published_checks`
   in `humantracker/contract.json`.

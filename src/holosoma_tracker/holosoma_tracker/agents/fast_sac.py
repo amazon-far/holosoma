@@ -24,7 +24,7 @@ from holosoma_tracker.agents.config import TrackerFastSACConfig
 from holosoma_tracker.agents.ppo import apply_matmul_precision
 from holosoma_tracker.agents.replay import CompactReplayBuffer, constant_actor_columns
 from holosoma_tracker.envs.tracker_manager import TrackerManager
-from holosoma_tracker.export import environment_contract_metadata, export_tracker_onnx
+from holosoma_tracker.export import environment_contract_metadata, export_learner_onnx
 
 LEG_HEADROOM_JOINTS = ("hip_pitch", "hip_roll", "hip_yaw", "knee", "ankle_pitch")
 REPLAY_DTYPES = {"float16": torch.float16, "float32": torch.float32}
@@ -36,17 +36,16 @@ def tanh_bound(
     default_positions: Sequence[float],
     action_scales: torch.Tensor,
     effort_limits: Sequence[float],
-    stiffness: Sequence[float],
-    leg_torque_headroom: bool,
+    stiffness: Sequence[float] | None,
 ) -> torch.Tensor:
     """Per-joint actor output at tanh = 1: the furthest position limit (``dof_pos_limits``, lower and upper per joint)
-    from the default pose (plus ``effort / kp`` on the leg joints with ``leg_torque_headroom``), in units of the joint's
+    from the default pose (plus ``effort / kp`` on the leg joints when ``stiffness`` is given), in units of the joint's
     action scale."""
     names = list(dof_names)
     limits = dof_pos_limits.detach().to(device="cpu", dtype=torch.float).reshape(len(names), 2)
     default = torch.tensor([float(value) for value in default_positions])
     reach = torch.maximum((limits[:, 0] - default).abs(), (limits[:, 1] - default).abs())
-    if leg_torque_headroom:
+    if stiffness is not None:
         headroom = [
             float(effort) / float(gain) if any(joint in name for joint in LEG_HEADROOM_JOINTS) else 0.0
             for name, effort, gain in zip(names, effort_limits, stiffness, strict=True)
@@ -56,6 +55,15 @@ def tanh_bound(
     if scales.numel() != len(names) or not bool((scales > 0).all()):
         raise ValueError(f"the tanh bound needs {len(names)} positive action scales, got {scales.tolist()}")
     return reach / scales
+
+
+class EagerUpdateNormalization(EmpiricalNormalization):
+    """The core running normalization; its statistics update runs eagerly, outside the compiled forward."""
+
+    @torch.jit.unused
+    @torch.compiler.disable
+    def update(self, x: torch.Tensor) -> None:
+        super().update(x)
 
 
 def warmup_cosine(step: int, warmup_steps: int, total_steps: int, end_factor: float) -> float:
@@ -156,8 +164,7 @@ class TrackerFastSACEnv(FastSACEnv):
             list(robot.default_dof_positions().values()),
             get_action_scales_from_env(env),
             env.torque_limits.tolist(),
-            joint_stiffness(env) if self._config.leg_torque_headroom else [0.0] * len(robot.dof_names),
-            self._config.leg_torque_headroom,
+            joint_stiffness(env) if self._config.leg_torque_headroom else None,
         )
         logger.info(f"FastSAC tanh bound (action units): {[round(value, 4) for value in bound.tolist()]}")
         return bound.to(self._env.device)
@@ -204,8 +211,8 @@ class TrackerFastSAC(FastSACAgent):
         critic_dim = sum(index["size"] for index in self.critic_obs_indices.values())
         if config.obs_normalization:
             clip = config.obs_norm_clip
-            self.obs_normalizer = EmpiricalNormalization(self.actor_obs_dim, self.device, clip=clip)
-            self.critic_obs_normalizer = EmpiricalNormalization(critic_dim, self.device, clip=clip)
+            self.obs_normalizer = EagerUpdateNormalization(self.actor_obs_dim, self.device, clip=clip)
+            self.critic_obs_normalizer = EagerUpdateNormalization(critic_dim, self.device, clip=clip)
         columns, values, noise = constant_actor_columns(self.unwrapped_env.observation_manager, config.actor_obs_keys)
         self.rb = CompactReplayBuffer(
             n_env=self.env.num_envs,
@@ -280,10 +287,7 @@ class TrackerFastSAC(FastSACAgent):
 
     def _checkpoint_metadata(self, iteration: int | None = None) -> dict[str, Any]:
         metadata = super()._checkpoint_metadata(iteration=iteration)
-        metadata["return_scale_state"] = {
-            "mean_square": float(self.return_scale.mean_square),
-            "count": int(self.return_scale.count),
-        }
+        metadata["return_scale_state"] = self.return_scale.state_dict()
         return metadata
 
     def load(self, ckpt_path: str | None) -> None:  # type: ignore[override]
@@ -294,9 +298,7 @@ class TrackerFastSAC(FastSACAgent):
         if state is None:
             logger.warning("The checkpoint carries no return statistics; the reward scale starts from 1")
         else:
-            self.return_scale.mean_square.fill_(float(state["mean_square"]))
-            self.return_scale.count.fill_(int(state["count"]))
-            self.return_scale.scale.copy_(1.0 / (self.return_scale.mean_square.sqrt() + self.return_scale.eps))
+            self.return_scale.load_state_dict(state)
         completed = (int(self.global_step) + 1) // self.config.sampler_env_steps - 1
         cast("TrackerManager", self.unwrapped_env).resume_after_iteration(completed)
         logger.info(f"Resuming at global step {self.global_step}")
@@ -304,19 +306,17 @@ class TrackerFastSAC(FastSACAgent):
     def export(self, onnx_file_path: str) -> None:
         """Write the deterministic actor with its normalizer baked in (``obs`` -> ``actions``) as ONNX carrying the
         release tracker contract (see ``holosoma_tracker.export``)."""
-        was_training = self.actor.training
-        self._eval_mode()
-        export_tracker_onnx(
-            self.actor_onnx_wrapper,
+        export_learner_onnx(
+            self,
             onnx_file_path,
             self._export_metadata(),
             observation_dim=self.actor_obs_dim,
             action_dim=self.actor.n_act,
         )
-        self.logging_helper.save_to_wandb(onnx_file_path)
-        if was_training:
-            self.actor.train()
-            self.obs_normalizer.train()
+
+    def _train_mode(self) -> None:
+        self.actor.train()
+        self.obs_normalizer.train()
 
     def _export_metadata(self) -> dict[str, str]:
         return environment_contract_metadata(
@@ -328,6 +328,7 @@ class TrackerFastSAC(FastSACAgent):
 
 
 __all__ = [
+    "EagerUpdateNormalization",
     "HeldNoise",
     "ReturnScale",
     "TrackerFastSAC",

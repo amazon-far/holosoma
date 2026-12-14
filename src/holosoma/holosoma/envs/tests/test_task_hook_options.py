@@ -1,5 +1,5 @@
-"""Task options for subclasses: the manager resets of a frame without resets, the observation noise stream and the
-episode-length tracker's update suppression (no sim)."""
+"""Task options for subclasses: the manager resets of a frame without resets and the checkpointed command and
+randomization term state (no sim)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import pytest
 import torch
 
 from holosoma.envs.policy_task import PolicyTask
-from holosoma.managers.curriculum.terms.locomotion import AverageEpisodeLengthTracker
 
 pytestmark = pytest.mark.no_sim
 
@@ -46,21 +45,6 @@ def test_a_frame_without_resets_resets_every_manager_unless_turned_off(every_fra
     PolicyTask._reset_task_managers(task, torch.tensor([1]))
     assert calls == ["reward", *managers]
     assert task.extras["time_outs"] is task.time_out_buf
-
-
-def test_set_average_sets_whether_the_next_update_is_skipped() -> None:
-    tracker: Any = object.__new__(AverageEpisodeLengthTracker)
-    tracker.env = SimpleNamespace(device="cpu")
-    tracker.num_compute_average_epl = 1
-    tracker.average_episode_length = torch.tensor(0.0)
-    tracker._suppress_next_update = False
-    tracker.set_average(10.0)
-    tracker.update(torch.tensor([0]), torch.tensor([50.0]))
-    assert tracker.get_average_value() == 10.0
-    tracker.set_average(11.0)
-    tracker.set_average(12.0, suppress_update=False)
-    tracker.update(torch.tensor([0]), torch.tensor([50.0]))
-    assert tracker.get_average_value() == 50.0
 
 
 def test_command_and_randomization_terms_checkpoint_their_state() -> None:

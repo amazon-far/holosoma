@@ -10,13 +10,14 @@ The core PPO, with:
   observation as they are;
 - ``checkpoint_load_mode="warm_start"``, which starts a new run from a checkpoint (``GlobalPPOConfig``);
 - a ``FloatingPointError`` naming the environments whose rollout observations are not finite, and one for a
-  non-finite (or, unclamped, non-positive) action std, raised before actions are sampled from them;
+  non-finite or non-positive action std, raised before actions are sampled from them;
 - ONNX exports of the policy alone (the reference motion is not embedded) with the Holosoma tracker contract of the
   ``holosoma-global`` deploy spec (``holosoma-global-pose-validity`` with the pose-validity input).
 """
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, cast
 
 import torch
@@ -31,7 +32,7 @@ from holosoma.utils.helpers import instantiate
 from holosoma_tracker.agents.config import GlobalPPOConfig
 from holosoma_tracker.agents.modules import TrackerCritic
 from holosoma_tracker.config_values.robot import ROBOT_PRESET
-from holosoma_tracker.export import environment_contract_metadata, export_tracker_onnx
+from holosoma_tracker.export import environment_contract_metadata, export_learner_onnx
 from holosoma_tracker.finite_check import raise_if_non_finite
 from holosoma_tracker.networks.global_tracker import HolosomaGlobalActor, HolosomaGlobalCritic, HolosomaGlobalPPOActor
 
@@ -51,20 +52,16 @@ def check_finite_observations(obs: torch.Tensor, group: str) -> None:
     )
 
 
-def check_action_std(actor: Any, min_noise_std: float | None) -> None:
-    """Raise a ``FloatingPointError`` when the learned action std is not finite, or not positive and unclamped."""
-    std = getattr(actor, "std", None)
-    if not isinstance(std, torch.Tensor):
-        return
+def check_action_std(actor: Any) -> None:
+    """Raise a ``FloatingPointError`` when the learned action std is not finite or not positive."""
     with torch.no_grad():
-        bad = ~torch.isfinite(std) if min_noise_std else ~torch.isfinite(std) | (std <= 0)
-        if not bool(bad.any()):
+        std = actor.std
+        if not bool((~torch.isfinite(std) | (std <= 0)).any()):
             return
         values = std.detach().flatten()[:8].tolist()
     raise FloatingPointError(
-        f"The policy's action std is not finite or not positive (first values {values}). Clamp it with "
-        "--algo.config.module-dict.actor.min-noise-std, lower the learning rate, or check the rewards and "
-        "observations for non-finite values."
+        f"The policy's action std is not finite or not positive (first values {values}). Lower the learning rate, "
+        "or check the rewards and observations for non-finite values."
     )
 
 
@@ -128,7 +125,7 @@ class GlobalPPO(PPO):
         )
 
     def _rollout_step(self, obs_dict: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        check_action_std(self.actor, getattr(self.actor, "min_noise_std", None))
+        check_action_std(self.actor)
         return super()._rollout_step(obs_dict)
 
     def _normalize_actor_obs(self, actor_obs: torch.Tensor, update: bool = True) -> torch.Tensor:
@@ -142,17 +139,7 @@ class GlobalPPO(PPO):
         return super()._normalize_critic_obs(critic_obs, update=update)
 
     def _compute_ppo_loss(self, minibatch: Minibatch) -> dict[str, torch.Tensor]:
-        actor = cast("HolosomaGlobalPPOActor", self.actor)
-        actor.request_aux_losses()
-        losses = super()._compute_ppo_loss(minibatch)
-        aux = actor.take_aux_losses()
-        aux_loss = torch.stack(list(aux.values())).sum()
-        return {
-            **{f"aux_{name}": value for name, value in aux.items()},
-            "aux_loss": aux_loss,
-            **losses,
-            "actor_loss": losses["actor_loss"] + aux_loss,
-        }
+        return cast("HolosomaGlobalPPOActor", self.actor).losses_with_aux(partial(super()._compute_ppo_loss, minibatch))
 
     def load(self, ckpt_path: str | None) -> dict[str, Any] | None:  # type: ignore[override]
         if ckpt_path is None or self.config.checkpoint_load_mode == "resume":
@@ -181,23 +168,15 @@ class GlobalPPO(PPO):
     def export(self, onnx_file_path: str) -> None:
         """Write the policy (``obs`` -> ``actions``, observation normalizer included) as ONNX carrying the
         ``holosoma-global`` tracker contract, so the deploy runtimes load it as exported."""
-        was_training = self.actor.training
-        self._eval_mode()
         spec = EXPORT_SPEC_POSE_VALIDITY if self.config.transformer.pose_validity_input else EXPORT_SPEC
-        metadata = environment_contract_metadata(
-            self.env, self.actor_obs_keys, spec_name=spec, robot_preset=ROBOT_PRESET
-        )
-        export_tracker_onnx(
-            self.actor_onnx_wrapper,
+        export_learner_onnx(
+            self,
             onnx_file_path,
-            metadata,
+            environment_contract_metadata(self.env, self.actor_obs_keys, spec_name=spec, robot_preset=ROBOT_PRESET),
             observation_dim=self._get_obs_dim(self.actor_obs_keys),
             action_dim=self.num_act,
             device=self.device,
         )
-        self.logging_helper.save_to_wandb(onnx_file_path)
-        if was_training:
-            self._train_mode()
 
 
 __all__ = ["ACTOR_NETWORK", "CRITIC_NETWORK", "GlobalPPO", "check_action_std", "check_finite_observations"]

@@ -162,10 +162,10 @@ index 4b2556b..64e8c2c 100644
  }
 diff --git a/src/humantracker/eval/backends/holosoma_global.py b/src/humantracker/eval/backends/holosoma_global.py
 new file mode 100644
-index 0000000..7adcb4c
+index 0000000..c91846e
 --- /dev/null
 +++ b/src/humantracker/eval/backends/holosoma_global.py
-@@ -0,0 +1,421 @@
+@@ -0,0 +1,400 @@
 +"""Holosoma-Global tracker backend for ``eval_parallel_tracker`` (full-body mode).
 +
 +Runs Holosoma-Global exports (a tracker contract of kind ``global`` with the 0.2 s reference frames): one ONNX graph
@@ -249,27 +249,11 @@ index 0000000..7adcb4c
 +}
 +
 +# Released tracking mode: the full-body (dense) command; the keypoint modes are not released.
-+TRACKING_MODES = ("dense_29dof",)
++TRACKING_MODES = tuple(holosoma_contract.TRACKING_MODE_NAMES.values())
 +# Sparse keypoint inputs of the layout, zero in the full-body mode: 6 bodies x 9 values (position + rot6d) per
 +# future frame, and one visibility mask per body and future frame.
 +KEYPOINT_BODIES = 6
 +KEYPOINT_DIM = 9
-+
-+# The 29 G1 joints (canonical SDK / URDF order); the policy order comes from dof_names.
-+G1_JOINT_NAMES = [
-+    "left_hip_pitch_joint", "left_hip_roll_joint", "left_hip_yaw_joint",
-+    "left_knee_joint", "left_ankle_pitch_joint", "left_ankle_roll_joint",
-+    "right_hip_pitch_joint", "right_hip_roll_joint", "right_hip_yaw_joint",
-+    "right_knee_joint", "right_ankle_pitch_joint", "right_ankle_roll_joint",
-+    "waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint",
-+    "left_shoulder_pitch_joint", "left_shoulder_roll_joint", "left_shoulder_yaw_joint",
-+    "left_elbow_joint", "left_wrist_roll_joint", "left_wrist_pitch_joint",
-+    "left_wrist_yaw_joint",
-+    "right_shoulder_pitch_joint", "right_shoulder_roll_joint", "right_shoulder_yaw_joint",
-+    "right_elbow_joint", "right_wrist_roll_joint", "right_wrist_pitch_joint",
-+    "right_wrist_yaw_joint",
-+]
-+
 +
 +def _mujoco_joint_names(mj_model) -> List[str]:
 +    names = []
@@ -278,11 +262,6 @@ index 0000000..7adcb4c
 +            continue
 +        names.append(mujoco.mj_id2name(mj_model, mujoco.mjtObj.mjOBJ_JOINT, jid))
 +    return names
-+
-+
-+def _rot6d(quat_wxyz: np.ndarray) -> np.ndarray:
-+    """First two rotation-matrix columns, row-major (3,2) flatten (the training packing)."""
-+    return _quat_to_rotmat(quat_wxyz)[:, :2].ravel()
 +
 +
 +def _quat_rotate_inv(quat_wxyz: np.ndarray, vec: np.ndarray) -> np.ndarray:
@@ -334,7 +313,7 @@ index 0000000..7adcb4c
 +        trained = holosoma_contract.future_frames(meta)
 +        if trained != tuple(int(v) for v in self.fut_offsets):
 +            raise ValueError(f"obs {self.obs_dim} expects reference frames {self.fut_offsets.tolist()}, got {trained}")
-+        if sorted(dof_names) != sorted(G1_JOINT_NAMES):
++        if sorted(dof_names) != sorted(holosoma_contract.G1_EFFORT_LIMITS):
 +            raise ValueError("policy dof_names are not the 29 G1 joints")
 +        self.history_init = (holosoma_contract.history_initialization(meta, "zero")
 +                             if history_init == "metadata" else history_init)
@@ -474,7 +453,7 @@ index 0000000..7adcb4c
 +        else:
 +            droot = np.zeros((self.n_fut, 3))   # root_source=local
 +        anchor = np.stack([
-+            _rot6d(quat_mul(quat_conj(base_quat),
++            holosoma_rollout.rot6d(quat_mul(quat_conj(base_quat),
 +                            self._aligned_quat(self.ref_root_quat[f])))
 +            for f in fidx
 +        ])
@@ -589,10 +568,10 @@ index 0000000..7adcb4c
 +evaluate = evaluate_uniform
 diff --git a/src/humantracker/eval/backends/holosoma_local.py b/src/humantracker/eval/backends/holosoma_local.py
 new file mode 100644
-index 0000000..96e9e1e
+index 0000000..c11730a
 --- /dev/null
 +++ b/src/humantracker/eval/backends/holosoma_local.py
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,357 @@
 +"""Holosoma-Local tracker backend for ``eval_parallel_tracker``.
 +
 +Runs Holosoma-Local exports: one ONNX graph ``actor(normalizer(obs))`` with an ``obs`` [1, 2267] input and one
@@ -656,7 +635,6 @@ index 0000000..96e9e1e
 +    _calc_heading_quat,
 +    _calc_heading_quat_inv,
 +    _compute_gravity_dir,
-+    _quat_to_rotmat,
 +)
 +from humantracker.eval.core.geometry import quat_conj, quat_mul
 +from humantracker.eval.paths import required_file
@@ -670,8 +648,6 @@ index 0000000..96e9e1e
 +#   POLICY CONSTANTS
 +# ═══════════════════════════════════════════════════════════════════════════
 +
-+HIST_FRAMES = 9                      # consecutive 50 Hz frames buffered; actor strides internally
-+FUT_OFFSETS = np.array([0, 2, 4, 6, 8])
 +_RESERVED_ZERO_DIM = 240 + 9 + 12 + 6 + 720 + 60 + 60   # 1107, obs08..obs14
 +
 +# The layout is keyed on the obs dim: 2267 = the 0.2 s family (history 0..8 buffered, future 0,2,4,6,8).
@@ -714,7 +690,7 @@ index 0000000..96e9e1e
 +class HolosomaLocalObsBuilder:
 +    """Build the 2267-D Holosoma-Local observation from the shared reference format."""
 +
-+    def __init__(self, ref_traj: Dict, hist_frames: int = HIST_FRAMES, fut_offsets: np.ndarray = FUT_OFFSETS):
++    def __init__(self, ref_traj: Dict, hist_frames: int, fut_offsets: np.ndarray):
 +        self.hist_frames = int(hist_frames)
 +        self.fut_offsets = np.asarray(fut_offsets, dtype=int)
 +        self.obs_dim = 93 * self.hist_frames + 64 * len(self.fut_offsets) + _RESERVED_ZERO_DIM + 3
@@ -763,8 +739,7 @@ index 0000000..96e9e1e
 +    def _anchor_ori(self, frame: int, base_quat: np.ndarray) -> np.ndarray:
 +        """6-D rot6d of conj(base) * (heading_delta * ref_quat), first 2 columns row-major."""
 +        new_ref = quat_mul(self.apply_delta, self.ref_root_quat[frame])
-+        base_to_ref = quat_mul(quat_conj(base_quat), new_ref)
-+        return _quat_to_rotmat(base_to_ref)[:, :2].ravel()
++        return holosoma_rollout.rot6d(quat_mul(quat_conj(base_quat), new_ref))
 +
 +    def build_obs(self, current_frame: int, base_quat_wxyz: np.ndarray) -> np.ndarray:
 +        fidx = np.clip(current_frame + self.fut_offsets, 0, self.traj_len - 1)
@@ -810,14 +785,12 @@ index 0000000..96e9e1e
 +        inputs = {i.name: i.shape for i in self.session.get_inputs()}
 +        outputs = [o.name for o in self.session.get_outputs()]
 +        meta = self.session.get_modelmeta().custom_metadata_map
-+        # The released checkpoint has the single obs input; an unused time_step input is accepted too.
 +        self.obs_dim, self.has_time_step = holosoma_contract.policy_inputs(inputs)
 +        if self.obs_dim not in _LAYOUTS:
 +            raise ValueError(
 +                f"policy obs dim {inputs['obs']} not in supported layouts {sorted(_LAYOUTS)}"
 +            )
 +        self.hist_frames, self.fut_offsets = _LAYOUTS[self.obs_dim]
-+        # Future-offset check: the frames the export was trained on must be the layout's frames.
 +        trained = holosoma_contract.future_frames(meta)
 +        if trained is not None and tuple(trained) != tuple(int(v) for v in self.fut_offsets):
 +            raise ValueError(f"obs dim {self.obs_dim} maps to offsets {[int(v) for v in self.fut_offsets]} but "
@@ -958,10 +931,10 @@ index 0000000..96e9e1e
 +evaluate = evaluate_uniform
 diff --git a/src/humantracker/eval/backends/holosoma_rollout.py b/src/humantracker/eval/backends/holosoma_rollout.py
 new file mode 100644
-index 0000000..6ccbfc1
+index 0000000..a1d1103
 --- /dev/null
 +++ b/src/humantracker/eval/backends/holosoma_rollout.py
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,204 @@
 +"""The rollout loop of the Holosoma backends, as in the ``sonic`` backend's ``evaluate_single_trajectory``.
 +
 +``run_trajectory`` steps a reset ``SonicMjSim`` through one reference trajectory with the backend's policy step and
@@ -976,7 +949,7 @@ index 0000000..6ccbfc1
 +import mujoco
 +import numpy as np
 +
-+from humantracker.eval.backends.sonic import CTRL_DT, NUM_JOINTS
++from humantracker.eval.backends.sonic import CTRL_DT, NUM_JOINTS, _quat_to_rotmat
 +from humantracker.eval.core.geometry import render_frame
 +from humantracker.eval.core.rm_feature_extractor import (
 +    extract_frame_fields,
@@ -994,6 +967,11 @@ index 0000000..6ccbfc1
 +    calculate_kpt_mae_error,
 +    calculate_root_tracking_error,
 +)
++
++def rot6d(quat_wxyz: np.ndarray) -> np.ndarray:
++    """First two rotation-matrix columns, row-major (3,2) flatten: the training's 6-D rotation packing."""
++    return _quat_to_rotmat(quat_wxyz)[:, :2].ravel()
++
 +
 +# act(step, mj_data, last_action) -> (policy action, motor target in MuJoCo joint order)
 +PolicyStep = Callable[[int, mujoco.MjData, np.ndarray], Tuple[np.ndarray, np.ndarray]]

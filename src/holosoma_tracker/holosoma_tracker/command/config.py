@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import re
+from dataclasses import field
 
 from pydantic.dataclasses import dataclass
 
 from holosoma.config_types.command import MotionConfig
+
+MOTION_COMMAND_TERM = "motion_command"
+"""The command-manager name of the tracker motion command."""
 
 LOCOMOTION_RECIPIENT_REGEX = (
     r"(?i)(?:^|[^a-z0-9])(?:walk(?:ing)?|jog(?:ging)?|run(?:ning)?|idle|stand(?:ing)?|"
@@ -32,84 +36,11 @@ class TrackerMotionConfigBase(MotionConfig):
 
 
 @dataclass(frozen=True)
-class TrackerMotionConfig(TrackerMotionConfigBase):
-    """Core motion options plus the motion pool, the adaptive sampler and the load-time augmentations.
-
-    Each rank trains on a pool of ``adaptive_active_motion_pool_size`` clips drawn, with replacement, from the whole
-    corpus in ``motion_dir`` by the adaptive sampling distribution. Every iteration retires the oldest
-    ``adaptive_active_motion_pool_size / adaptive_motion_pool_resample_iterations`` clips of the pool and draws their
-    replacements; a retired clip leaves the distribution at once and stays loaded until no environment is on it.
-    """
-
-    motion_catalog: str = ""
-    """File listing the corpus clips (one ``<clip>.npz`` per line under ``motion_dir``, ``#`` comments allowed). Empty:
-    every ``*.npz`` in ``motion_dir``. Clip ids are positions in the sorted list."""
-
-    adaptive_active_motion_pool_size: int = 1024
-    """Clips each rank holds in its sampling pool."""
-
-    adaptive_motion_pool_resample_iterations: int = 250
-    """Iterations over which the whole pool turns over once."""
-
-    adaptive_bin_size_frames: int = 50
-    """Frames per failure-rate bin of a clip (1 s at 50 Hz)."""
-
-    adaptive_uniform_ratio: float = 0.1
-    """Weight of the uniform component mixed into the failure-rate distribution."""
-
-    failure_rate_max_over_mean: float = 200.0
-    """Per-bin failure rates are capped at this multiple of the mean rate."""
-
-    adaptive_init_num_failures: float = 1.0
-    """Pseudo-count of failures and visits every bin starts with."""
-
-    adaptive_pre_failure_window_frames: int = 200
-    """A reset starts up to this many frames before the sampled frame, so episodes lead into hard segments."""
-
-    adaptive_counter_sync_iterations: int = 200
-    """Iterations between averages of the per-rank failure counters across ranks."""
-
-    oversample_spec: str = ""
-    """Oversampling spec of the corpus distribution (``holosoma_tracker.command.oversample``): a JSON file, or the name
-    of a spec the package ships (e.g. ``low_posture_oversample.json``). The spec must belong to the corpus catalog.
-    Empty: no prior."""
-
-    freeze_frame_aug_prob: float = 0.0
-    """Probability that a loaded clip is frozen from a uniformly drawn frame to its end."""
-
-    freeze_frame_loader_workers: int = 1
-    """Make the freeze-frame draws of this many forked loader workers (``augmentation.freeze_frame_draws``), each
-    starting from the same NumPy state. 1 draws every clip from the global stream."""
-
-    upper_body_replacement_prob: float = 0.0
-    """Probability that a loaded recipient clip gets the upper body of a non-recipient clip of the pool."""
-
-    upper_body_replacement_recipient_filename_regex: str = LOCOMOTION_RECIPIENT_REGEX
-    """Clips whose name (without the ``<source>--`` prefix) matches are upper-body recipients."""
-
-    def __post_init__(self) -> None:
-        if self.adaptive_active_motion_pool_size < 1 or self.adaptive_motion_pool_resample_iterations < 1:
-            raise ValueError("The motion pool size and its turnover iterations must be positive")
-        if self.adaptive_bin_size_frames < 1 or self.adaptive_pre_failure_window_frames < 1:
-            raise ValueError("adaptive_bin_size_frames and adaptive_pre_failure_window_frames must be positive")
-        if self.adaptive_init_num_failures <= 0.0 or self.adaptive_counter_sync_iterations < 1:
-            raise ValueError("adaptive_init_num_failures and adaptive_counter_sync_iterations must be positive")
-        if not 0.0 <= self.freeze_frame_aug_prob <= 1.0:
-            raise ValueError("freeze_frame_aug_prob must be in [0, 1]")
-        if self.freeze_frame_loader_workers < 1:
-            raise ValueError("freeze_frame_loader_workers must be positive")
-        if not 0.0 <= self.upper_body_replacement_prob < 1.0:
-            raise ValueError("upper_body_replacement_prob must be in [0, 1)")
-        re.compile(self.upper_body_replacement_recipient_filename_regex)
-
-
-@dataclass(frozen=True)
 class FailureAdaptiveSamplerConfig:
-    """``GlobalMotionCommand``'s failure-adaptive reset sampler (``holosoma_tracker.command.sampler``) and its schedule.
-
-    ``TrackerMotionCommand`` builds the same sampler from ``TrackerMotionConfig``'s ``adaptive_*`` options. Intervals
-    are counted in environment (control) steps: with ``num_steps_per_env`` steps per PPO iteration, an interval of
-    ``k * num_steps_per_env`` is ``k`` iterations.
+    """The failure-adaptive reset sampler (``holosoma_tracker.command.sampler``) of both tracker commands, its pool size
+    and ``GlobalMotionCommand``'s schedule (the ``*_interval_steps``). Intervals are counted in environment (control)
+    steps: with ``num_steps_per_env`` steps per PPO iteration, an interval of ``k * num_steps_per_env`` is ``k``
+    iterations.
     """
 
     bin_size_frames: int = 50
@@ -138,6 +69,67 @@ class FailureAdaptiveSamplerConfig:
 
     counter_sync_interval_steps: int = 4800
     """Environment steps between cross-rank averaging of the counters (multi-GPU only)."""
+
+    def __post_init__(self) -> None:
+        if self.active_pool_size < 1 or self.bin_size_frames < 1 or self.pre_failure_window_frames < 1:
+            raise ValueError("active_pool_size, bin_size_frames and pre_failure_window_frames must be positive")
+        if self.initial_count <= 0.0:
+            raise ValueError("initial_count must be positive")
+
+
+@dataclass(frozen=True)
+class TrackerMotionConfig(TrackerMotionConfigBase):
+    """Core motion options plus the motion pool, the adaptive sampler and the load-time augmentations.
+
+    Each rank trains on a pool of ``failure_adaptive_sampler.active_pool_size`` clips drawn, with replacement, from the
+    whole corpus in ``motion_dir`` by the adaptive sampling distribution. Every iteration retires the oldest
+    ``active_pool_size / adaptive_motion_pool_resample_iterations`` clips of the pool and draws their replacements; a
+    retired clip leaves the distribution at once and stays loaded until no environment is on it.
+    """
+
+    motion_catalog: str = ""
+    """File listing the corpus clips (one ``<clip>.npz`` per line under ``motion_dir``, ``#`` comments allowed). Empty:
+    every ``*.npz`` in ``motion_dir``. Clip ids are positions in the sorted list."""
+
+    failure_adaptive_sampler: FailureAdaptiveSamplerConfig = field(default_factory=FailureAdaptiveSamplerConfig)
+    """The corpus sampler and its pool size."""
+
+    adaptive_motion_pool_resample_iterations: int = 250
+    """Iterations over which the whole pool turns over once."""
+
+    adaptive_counter_sync_iterations: int = 200
+    """Iterations between averages of the per-rank failure counters across ranks."""
+
+    oversample_spec: str = ""
+    """Oversampling spec of the corpus distribution (``holosoma_tracker.command.oversample``): a JSON file, or the name
+    of a spec the package ships (e.g. ``low_posture_oversample.json``). The spec must belong to the corpus catalog.
+    Empty: no prior."""
+
+    freeze_frame_aug_prob: float = 0.0
+    """Probability that a loaded clip is frozen from a uniformly drawn frame to its end."""
+
+    freeze_frame_loader_workers: int = 1
+    """Make the freeze-frame draws of this many forked loader workers (``augmentation.freeze_frame_draws``), each
+    starting from the same NumPy state. 1 draws every clip from the global stream."""
+
+    upper_body_replacement_prob: float = 0.0
+    """Probability that a loaded recipient clip gets the upper body of a non-recipient clip of the pool."""
+
+    upper_body_replacement_recipient_filename_regex: str = LOCOMOTION_RECIPIENT_REGEX
+    """Clips whose name (without the ``<source>--`` prefix) matches are upper-body recipients."""
+
+    def __post_init__(self) -> None:
+        if self.adaptive_motion_pool_resample_iterations < 1 or self.adaptive_counter_sync_iterations < 1:
+            raise ValueError(
+                "adaptive_motion_pool_resample_iterations and adaptive_counter_sync_iterations must be positive"
+            )
+        if not 0.0 <= self.freeze_frame_aug_prob <= 1.0:
+            raise ValueError("freeze_frame_aug_prob must be in [0, 1]")
+        if self.freeze_frame_loader_workers < 1:
+            raise ValueError("freeze_frame_loader_workers must be positive")
+        if not 0.0 <= self.upper_body_replacement_prob < 1.0:
+            raise ValueError("upper_body_replacement_prob must be in [0, 1)")
+        re.compile(self.upper_body_replacement_recipient_filename_regex)
 
 
 @dataclass(frozen=True)
@@ -175,6 +167,7 @@ class GlobalMotionConfig(TrackerMotionConfigBase):
 
 __all__ = [
     "LOCOMOTION_RECIPIENT_REGEX",
+    "MOTION_COMMAND_TERM",
     "FailureAdaptiveSamplerConfig",
     "GlobalMotionConfig",
     "TrackerMotionConfig",

@@ -71,6 +71,7 @@ def read_clip_header(path: Path | str) -> tuple[int, float]:
 
 
 CLIP_FRAME_ARRAYS = ("joint_pos", "joint_vel", "body_pos_w", "body_quat_w", "body_lin_vel_w", "body_ang_vel_w")
+OBJECT_FRAME_ARRAYS = ("object_pos_w", "object_quat_w", "object_lin_vel_w")
 
 
 def validate_clip(path: Path | str, body_names: Sequence[str], joint_names: Sequence[str]) -> None:
@@ -184,6 +185,7 @@ class MotionCorpus:
 __all__ = [
     "CLIP_FRAME_ARRAYS",
     "CLIP_NAMESPACE",
+    "OBJECT_FRAME_ARRAYS",
     "MotionCorpus",
     "catalog_fingerprint",
     "clip_key",

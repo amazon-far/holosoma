@@ -3,7 +3,7 @@
 The actor receives the reference motion over a short future window (frame offsets relative to the
 current reference frame, clamped to the current clip):
 
-- ``future_joint_targets``: reference joint positions and velocities;
+- ``motion_command_future`` (``holosoma_tracker.terms.observation``): reference joint positions and velocities;
 - ``future_root_position_delta``: reference root position minus the robot root position, in
   the robot root frame. This is the "global" signal: it tells the policy where its root should be;
 - ``future_root_orientation``: reference root orientation relative to the robot root (6D);
@@ -20,14 +20,10 @@ from typing import Any, cast
 import torch
 
 from holosoma.config_types.observation import ObsTermCfg
-from holosoma.managers.command.terms.wbt import MotionCommand
+from holosoma.managers.command.terms.wbt import MotionCommand, get_motion_command
 from holosoma.managers.observation.base import ObservationTermBase
-from holosoma.managers.reward.terms.wbt import get_motion_command as _motion_command
 from holosoma.utils.rotations import quat_apply, quat_inverse, quat_mul
-from holosoma_tracker.terms.observation import FUTURE_FRAMES, future_frame_indices, motion_command_future, rot6d
-
-DEFAULT_FRAME_OFFSETS = FUTURE_FRAMES
-"""0.2 s at 50 Hz, sampled at 25 Hz."""
+from holosoma_tracker.terms.observation import FUTURE_FRAMES, future_frame_indices, rot6d
 
 DEFAULT_KEYPOINT_BODIES = {
     "pelvis": "pelvis",
@@ -52,14 +48,9 @@ def _reference_root_body(motion_command: MotionCommand) -> torch.Tensor:
     return motion_command.motion._body_indexes[motion_command.ref_body_index]
 
 
-def future_joint_targets(env: Any, frame_offsets: tuple[int, ...] = DEFAULT_FRAME_OFFSETS) -> torch.Tensor:
-    """``[joint_pos (frames x dofs) | joint_vel (frames x dofs)]``, frame-major (``motion_command_future``)."""
-    return motion_command_future(env, tuple(frame_offsets))
-
-
-def future_root_position_delta(env: Any, frame_offsets: tuple[int, ...] = DEFAULT_FRAME_OFFSETS) -> torch.Tensor:
+def future_root_position_delta(env: Any, frame_offsets: tuple[int, ...] = FUTURE_FRAMES) -> torch.Tensor:
     """Reference root position minus robot root position, in the robot root frame (frames x 3)."""
-    motion_command = _motion_command(env)
+    motion_command = get_motion_command(env)
     frames = future_frame_indices(motion_command, tuple(frame_offsets))
     env_origins = env.simulator.scene.env_origins
     ref_pos = motion_command.motion._body_pos_w[frames, _reference_root_body(motion_command)] + env_origins[:, None]
@@ -70,9 +61,9 @@ def future_root_position_delta(env: Any, frame_offsets: tuple[int, ...] = DEFAUL
     return quat_apply(robot_quat_inv, delta, w_last=True).reshape(env.num_envs, -1)
 
 
-def future_root_orientation(env: Any, frame_offsets: tuple[int, ...] = DEFAULT_FRAME_OFFSETS) -> torch.Tensor:
+def future_root_orientation(env: Any, frame_offsets: tuple[int, ...] = FUTURE_FRAMES) -> torch.Tensor:
     """Reference root orientation relative to the robot root, 6D rotation (frames x 6)."""
-    motion_command = _motion_command(env)
+    motion_command = get_motion_command(env)
     frames = future_frame_indices(motion_command, tuple(frame_offsets))
     ref_quat = motion_command.motion._body_quat_w[frames, _reference_root_body(motion_command)]
     robot_quat_inv = quat_inverse(motion_command.robot_ref_quat_w, w_last=True).unsqueeze(1).expand_as(ref_quat)
@@ -92,7 +83,7 @@ class SparseKeypointTargets(ObservationTermBase):
     def __init__(self, cfg: ObsTermCfg, env: Any) -> None:
         super().__init__(cfg, env)
         params = cfg.params
-        self.frame_offsets = tuple(params.get("frame_offsets", DEFAULT_FRAME_OFFSETS))
+        self.frame_offsets = tuple(params.get("frame_offsets", FUTURE_FRAMES))
         keypoints = DEFAULT_KEYPOINT_BODIES
         modes: dict[str, tuple[str, ...]] = {
             name: tuple(points) for name, points in params.get("tracking_modes", DEFAULT_TRACKING_MODES).items()
@@ -138,7 +129,7 @@ class SparseKeypointTargets(ObservationTermBase):
         return self._mode_templates[self.mode_indices]
 
     def read(self, env: Any, env_ids: torch.Tensor | None = None, **kwargs: Any) -> torch.Tensor:
-        motion_command = _motion_command(env)
+        motion_command = get_motion_command(env)
         if self._body_ids is None:
             tracked = list(motion_command.motion_cfg.body_names_to_track)
             self._body_ids = torch.tensor([tracked.index(name) for name in self._keypoint_bodies], device=env.device)
@@ -187,11 +178,9 @@ def tracking_mode_select(env: Any, group: str, term: str) -> torch.Tensor:
 
 
 __all__ = [
-    "DEFAULT_FRAME_OFFSETS",
     "DEFAULT_KEYPOINT_BODIES",
     "DEFAULT_TRACKING_MODES",
     "SparseKeypointTargets",
-    "future_joint_targets",
     "future_root_orientation",
     "future_root_position_delta",
     "sparse_keypoint_masks",

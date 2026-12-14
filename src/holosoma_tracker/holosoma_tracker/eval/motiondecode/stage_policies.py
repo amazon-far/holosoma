@@ -18,13 +18,17 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib
 import json
 import shutil
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING or __package__:
+    from holosoma_tracker.eval.motiondecode.fetch import sha256_file
+else:  # run as a file, next to fetch.py
+    from fetch import sha256_file
 
 KIT_DIR = Path(__file__).resolve().parent
 BASELINES_PATH = KIT_DIR / "baselines.json"
@@ -43,14 +47,6 @@ CONTRACT_PREFIX = "holosoma_tracker_"
 CONTRACT_KEYS = ("dof_names", "kp", "kd", "action_scale", "default_joint_pos", "observation_names")
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def check(path: Path, want: str, what: str) -> None:
     got = sha256_file(path)
     if got != want:
@@ -59,7 +55,9 @@ def check(path: Path, want: str, what: str) -> None:
 
 def tracker_contract(path: Path) -> dict[str, Any]:
     """The tracker contract of an ONNX: the widths of its graph inputs and outputs and its contract metadata."""
-    model = importlib.import_module("onnx").load(str(path), load_external_data=False)
+    import onnx
+
+    model = onnx.load(str(path), load_external_data=False)
     initializers = {tensor.name for tensor in model.graph.initializer}
 
     def widths(values: Any) -> dict[str, int]:

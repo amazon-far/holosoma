@@ -1,4 +1,4 @@
-"""WBT body tracking rewards over a ``body_names`` subset, and ``limits_dof_pos`` with a capped excess (no sim)."""
+"""WBT body tracking rewards over a ``body_names`` subset (no sim)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import torch
 
 from holosoma.managers.command.terms.wbt import MotionCommand
 from holosoma.managers.reward.terms import wbt
-from holosoma.managers.reward.terms.common import limits_dof_pos
 
 pytestmark = pytest.mark.no_sim
 
@@ -43,14 +42,3 @@ def test_body_terms_average_over_the_body_names_subset() -> None:
     torch.testing.assert_close(hand, torch.exp(torch.tensor([-2.0, -2.0])))
     with pytest.raises(ValueError, match="not tracked"):
         wbt.motion_global_body_lin_vel(env, sigma=1.0, body_names=["foot"])
-
-
-def test_limits_excess_is_capped_per_joint() -> None:
-    hard = torch.tensor([[-1.0, 1.0], [-1.0, 1.0]])
-    env: Any = SimpleNamespace(
-        simulator=SimpleNamespace(
-            get_dof_limits_properties=lambda: (hard, None, None), dof_pos=torch.tensor([[5.0, -1.5]])
-        )
-    )
-    torch.testing.assert_close(limits_dof_pos(env, soft_dof_pos_limit=1.0), torch.tensor([4.5]))
-    torch.testing.assert_close(limits_dof_pos(env, soft_dof_pos_limit=1.0, max_excess=1.0), torch.tensor([1.5]))

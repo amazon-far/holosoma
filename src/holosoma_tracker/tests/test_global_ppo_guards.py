@@ -27,18 +27,12 @@ def test_more_than_ten_bad_envs_are_summarized() -> None:
         check_finite_observations(torch.full((15, 2), float("nan")), "actor")
 
 
-@pytest.mark.parametrize("min_noise_std", [None, 0.0])
-def test_a_non_positive_unclamped_std_is_reported(min_noise_std: float | None) -> None:
-    actor = SimpleNamespace(std=torch.nn.Parameter(torch.tensor([0.5, -0.1])))
-    with pytest.raises(FloatingPointError, match="min-noise-std"):
-        check_action_std(actor, min_noise_std)
+@pytest.mark.parametrize("value", [-0.1, 0.0, float("nan")])
+def test_a_non_finite_or_non_positive_std_is_reported(value: float) -> None:
+    actor = SimpleNamespace(std=torch.nn.Parameter(torch.tensor([0.5, value])))
+    with pytest.raises(FloatingPointError, match="not finite or not positive"):
+        check_action_std(actor)
 
 
-def test_a_clamped_std_may_go_negative_but_not_non_finite() -> None:
-    check_action_std(SimpleNamespace(std=torch.nn.Parameter(torch.tensor([0.5, -0.1]))), 0.05)
-    with pytest.raises(FloatingPointError, match="not finite"):
-        check_action_std(SimpleNamespace(std=torch.nn.Parameter(torch.tensor([0.5, float("nan")]))), 0.05)
-
-
-def test_actors_without_a_std_parameter_are_skipped() -> None:
-    check_action_std(SimpleNamespace(), None)
+def test_a_positive_std_passes() -> None:
+    check_action_std(SimpleNamespace(std=torch.nn.Parameter(torch.tensor([0.5, 0.1]))))

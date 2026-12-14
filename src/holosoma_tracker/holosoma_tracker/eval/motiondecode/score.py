@@ -174,7 +174,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     print("\n".join(lines))
     control = measured.get("sonic_release")
     if control is not None:
-        pins = spec["controls"]["sonic_release_md_body_mm"]
+        pins = {split: cell["body_mm"] for split, cell in spec["rows"]["sonic_release"]["suites"].items()}
         drift = {s: control["suites"][s]["body_mm"] - v for s, v in pins.items() if s in control["suites"]}
         print("SONIC release control (body mm vs pin): " + ", ".join(f"{s} {d:+.2e}" for s, d in drift.items()))
     if args.json is not None:

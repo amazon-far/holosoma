@@ -228,12 +228,10 @@ class HolosomaGlobalActor(nn.Module):
         self.current_token = layout.history_frames - 1
         seq_len = layout.history_frames + layout.num_target_frames + 1
 
-        history_columns = layout.history_columns()
-        dense_columns = layout.dense_columns()
-        if len(history_columns) != layout.history_frames * layout.proprio_frame_dim:
-            raise ValueError("proprioception history gather does not match the layout")
-        self.register_buffer("_history_columns", torch.tensor(history_columns, dtype=torch.long), persistent=False)
-        self.register_buffer("_dense_columns", torch.tensor(dense_columns, dtype=torch.long), persistent=False)
+        self.register_buffer(
+            "_history_columns", torch.tensor(layout.history_columns(), dtype=torch.long), persistent=False
+        )
+        self.register_buffer("_dense_columns", torch.tensor(layout.dense_columns(), dtype=torch.long), persistent=False)
 
         self.history_embed = nn.Linear(layout.proprio_frame_dim, d_model)
         self.dense_embed = nn.Linear(layout.dense_frame_dim, d_model)

@@ -76,7 +76,6 @@ class EmpiricalNormalization(nn.Module):
         return normalized
 
     @torch.jit.unused
-    @torch.compiler.disable  # runs eagerly inside a compiled forward: some Triton versions fail on the fused update
     def update(self, x: torch.Tensor) -> None:
         if self.until is not None and self.count >= self.until:
             return
@@ -119,7 +118,7 @@ class EmpiricalNormalization(nn.Module):
         m_a = self._var * self.count
         m_b = batch_var * global_batch_size
         M2 = m_a + m_b + delta2.pow(2) * (self.count * global_batch_size / new_count)
-        self._var.copy_((M2 / new_count).clamp_min(0.0))
+        self._var.copy_(M2 / new_count)
         self._std.copy_(self._var.sqrt())
         self.count.copy_(new_count)
 

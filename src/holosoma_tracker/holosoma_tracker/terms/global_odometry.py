@@ -29,16 +29,16 @@ from typing import Any
 
 import torch
 
+from holosoma.managers.command.terms.wbt import get_motion_command
 from holosoma.managers.observation.base import ObservationTermBase
 from holosoma.managers.observation.terms.wbt import base_lin_vel
-from holosoma.managers.reward.terms.wbt import get_motion_command as motion_command
 from holosoma.utils.rotations import quat_rotate_inverse
 from holosoma_tracker.terms.global_observation import (
-    DEFAULT_FRAME_OFFSETS,
     SparseKeypointTargets,
     future_root_orientation,
     future_root_position_delta,
 )
+from holosoma_tracker.terms.observation import FUTURE_FRAMES
 from holosoma_tracker.terms.odometry import ODOMETRY_CORRUPTION_TERM, OdometryCorruption, get_odometry_corruption
 
 
@@ -75,11 +75,11 @@ class OdometryRootPositionDelta(_OdometryTerm):
     def read(self, env: Any, env_ids: torch.Tensor | None = None, **kwargs: Any) -> torch.Tensor:
         corruption = self._corruption(env)
         assert corruption.process is not None and corruption.windows is not None and corruption.bias is not None
-        frame_offsets = tuple(kwargs.get("frame_offsets", DEFAULT_FRAME_OFFSETS))
+        frame_offsets = tuple(kwargs.get("frame_offsets", FUTURE_FRAMES))
         clean = future_root_position_delta(env, frame_offsets)
         num_envs = clean.shape[0]
         frames = clean.reshape(num_envs, -1, 3)
-        root_quat = motion_command(env).robot_ref_quat_w
+        root_quat = get_motion_command(env).robot_ref_quat_w
         error_b = quat_rotate_inverse(root_quat, corruption.process.e_pos_w, w_last=True)
         process = frames - error_b[:, None, :]
         bias = corruption.bias
@@ -114,7 +114,7 @@ class OdometryBaseLinVel(_OdometryTerm):
         corruption = self._corruption(env)
         assert corruption.process is not None and corruption.windows is not None and corruption.bias is not None
         clean = base_lin_vel(env)
-        process = quat_rotate_inverse(motion_command(env).robot_ref_quat_w, corruption.process.v_hat_w, w_last=True)
+        process = quat_rotate_inverse(get_motion_command(env).robot_ref_quat_w, corruption.process.v_hat_w, w_last=True)
         bias = corruption.bias
         ramp = bias.ramp(env.episode_length_buf)
         biased = bias.rotate(clean[:, None, :], env.simulator.base_quat, ramp)[:, 0] + bias.vel_bias * ramp[:, None]
@@ -135,7 +135,7 @@ class OdometryRootOrientation(_OdometryTerm):
     def read(self, env: Any, env_ids: torch.Tensor | None = None, **kwargs: Any) -> torch.Tensor:
         corruption = self._corruption(env)
         assert corruption.bias is not None
-        frame_offsets = tuple(kwargs.get("frame_offsets", DEFAULT_FRAME_OFFSETS))
+        frame_offsets = tuple(kwargs.get("frame_offsets", FUTURE_FRAMES))
         clean = future_root_orientation(env, frame_offsets)
         num_envs = clean.shape[0]
         c = corruption.fade_weight()
@@ -170,9 +170,8 @@ class OdometrySparseKeypointTargets(_OdometryTerm, SparseKeypointTargets):
         return corruption.crossfade.keypoint_noise
 
     def read(self, env: Any, env_ids: torch.Tensor | None = None, **kwargs: Any) -> torch.Tensor:
-        corruption_term = kwargs.pop("corruption_term", ODOMETRY_CORRUPTION_TERM)
         out = super().read(env, env_ids, **kwargs)
-        corruption = get_odometry_corruption(env, corruption_term)
+        corruption = self._corruption(env)
         assert corruption.process is not None and corruption.bias is not None and self._body_ids is not None
         rows = slice(None) if env_ids is None else env_ids
         num_rows = out.shape[0]
@@ -180,7 +179,7 @@ class OdometrySparseKeypointTargets(_OdometryTerm, SparseKeypointTargets):
         poses = out.reshape(num_rows, num_frames * num_points, 9)
         visible = self.visibility()[rows].to(out.dtype).unsqueeze(1).expand(-1, num_frames, -1)
         visible = visible.reshape(num_rows, num_frames * num_points, 1)
-        body_quat = motion_command(env).robot_body_quat_w[rows][:, self._body_ids].repeat(1, num_frames, 1)
+        body_quat = get_motion_command(env).robot_body_quat_w[rows][:, self._body_ids].repeat(1, num_frames, 1)
         error = corruption.process.e_pos_w[rows][:, None, :].expand(-1, num_frames * num_points, -1)
         error_b = quat_rotate_inverse(body_quat.reshape(-1, 4), error.reshape(-1, 3), w_last=True)
         process = torch.cat((poses[..., :3] - error_b.reshape(poses[..., :3].shape) * visible, poses[..., 3:]), dim=-1)

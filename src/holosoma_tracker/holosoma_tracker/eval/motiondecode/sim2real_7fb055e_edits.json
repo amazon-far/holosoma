@@ -28,10 +28,8 @@
   "  sim2real/rl_policy/observations/holosoma_local.py (new)     the Holosoma-Local observation (2267-D)",
   "  sim2real/rl_policy/observations/holosoma_global.py (new)    the Holosoma-Global observation (full-body mode)",
   "  sim2real/rl_policy/observations/__init__.py                 registers the two observation modules",
-  "  sim2real/rl_policy/utils/{motion,reference_velocity}.py     optional explicit reference velocities (off by default)",
   "  sim2real/sim_env/integrated_sim2sim.py                      graph-driven time_step feeding (a one-input graph gets",
-  "                                                             no time_step), extra trajectory fields, optional",
-  "                                                             environment-gated diagnostics (all off by default)"
+  "                                                             no time_step) and extra trajectory fields"
  ],
  "base": {
   "commit": "7fb055ebe9bf0d96bc79f92fcec94739224d588e",
@@ -659,130 +657,9 @@
    ],
    "sha256_after": "4ded7d14ff359576b435151e695d6be7a8509f219460117aab80a5a58a4b48c8"
   },
-  "sim2real/rl_policy/utils/reference_velocity.py": {
-   "new": true,
-   "lines": [
-    "\"\"\"Explicit joint-velocity overrides for controlled reference replay.\"\"\"",
-    "from __future__ import annotations",
-    "",
-    "import json",
-    "from pathlib import Path",
-    "",
-    "import numpy as np",
-    "",
-    "",
-    "def load_reference_velocity(path, *, joint_names, joint_pos, target_fps, future_steps):",
-    "    \"\"\"Validate the supplied dq against the poses actually loaded by the dataset.",
-    "",
-    "    No resampling, differentiation, implicit joint permutation or fallback is",
-    "    allowed. The file declares when every row is available, including the full",
-    "    preview hold; this reader checks that the policy's actual preview fits that",
-    "    declared budget.",
-    "    \"\"\"",
-    "    path = Path(path)",
-    "    if path.suffix.lower() != \".npz\" or not path.is_file():",
-    "        raise ValueError(\"reference velocity override requires a single NPZ file\")",
-    "    with np.load(path, allow_pickle=False) as data:",
-    "        required = (\"qpos\", \"fps\", \"joint_names\", \"reference_joint_vel\", \"reference_metadata_json\")",
-    "        if any(key not in data for key in required):",
-    "            raise ValueError(\"missing explicit reference velocity fields or metadata\")",
-    "        if data[\"reference_metadata_json\"].shape != () or data[\"fps\"].shape != ():",
-    "            raise ValueError(\"reference metadata and fps must be scalars\")",
-    "        metadata = json.loads(str(data[\"reference_metadata_json\"]))",
-    "        fps = float(data[\"fps\"])",
-    "        names = list(map(str, data[\"joint_names\"]))",
-    "        qpos = np.asarray(data[\"qpos\"], dtype=np.float64)",
-    "        velocity = np.asarray(data[\"reference_joint_vel\"], dtype=np.float64)",
-    "        trace_keys = (\"reference_grid_time_s\", \"reference_available_time_s\",",
-    "                      \"reference_earliest_use_time_s\", \"reference_source_index\",",
-    "                      \"reference_derivative_end_index\", \"reference_zero_both\")",
-    "        if any(key not in data for key in trace_keys):",
-    "            raise ValueError(\"reference override requires per-row availability evidence\")",
-    "        trace = {key: data[key].copy() for key in trace_keys}",
-    "",
-    "    if not isinstance(metadata, dict) or metadata.get(\"schema_version\") != 1:",
-    "        raise ValueError(\"unsupported reference velocity metadata\")",
-    "    if metadata.get(\"mode\") not in (\"logged\", \"reconstructed_forward\"):",
-    "        raise ValueError(\"reference velocity mode must be logged or reconstructed_forward\")",
-    "    if not np.isfinite(fps) or fps <= 0 or not np.isclose(fps, target_fps, rtol=0, atol=1e-9):",
-    "        raise ValueError(\"reference override forbids fps resampling\")",
-    "    if not names or len(names) != len(set(names)) or set(names) != set(joint_names):",
-    "        raise ValueError(\"reference override joint names must match the loaded dataset exactly\")",
-    "    if qpos.ndim != 2 or qpos.shape[1] != len(names) + 7 or velocity.shape != (len(qpos), len(names)):",
-    "        raise ValueError(\"reference override qpos/dq dimensions differ\")",
-    "    if not np.isfinite(qpos).all() or not np.isfinite(velocity).all():",
-    "        raise ValueError(\"reference override cannot discard invalid poses or velocities\")",
-    "    order = [names.index(name) for name in joint_names]",
-    "    positions = qpos[:, 7:][:, order]",
-    "    if positions.shape != joint_pos.shape or not np.allclose(positions, joint_pos, rtol=0, atol=5e-6):",
-    "        raise ValueError(\"dataset changed reference poses, frame count or ordering\")",
-    "",
-    "    offsets = np.asarray(future_steps)",
-    "    if (offsets.ndim != 1 or not np.isfinite(offsets).all()",
-    "            or np.any(offsets < 0) or np.any(offsets != np.floor(offsets))):",
-    "        raise ValueError(\"reference preview offsets must be nonnegative integer frames\")",
-    "    required_preview = float(np.max(offsets, initial=0)) / fps",
-    "    declared_preview = metadata.get(\"preview_hold_s\")",
-    "    shared_hold = metadata.get(\"shared_hold_s\")",
-    "    for name, value in ((\"preview_hold_s\", declared_preview), (\"shared_hold_s\", shared_hold)):",
-    "        if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or value < 0:",
-    "            raise ValueError(f\"explicit finite nonnegative {name} required\")",
-    "    if declared_preview + 1e-9 < required_preview:",
-    "        raise ValueError(\"reference hold does not cover this policy's preview\")",
-    "    if shared_hold <= 0:",
-    "        raise ValueError(\"paired forward derivative needs a positive shared hold budget\")",
-    "    if metadata.get(\"final_slot\") != \"zero_both\" or metadata.get(\"hold\") != \"zero_both\":",
-    "        raise ValueError(\"static reference override requires zero_both boundary conventions\")",
-    "    if any(value.shape != (len(qpos),) for value in trace.values()):",
-    "        raise ValueError(\"reference availability evidence must cover every row\")",
-    "    grid, available, earliest = (trace[key] for key in trace_keys[:3])",
-    "    if any(value.dtype != np.float64 or not np.isfinite(value).all()",
-    "           for value in (grid, available, earliest)):",
-    "        raise ValueError(\"reference availability times must be finite float64 seconds\")",
-    "    if (not np.allclose(grid, np.arange(len(qpos)) / fps, rtol=0, atol=1e-9)",
-    "            or not np.allclose(earliest, np.maximum(0, grid-declared_preview), rtol=0, atol=1e-9)",
-    "            or np.any(available < 0) or np.any(available > earliest + 1e-6)):",
-    "        raise ValueError(\"reference override leaks unavailable source samples\")",
-    "    zero = trace[\"reference_zero_both\"]",
-    "    if zero.dtype != np.bool_ or np.any(velocity[zero] != 0):",
-    "        raise ValueError(\"held and boundary velocities must be zero in both conditions\")",
-    "    for key in (\"reference_source_index\", \"reference_derivative_end_index\"):",
-    "        if not np.issubdtype(trace[key].dtype, np.signedinteger):",
-    "            raise ValueError(\"source availability indices must be signed integers\")",
-    "    source, end = trace[\"reference_source_index\"], trace[\"reference_derivative_end_index\"]",
-    "    if (np.any(source < 0) or np.any(np.diff(source) < 0)",
-    "            or np.any(end[zero] != -1) or np.any(end[~zero] != source[~zero]+1)):",
-    "        raise ValueError(\"invalid source/derivative availability indices\")",
-    "    return velocity[:, order].astype(joint_pos.dtype, copy=False), metadata"
-   ],
-   "sha256_after": "a92913c8258837033a38974f6ed567ffb92748d52a282ecbc6e2af9a74a7db79"
-  },
   "sim2real/sim_env/integrated_sim2sim.py": {
    "sha256_before": "4b1ca72a1737e175fa715f0c8b030b250ffd9c46d3ca148fea5147ce961ea66b",
    "ops": [
-    {
-     "at": 3,
-     "delete": 0,
-     "insert": [
-      "import collections as _collections",
-      "import json",
-      "import os as _os"
-     ]
-    },
-    {
-     "at": 96,
-     "delete": 0,
-     "insert": [
-      "    reference_velocity_source: str = \"dataset\","
-     ]
-    },
-    {
-     "at": 101,
-     "delete": 0,
-     "insert": [
-      "    motion_cfg[\"reference_velocity_source\"] = reference_velocity_source"
-     ]
-    },
     {
      "at": 105,
      "delete": 1,
@@ -812,40 +689,17 @@
      ]
     },
     {
-     "at": 146,
-     "delete": 0,
-     "insert": [
-      "            reference_velocity_source=self.motion_config.get(\"reference_velocity_source\", \"dataset\"),",
-      "            future_steps=self.motion_future_steps.tolist(),"
-     ]
-    },
-    {
-     "at": 148,
-     "delete": 0,
-     "insert": [
-      "        self._reference_first_frame_pending = self.motion_dataset.reference_velocity_metadata is not None",
-      "        if self._reference_first_frame_pending and not np.isclose(self.motion_step_per_control, 1.0):",
-      "            raise ValueError(\"paired reference replay requires one reference frame per control tick\")"
-     ]
-    },
-    {
      "at": 161,
      "delete": 0,
      "insert": [
-      "        self._motion_t_f = 0.0",
-      "        self._reference_first_frame_pending = self.motion_dataset.reference_velocity_metadata is not None"
+      "        self._motion_t_f = 0.0"
      ]
     },
     {
      "at": 170,
      "delete": 2,
      "insert": [
-      "            # A paired replay starts at frame 0. Pre-advancing would consume",
-      "            # every row one tick earlier than its availability contract.",
-      "            if self._reference_first_frame_pending:",
-      "                self._reference_first_frame_pending = False",
-      "            else:",
-      "                self._motion_t_f += self.motion_step_per_control",
+      "            self._motion_t_f += self.motion_step_per_control",
       "            nxt = int(self._motion_t_f)",
       "            if nxt >= int(self.motion_length):"
      ]
@@ -856,13 +710,6 @@
      "insert": [
       "            else:",
       "                self.motion_t[:] = nxt"
-     ]
-    },
-    {
-     "at": 204,
-     "delete": 0,
-     "insert": [
-      "            reference_velocity_source=args.reference_velocity_source,"
      ]
     },
     {
@@ -881,41 +728,6 @@
      ]
     },
     {
-     "at": 240,
-     "delete": 0,
-     "insert": [
-      "        # Optional per-joint gain scaling, env-gated and off by default: the scale multiplies the",
-      "        # command gains only, action_scale and q_target are untouched.",
-      "        # Spec: \"left_ankle_pitch_joint,right_ankle_pitch_joint=1.5;waist_pitch_joint=1.2\"",
-      "        self._apply_gain_scale_env(\"S2S_KP_SCALE\", self.joint_kp_unitree)",
-      "        self._apply_gain_scale_env(\"S2S_KD_SCALE\", self.joint_kd_unitree)"
-     ]
-    },
-    {
-     "at": 318,
-     "delete": 0,
-     "insert": [
-      "    def _apply_gain_scale_env(self, key: str, gains: np.ndarray) -> None:",
-      "        spec = _os.environ.get(key, \"\").strip()",
-      "        if not spec:",
-      "            return",
-      "        seen: set[str] = set()",
-      "        for item in spec.split(\";\"):",
-      "            names, sep, factor = item.partition(\"=\")",
-      "            scale = float(factor) if sep else float(\"nan\")",
-      "            if not (0.0 <= scale <= 4.0):",
-      "                raise ValueError(f\"{key}: scale must be in [0, 4]: {item!r}\")",
-      "            for name in names.split(\",\"):",
-      "                name = name.strip()",
-      "                if name not in self.action_joint_names or name in seen:",
-      "                    raise ValueError(f\"{key}: unknown or repeated joint {name!r}\")",
-      "                seen.add(name)",
-      "                gains[self.action_joint_names.index(name)] *= scale",
-      "        logger.info(\"{} applied: {}\", key, spec)",
-      ""
-     ]
-    },
-    {
      "at": 320,
      "delete": 0,
      "insert": [
@@ -930,24 +742,10 @@
      ]
     },
     {
-     "at": 341,
+     "at": 344,
      "delete": 0,
      "insert": [
-      "            # Optional actuation delay of S2S_ACTION_DELAY_TICKS control ticks, env-gated and off by default.",
-      "            delay = int(_os.environ.get(\"S2S_ACTION_DELAY_TICKS\", \"0\") or 0)",
-      "            if delay > 0:",
-      "                buf = getattr(self, \"_s2s_delay_buf\", None)",
-      "                if buf is None or len(buf) != delay + 1:",
-      "                    buf = _collections.deque([q_target.copy()] * (delay + 1), maxlen=delay + 1)",
-      "                    self._s2s_delay_buf = buf",
-      "                buf.append(q_target.copy())",
-      "                q_target = buf[0].copy()"
-     ]
-    },
-    {
-     "at": 345,
-     "delete": 0,
-     "insert": [
+      "",
       "    def _inject_model_inputs(self) -> None:",
       "        input_shapes = getattr(self, \"_model_input_shapes\", {})",
       "        if \"time_step\" in input_shapes:",
@@ -957,46 +755,7 @@
       "            if name in self.state_dict and len(shape) >= 2:",
       "                value = np.asarray(self.state_dict[name])",
       "                if value.ndim == 1:",
-      "                    self.state_dict[name] = value.reshape((1,) + value.shape)",
-      ""
-     ]
-    },
-    {
-     "at": 445,
-     "delete": 0,
-     "insert": [
-      "                        import os as _os",
-      "                        _dump = _os.environ.get(\"S2R_DUMP_OBS\", \"\")",
-      "                        _dump_step = int(_os.environ.get(\"S2R_DUMP_OBS_STEP\", \"0\"))",
-      "                        self._obs_step_counter = getattr(self, \"_obs_step_counter\", -1) + 1",
-      "                        if _dump and not getattr(self, \"_obs_dumped\", False) and self._obs_step_counter >= _dump_step:",
-      "                            import numpy as _np",
-      "                            payload = {str(k): _np.asarray(v) for k, v in obs_dict.items()}",
-      "                            try:",
-      "                                payload[\"_motion_t\"] = _np.asarray(self.motion_t)",
-      "                            except Exception:",
-      "                                pass",
-      "                            _np.savez(_dump, **payload)",
-      "                            self._obs_dumped = True",
-      "                        _trace = _os.environ.get(\"S2R_TRACE\", \"\")",
-      "                        if _trace:",
-      "                            import numpy as _np",
-      "                            rec = getattr(self, \"_trace_records\", None)",
-      "                            if rec is None:",
-      "                                rec = self._trace_records = []",
-      "                            sp = self.state_processor",
-      "                            rec.append({",
-      "                                \"obs\": _np.asarray(obs_dict.get(\"obs\")).copy(),",
-      "                                \"qpos\": _np.asarray(sp.qpos).copy(),",
-      "                                \"qvel\": _np.asarray(sp.qvel).copy() if hasattr(sp, \"qvel\") else _np.zeros(35),",
-      "                                \"root_lin_vel_w\": _np.asarray(sp.root_lin_vel_w).copy(),",
-      "                                \"root_ang_vel_b\": _np.asarray(sp.root_ang_vel_b).copy(),",
-      "                                \"action_prev\": _np.asarray(self.state_dict.get(\"action\", _np.zeros(29))).copy(),",
-      "                                \"motion_t\": int(_np.asarray(self.motion_t).reshape(-1)[0]),",
-      "                            })",
-      "                            if len(rec) == int(_os.environ.get(\"S2R_TRACE_STEPS\", \"60\")):",
-      "                                _np.savez(_trace, **{f\"{k}_{i}\": r[k] for i, r in enumerate(rec) for k in r})",
-      "                                print(\"[TRACE] wrote\", _trace)"
+      "                    self.state_dict[name] = value.reshape((1,) + value.shape)"
      ]
     },
     {
@@ -1034,9 +793,10 @@
      ]
     },
     {
-     "at": 1254,
+     "at": 1253,
      "delete": 0,
      "insert": [
+      "",
       "    def _motion_qpos(self, motion_data) -> np.ndarray:",
       "        qpos = np.asarray(self.sim.mj_data.qpos, dtype=np.float32).copy()",
       "        root_body_name = str(",
@@ -1056,8 +816,7 @@
       "                continue",
       "            motion_idx = motion_joint_names.index(joint_name)",
       "            qpos[qpos_addr] = motion_data.joint_pos[0, 0, motion_idx]",
-      "        return qpos",
-      ""
+      "        return qpos"
      ]
     },
     {
@@ -1093,9 +852,7 @@
       "            trajectory_sampling=np.asarray(\"first_physics_substep_after_each_new_motion_frame\"),",
       "            command_joint_names=np.asarray(self.sim.robot_cfg.joint_names),",
       "            command_kp=np.asarray(self.sim.cmd_kp, dtype=np.float32).copy(),",
-      "            command_kd=np.asarray(self.sim.cmd_kd, dtype=np.float32).copy(),",
-      "            reference_velocity_metadata_json=np.asarray(json.dumps(",
-      "                self.state_processor.motion_dataset.reference_velocity_metadata, allow_nan=False)),"
+      "            command_kd=np.asarray(self.sim.cmd_kd, dtype=np.float32).copy(),"
      ]
     },
     {
@@ -1116,67 +873,11 @@
      "at": 1481,
      "delete": 0,
      "insert": [
-      "    motion_target_fps: int | None = None",
-      "    reference_velocity_source: Literal[\"dataset\", \"npz\"] = \"dataset\""
+      "    motion_target_fps: int | None = None"
      ]
     }
    ],
-   "sha256_after": "ec6848a95e7a9a6629a026afa5cbef526d6932cc82c0481b4ec0fa5966605349"
-  },
-  "sim2real/rl_policy/utils/motion.py": {
-   "sha256_before": "83b0f97028fd92dddc1582d8319586aedb55bd3e81fe7d80a4071f6c25e26dba",
-   "ops": [
-    {
-     "at": 319,
-     "delete": 0,
-     "insert": [
-      "        selected.reference_velocity_metadata = getattr(self, \"reference_velocity_metadata\", None)"
-     ]
-    },
-    {
-     "at": 330,
-     "delete": 0,
-     "insert": [
-      "        reference_velocity_source: str = \"dataset\",",
-      "        future_steps: List[int] | None = None,"
-     ]
-    },
-    {
-     "at": 333,
-     "delete": 0,
-     "insert": [
-      "        if reference_velocity_source not in (\"dataset\", \"npz\"):",
-      "            raise ValueError(\"reference_velocity_source must be dataset or npz\")",
-      "        velocity_path = root_path"
-     ]
-    },
-    {
-     "at": 361,
-     "delete": 1,
-     "insert": [
-      "        result = cls("
-     ]
-    },
-    {
-     "at": 368,
-     "delete": 0,
-     "insert": [
-      "        result.reference_velocity_metadata = None",
-      "        if reference_velocity_source == \"npz\":",
-      "            from sim2real.rl_policy.utils.reference_velocity import load_reference_velocity",
-      "",
-      "            velocity, metadata = load_reference_velocity(",
-      "                velocity_path, joint_names=result.joint_names,",
-      "                joint_pos=result._storage[\"joint_pos\"], target_fps=target_fps,",
-      "                future_steps=[] if future_steps is None else future_steps,",
-      "            )",
-      "            result._storage[\"joint_vel\"] = velocity",
-      "            result.reference_velocity_metadata = metadata",
-      "        return result"
-     ]
-    }
-   ],
-   "sha256_after": "3001f7a41c19f623246a0e2b5ab54cf1270347b2db40d4a63745d106e53e3777"
+   "sha256_after": "8cd3f88889bafb46a5f555f310a1924c124ef044b1fc3aedfeb07097ac23b272"
   }
  }
 }

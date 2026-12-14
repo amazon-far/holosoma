@@ -131,7 +131,7 @@ def test_config_checks_reject_split_optimizers() -> None:
         TrackerPPO._validate_config(dataclasses.replace(config, empirical_normalization=False))
 
 
-def test_multi_gpu_reduce_drops_one_ranks_non_finite_gradient(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_multi_gpu_reduce_zeroes_non_finite_gradient_elements(monkeypatch: pytest.MonkeyPatch) -> None:
     ppo: Any = object.__new__(TrackerPPO)
     ppo.actor, ppo.critic, ppo.gpu_world_size = nn.Linear(2, 1), nn.Linear(2, 1), 2
     ppo._trained_parameters = [*ppo.actor.parameters(), *ppo.critic.parameters()]

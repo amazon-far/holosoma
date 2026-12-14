@@ -380,18 +380,6 @@ def parse_tracker_contract(
     kind = _text(metadata, KIND_KEY, TRACKER_KINDS)
     dof_names = _names(metadata, "dof_names")
     num_dofs = len(dof_names)
-    groups = _parse_layout(_load_json(metadata, LAYOUT_KEY), num_dofs=num_dofs)
-    observation_names = _names(metadata, "observation_names")
-    layout_names = tuple(term.name for group in groups for term in group.terms)
-    if observation_names != layout_names:
-        raise ValueError(
-            f"observation_names {list(observation_names)} do not match the observation layout {list(layout_names)}"
-        )
-    if kind != "global":
-        global_terms = [term.name for group in groups for term in group.terms if term.kind in GLOBAL_KINDS]
-        if global_terms:
-            raise ValueError(f"Terms {global_terms} are only valid for a global tracker")
-
     contract = TrackerContract(
         kind=kind,
         dof_names=dof_names,
@@ -399,7 +387,7 @@ def parse_tracker_contract(
         kd=_numbers(metadata, "kd", num_dofs, minimum=0.0),
         action_scale=_numbers(metadata, "action_scale", num_dofs, minimum=0.0),
         default_joint_pos=_numbers(metadata, "default_joint_pos", num_dofs),
-        groups=groups,
+        groups=_parse_layout(_load_json(metadata, LAYOUT_KEY), num_dofs=num_dofs),
         observation_clip=_positive_number(_load_json(metadata, OBSERVATION_CLIP_KEY), OBSERVATION_CLIP_KEY),
         action_clip=_positive_number(_load_json(metadata, ACTION_CLIP_KEY), ACTION_CLIP_KEY),
         history_initialization=_text(metadata, HISTORY_INITIALIZATION_KEY, HISTORY_INITIALIZATIONS),
@@ -409,6 +397,15 @@ def parse_tracker_contract(
         tracking_modes=_tracking_modes(metadata, kind),
         robot=_robot_name(metadata),
     )
+    observation_names = _names(metadata, "observation_names")
+    if observation_names != contract.observation_names:
+        raise ValueError(
+            f"observation_names {list(observation_names)} do not match the observation layout "
+            f"{list(contract.observation_names)}"
+        )
+    global_terms = [term.name for term in contract.terms if term.kind in GLOBAL_KINDS]
+    if kind != "global" and global_terms:
+        raise ValueError(f"Terms {global_terms} are only valid for a global tracker")
     if observation_dim is not None and contract.observation_dim != observation_dim:
         raise ValueError(
             f"Tracker observation layout is {contract.observation_dim}-D but the ONNX obs input is {observation_dim}-D"

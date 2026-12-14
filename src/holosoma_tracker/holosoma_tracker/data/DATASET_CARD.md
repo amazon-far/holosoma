@@ -99,12 +99,8 @@ Building a release from local copies of the training files:
         --hashes-only
 
 This produces the published catalog-only release; the clips themselves are not redistributed. It cannot be passed
-directly to `expand`: holders of licensed sources must first rebuild the clips. Depending on the CPU, a rebuild
-reproduces the Bones-seed clips exactly or within float32 rounding. The AMASS (with its CMU subset), 100STYLE and
-OMOMO clips come from public G1 retargets.
-`rebuild` reports each rebuilt HiPHI clip against the catalog (see [HiPHI](#rebuilding-from-the-sources)); the release
-rebuilds the clips of the GMR solve, and the 1,029 fallback-solver clips are listed in `hiphi_soma_clips.txt`. The
-released checkpoints reproduce their evaluation-kit rows. Clips are for license holders; a build grants no
+directly to `expand`: holders of licensed sources first rebuild the clips (see
+[Rebuilding from the sources](#rebuilding-from-the-sources)). Clips are for license holders; a build grants no
 redistribution rights.
 
 `--only <list>` builds part of the catalog, and `--resume` continues or extends an earlier build in the same
@@ -120,8 +116,7 @@ covers float32 rounding; `differs` otherwise, which fails the
 command. `--format compact` writes compact clips instead of training files, and `rebuild.jsonl` records the input
 file, its sha256 and every hash of every clip. The upstream revisions are pinned in `sources.json`.
 
-**AMASS, 100STYLE, OMOMO.** These clips (AMASS with its CMU subset, 100STYLE and OMOMO) come from public G1 retargets of
-the upstream motions. `rebuild` turns G1 robot-only trajectories into training clips: one NPZ per clip with the G1
+**AMASS, 100STYLE, OMOMO.** `rebuild` turns G1 robot-only trajectories into training clips: one NPZ per clip with the G1
 `qpos` (root position, root quaternion w x y z, 29 joints) and its frame rate, as an `fps` array in each NPZ or in a
 `manifest.json` beside a `motions/` directory of NPZs. The robot-only outputs of `holosoma_retargeting` on the upstream
 motions (`examples/parallel_robot_retarget.py --task-type robot_only`, see `src/holosoma_retargeting/README.md`) are
@@ -152,7 +147,8 @@ the two documented steps of GR00T-WholeBodyControl at `c374bae5b9039cd0ee71377e6
 The rebuild runs that checkout's `Humanoid_Batch.fk_batch` (PyTorch, float32, one thread) with its interpolation to
 50 Hz, after checking the sha256 of the files it loads, and packs the result as the training files: body poses and
 SONIC's velocities from the release, the root pose from the pelvis, the joint angles from its axis-angle sum.
-Clip names are the PKL names with spaces replaced by `_`; the catalog lists the 129,785 clips used.
+Clip names are the PKL names with spaces replaced by `_`; the catalog lists the 129,785 clips used. Depending on the
+CPU, the rebuilt clips match the catalog exactly or within float32 rounding.
 
 Attribution: the Bones-seed rebuild imports NVIDIA's `gear_sonic` code (Apache License 2.0) at run time from the
 user's checkout of https://github.com/NVlabs/GR00T-WholeBodyControl at commit
@@ -184,22 +180,16 @@ contact, joint limits, root speeds and accelerations (12 m/s and 20 rad/s, 120 m
 accelerations (25 rad/s, 500 rad/s²), and acceleration sign flips on at most 25% of (frame, joint) samples. Clip names are the HiPHI motion ids. `settings/corpus.json` of the cascaded
 retargeting package (`src/holosoma_retargeting/holosoma_retargeting/cascaded_retargeting/`) lists every setting.
 
-`rebuild` rebuilds the clips of the GMR solve; the 1,029 clips of the fallback solver are listed by name in
-`hiphi_soma_clips.txt` of this package, and `rebuild` counts them apart from missing inputs.
+`rebuild` rebuilds the clips of the GMR solve; the fallback-solver clips of `hiphi_soma_clips.txt` that its input lacks
+count as `fallback_not_rebuilt_count` instead of missing inputs.
 
 The pipeline retargets on Holosoma's G1 without meshes, with a torso mass of 8.8665 kg (its default scene).
 `rebuild` compares each clip with the catalog by content hash and `joint_pos_signature` and reports it as `within
 tolerance`, `differs` or, for a clip that `hiphi_gmr_differences.tsv` of this package lists as a known difference,
 `listed difference` (`match` needs every stored array bit-identical, and the stored velocities and body poses agree to
 float32 rounding), and exits with an error only when a clip that the table does not list `differs`.
-`hiphi_gmr_rejected.tsv` lists the corpus clips that the pipeline rejects on rebuild; packages that the pipeline admits
-but the catalog does not list are left out.
-
-Not rebuilt:
-
-- The 1,029 HiPHI clips of the fallback solver, listed in `hiphi_soma_clips.txt` of this package: `rebuild` counts
-  the ones its input lacks as `fallback_not_rebuilt_count` instead of missing inputs; the clips of
-  `hiphi_gmr_rejected.tsv` count as `rejected_not_rebuilt_count`.
+`hiphi_gmr_rejected.tsv` lists the corpus clips that the pipeline rejects on rebuild (they count as
+`rejected_not_rebuilt_count`); packages that the pipeline admits but the catalog does not list are left out.
 
 The cascaded retargeting of the full HiPHI release takes about 190 CPU-hours (5 to 7 ms of one CPU core per 50 Hz
 frame).

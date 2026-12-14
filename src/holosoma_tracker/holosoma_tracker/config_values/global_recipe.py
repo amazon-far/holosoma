@@ -40,10 +40,9 @@ from holosoma.config_values.wbt.g1.randomization import (
     robot_state_dr_at_setup,
 )
 from holosoma.config_values.wbt.g1.reward import g1_29dof_wbt_reward
-from holosoma_tracker.command.config import FailureAdaptiveSamplerConfig, GlobalMotionConfig
+from holosoma_tracker.command.config import MOTION_COMMAND_TERM, FailureAdaptiveSamplerConfig, GlobalMotionConfig
 from holosoma_tracker.config_values.recipe import (
     holosoma_local_base_reward,
-    holosoma_local_randomization,
     holosoma_local_terrain,
 )
 from holosoma_tracker.config_values.robot import (
@@ -57,6 +56,7 @@ from holosoma_tracker.config_values.tracking_recipe import (
     END_EFFECTOR_BODIES,
     END_EFFECTOR_OFFSETS,
     MASS_SCALE_RANGE,
+    PUSH_PARAMS,
     SOFT_DOF_POS_LIMIT,
     TRACKED_BODIES,
     WRIST_BODIES,
@@ -64,6 +64,7 @@ from holosoma_tracker.config_values.tracking_recipe import (
 
 _OBS_CORE = "holosoma.managers.observation.terms.wbt"
 _OBS_GLOBAL = "holosoma_tracker.terms.global_observation"
+_OBS_TRACKER = "holosoma_tracker.terms.observation"
 _REWARD_CORE = "holosoma.managers.reward.terms.wbt"
 _REWARD_GLOBAL = "holosoma_tracker.terms.global_reward"
 _DR_CORE = "holosoma.managers.randomization.terms.locomotion"
@@ -112,7 +113,7 @@ holosoma_global_observation = ObservationManagerCfg(
             concatenate=True,
             enable_noise=True,
             terms={
-                "obs0a_dense_joints": ObsTermCfg(func=f"{_OBS_GLOBAL}:future_joint_targets"),
+                "obs0a_dense_joints": ObsTermCfg(func=f"{_OBS_TRACKER}:motion_command_future"),
                 "obs0b_dense_root_pos": ObsTermCfg(func=f"{_OBS_GLOBAL}:future_root_position_delta"),
                 "obs0c_dense_root_ori": ObsTermCfg(func=f"{_OBS_GLOBAL}:future_root_orientation"),
                 "obs1_sparse_poses": ObsTermCfg(func=f"{_OBS_GLOBAL}:SparseKeypointTargets"),
@@ -213,7 +214,10 @@ holosoma_global_reward = RewardManagerCfg(
 holosoma_global_randomization = RandomizationManagerCfg(
     setup_terms={
         **robot_state_dr_at_setup,
-        "push_randomizer_state": holosoma_local_randomization.setup_terms["push_randomizer_state"],
+        # The core push state: Holosoma-Global draws its pushes from the term sampler, unlike Holosoma-Local.
+        "push_randomizer_state": RandomizationTermCfg(
+            func=f"{_DR_CORE}:PushRandomizerState", params={**PUSH_PARAMS, "enabled": True}
+        ),
         "setup_action_delay_buffers": base_setup_terms["setup_action_delay_buffers"],
         "randomize_mass_startup": RandomizationTermCfg(
             func=f"{_DR_CORE}:randomize_mass_startup",
@@ -260,10 +264,12 @@ holosoma_global_motion_config = GlobalMotionConfig(
 
 holosoma_global_command = CommandManagerCfg(
     setup_terms={
-        "motion_command": CommandTermCfg(func=_GLOBAL_COMMAND, params={"motion_config": holosoma_global_motion_config})
+        MOTION_COMMAND_TERM: CommandTermCfg(
+            func=_GLOBAL_COMMAND, params={"motion_config": holosoma_global_motion_config}
+        )
     },
-    reset_terms={"motion_command": CommandTermCfg(func=_GLOBAL_COMMAND)},
-    step_terms={"motion_command": CommandTermCfg(func=_GLOBAL_COMMAND)},
+    reset_terms={MOTION_COMMAND_TERM: CommandTermCfg(func=_GLOBAL_COMMAND)},
+    step_terms={MOTION_COMMAND_TERM: CommandTermCfg(func=_GLOBAL_COMMAND)},
 )
 
 

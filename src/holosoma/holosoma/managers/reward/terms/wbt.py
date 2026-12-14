@@ -10,7 +10,7 @@ import torch
 from loguru import logger
 
 from holosoma.config_types.reward import RewardTermCfg
-from holosoma.managers.command.terms.wbt import MotionCommand
+from holosoma.managers.command.terms.wbt import MotionCommand, get_motion_command
 from holosoma.managers.reward.base import RewardTermBase
 
 # Re-exported so configs naming these terms under this module keep resolving.
@@ -19,14 +19,6 @@ from holosoma.utils.rotations import quat_error_magnitude
 
 if TYPE_CHECKING:
     from holosoma.envs.policy_task import PolicyTask
-
-
-def get_motion_command(env: PolicyTask) -> MotionCommand:
-    """The environment's ``motion_command`` term."""
-    motion_command = env.command_manager.get_state("motion_command")
-    assert motion_command is not None, "motion_command not found in command manager"
-    assert isinstance(motion_command, MotionCommand), f"Expected MotionCommand, got {type(motion_command)}"
-    return motion_command
 
 
 @functools.lru_cache(maxsize=64)
