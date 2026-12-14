@@ -110,8 +110,9 @@ class MujocoConfig:
     Other simulators ignore this block. Reconstruct the simulator to change it.
     """
 
-    integrator: Literal["euler", "rk4", "implicit", "implicitfast"] | None = None
-    """Native time integration method; None preserves the world setting. Both backends support all four."""
+    integrator: Literal["euler", "rk4", "implicit", "implicitfast", "discrete"] | None = None
+    """Native time integration method. None preserves the world setting.
+    Both backends support the first four methods. Classic MuJoCo 4.1 supports discrete integration."""
     solver: Literal["pgs", "cg", "newton"] | None = None
     """Constraint solver algorithm; MJWarp supports cg/newton. None preserves the world setting."""
     cone: Literal["pyramidal", "elliptic"] | None = None

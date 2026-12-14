@@ -79,12 +79,27 @@ def test_unset_preserves_asset_options_and_contacts_but_fps_owns_dt(yaml_roundtr
     assert model.opt.timestep == 0.01
 
 
-@pytest.mark.parametrize("integrator", ["euler", "rk4", "implicit", "implicitfast"])
+@pytest.mark.parametrize(
+    "integrator",
+    [
+        "euler",
+        "rk4",
+        "implicit",
+        "implicitfast",
+        pytest.param(
+            "discrete",
+            marks=pytest.mark.skipif(
+                not hasattr(mujoco.mjtIntegrator, "mjINT_DISCRETE"), reason="Discrete integration requires MuJoCo 4.1"
+            ),
+        ),
+    ],
+)
 def test_all_integrators_are_applied_and_stepped(integrator):
     xml = XML if integrator == "rk4" else XML.replace('integrator="Euler"', 'integrator="RK4"')
-    model = compiled(
-        MujocoConfig(integrator=integrator, extra={"gravity": [0, 0, -2]}, disableflags=("contact",)), xml=xml
+    native = TypeAdapter(MujocoConfig).validate_python(
+        yaml.safe_load(f"integrator: {integrator}\nextra: {{gravity: [0, 0, -2]}}\ndisableflags: [contact]")
     )
+    model = compiled(native, xml=xml)
     assert model.opt.integrator == getattr(mujoco.mjtIntegrator, "mjINT_" + integrator.upper())
     data = mujoco.MjData(model)
     for _ in range(10):
