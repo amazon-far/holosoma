@@ -28,7 +28,7 @@ def test_shared_entrypoint_cli_yaml_and_preset_roundtrip(
     args = [
         f"simulator:{backend}",
         "--simulator.config.sim.mujoco.integrator",
-        "rk4",
+        "discrete",
         "--simulator.config.sim.mujoco.iterations",
         "0",
         "--simulator.config.sim.mujoco.disableflags",
@@ -43,12 +43,14 @@ def test_shared_entrypoint_cli_yaml_and_preset_roundtrip(
             "--simulator.config.sim.mujoco.warp.graph-conditional",
             "False",
         ]
+    else:
+        args += ["--simulator.config.sim.mujoco.fricmix", "geometric", "--simulator.config.sim.mujoco.solmix", "series"]
     parsed = parse_config(
         kind,
         args=args,
     )
     native = parsed.simulator.config.sim.mujoco
-    assert native.integrator == "rk4"
+    assert native.integrator == "discrete"
     assert native.iterations == 0
     assert native.disableflags == ("contact", "gravity")
     if backend == "mjwarp":
@@ -57,6 +59,7 @@ def test_shared_entrypoint_cli_yaml_and_preset_roundtrip(
         assert native.warp.graph_conditional is False
     else:
         assert native.warp.nconmax_per_env is native.warp.naconmax is native.warp.graph_conditional is None
+        assert (native.fricmix, native.solmix) == ("geometric", "series")
     adapter: TypeAdapter[RunSimConfig | ExperimentConfig] = TypeAdapter(kind)
     encoded = adapter.dump_python(parsed, mode="json")
     if kind is ExperimentConfig:
@@ -139,6 +142,7 @@ def test_native_vectors_preserve_existing_list_cli_yaml_and_preset_conventions(
         ({"extra": {"wind": [0, float("nan"), 0]}}, "finite"),
         ({"extra": {"timestep": 0.005}}, "fps"),
         ({"extra": {"integrator": "rk4"}}, "explicit"),
+        ({"fricmix": "min", "extra": {"fricmix": 0}}, "explicit fricmix"),
         ({"extra": {"_private": 0}}, "public"),
         ({"timstep": 0.005}, "timstep"),
         ({"warp": {"nconmax_per_env": -1}}, "nconmax"),
