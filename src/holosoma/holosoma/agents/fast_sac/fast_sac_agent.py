@@ -736,7 +736,7 @@ class FastSACAgent(BaseAlgo):
 
             with self.logging_helper.record_collection_time():
                 with torch.no_grad(), self._maybe_amp():
-                    norm_obs = normalize_obs(obs, update=False)
+                    norm_obs = normalize_obs(obs, update=False) if self.obs_normalization else obs
                     actions = policy(obs=norm_obs, dones=dones)
 
                 next_obs, rewards, dones, infos = env.step(actions.float())
