@@ -31,9 +31,9 @@ from holosoma_tracker.data.corpus import (
     SOURCES_PATH,
     ClipRecord,
     Source,
+    clip_file_name,
     load_sources,
     read_clip_list,
-    split_clip_id,
 )
 
 GROOT_RELEASE_FIELDS = frozenset({"root_trans_offset", "pose_aa", "fps"})
@@ -455,7 +455,7 @@ def rebuild(
         RebuildJob(
             spec,
             item,
-            output / source / f"{split_clip_id(item.clip_id)[1]}.npz",
+            output / source / clip_file_name(item.clip_id),
             fmt,
             groot_wbc,
             model_path,

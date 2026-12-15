@@ -1,10 +1,10 @@
 """Motion loaders of the Holosoma trackers.
 
 ``TrackerMotionLoader`` and ``TrackerMultiMotionLoader`` are the core loaders plus what the tracker motion commands
-read: per-frame clip boundaries (``motion_ends``, ``motion_idxs``, also read from the motion file), velocities
-recomputed from positions within each source clip, the clip file names, threaded loading of the files of a directory
-(``motion_load_workers``) and ``TrackerMultiMotionLoader.from_files``, which loads an exact list of clips. They validate
-the arrays of every motion file.
+read: per-frame clip boundaries (``motion_ends``, ``motion_idxs``, also read from the motion file), the clip file
+names, threaded loading of the files of a directory (``motion_load_workers``) and
+``TrackerMultiMotionLoader.from_files``, which loads an exact list of clips. They validate the arrays of every motion
+file.
 """
 
 from __future__ import annotations
@@ -19,8 +19,6 @@ import numpy as np
 import torch
 
 from holosoma.managers.command.terms.wbt import MotionLoader, MultiMotionLoader
-from holosoma.utils.rotations import quat_conjugate, quat_mul, quat_to_angle_axis
-from holosoma_tracker.command.augmentation import central_difference
 from holosoma_tracker.command.corpus import CLIP_FRAME_ARRAYS, OBJECT_FRAME_ARRAYS
 
 
@@ -53,18 +51,7 @@ def _clip_fps(fps_value: Any, motion_file: str) -> float:
 
 
 class TrackerMotionLoader(MotionLoader):
-    """``MotionLoader`` with clip boundaries, recomputed velocities and validated arrays (module docstring)."""
-
-    def __init__(
-        self,
-        motion_file: str,
-        robot_body_names: list[str],
-        robot_joint_names: list[str],
-        device: str = "cpu",
-        recompute_velocities_from_positions: bool = False,
-    ):
-        self._recompute_velocities = recompute_velocities_from_positions
-        super().__init__(motion_file, robot_body_names, robot_joint_names, device=device)
+    """``MotionLoader`` with clip boundaries and validated arrays (module docstring)."""
 
     def _post_load(self, data: np.lib.npyio.NpzFile, motion_file: str, device: str) -> None:
         self._motion_filename = Path(motion_file).stem
@@ -82,8 +69,6 @@ class TrackerMotionLoader(MotionLoader):
             num_frames=num_frames,
             device=device,
         )
-        if self._recompute_velocities:
-            self._recompute_velocity_fields()
 
     @staticmethod
     def _load_motion_metadata(
@@ -131,57 +116,10 @@ class TrackerMotionLoader(MotionLoader):
     def motion_filenames(self) -> list[str]:
         return [self._motion_filename]
 
-    def _recompute_velocity_fields(self) -> None:
-        """Replace stored velocity arrays with finite-difference estimates from positions.
-
-        Each source clip is differentiated independently so a discontinuity
-        between concatenated clips cannot create a velocity spike.
-        """
-        fps = float(self.fps)
-        clip_ends = (self.motion_ends.nonzero(as_tuple=False).flatten() + 1).tolist()
-
-        def _finite_difference(values: torch.Tensor) -> torch.Tensor:
-            result = torch.zeros_like(values)
-            for start, end in zip([0, *clip_ends[:-1]], clip_ends, strict=True):
-                result[start:end] = central_difference(values[start:end], fps)
-            return result
-
-        jv_recomputed = _finite_difference(self._joint_pos)
-        blv_recomputed = _finite_difference(self._body_pos_w)
-
-        bq = self._body_quat_w
-        bav_recomputed = torch.zeros_like(self._body_ang_vel_w)
-        start = 0
-        for end in clip_ends:
-            clip_length = end - start
-            if clip_length >= 2:
-                # quat_to_angle_axis returns (angle, angle * axis): the second value is already the rotation vector.
-                q_rel_start = quat_mul(bq[start + 1], quat_conjugate(bq[start], w_last=True), w_last=True)
-                _, rotvec_start = quat_to_angle_axis(q_rel_start)
-                bav_recomputed[start] = rotvec_start * fps
-
-                q_rel_end = quat_mul(bq[end - 1], quat_conjugate(bq[end - 2], w_last=True), w_last=True)
-                _, rotvec_end = quat_to_angle_axis(q_rel_end)
-                bav_recomputed[end - 1] = rotvec_end * fps
-            if clip_length >= 3:
-                q_rel_middle = quat_mul(
-                    bq[start + 2 : end],
-                    quat_conjugate(bq[start : end - 2], w_last=True),
-                    w_last=True,
-                )
-                _, rotvec_middle = quat_to_angle_axis(q_rel_middle)
-                bav_recomputed[start + 1 : end - 1] = rotvec_middle * (fps / 2.0)
-            start = end
-
-        self._joint_vel = jv_recomputed
-        self._body_lin_vel_w = blv_recomputed
-        self._body_ang_vel_w = bav_recomputed
-
 
 class TrackerMultiMotionLoader(MultiMotionLoader):
     """``MultiMotionLoader`` over ``TrackerMotionLoader`` clips, loaded on threads (module docstring)."""
 
-    _recompute_velocities: bool = False
     _load_workers: int | None = None
 
     def __init__(
@@ -190,10 +128,8 @@ class TrackerMultiMotionLoader(MultiMotionLoader):
         robot_body_names: list[str],
         robot_joint_names: list[str],
         device: str = "cpu",
-        recompute_velocities_from_positions: bool = False,
         load_workers: int | None = None,
     ):
-        self._recompute_velocities = recompute_velocities_from_positions
         self._load_workers = load_workers
         super().__init__(motion_dir, robot_body_names, robot_joint_names, device=device)
 
@@ -204,7 +140,6 @@ class TrackerMultiMotionLoader(MultiMotionLoader):
         robot_body_names: list[str],
         robot_joint_names: list[str],
         device: str = "cpu",
-        recompute_velocities_from_positions: bool = False,
         load_workers: int | None = None,
     ) -> TrackerMultiMotionLoader:
         """Load exactly ``motion_files``, in order: motion id ``i`` is file ``i`` and a repeated file is a separate
@@ -212,7 +147,6 @@ class TrackerMultiMotionLoader(MultiMotionLoader):
         if not motion_files:
             raise ValueError("from_files needs at least one motion file")
         loader = cls.__new__(cls)
-        loader._recompute_velocities = recompute_velocities_from_positions
         loader._load_workers = load_workers
         loader._skip_invalid = False
         loader._load_clips(list(motion_files), robot_body_names, robot_joint_names, device=device)
@@ -221,13 +155,7 @@ class TrackerMultiMotionLoader(MultiMotionLoader):
     def _load_clip(
         self, motion_file: str, robot_body_names: list[str], robot_joint_names: list[str], device: str
     ) -> TrackerMotionLoader:
-        return TrackerMotionLoader(
-            motion_file,
-            robot_body_names,
-            robot_joint_names,
-            device=device,
-            recompute_velocities_from_positions=self._recompute_velocities,
-        )
+        return TrackerMotionLoader(motion_file, robot_body_names, robot_joint_names, device=device)
 
     def _map_motion_files(self, load_one: Callable[[str], Any], motion_files: list[str]) -> list[Any]:
         """``load_one`` of every file, in order, on ``_motion_load_workers`` threads (serially for one)."""
@@ -252,7 +180,6 @@ class TrackerMultiMotionLoader(MultiMotionLoader):
 
     def _post_load(self, loaders: Sequence[Any]) -> None:
         self._motion_filenames = [loader._motion_filename for loader in loaders]
-        # Per-frame clip-end markers and per-frame source-clip index.
         self.motion_ends = torch.cat([ld.motion_ends for ld in loaders], dim=0)
         device = self.motion_ends.device
         self.motion_idxs = torch.cat(

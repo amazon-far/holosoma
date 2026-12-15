@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 import pytest
 import torch
 
+from holosoma_tracker.command.augmentation import recompute_velocities
 from holosoma_tracker.command.base import TrackerMotionCommandBase
 from holosoma_tracker.command.loader import TrackerMotionLoader, TrackerMultiMotionLoader
 from holosoma_tracker.terms.termination import motion_ends_per_clip
@@ -49,13 +50,8 @@ def _write_motion(
     np.savez(path, **arrays)
 
 
-def _load(path: Path, *, recompute: bool = False) -> TrackerMotionLoader:
-    return TrackerMotionLoader(
-        str(path),
-        robot_body_names=["pelvis"],
-        robot_joint_names=["joint"],
-        recompute_velocities_from_positions=recompute,
-    )
+def _load(path: Path) -> TrackerMotionLoader:
+    return TrackerMotionLoader(str(path), robot_body_names=["pelvis"], robot_joint_names=["joint"])
 
 
 @pytest.mark.parametrize(
@@ -76,6 +72,7 @@ def test_motion_loader_validates_boundary_metadata(
 
 
 def test_velocity_recomputation_stays_within_source_clips(tmp_path: Path) -> None:
+    # The training convention (``augmentation.recompute_velocities``) differentiates each source clip of a file.
     motion_file = tmp_path / "combined_motion.npz"
     _write_motion(
         motion_file,
@@ -84,7 +81,8 @@ def test_velocity_recomputation_stays_within_source_clips(tmp_path: Path) -> Non
         motion_idxs=[0, 0, 1, 1, 2],
     )
 
-    loader = _load(motion_file, recompute=True)
+    loader = _load(motion_file)
+    recompute_velocities(loader)
 
     torch.testing.assert_close(loader._joint_vel[:, 0], torch.tensor([10.0, 10.0, 10.0, 10.0, 0.0]))
     torch.testing.assert_close(loader._body_lin_vel_w[:, 0, 0], torch.tensor([10.0, 10.0, 10.0, 10.0, 0.0]))
@@ -92,23 +90,6 @@ def test_velocity_recomputation_stays_within_source_clips(tmp_path: Path) -> Non
     assert loader.motion_ends.tolist() == [False, True, False, True, True]
     assert loader.motion_idxs.tolist() == [0, 0, 1, 1, 2]
     assert loader.motion_filenames == ["combined_motion"]
-
-
-def test_velocity_recomputation_returns_the_reference_angular_velocity(tmp_path: Path) -> None:
-    # A constant 2 rad/s yaw spin.
-    motion_file = tmp_path / "spin.npz"
-    _write_motion(motion_file, [0.0] * 6, fps=50.0)
-    arrays = dict(np.load(motion_file))
-    yaw = 2.0 * np.arange(6) / 50.0
-    arrays["body_quat_w"][:, 0, 0] = np.cos(yaw / 2.0)
-    arrays["body_quat_w"][:, 0, 3] = np.sin(yaw / 2.0)
-    np.savez(motion_file, **arrays)
-
-    loader = _load(motion_file, recompute=True)
-
-    expected = torch.zeros(6, 3)
-    expected[:, 2] = 2.0
-    torch.testing.assert_close(loader._body_ang_vel_w[:, 0], expected, rtol=1e-4, atol=1e-4)
 
 
 def test_multi_motion_loader_rejects_mixed_frame_rates(tmp_path: Path) -> None:
@@ -141,8 +122,13 @@ def test_multi_motion_loader_from_files_raises_on_an_unloadable_file(tmp_path: P
         TrackerMultiMotionLoader.from_files([str(tmp_path / "a.npz")], ["pelvis"], ["joint"])
 
 
+def _bare_command() -> Any:
+    """A ``TrackerMotionCommandBase`` without its setup; each test sets the state it reads."""
+    return TrackerMotionCommandBase.__new__(TrackerMotionCommandBase)
+
+
 def test_motion_command_properties_respect_raw_body_order() -> None:
-    command = cast("Any", TrackerMotionCommandBase.__new__(TrackerMotionCommandBase))
+    command = _bare_command()
     command.time_steps = torch.tensor([0])
     command._motion_root_body_index = 1
     command._motion_ref_body_index = 0
@@ -163,7 +149,7 @@ def test_motion_command_properties_respect_raw_body_order() -> None:
 
 
 def test_a_clip_end_holds_only_with_hold_clip_ends() -> None:
-    command = cast("Any", TrackerMotionCommandBase.__new__(TrackerMotionCommandBase))
+    command = _bare_command()
     command.time_steps = torch.tensor([3, 4])
     command.motion = SimpleNamespace(motion_ends=torch.tensor([False, False, False, False, True]))
     advance = torch.tensor([True, True])
@@ -176,7 +162,7 @@ def test_a_clip_end_holds_only_with_hold_clip_ends() -> None:
 
 
 def _ends_env(time_steps: list[int], motion_ids: list[int], motion: SimpleNamespace) -> SimpleNamespace:
-    command = cast("Any", TrackerMotionCommandBase.__new__(TrackerMotionCommandBase))
+    command = _bare_command()
     command.time_steps, command.motion_ids, command.motion = torch.tensor(time_steps), torch.tensor(motion_ids), motion
     command.motion_cfg = SimpleNamespace(hold_clip_ends=True)
     return SimpleNamespace(command_manager=SimpleNamespace(get_state=lambda _name: command))
@@ -200,7 +186,7 @@ def test_motion_ends_per_clip_times_out_at_each_clip_end_and_each_source_clip_en
 
 
 def test_reference_height_buffer_survives_inference_rollout_then_normal_reset() -> None:
-    command = cast("Any", TrackerMotionCommandBase.__new__(TrackerMotionCommandBase))
+    command = _bare_command()
     command.time_steps = torch.tensor([0, 1])
     command._motion_root_body_index = 0
     command.motion = SimpleNamespace(

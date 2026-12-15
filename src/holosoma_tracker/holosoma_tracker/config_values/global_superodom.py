@@ -10,8 +10,7 @@ odometry. Everything not listed here, the Model 15 plant included, is ``exp:holo
   error process, cross-faded in over 500 iterations from the per-episode bias model, and pose-dropout windows (the
   world pose zeroed or replaced by a drifting belief, validity 0; about half of the samples).
 - Reward: the local end-effector points at weight 2.0.
-- PPO: actor learning rate 6e-6 (adaptive, bounds 3e-6 and 6e-5), critic learning rate 3e-5
-  (fixed), KL target 9e-4.
+- PPO: its own learning rates and KL target (``holosoma_global_superodom_ppo``).
 """
 
 from __future__ import annotations

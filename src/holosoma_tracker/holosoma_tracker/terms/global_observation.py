@@ -76,7 +76,6 @@ class SparseKeypointTargets(ObservationTermBase):
         super().__init__(cfg, env)
         params = cfg.params
         self.frame_offsets = tuple(params.get("frame_offsets", FUTURE_FRAMES))
-        keypoints = DEFAULT_KEYPOINT_BODIES
         modes: dict[str, tuple[str, ...]] = {
             name: tuple(points) for name, points in params.get("tracking_modes", DEFAULT_TRACKING_MODES).items()
         }
@@ -85,10 +84,10 @@ class SparseKeypointTargets(ObservationTermBase):
         if unknown:
             raise ValueError(f"mode_weights for unknown tracking modes: {sorted(unknown)}")
 
-        self.keypoint_names = list(keypoints)
+        self.keypoint_names = list(DEFAULT_KEYPOINT_BODIES)
         self.mode_names = list(modes)
         device = env.device
-        templates = torch.zeros(len(modes), len(keypoints), dtype=torch.bool)
+        templates = torch.zeros(len(modes), len(DEFAULT_KEYPOINT_BODIES), dtype=torch.bool)
         for mode_index, patterns in enumerate(modes.values()):
             for keypoint_index, name in enumerate(self.keypoint_names):
                 templates[mode_index, keypoint_index] = any(re.fullmatch(pattern, name) for pattern in patterns)
@@ -98,7 +97,7 @@ class SparseKeypointTargets(ObservationTermBase):
         self._mode_weights = torch.tensor([float(weights.get(name, 1.0)) for name in modes], device=device)
         if bool(torch.any(self._mode_weights < 0.0)) or float(self._mode_weights.sum()) <= 0.0:
             raise ValueError("mode_weights must be non-negative with a positive sum")
-        self._keypoint_bodies = list(keypoints.values())
+        self._keypoint_bodies = list(DEFAULT_KEYPOINT_BODIES.values())
         self.mode_indices = torch.zeros(env.num_envs, dtype=torch.long, device=device)
         self._needs_mode = torch.ones(env.num_envs, dtype=torch.bool, device=device)
         self._body_ids: torch.Tensor | None = None

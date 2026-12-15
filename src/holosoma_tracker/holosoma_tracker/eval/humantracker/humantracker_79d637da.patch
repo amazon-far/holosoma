@@ -162,10 +162,10 @@ index 4b2556b..64e8c2c 100644
  }
 diff --git a/src/humantracker/eval/backends/holosoma_global.py b/src/humantracker/eval/backends/holosoma_global.py
 new file mode 100644
-index 0000000..997e5cc
+index 0000000..5ab6ec1
 --- /dev/null
 +++ b/src/humantracker/eval/backends/holosoma_global.py
-@@ -0,0 +1,391 @@
+@@ -0,0 +1,346 @@
 +"""Holosoma-Global tracker backend for ``eval_parallel_tracker`` (full-body mode).
 +
 +Runs Holosoma-Global exports (a tracker contract of kind ``global`` with the 0.2 s reference frames): one ONNX graph
@@ -193,53 +193,39 @@ index 0000000..997e5cc
 +"""
 +
 +import json as _json
-+import os
-+import sys
-+
-+os.environ["ORT_LOG_LEVEL"] = "ERROR"
 +
 +import numpy as np
 +import mujoco
-+import onnxruntime as ort
 +from pathlib import Path
 +from typing import Dict, List
 +
-+ort.set_default_logger_severity(3)
-+
-+ROOT = Path(__file__).resolve().parents[4]
-+
-+from humantracker.eval.core.geometry import get_sensor_data, quat_conj, quat_mul
-+from humantracker.eval.core.rm_scorer import load_reward_model
-+# The summary entries of the backend protocol (humantracker.eval.backends.PROTOCOL): the harness's own summaries.
-+from humantracker.eval.core.summary import (
++from humantracker.eval.backends import holosoma_contract, holosoma_rollout
++from humantracker.eval.backends.holosoma_rollout import FUTURE_OFFSETS, HISTORY_FRAMES, ROOT
++# The protocol entries both Holosoma backends share (humantracker.eval.backends.PROTOCOL).
++from humantracker.eval.backends.holosoma_rollout import (
 +    compute_category_summary,
 +    compute_overall_summary,
++    evaluate,
 +    print_category_summary,
 +    print_overall_summary,
++    validate,
 +)
-+from humantracker.eval.backends import evaluate_uniform, load_ref_traj
++from humantracker.eval.core.geometry import get_sensor_data, quat_conj, quat_mul
 +from humantracker.eval.backends.sonic import (
 +    NUM_JOINTS,
 +    SonicMjSim,
-+    _calc_heading_quat,
-+    _calc_heading_quat_inv,
 +    _compute_gravity_dir,
 +    _quat_to_rotmat,
 +)
 +from humantracker.eval.paths import required_file
-+from humantracker.eval.backends import holosoma_contract, holosoma_rollout
-+
-+if sys.platform.startswith("linux"):
-+    os.environ["MUJOCO_GL"] = "egl"
 +
 +
 +# ═══════════════════════════════════════════════════════════════════════════
 +#   POLICY CONSTANTS
 +# ═══════════════════════════════════════════════════════════════════════════
 +
-+# The supported layout, the 0.2 s family: 9 raw 50 Hz history frames newest-last (the actor gathers its 25 Hz taps
-+# in-graph) and future offsets 0,2,4,6,8; history init and joint order come from the export. 1502 = 1501 + validity.
-+_LAYOUT = dict(hist=9, fut=np.array([0, 2, 4, 6, 8]))
++# The 0.2 s layout's observation dims: 1502 = 1501 + the pose-validity flag. History init and joint order come from
++# the export.
 +_OBS_DIMS = (1501, 1502)
 +
 +# Released tracking mode: the full-body (dense) command; the keypoint modes are not released.
@@ -276,22 +262,12 @@ index 0000000..997e5cc
 +            raise ValueError(f"unknown or unreleased tracking mode {tracking_mode!r}")
 +        self.tracking_mode = tracking_mode
 +
-+        if device == "cpu":
-+            providers = ["CPUExecutionProvider"]
-+        else:
-+            raise ValueError(f"the Holosoma-Global backend is CPU-only, got {device!r}")
-+        session_options = ort.SessionOptions()
-+        session_options.intra_op_num_threads = 1
-+        session_options.inter_op_num_threads = 1
-+        self.session = ort.InferenceSession(policy_path, sess_options=session_options,
-+                                            providers=providers)
++        self.session = holosoma_rollout.cpu_session(policy_path, device)
 +
 +        inputs = {i.name: i.shape for i in self.session.get_inputs()}
 +        self.obs_dim, self.has_time_step = holosoma_contract.policy_inputs(inputs)
 +        if self.obs_dim not in _OBS_DIMS:
 +            raise ValueError(f"policy obs {inputs.get('obs')} not in {list(_OBS_DIMS)}")
-+        self.hist_frames = _LAYOUT["hist"]
-+        self.fut_offsets = np.asarray(_LAYOUT["fut"], dtype=int)
 +        self.out_name = self.session.get_outputs()[0].name
 +        self.has_validity = self.obs_dim == 1502
 +
@@ -304,8 +280,8 @@ index 0000000..997e5cc
 +
 +        dof_names = _json.loads(meta["dof_names"])
 +        trained = holosoma_contract.future_frames(meta)
-+        if trained != tuple(int(v) for v in self.fut_offsets):
-+            raise ValueError(f"obs {self.obs_dim} expects reference frames {self.fut_offsets.tolist()}, got {trained}")
++        if trained != FUTURE_OFFSETS:
++            raise ValueError(f"obs {self.obs_dim} expects reference frames {list(FUTURE_OFFSETS)}, got {trained}")
 +        if sorted(dof_names) != sorted(holosoma_contract.G1_EFFORT_LIMITS):
 +            raise ValueError("policy dof_names are not the 29 G1 joints")
 +        self.history_init = (holosoma_contract.history_initialization(meta, "zero")
@@ -353,9 +329,8 @@ index 0000000..997e5cc
 +    def __init__(self, ref_traj: Dict, mj_model, policy: "HolosomaGlobalOnnxPolicy"):
 +        self.tracking_mode = policy.tracking_mode
 +        self.default_sdk = policy.default_sdk
-+        self.hist_frames = policy.hist_frames
-+        self.fut_offsets = policy.fut_offsets
-+        self.n_fut = len(self.fut_offsets)
++        self.fut_offsets = np.array(FUTURE_OFFSETS)
++        self.n_fut = len(FUTURE_OFFSETS)
 +        self.obs_dim = policy.obs_dim
 +        self.history_init = policy.history_init
 +        self.root_source = policy.root_source
@@ -377,7 +352,7 @@ index 0000000..997e5cc
 +
 +        # Proprio histories (newest last): zero-prefilled, or filled with the first
 +        # frame when the export says repeat_first.
-+        self.hist = {k: np.zeros((self.hist_frames, d)) for k, d in
++        self.hist = {k: np.zeros((HISTORY_FRAMES, d)) for k, d in
 +                     (("grav", 3), ("angvel", 3), ("q", NUM_JOINTS),
 +                      ("dq", NUM_JOINTS), ("act", NUM_JOINTS), ("linvel", 3))}
 +        self._filled = 0
@@ -389,9 +364,7 @@ index 0000000..997e5cc
 +        self._select = np.array([1.0, 0.0], dtype=np.float32)
 +
 +    def reset(self, base_pos: np.ndarray, base_quat_wxyz: np.ndarray):
-+        init_heading = _calc_heading_quat(base_quat_wxyz)
-+        data_heading_inv = _calc_heading_quat_inv(self.ref_root_quat[0])
-+        self.apply_delta = quat_mul(init_heading, data_heading_inv)
++        self.apply_delta = holosoma_rollout.heading_delta(base_quat_wxyz, self.ref_root_quat[0])
 +        rot = _quat_to_rotmat(self.apply_delta)
 +        self.pos_delta = np.asarray(base_pos) - rot @ self.ref_root_pos[0]
 +        for buf in self.hist.values():
@@ -399,12 +372,7 @@ index 0000000..997e5cc
 +        self._filled = 0
 +
 +    def _push(self, key: str, value: np.ndarray):
-+        buf = self.hist[key]
-+        if self._filled == 0 and self.history_init == "repeat_first":
-+            buf[:] = value
-+            return
-+        buf[:-1] = buf[1:]
-+        buf[-1] = value
++        holosoma_rollout.push(self.hist[key], value, self._filled == 0 and self.history_init == "repeat_first")
 +
 +    def update_history(self, ang_vel, q_sdk, dq_sdk, last_action_sdk,
 +                       base_quat_wxyz, lin_vel_world):
@@ -415,7 +383,7 @@ index 0000000..997e5cc
 +        self._push("act", last_action_sdk)
 +        self._push("linvel", np.zeros(3) if self.zero_linvel
 +                   else _quat_rotate_inv(base_quat_wxyz, lin_vel_world))
-+        self._filled = min(self._filled + 1, self.hist_frames)
++        self._filled = min(self._filled + 1, HISTORY_FRAMES)
 +
 +    def _aligned_quat(self, quat: np.ndarray) -> np.ndarray:
 +        return quat_mul(self.apply_delta, quat)
@@ -540,29 +508,16 @@ index 0000000..997e5cc
 +)
 +
 +
-+def validate(args) -> None:
-+    required_file(args.policy)
-+
-+
 +def build_context(args, xml_path: str) -> Dict:
-+    return {
-+        "args": args,
-+        "xml_path": xml_path,
-+        "policy": HolosomaGlobalOnnxPolicy(required_file(args.policy), args.tracking_mode, args.device,
-+                                           args.root_source, args.history_init),
-+        "reward_model": load_reward_model(args.rm_checkpoint, args.rm_device),
-+        "load_ref_traj": load_ref_traj,
-+        "simulate": evaluate_single_trajectory,
-+    }
-+
-+
-+evaluate = evaluate_uniform
++    policy = HolosomaGlobalOnnxPolicy(required_file(args.policy), args.tracking_mode, args.device,
++                                      args.root_source, args.history_init)
++    return holosoma_rollout.context(args, xml_path, policy, evaluate_single_trajectory)
 diff --git a/src/humantracker/eval/backends/holosoma_local.py b/src/humantracker/eval/backends/holosoma_local.py
 new file mode 100644
-index 0000000..c11730a
+index 0000000..5eb3b0c
 --- /dev/null
 +++ b/src/humantracker/eval/backends/holosoma_local.py
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,299 @@
 +"""Holosoma-Local tracker backend for ``eval_parallel_tracker``.
 +
 +Runs Holosoma-Local exports: one ONNX graph ``actor(normalizer(obs))`` with an ``obs`` [1, 2267] input and one
@@ -589,30 +544,23 @@ index 0000000..c11730a
 +"""
 +
 +import json as _json
-+import os
-+import sys
-+
-+os.environ["ORT_LOG_LEVEL"] = "ERROR"
 +
 +import numpy as np
-+import onnxruntime as ort
 +from pathlib import Path
 +from typing import Dict
 +
-+ort.set_default_logger_severity(3)
-+
-+ROOT = Path(__file__).resolve().parents[4]
-+
-+from humantracker.eval.core.geometry import get_sensor_data
-+from humantracker.eval.core.rm_scorer import load_reward_model
-+# The summary entries of the backend protocol (humantracker.eval.backends.PROTOCOL): the harness's own summaries.
-+from humantracker.eval.core.summary import (
++from humantracker.eval.backends import holosoma_contract, holosoma_rollout
++from humantracker.eval.backends.holosoma_rollout import FUTURE_OFFSETS, HISTORY_FRAMES, ROOT
++# The protocol entries both Holosoma backends share (humantracker.eval.backends.PROTOCOL).
++from humantracker.eval.backends.holosoma_rollout import (
 +    compute_category_summary,
 +    compute_overall_summary,
++    evaluate,
 +    print_category_summary,
 +    print_overall_summary,
++    validate,
 +)
-+from humantracker.eval.backends import evaluate_uniform, load_ref_traj
++from humantracker.eval.core.geometry import get_sensor_data
 +from humantracker.eval.backends.sonic import (
 +    DEFAULT_ANGLES_ISAB,
 +    DEFAULT_ANGLES_MUJ,
@@ -623,16 +571,10 @@ index 0000000..c11730a
 +    SONIC_KDS,
 +    SONIC_KPS,
 +    SonicMjSim,
-+    _calc_heading_quat,
-+    _calc_heading_quat_inv,
 +    _compute_gravity_dir,
 +)
 +from humantracker.eval.core.geometry import quat_conj, quat_mul
 +from humantracker.eval.paths import required_file
-+from humantracker.eval.backends import holosoma_contract, holosoma_rollout
-+
-+if sys.platform.startswith("linux"):
-+    os.environ["MUJOCO_GL"] = "egl"
 +
 +
 +# ═══════════════════════════════════════════════════════════════════════════
@@ -640,11 +582,7 @@ index 0000000..c11730a
 +# ═══════════════════════════════════════════════════════════════════════════
 +
 +_RESERVED_ZERO_DIM = 240 + 9 + 12 + 6 + 720 + 60 + 60   # 1107, obs08..obs14
-+
-+# The layout is keyed on the obs dim: 2267 = the 0.2 s family (history 0..8 buffered, future 0,2,4,6,8).
-+_LAYOUTS = {
-+    2267: (9, np.array([0, 2, 4, 6, 8])),
-+}
++OBS_DIM = 93 * HISTORY_FRAMES + 64 * len(FUTURE_OFFSETS) + _RESERVED_ZERO_DIM + 3   # 2267
 +
 +EXPECTED_OBS_NAMES = [
 +    "obs0_projected_gravity", "obs1_base_ang_vel", "obs2_dof_pos", "obs3_dof_vel",
@@ -681,10 +619,8 @@ index 0000000..c11730a
 +class HolosomaLocalObsBuilder:
 +    """Build the 2267-D Holosoma-Local observation from the shared reference format."""
 +
-+    def __init__(self, ref_traj: Dict, hist_frames: int, fut_offsets: np.ndarray):
-+        self.hist_frames = int(hist_frames)
-+        self.fut_offsets = np.asarray(fut_offsets, dtype=int)
-+        self.obs_dim = 93 * self.hist_frames + 64 * len(self.fut_offsets) + _RESERVED_ZERO_DIM + 3
++    def __init__(self, ref_traj: Dict):
++        self.fut_offsets = np.array(FUTURE_OFFSETS)
 +        self.traj_len = len(ref_traj["qpos"])
 +        qpos = ref_traj["qpos"]
 +        qvel = ref_traj["qvel"]
@@ -694,11 +630,11 @@ index 0000000..c11730a
 +        self.ref_root_quat = qpos[:, 3:7].copy()   # wxyz
 +
 +        # Repeat-first history buffers (oldest first)
-+        self.hist_gravity = np.zeros((self.hist_frames, 3))
-+        self.hist_ang_vel = np.zeros((self.hist_frames, 3))
-+        self.hist_body_q = np.zeros((self.hist_frames, NUM_JOINTS))
-+        self.hist_body_dq = np.zeros((self.hist_frames, NUM_JOINTS))
-+        self.hist_action = np.zeros((self.hist_frames, NUM_JOINTS))
++        self.hist_gravity = np.zeros((HISTORY_FRAMES, 3))
++        self.hist_ang_vel = np.zeros((HISTORY_FRAMES, 3))
++        self.hist_body_q = np.zeros((HISTORY_FRAMES, NUM_JOINTS))
++        self.hist_body_dq = np.zeros((HISTORY_FRAMES, NUM_JOINTS))
++        self.hist_action = np.zeros((HISTORY_FRAMES, NUM_JOINTS))
 +        self._hist_initialized = False
 +
 +        self.apply_delta = np.array([1.0, 0.0, 0.0, 0.0])
@@ -706,25 +642,16 @@ index 0000000..c11730a
 +        self._encoder_index = np.array([1.0, 0.0, 0.0], dtype=np.float32)
 +
 +    def reset(self, base_quat_wxyz: np.ndarray):
-+        init_heading = _calc_heading_quat(base_quat_wxyz)
-+        data_heading_inv = _calc_heading_quat_inv(self.ref_root_quat[0])
-+        self.apply_delta = quat_mul(init_heading, data_heading_inv)
++        self.apply_delta = holosoma_rollout.heading_delta(base_quat_wxyz, self.ref_root_quat[0])
 +        self._hist_initialized = False
-+
-+    def _push(self, buf: np.ndarray, value: np.ndarray, first: bool):
-+        if first:
-+            buf[:] = value
-+        else:
-+            buf[:-1] = buf[1:]
-+            buf[-1] = value
 +
 +    def update_history(self, ang_vel, body_q_isab, body_dq_isab, last_action, base_quat_wxyz):
 +        first = not self._hist_initialized
-+        self._push(self.hist_gravity, _compute_gravity_dir(base_quat_wxyz), first)
-+        self._push(self.hist_ang_vel, ang_vel, first)
-+        self._push(self.hist_body_q, body_q_isab, first)
-+        self._push(self.hist_body_dq, body_dq_isab, first)
-+        self._push(self.hist_action, last_action, first)
++        holosoma_rollout.push(self.hist_gravity, _compute_gravity_dir(base_quat_wxyz), first)
++        holosoma_rollout.push(self.hist_ang_vel, ang_vel, first)
++        holosoma_rollout.push(self.hist_body_q, body_q_isab, first)
++        holosoma_rollout.push(self.hist_body_dq, body_dq_isab, first)
++        holosoma_rollout.push(self.hist_action, last_action, first)
 +        self._hist_initialized = True
 +
 +    def _anchor_ori(self, frame: int, base_quat: np.ndarray) -> np.ndarray:
@@ -747,7 +674,7 @@ index 0000000..c11730a
 +            self._encoder_index,                         # obs15   3
 +        ]
 +        obs = np.concatenate([np.asarray(p, dtype=np.float32).reshape(-1) for p in parts])
-+        assert obs.shape[0] == self.obs_dim, f"obs dim {obs.shape[0]} != {self.obs_dim}"
++        assert obs.shape[0] == OBS_DIM, f"obs dim {obs.shape[0]} != {OBS_DIM}"
 +        return obs[np.newaxis]
 +
 +
@@ -757,35 +684,18 @@ index 0000000..c11730a
 +
 +class HolosomaLocalOnnxPolicy:
 +    def __init__(self, policy_path: str, device: str = "cpu", plant: str = "auto"):
-+        if device == "cpu":
-+            providers = ["CPUExecutionProvider"]
-+        elif device.startswith("cuda"):
-+            if "CUDAExecutionProvider" not in ort.get_available_providers():
-+                raise RuntimeError("CUDAExecutionProvider is unavailable for the Holosoma-Local policy")
-+            providers = ["CUDAExecutionProvider"]
-+        else:
-+            raise ValueError(f"Unsupported Holosoma-Local device: {device}")
-+
-+        session_options = ort.SessionOptions()
-+        session_options.intra_op_num_threads = 1
-+        session_options.inter_op_num_threads = 1
-+        self.session = ort.InferenceSession(
-+            policy_path, sess_options=session_options, providers=providers
-+        )
++        self.session = holosoma_rollout.cpu_session(policy_path, device)
 +
 +        inputs = {i.name: i.shape for i in self.session.get_inputs()}
 +        outputs = [o.name for o in self.session.get_outputs()]
 +        meta = self.session.get_modelmeta().custom_metadata_map
 +        self.obs_dim, self.has_time_step = holosoma_contract.policy_inputs(inputs)
-+        if self.obs_dim not in _LAYOUTS:
-+            raise ValueError(
-+                f"policy obs dim {inputs['obs']} not in supported layouts {sorted(_LAYOUTS)}"
-+            )
-+        self.hist_frames, self.fut_offsets = _LAYOUTS[self.obs_dim]
++        if self.obs_dim != OBS_DIM:
++            raise ValueError(f"policy obs dim {inputs['obs']} is not the 0.2 s layout's {OBS_DIM}")
 +        trained = holosoma_contract.future_frames(meta)
-+        if trained is not None and tuple(trained) != tuple(int(v) for v in self.fut_offsets):
-+            raise ValueError(f"obs dim {self.obs_dim} maps to offsets {[int(v) for v in self.fut_offsets]} but "
-+                             f"the export was trained on {list(trained)}; refusing to feed frames from other times")
++        if trained is not None and tuple(trained) != FUTURE_OFFSETS:
++            raise ValueError(f"the export was trained on reference frames {list(trained)}, not {list(FUTURE_OFFSETS)}; "
++                             f"refusing to feed frames from other times")
 +        if len(outputs) != 1:
 +            raise ValueError(f"policy has {len(outputs)} outputs, expected 1")
 +        self.out_name = outputs[0]
@@ -826,7 +736,7 @@ index 0000000..c11730a
 +        self.iteration = meta.get("iteration", "?")
 +        print(f"[Policy] Holosoma-Local policy: {Path(policy_path).name} "
 +              f"iteration={self.iteration} obs={self.obs_dim} plant={self.plant} "
-+              f"(sonic_gains={sonic_gains}) fut_offsets={[int(v) for v in self.fut_offsets]} "
++              f"(sonic_gains={sonic_gains}) fut_offsets={list(FUTURE_OFFSETS)} "
 +              f"time_step_input={self.has_time_step} providers={self.session.get_providers()}")
 +
 +    def infer(self, obs: np.ndarray) -> np.ndarray:
@@ -867,7 +777,7 @@ index 0000000..c11730a
 +    state = mj_sim.init_state()
 +    state = mj_sim.reset(state)
 +
-+    obs_builder = HolosomaLocalObsBuilder(ref_traj, policy.hist_frames, policy.fut_offsets)
++    obs_builder = HolosomaLocalObsBuilder(ref_traj)
 +    obs_builder.reset(state.mj_data.qpos[3:7].copy())
 +
 +    def act(step: int, mj_data, last_nn_action: np.ndarray):
@@ -904,34 +814,28 @@ index 0000000..c11730a
 +)
 +
 +
-+def validate(args) -> None:
-+    required_file(args.policy)
-+
-+
 +def build_context(args, xml_path: str) -> Dict:
-+    return {
-+        "args": args,
-+        "xml_path": xml_path,
-+        "policy": HolosomaLocalOnnxPolicy(required_file(args.policy), args.device, args.plant),
-+        "reward_model": load_reward_model(args.rm_checkpoint, args.rm_device),
-+        "load_ref_traj": load_ref_traj,
-+        "simulate": evaluate_single_trajectory,
-+    }
-+
-+
-+evaluate = evaluate_uniform
++    policy = HolosomaLocalOnnxPolicy(required_file(args.policy), args.device, args.plant)
++    return holosoma_rollout.context(args, xml_path, policy, evaluate_single_trajectory)
 diff --git a/src/humantracker/eval/backends/holosoma_rollout.py b/src/humantracker/eval/backends/holosoma_rollout.py
 new file mode 100644
-index 0000000..a1d1103
+index 0000000..5b19d6b
 --- /dev/null
 +++ b/src/humantracker/eval/backends/holosoma_rollout.py
-@@ -0,0 +1,204 @@
-+"""The rollout loop of the Holosoma backends, as in the ``sonic`` backend's ``evaluate_single_trajectory``.
+@@ -0,0 +1,282 @@
++"""What the Holosoma backends share: the module setup, the 0.2 s layout, the ONNX session, the history buffer, the
++heading alignment, the protocol entries other than ``OPTIONS`` / ``build_context``, and the rollout loop.
 +
 +``run_trajectory`` steps a reset ``SonicMjSim`` through one reference trajectory with the backend's policy step and
-+returns the harness's per-trajectory metrics: tracking errors, termination, smoothness, contact consistency and the
-+reward-model score, plus the optional video and rollout export.
++returns the harness's per-trajectory metrics, as in the ``sonic`` backend's ``evaluate_single_trajectory``: tracking
++errors, termination, smoothness, contact consistency and the reward-model score, plus the optional video and rollout
++export.
 +"""
++
++import os
++import sys
++
++os.environ["ORT_LOG_LEVEL"] = "ERROR"
 +
 +from pathlib import Path
 +from typing import Callable, Dict, List, Optional, Tuple
@@ -939,14 +843,26 @@ index 0000000..a1d1103
 +import cv2
 +import mujoco
 +import numpy as np
++import onnxruntime as ort
 +
-+from humantracker.eval.backends.sonic import CTRL_DT, NUM_JOINTS, _quat_to_rotmat
-+from humantracker.eval.core.geometry import render_frame
++ort.set_default_logger_severity(3)
++
++ROOT = Path(__file__).resolve().parents[4]
++
++from humantracker.eval.backends import evaluate_uniform, load_ref_traj
++from humantracker.eval.backends.sonic import (
++    CTRL_DT,
++    NUM_JOINTS,
++    _calc_heading_quat,
++    _calc_heading_quat_inv,
++    _quat_to_rotmat,
++)
++from humantracker.eval.core.geometry import quat_mul, render_frame
 +from humantracker.eval.core.rm_feature_extractor import (
 +    extract_frame_fields,
 +    sequence_features_from_history,
 +)
-+from humantracker.eval.core.rm_scorer import score_reward_model
++from humantracker.eval.core.rm_scorer import load_reward_model, score_reward_model
 +from humantracker.eval.core.rollout_export import save_tool_rollout_npz
 +from humantracker.eval.core.smoothness_metrics import (
 +    compute_contact_consistency_from_height,
@@ -958,6 +874,65 @@ index 0000000..a1d1103
 +    calculate_kpt_mae_error,
 +    calculate_root_tracking_error,
 +)
++# The summary entries of the backend protocol (humantracker.eval.backends.PROTOCOL): the harness's own summaries.
++from humantracker.eval.core.summary import (
++    compute_category_summary,
++    compute_overall_summary,
++    print_category_summary,
++    print_overall_summary,
++)
++from humantracker.eval.paths import required_file
++
++if sys.platform.startswith("linux"):
++    os.environ["MUJOCO_GL"] = "egl"
++
++# The 0.2 s layout of both trackers: nine raw 50 Hz history frames, newest last (the actor gathers its history taps
++# in-graph), and the reference frames at these future offsets.
++HISTORY_FRAMES = 9
++FUTURE_OFFSETS = (0, 2, 4, 6, 8)
++
++evaluate = evaluate_uniform
++
++
++def validate(args) -> None:
++    required_file(args.policy)
++
++
++def context(args, xml_path: str, policy, simulate) -> Dict:
++    """The per-worker context of a backend's ``build_context``."""
++    return {
++        "args": args,
++        "xml_path": xml_path,
++        "policy": policy,
++        "reward_model": load_reward_model(args.rm_checkpoint, args.rm_device),
++        "load_ref_traj": load_ref_traj,
++        "simulate": simulate,
++    }
++
++
++def cpu_session(policy_path: str, device: str) -> ort.InferenceSession:
++    """A one-thread CPU session: parallelism comes from the rollout worker pool."""
++    if device != "cpu":
++        raise ValueError(f"the Holosoma backends are CPU-only, got {device!r}")
++    session_options = ort.SessionOptions()
++    session_options.intra_op_num_threads = 1
++    session_options.inter_op_num_threads = 1
++    return ort.InferenceSession(policy_path, sess_options=session_options, providers=["CPUExecutionProvider"])
++
++
++def heading_delta(base_quat_wxyz: np.ndarray, ref_quat_wxyz: np.ndarray) -> np.ndarray:
++    """The yaw rotation from the reference's first heading to the robot's."""
++    return quat_mul(_calc_heading_quat(base_quat_wxyz), _calc_heading_quat_inv(ref_quat_wxyz))
++
++
++def push(buf: np.ndarray, value: np.ndarray, fill: bool) -> None:
++    """Append ``value`` to a newest-last history buffer, or fill the buffer with it."""
++    if fill:
++        buf[:] = value
++    else:
++        buf[:-1] = buf[1:]
++        buf[-1] = value
++
 +
 +def rot6d(quat_wxyz: np.ndarray) -> np.ndarray:
 +    """First two rotation-matrix columns, row-major (3,2) flatten: the training's 6-D rotation packing."""

@@ -77,7 +77,6 @@ class TrackerMotionCommandBase(MotionCommand):
                 robot_body_names,
                 robot_joint_names,
                 device=self.device,
-                recompute_velocities_from_positions=self.motion_cfg.recompute_velocities_from_positions,
                 load_workers=self.motion_cfg.motion_load_workers,
             )
         return TrackerMotionLoader(
@@ -85,7 +84,6 @@ class TrackerMotionCommandBase(MotionCommand):
             robot_body_names,
             robot_joint_names,
             device=self.device,
-            recompute_velocities_from_positions=self.motion_cfg.recompute_velocities_from_positions,
         )
 
     def reset(self, env_ids: torch.Tensor | None) -> None:

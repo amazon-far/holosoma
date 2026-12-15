@@ -8,16 +8,14 @@ of the bias ramp, an error-process state, and the reference implementation's bia
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 import torch
-from _helpers import odometry_corruption, odometry_env, odometry_term
+from _helpers import odometry_reference_env, odometry_term, patch_sparse_keypoints
 
 from holosoma_tracker.terms import global_odometry
-from holosoma_tracker.terms.global_observation import SparseKeypointTargets
 from holosoma_tracker.terms.odometry import PoseDropoutWindows, crossfade_weight
 from holosoma_tracker.terms.odometry_config import OdometryCrossfade, PoseDropoutModel
 
@@ -28,13 +26,11 @@ CROSSFADE = OdometryCrossfade(iterations=500)
 
 
 def _env(weight: float) -> Any:
-    process = SimpleNamespace(
-        e_pos_w=REF["e_pos_w"], v_hat_w=REF["v_hat_w"], stale=torch.zeros(NUM_ENVS, dtype=torch.bool)
-    )
     windows = PoseDropoutWindows(NUM_ENVS, "cpu", PoseDropoutModel())
-    corruption = odometry_corruption(process, windows, CROSSFADE, weight)
-    corruption.bias.resample(torch.arange(NUM_ENVS), REF["bias_uniforms"])
-    return odometry_env(corruption, REF["body_quat"], REF["elen"])
+    stale = torch.zeros(NUM_ENVS, dtype=torch.bool)
+    return odometry_reference_env(
+        REF, windows, CROSSFADE, weight, stale=stale, episode_length_buf=REF["elen"], bias_uniforms=REF["bias_uniforms"]
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -42,8 +38,7 @@ def _clean_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(global_odometry, "future_root_position_delta", lambda *_: REF["clean_dense"])
     monkeypatch.setattr(global_odometry, "future_root_orientation", lambda *_: REF["clean_ori"])
     monkeypatch.setattr(global_odometry, "base_lin_vel", lambda *_: REF["clean_vel"])
-    monkeypatch.setattr(SparseKeypointTargets, "read", lambda *_, **__: REF["clean_poses"])
-    monkeypatch.setattr(SparseKeypointTargets, "visibility", lambda _: REF["visibility"])
+    patch_sparse_keypoints(monkeypatch, REF["clean_poses"], REF["visibility"])
 
 
 CHANNELS = [

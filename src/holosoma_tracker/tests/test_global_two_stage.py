@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 import torch
-from _helpers import MOTION, bare_global_ppo
+from _helpers import MOTION, bare_global_ppo, config_differences
 
 from holosoma.agents.modules.normalization import EmpiricalNormalization
 from holosoma.config_values.experiment import get_annotated_experiment_config
@@ -24,7 +24,7 @@ from holosoma_tracker.global_checkpoint import expand_pose_validity
 from holosoma_tracker.networks.global_tracker import HolosomaGlobalActor, HolosomaGlobalCritic, HolosomaGlobalPPOActor
 
 TARGETS = "observation.groups.actor_targets.terms."
-# Every leaf stage 2 may change, with the stage-1 -> stage-2 values (None: any; new terms are listed by prefix).
+# Every path stage 2 may change, with the stage-1 -> stage-2 values (None: any change under the path).
 STAGE2_CHANGES = {
     "training.name": ("holosoma_global", "holosoma_global_superodom"),
     "algo.config.transformer.pose_validity_input": (False, True),
@@ -37,14 +37,14 @@ STAGE2_CHANGES = {
     "algo.config.min_critic_learning_rate": (1e-4, 3e-5),
     "algo.config.max_critic_learning_rate": (1e-4, 3e-5),
     "algo.config.desired_kl": (0.01, 9e-4),
-    "observation.groups.actor_obs.terms.obs5_base_lin_vel.": None,
-    f"{TARGETS}obs0b_dense_root_pos.": None,
-    f"{TARGETS}obs0c_dense_root_ori.": None,
-    f"{TARGETS}obs1_sparse_poses.": None,
-    f"{TARGETS}obs4_pose_validity.": None,
-    "randomization.setup_terms.odometry_corruption.": None,
-    "randomization.reset_terms.odometry_corruption.": None,
-    "randomization.step_terms.odometry_corruption.": None,
+    "observation.groups.actor_obs.terms.obs5_base_lin_vel": None,
+    f"{TARGETS}obs0b_dense_root_pos": None,
+    f"{TARGETS}obs0c_dense_root_ori": None,
+    f"{TARGETS}obs1_sparse_poses": None,
+    f"{TARGETS}obs4_pose_validity": None,
+    "randomization.setup_terms.odometry_corruption": None,
+    "randomization.reset_terms.odometry_corruption": None,
+    "randomization.step_terms.odometry_corruption": None,
 }
 
 
@@ -79,16 +79,15 @@ def test_stage1_is_the_final_stage_recipe(stages: tuple[Any, Any]) -> None:
 
 
 def test_stage2_changes_only_its_listed_leaves(stages: tuple[Any, Any]) -> None:
-    a = _flat(stages[0].to_serializable_dict())
-    b = _flat(stages[1].to_serializable_dict())
-    differences = {k: (a.get(k), b.get(k)) for k in set(a) | set(b) if a.get(k) != b.get(k)}
+    configs = [stage.to_serializable_dict() for stage in stages]
+    a, b = (_flat(config) for config in configs)
     unexpected = []
-    for key, values in sorted(differences.items()):
-        match = [p for p in STAGE2_CHANGES if key == p or (p.endswith(".") and key.startswith(p))]
+    for key in config_differences(*configs):
+        match = [p for p in STAGE2_CHANGES if key == p or key.startswith(f"{p}.")]
         if not match:
-            unexpected.append((key, values))
+            unexpected.append(key)
         elif (expected := STAGE2_CHANGES[match[0]]) is not None:
-            assert list(values) == list(expected), key
+            assert [a.get(key), b.get(key)] == list(expected), key
     assert not unexpected, unexpected
     assert b[f"{TARGETS}obs4_pose_validity.func"].endswith(":pose_validity")
     assert b["randomization.setup_terms.odometry_corruption.params.crossfade.iterations"] == 500

@@ -137,8 +137,13 @@ def test_learning_rate_follows_the_schedule_horizon_not_the_run_length() -> None
         for config, horizon in ((_config(), 120000), (short, 100000)):
             long_run.config, long_run.global_step = config, step
             TrackerFastSAC._after_env_step(long_run, torch.ones(2), torch.zeros(2))
-            expected = config.actor_learning_rate * warmup_cosine(step, 1000, horizon, 0.5)
-            assert long_run.actor_optimizer.param_groups[0]["lr"] == pytest.approx(expected, rel=1e-12)
+            factor = warmup_cosine(step, 1000, horizon, 0.5)
+            assert long_run.actor_optimizer.param_groups[0]["lr"] == pytest.approx(
+                config.actor_learning_rate * factor, rel=1e-12
+            )
+            assert long_run.q_optimizer.param_groups[0]["lr"] == pytest.approx(
+                config.critic_learning_rate * factor, rel=1e-12
+            )
 
 
 def test_held_noise_keeps_a_draw_for_its_hold_and_redraws_ended_episodes() -> None:
@@ -206,12 +211,9 @@ def _step_stub(steps: int) -> Any:
     return stub
 
 
-def test_sampler_runs_every_24_env_steps_and_learning_rates_follow_the_global_step() -> None:
+def test_sampler_runs_every_24_env_steps_and_the_return_scale_counts_training_steps() -> None:
     stub = _step_stub(73)
     assert stub.calls == [0, 1, 2]
-    factor = warmup_cosine(72, 1000, 120000, 0.5)
-    assert stub.actor_optimizer.param_groups[0]["lr"] == pytest.approx(_config().actor_learning_rate * factor)
-    assert stub.q_optimizer.param_groups[0]["lr"] == pytest.approx(_config().critic_learning_rate * factor)
     assert int(stub.return_scale.count) == 73 * 2
     stub._training = False
     TrackerFastSAC._after_env_step(stub, torch.ones(2), torch.zeros(2))

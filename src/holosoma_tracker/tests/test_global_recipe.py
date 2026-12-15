@@ -16,7 +16,6 @@ EXP = holosoma_global
 
 def test_the_action_term_drives_explicit_torques() -> None:
     assert EXP.action is not None
-    # Explicit torque: the action term computes the PD torques itself.
     assert native_joint_drive(EXP.action, EXP.robot) is None
 
 

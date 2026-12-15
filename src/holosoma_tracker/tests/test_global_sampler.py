@@ -35,7 +35,7 @@ def _command(lengths: list[int] | torch.Tensor, prior: torch.Tensor | None = Non
         motion_file="", body_name_ref=["pelvis"], body_names_to_track=[], failure_adaptive_sampler=cfg, **schedule
     )
     command.clip_lengths = torch.as_tensor(lengths)
-    command.sampler = FailureAdaptiveSampler.from_config(cfg, command.clip_lengths, device="cpu", motion_prior=prior)
+    command.sampler = FailureAdaptiveSampler(cfg, command.clip_lengths, device="cpu", motion_prior=prior)
     command._sampler_steps = 0
     command.reloads = 0
     command._reload_pool = lambda: setattr(command, "reloads", command.reloads + 1)
@@ -54,7 +54,7 @@ def test_matches_reference_implementation() -> None:
     sampler = _command(ref["motion_lengths"], ref["motion_prior"], active_pool_size=8).sampler
     sampler.set_pool(ref["pool"])
     for motion_ids, frames, failed in zip(
-        ref["record_motion_ids"], ref["record_frames"], ref["record_failed"], strict=False
+        ref["record_motion_ids"], ref["record_frames"], ref["record_failed"], strict=True
     ):
         sampler.record(motion_ids, frames, failed)
     sampler.refresh()

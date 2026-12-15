@@ -5,13 +5,13 @@ from __future__ import annotations
 import hashlib
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
-from typing import Any, Tuple
+from typing import Any
 
 from loguru import logger
 
 # Shader colour inputs to overwrite: OmniPBR (what the importer's mesh converter emits) and UsdPreviewSurface.
 _COLOR_INPUTS = ("inputs:diffuse_color_constant", "inputs:diffuseColor")
-Rgb = Tuple[float, float, float]
+Rgb = tuple[float, float, float]
 
 
 def urdf_visual_color_groups(urdf_path: str) -> dict[str, list[Rgb | None]]:

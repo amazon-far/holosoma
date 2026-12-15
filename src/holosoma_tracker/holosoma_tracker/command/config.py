@@ -23,9 +23,6 @@ LOCOMOTION_RECIPIENT_REGEX = (
 class TrackerMotionConfigBase(MotionConfig):
     """Core motion options plus the loader options of ``TrackerMotionCommandBase``."""
 
-    recompute_velocities_from_positions: bool = False
-    """Recompute joint and body velocities from positions within each source clip."""
-
     motion_load_workers: int | None = None
     """Threads used to load the files of a motion directory. ``None`` divides the node's CPUs among its local ranks
     (4 to 32 per rank); ``1`` loads serially."""
@@ -159,8 +156,7 @@ class GlobalMotionConfig(TrackerMotionConfigBase):
 
     recompute_velocities: bool = False
     """Recompute reference velocities from the (augmented) poses with ``augmentation``'s convention, instead of using
-    the file's. ``recompute_velocities_from_positions`` differentiates at load time with the loader's unfiltered finite
-    differences; with both set, these velocities replace the loader's."""
+    the file's."""
 
 
 __all__ = [

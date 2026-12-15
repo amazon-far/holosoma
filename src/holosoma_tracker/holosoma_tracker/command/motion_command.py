@@ -83,7 +83,7 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
         except Exception as caught:
             error = caught
         distributed.raise_collective_error(error, self.device, "Oversampling spec")
-        self.sampler = FailureAdaptiveSampler.from_config(
+        self.sampler = FailureAdaptiveSampler(
             cfg.failure_adaptive_sampler, self.corpus.motion_lengths, device=self.device, motion_prior=prior
         )
         self._recipients = self.corpus.recipient_mask(cfg.upper_body_replacement_recipient_filename_regex)

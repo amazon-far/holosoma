@@ -21,6 +21,7 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
+from scipy.ndimage import gaussian_filter1d
 
 import holosoma
 from holosoma_tracker.data.motion import (
@@ -36,8 +37,6 @@ from holosoma_tracker.data.motion import (
 )
 
 VELOCITY_CONVENTION = "forward-joint_central-body-linear_forward-body-angular_gaussian-sigma2-radius8_v1"
-GAUSSIAN_SIGMA_FRAMES = 2.0
-GAUSSIAN_RADIUS_FRAMES = 8
 MODEL_RELATIVE_PATH = "data/robots/g1/g1_29dof.xml"
 
 
@@ -116,22 +115,7 @@ class G1Kinematics:
 
 def gaussian_filter_time(values: Array) -> Array:
     """Gaussian filter along axis 0 (sigma 2 frames, radius 8, edge values repeated)."""
-    offsets = np.arange(-GAUSSIAN_RADIUS_FRAMES, GAUSSIAN_RADIUS_FRAMES + 1, dtype=np.float64)
-    kernel = np.exp(-0.5 * (offsets / GAUSSIAN_SIGMA_FRAMES) ** 2)
-    kernel /= kernel.sum()
-    padded = np.concatenate(
-        (
-            np.repeat(values[:1], GAUSSIAN_RADIUS_FRAMES, axis=0),
-            values,
-            np.repeat(values[-1:], GAUSSIAN_RADIUS_FRAMES, axis=0),
-        ),
-        axis=0,
-    )
-    frames = values.shape[0]
-    filtered = np.zeros(values.shape, dtype=np.float64)
-    for index, weight in enumerate(kernel):
-        filtered += weight * padded[index : index + frames]
-    return filtered
+    return np.asarray(gaussian_filter1d(np.asarray(values, dtype=np.float64), 2.0, axis=0, mode="nearest"))
 
 
 def joint_velocity(joint_pos: Array, fps: float) -> Array:

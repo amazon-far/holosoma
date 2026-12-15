@@ -8,16 +8,14 @@ and the corrupted observations the reference implementation computed.
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 import torch
-from _helpers import odometry_corruption, odometry_env, odometry_term
+from _helpers import odometry_reference_env, odometry_term, patch_sparse_keypoints
 
 from holosoma_tracker.terms import global_odometry
-from holosoma_tracker.terms.global_observation import SparseKeypointTargets
 from holosoma_tracker.terms.odometry import PoseDropoutWindows
 from holosoma_tracker.terms.odometry_config import OdometryCrossfade, PoseDropoutModel
 
@@ -27,13 +25,18 @@ NUM_ENVS = REF["active"].shape[0]
 
 
 def _env() -> Any:
-    process = SimpleNamespace(e_pos_w=REF["e_pos_w"], v_hat_w=REF["v_hat_w"], stale=REF["stale"])
     windows = PoseDropoutWindows(NUM_ENVS, "cpu", PoseDropoutModel())
     windows.active, windows.belief = REF["active"].clone(), REF["belief"].clone()
     windows.drift, windows.vel_bias, windows.vel_white = REF["drift"], REF["vel_bias"], REF["vel_white"]
     # Cross-fade complete: the error process only.
-    corruption = odometry_corruption(process, windows, OdometryCrossfade(), 1.0)
-    return odometry_env(corruption, REF["body_quat"], torch.zeros(NUM_ENVS, dtype=torch.long))
+    return odometry_reference_env(
+        REF,
+        windows,
+        OdometryCrossfade(),
+        1.0,
+        stale=REF["stale"],
+        episode_length_buf=torch.zeros(NUM_ENVS, dtype=torch.long),
+    )
 
 
 @pytest.mark.parametrize(
@@ -57,8 +60,7 @@ def test_pose_validity() -> None:
 
 
 def test_sparse_keypoints(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(SparseKeypointTargets, "read", lambda *_, **__: REF["clean_poses"])
-    monkeypatch.setattr(SparseKeypointTargets, "visibility", lambda _: REF["visibility"])
+    patch_sparse_keypoints(monkeypatch, REF["clean_poses"], REF["visibility"])
     env = _env()
     term = odometry_term(global_odometry.OdometrySparseKeypointTargets, env)
     torch.testing.assert_close(term.read(env), REF["sparse_poses"], rtol=1e-5, atol=1e-6)

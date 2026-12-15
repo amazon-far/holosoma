@@ -112,8 +112,8 @@ class PolicyTask(BaseTask):
         if not state:
             return
         for key in TERM_STATE_MANAGERS:
+            manager = getattr(self, f"{key}_manager", None)
             for name, term_state in (state.get(key) or {}).items():
-                manager = getattr(self, f"{key}_manager", None)
                 term = None if manager is None else manager.get_state(name)
                 if term is None or not callable(getattr(term, "load_state_dict", None)):
                     logger.warning(f"Checkpoint has {key} state for unknown term '{name}'; ignoring it.")

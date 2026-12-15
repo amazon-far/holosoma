@@ -10,12 +10,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from _helpers import SHA256, printed, readme_table
+from _helpers import PACKAGE_DIR, SHA256, printed, readme_table
 
-import holosoma_tracker
 from holosoma_tracker.eval.humantracker import aggregate
 
-KIT = Path(holosoma_tracker.__file__).resolve().parent / "eval" / "humantracker"
+KIT = PACKAGE_DIR / "eval" / "humantracker"
 PATCH = KIT / "humantracker_79d637da.patch"
 
 

@@ -109,7 +109,7 @@ def _sparse_term(env: Any) -> SparseKeypointTargets:
     return SparseKeypointTargets(ObsTermCfg(func="unused"), env)
 
 
-def test_sparse_keypoints_match_reference() -> None:
+def test_sparse_keypoints_and_mode_select_match_reference() -> None:
     env, state, reference = _setup()
     term = _sparse_term(env)
     term.visibility()
@@ -120,6 +120,9 @@ def test_sparse_keypoints_match_reference() -> None:
     torch.testing.assert_close(torch.cat((term.read(env), masks), dim=-1), expected, rtol=1e-5, atol=1e-6)
     rows = torch.tensor([1, 4])
     torch.testing.assert_close(term.read(env, rows), expected[rows, :270], rtol=1e-5, atol=1e-6)
+    select = tracking_mode_select(env, "actor_targets", "obs1_sparse_poses")  # dense always on, sparse outside dense
+    assert select[:, 0].tolist() == [1.0] * 6
+    assert select[:, 1].tolist() == [0.0, 1.0, 1.0, 1.0, 0.0, 1.0]
 
 
 def test_tracking_modes_are_redrawn_on_reset() -> None:
@@ -135,17 +138,6 @@ def test_tracking_modes_are_redrawn_on_reset() -> None:
         term.reset(torch.tensor([0]))
         term.visibility()
     torch.testing.assert_close(term.mode_indices[1:], first[1:])
-
-
-def test_mode_select_marks_sparse_modes() -> None:
-    env, state, _ = _setup()
-    term = _sparse_term(env)
-    term.visibility()
-    term.mode_indices[:] = state["mode_indices"]
-    env.observation_manager = SimpleNamespace(get_term=lambda _group, _name: term)
-    select = tracking_mode_select(env, "actor_targets", "obs1_sparse_poses")
-    assert select[:, 0].tolist() == [1.0] * 6
-    assert select[:, 1].tolist() == [0.0, 1.0, 1.0, 1.0, 0.0, 1.0]
 
 
 def test_rejects_invalid_modes() -> None:

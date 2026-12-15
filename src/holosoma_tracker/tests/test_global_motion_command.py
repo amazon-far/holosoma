@@ -88,25 +88,25 @@ def test_time_warp_stays_inside_the_clip_and_respects_the_mask() -> None:
     assert command.time_steps.tolist() == [10, 3]  # clamped to the last frame (9), then advanced once
 
 
-def test_restart_near_failure_backs_off_on_the_failed_clip() -> None:
-    command = _command(num_envs=3, restart_near_failure_prob=1.0, restart_near_failure_backoff_frames=5)
+@pytest.mark.parametrize(
+    ("motion_cfg", "motion_ids", "time_steps"),
+    [
+        # 12 - 5 is clamped to the clip start (10).
+        ({"restart_near_failure_prob": 1.0, "restart_near_failure_backoff_frames": 5}, [1, 0, 1], [23, 4, 10]),
+        ({}, [0, 0, 0], [4, 4, 4]),  # off by default
+    ],
+    ids=["backs_off_on_the_failed_clip", "off_by_default"],
+)
+def test_restart_near_failure(motion_cfg: dict[str, Any], motion_ids: list[int], time_steps: list[int]) -> None:
+    command = _command(num_envs=3, **motion_cfg)
     command._failed_env_ids = torch.tensor([0, 2])
     command._failed_motion_ids = torch.tensor([1, 1])
     command._failed_time_steps = torch.tensor([28, 12])
     command.motion_ids[:] = 0
     command.time_steps[:] = 4
     command._restart_near_failures()
-    assert command.motion_ids.tolist() == [1, 0, 1]
-    assert command.time_steps.tolist() == [23, 4, 10]  # 12 - 5 is clamped to the clip start (10)
-
-
-def test_restart_near_failure_is_off_by_default() -> None:
-    command = _command(num_envs=1)
-    command._failed_env_ids = torch.tensor([0])
-    command._failed_motion_ids = torch.tensor([1])
-    command._failed_time_steps = torch.tensor([28])
-    command._restart_near_failures()
-    assert command.time_steps.tolist() == [0]
+    assert command.motion_ids.tolist() == motion_ids
+    assert command.time_steps.tolist() == time_steps
 
 
 def test_freeze_frames_hold_the_reference_and_restore_on_redraw() -> None:

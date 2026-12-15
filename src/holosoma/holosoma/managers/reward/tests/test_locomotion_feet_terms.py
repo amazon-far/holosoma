@@ -8,15 +8,12 @@ from typing import Any
 
 import pytest
 
-from holosoma.managers.observation.terms.locomotion import gravity_vector
 from holosoma.managers.reward.terms.locomotion import (
     feet_phase,
-    limits_dof_pos,
     penalty_close_feet_xy,
     penalty_feet_ori,
     penalty_stumble,
 )
-from holosoma.utils.rotations import quat_rotate_inverse
 from holosoma.utils.safe_torch_import import torch
 
 pytestmark = pytest.mark.no_sim
@@ -82,11 +79,17 @@ def _env() -> Any:
     return _StubEnv()
 
 
+@pytest.mark.parametrize(
+    ("sole_axes", "expected"),
+    [((0, 1), lambda n: [0.0, 1.0, n, 0.0, 0.0]), ((0, 2), lambda n: [n, n - 1.0, 0.0, n, n])],
+    ids=["sole-xy", "sole-xz"],
+)
 @pytest.mark.parametrize("feet", [["#feet"], ["#feet4"]], ids=["two-feet", "four-feet"])
-def test_penalty_feet_ori_sums_selected_foot_tilts(feet: list[str]) -> None:
+def test_penalty_feet_ori_sums_selected_foot_tilts(feet: list[str], sole_axes: tuple[int, int], expected: Any) -> None:
     env = _env()
     indices = FEET_BY_SPEC[tuple(feet)]
-    # Every unselected body tilts 90 degrees. Only selected feet contribute.
+    # Every unselected body tilts 90 degrees about x. Only selected feet contribute: a flat foot's gravity is all on
+    # its z axis, a foot turned 90 degrees about x has it all on its y axis.
     quarter_turn = torch.tensor([2**-0.5, 0.0, 0.0, 2**-0.5])
     env.simulator.rigid_body_quat_w[:] = quarter_turn
     env.simulator.rigid_body_quat_w[:, indices] = torch.tensor([0.0, 0.0, 0.0, 1.0])
@@ -94,23 +97,10 @@ def test_penalty_feet_ori_sums_selected_foot_tilts(feet: list[str]) -> None:
     env.simulator.rigid_body_quat_w[2, indices] = quarter_turn
     env.simulator.rigid_body_quat_w[4, indices[0]] = torch.tensor([0.0, 0.0, 2**-0.5, 2**-0.5])
 
-    out = penalty_feet_ori(env, feet=feet)
+    out = penalty_feet_ori(env, feet=feet, sole_axes=sole_axes)
 
     assert env.resolve_calls == [tuple(feet)]
-    torch.testing.assert_close(out, torch.tensor([0.0, 1.0, float(len(indices)), 0.0, 0.0]))
-
-
-def test_penalty_feet_ori_sole_axes_selects_the_projected_components() -> None:
-    env = _env()
-    quats = env.simulator.rigid_body_quat_w[:, [2, 5]].reshape(-1, 4)
-    gravity = gravity_vector(env).unsqueeze(1).expand(-1, 2, -1).reshape(-1, 3)
-    foot_gravity = quat_rotate_inverse(quats, gravity, w_last=True).reshape(NUM_ENVS, 2, 3)
-    expected = torch.sum(torch.sum(torch.square(foot_gravity[..., [0, 2]]), dim=-1) ** 0.5, dim=1)
-
-    out = penalty_feet_ori(env, sole_axes=(0, 2))
-
-    assert torch.allclose(out, expected, atol=1e-6)
-    assert not torch.allclose(out, penalty_feet_ori(env))  # the default (0, 1) projection differs
+    torch.testing.assert_close(out, torch.tensor(expected(float(len(indices)))))
 
 
 @pytest.mark.parametrize("sole_axes", [(0, 0), (0,), (0, 3), (1, 2, 0), (0.5, 1.5), ("0", "2"), (True, 2)])
@@ -187,22 +177,3 @@ def test_feet_phase_shape_mismatch_names_the_feet_height_tag(feet_shape: tuple[i
 
     with pytest.raises(ValueError, match=r"'feet_height' body tag.*TerrainTermCfg\.feet_height_bodies"):
         feet_phase(env)
-
-
-def test_limits_dof_pos_reads_dof_pos_limits() -> None:
-    # Derive the reward interval from the simulator's hard position limits.
-    env = _env()
-    limits = env.simulator.dof_pos_limits
-    soft = 0.9
-
-    out = limits_dof_pos(env, soft_dof_pos_limit=soft)
-
-    mid = (limits[:, 0] + limits[:, 1]) / 2
-    half = 0.5 * (limits[:, 1] - limits[:, 0]) * soft
-    lower, upper = mid - half, mid + half
-    excess = (lower - env.simulator.dof_pos).clip(min=0.0) + (env.simulator.dof_pos - upper).clip(min=0.0)
-    assert torch.allclose(out, excess.sum(dim=1))
-    assert (out > 0).any(), "test data should put some DOFs outside the soft range"
-    capped = limits_dof_pos(env, soft_dof_pos_limit=soft, max_excess=0.5)
-    assert torch.allclose(capped, excess.clamp(max=0.5).sum(dim=1))
-    assert (excess > 0.5).any(), "test data should put some DOFs more than max_excess outside the soft range"

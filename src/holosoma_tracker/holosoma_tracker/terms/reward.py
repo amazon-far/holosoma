@@ -107,11 +107,8 @@ def penalty_joint_acc_ankles(env: Any, max_abs_acceleration: float | None = None
 
 
 class UndesiredContactsRecentSubsteps(UndesiredContacts):
-    """``UndesiredContacts`` over the last ``substeps`` physics substeps of the control step only.
-
-    The trackers trained with a contact sensor that kept the three most recent physics steps of each 200 Hz / 50 Hz
-    control step; core records all of them.
-    """
+    """``UndesiredContacts`` over the last ``substeps`` physics substeps of the control step only: it matches a contact
+    sensor that keeps only those substeps of each control step."""
 
     def __init__(self, cfg: RewardTermCfg, env: Any) -> None:
         super().__init__(cfg, env)

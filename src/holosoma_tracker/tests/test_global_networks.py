@@ -106,17 +106,11 @@ def test_aux_losses_only_on_request() -> None:
     sum(losses.values()).backward()
     assert actor.actor_module.recon_head[-1].weight.grad is not None
 
-
-def test_dense_rows_have_zero_alignment_loss() -> None:
-    _, losses = _network().forward_with_aux(_observation(4, sparse=False))
-    assert losses["dense_sparse_latent"].item() == 0.0
-
-
-def test_forward_with_aux_returns_the_forward_actions() -> None:
     network = _network().eval()
-    obs = _observation(3, sparse=True)
     actions, _ = network.forward_with_aux(obs)
     torch.testing.assert_close(actions, network(obs), rtol=0.0, atol=0.0)
+    _, dense_losses = network.forward_with_aux(_observation(4, sparse=False))
+    assert dense_losses["dense_sparse_latent"].item() == 0.0  # dense rows have no alignment loss
 
 
 def test_pose_validity_flag_starts_neutral_and_conditions_every_token() -> None:

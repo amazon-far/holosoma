@@ -11,15 +11,11 @@ import math
 from collections.abc import Iterable
 
 
-def close(got: float, want: float, rel: float) -> bool:
-    return math.isclose(got, want, rel_tol=rel, abs_tol=rel)
-
-
 def compare_cells(cells: Iterable[tuple[str, float, float, float]], rel: float) -> tuple[str, list[str]]:
     """``(verdict, differences)`` over ``(name, measured, expected, printed precision)`` cells."""
     exact, table, notes = True, True, []
     for name, got, want, precision in cells:
-        exact &= close(got, want, rel)
+        exact &= math.isclose(got, want, rel_tol=rel, abs_tol=rel)
         if abs(got - want) > precision + 1e-12:
             table = False
             notes.append(f"{name}: {got:.4f} vs {want:.4f}")

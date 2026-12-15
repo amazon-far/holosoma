@@ -338,6 +338,12 @@ def _verify_one(job: tuple[Path, ClipRecord, str]) -> str | None:
     return None
 
 
+def _fingerprint_problem(summary: dict[str, Any], model_path: Path | None) -> str | None:
+    if cached_kinematics(model_path).fingerprint == summary["kinematics"]["fingerprint"]:
+        return None
+    return "The G1 model's kinematic fingerprint differs from the one the release was built with"
+
+
 def verify(release: Path, *, workers: int = 1, model_path: Path | None = None) -> dict[str, Any]:
     """Check hashes, shapes and totals of a release directory; raises with every problem found."""
     summary, records = read_release(release)
@@ -359,11 +365,8 @@ def verify(release: Path, *, workers: int = 1, model_path: Path | None = None) -
     included = json.loads((release / SOURCES_PATH.name).read_text(encoding="utf-8"))["sources"]
     if sorted(included) != sorted(summary["sources"]):
         problems.append(f"{SOURCES_PATH.name}: sources differ from the catalog")
-    if (
-        summary["format"] == "compact"
-        and cached_kinematics(model_path).fingerprint != summary["kinematics"]["fingerprint"]
-    ):
-        problems.append("The G1 model's kinematic fingerprint differs from the one the release was built with")
+    if summary["format"] == "compact" and (problem := _fingerprint_problem(summary, model_path)):
+        problems.append(problem)
     if problems:
         shown = "\n  ".join(problems[:50])
         raise RuntimeError(f"{len(problems)} problems in {release}:\n  {shown}")
@@ -395,8 +398,8 @@ def expand_release(
         raise RuntimeError(f"{release} is a {summary['format']} release; its clips are already Holosoma motions")
     if not summary.get("clip_files", True):
         raise RuntimeError(f"{release} carries hashes only; rebuild the clips from their sources first")
-    if cached_kinematics(model_path).fingerprint != summary["kinematics"]["fingerprint"]:
-        raise RuntimeError("The G1 model's kinematic fingerprint differs from the one the release was built with")
+    if problem := _fingerprint_problem(summary, model_path):
+        raise RuntimeError(problem)
     by_id = {record.clip_id: record for record in records}
     if clip_ids is not None:
         missing = sorted(set(clip_ids) - set(by_id))

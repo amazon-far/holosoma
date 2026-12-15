@@ -232,8 +232,7 @@ def build_robot_articulation_cfg(
         usd_conversion_dir = os.path.join(os.path.dirname(full_urdf_path), f"converted_rank{local_rank}")
 
         spawn = sim_utils.UrdfFileCfg(
-            # IsaacLab's URDF spawn plus the URDF visual colours on the converted meshes (the importer leaves
-            # STL visuals white); wrapped with ``clone`` like the stock spawner so env cloning still works.
+            # The URDF importer leaves STL visuals white.
             func=clone(
                 spawn_from_urdf_keeping_inertial_links
                 if robot_asset_cfg.keep_inertial_fixed_links

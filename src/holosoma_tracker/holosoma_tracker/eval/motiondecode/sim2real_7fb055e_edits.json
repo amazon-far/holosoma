@@ -50,9 +50,7 @@
      "at": 55,
      "delete": 0,
      "insert": [
-      "# MotionDecode's published failure rule is the 0.30 m pelvis-height error ALONE. This harness",
-      "# additionally terminates on a pelvis gravity-z mismatch > 0.8 (\"anchor_ori\"), which is not part",
-      "# of that rule. Set WBT_MD_ORI_TERMINATION=0 to score under MotionDecode's criterion only.",
+      "# WBT_MD_ORI_TERMINATION=0 drops the gravity-z termination: MotionDecode's failure rule is pelvis-height error only.",
       "ORI_TERMINATION_ENABLED = os.environ.get(\"WBT_MD_ORI_TERMINATION\", \"1\") != \"0\"",
       "ANCHOR_ORI_GRAVITY_Z_THRESHOLD = 0.8"
      ]
@@ -83,7 +81,7 @@
      ]
     }
    ],
-   "sha256_after": "5fe11d02fda83aa10f099f3854314c7a0818a121e3e579d7b26e9612fdccd31a"
+   "sha256_after": "968e2dc9222aa23e69834a2554d70b7ea45e88606cf2b3bd58eb8b29786d7369"
   },
   "scripts/tracking_experiment/run_tracking_metrics_eval.py": {
    "sha256_before": "6825aa8c4e60fd661893f62d4fddd8ae87685929bbe6829634615c949ca9b124",
@@ -604,8 +602,7 @@
     "            raise ValueError(f\"encoder_index must have 3 entries, got {self._encoder_index.shape}\")",
     "        self._reserved_zero = np.zeros(_RESERVED_ZERO_DIM, dtype=np.float32)",
     "        # Layout closure: 93 proprio dims per history frame, (29 pos + 29 vel + 6 anchor-ori) per future frame, the",
-    "        # fixed reserved zeros and the encoder one-hot. 9/5 frames -> 2267 (0.2 s horizon: the history buffers 9",
-    "        # frames at 50 Hz and the actor strides to 5 frames @25 Hz in-graph; the targets are offsets 0,2,4,6,8).",
+    "        # fixed reserved zeros and the encoder one-hot: 9 history and 5 future frames give 2267.",
     "        self._expected_dim = (",
     "            93 * len(list(history_steps)) + 64 * len(list(future_steps)) + _RESERVED_ZERO_DIM + 3",
     "        )",
@@ -652,7 +649,7 @@
     "    def compute(self) -> np.ndarray:",
     "        return np.zeros((1, self.dim), dtype=np.float32)"
    ],
-   "sha256_after": "4ded7d14ff359576b435151e695d6be7a8509f219460117aab80a5a58a4b48c8"
+   "sha256_after": "3d63d5c145f68f26f2ff7d8c8fc8beb4e5816cb55254de3eb605e6347faccda7"
   },
   "sim2real/sim_env/integrated_sim2sim.py": {
    "sha256_before": "4b1ca72a1737e175fa715f0c8b030b250ffd9c46d3ca148fea5147ce961ea66b",

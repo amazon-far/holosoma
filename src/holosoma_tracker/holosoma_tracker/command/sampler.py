@@ -33,13 +33,9 @@ class FailureAdaptiveSampler:
 
     def __init__(
         self,
+        config: FailureAdaptiveSamplerConfig,
         motion_lengths: torch.Tensor,
         *,
-        bin_size_frames: int,
-        uniform_ratio: float,
-        failure_rate_max_over_mean: float,
-        initial_count: float,
-        pre_failure_window_frames: int,
         device: str | torch.device,
         motion_prior: torch.Tensor | None = None,
     ) -> None:
@@ -55,11 +51,11 @@ class FailureAdaptiveSampler:
         self.device = device
         self.motion_lengths = lengths
         self.num_motions = int(lengths.numel())
-        self.bin_size_frames = int(bin_size_frames)
-        self.uniform_ratio = float(uniform_ratio)
-        self.failure_rate_max_over_mean = float(failure_rate_max_over_mean)
-        self.initial_count = float(initial_count)
-        self.pre_failure_window_frames = int(pre_failure_window_frames)
+        self.bin_size_frames = int(config.bin_size_frames)
+        self.uniform_ratio = float(config.uniform_ratio)
+        self.failure_rate_max_over_mean = float(config.failure_rate_max_over_mean)
+        self.initial_count = float(config.initial_count)
+        self.pre_failure_window_frames = int(config.pre_failure_window_frames)
         self.motion_prior = motion_prior
 
         # Flat bin layout over all clips.
@@ -129,26 +125,6 @@ class FailureAdaptiveSampler:
         scores = self.motion_lengths.float() / self.bins_per_motion.float()
         probabilities = scores / scores.sum() * self.motion_prior
         return probabilities / probabilities.sum()
-
-    @classmethod
-    def from_config(
-        cls,
-        config: FailureAdaptiveSamplerConfig,
-        motion_lengths: torch.Tensor,
-        *,
-        device: str | torch.device,
-        motion_prior: torch.Tensor | None = None,
-    ) -> FailureAdaptiveSampler:
-        return cls(
-            motion_lengths,
-            bin_size_frames=config.bin_size_frames,
-            uniform_ratio=config.uniform_ratio,
-            failure_rate_max_over_mean=config.failure_rate_max_over_mean,
-            initial_count=config.initial_count,
-            pre_failure_window_frames=config.pre_failure_window_frames,
-            device=device,
-            motion_prior=motion_prior,
-        )
 
     def draw_pool(self, size: int, probabilities: torch.Tensor | None = None) -> torch.Tensor:
         """A pool of ``size`` clips: every clip if the corpus has no more, else ``draw_clips(size, probabilities)``."""

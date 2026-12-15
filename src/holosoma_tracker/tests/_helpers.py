@@ -68,7 +68,7 @@ def failure_adaptive_sampler(
 ) -> FailureAdaptiveSampler:
     """A ``FailureAdaptiveSampler`` over clips of ``lengths`` frames (``FailureAdaptiveSamplerConfig(**overrides)``)."""
     config = FailureAdaptiveSamplerConfig(**overrides)
-    return FailureAdaptiveSampler.from_config(config, torch.as_tensor(lengths), device="cpu", motion_prior=motion_prior)
+    return FailureAdaptiveSampler(config, torch.as_tensor(lengths), device="cpu", motion_prior=motion_prior)
 
 
 class _OdometryCommand(MotionCommand):
@@ -119,7 +119,34 @@ def odometry_term(cls: Any, env: Any) -> Any:
     return term
 
 
-EVAL_README = Path(holosoma_tracker.__file__).resolve().parent / "eval" / "README.md"
+def odometry_reference_env(
+    ref: dict[str, torch.Tensor],
+    windows: Any,
+    crossfade: Any,
+    fade_weight: float,
+    *,
+    stale: torch.Tensor,
+    episode_length_buf: torch.Tensor,
+    bias_uniforms: torch.Tensor | None = None,
+) -> Any:
+    """``odometry_env`` on the error state and robot pose of an odometry reference fixture ``ref``, with the biases
+    drawn from ``bias_uniforms`` if given."""
+    process = SimpleNamespace(e_pos_w=ref["e_pos_w"], v_hat_w=ref["v_hat_w"], stale=stale)
+    corruption = odometry_corruption(process, windows, crossfade, fade_weight)
+    if bias_uniforms is not None:
+        corruption.bias.resample(torch.arange(int(stale.shape[0])), bias_uniforms)
+    return odometry_env(corruption, ref["body_quat"], episode_length_buf)
+
+
+def patch_sparse_keypoints(monkeypatch: Any, poses: torch.Tensor, visibility: torch.Tensor) -> None:
+    """Make ``SparseKeypointTargets`` read ``poses`` with ``visibility``: the clean key-point input of the odometry
+    reference tests."""
+    monkeypatch.setattr(SparseKeypointTargets, "read", lambda *_, **__: poses)
+    monkeypatch.setattr(SparseKeypointTargets, "visibility", lambda _: visibility)
+
+
+PACKAGE_DIR = Path(holosoma_tracker.__file__).resolve().parent
+EVAL_README = PACKAGE_DIR / "eval" / "README.md"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 CONTRACT_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "holosoma_local_actor_contract.json"
 
@@ -149,13 +176,16 @@ __all__ = [
     "CONTRACT_FIXTURE",
     "EVAL_README",
     "MOTION",
+    "PACKAGE_DIR",
     "SHA256",
     "bare_global_ppo",
     "config_differences",
     "failure_adaptive_sampler",
     "odometry_corruption",
     "odometry_env",
+    "odometry_reference_env",
     "odometry_term",
+    "patch_sparse_keypoints",
     "printed",
     "readme_table",
     "yaw_pitch_quaternions",

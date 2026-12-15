@@ -44,7 +44,6 @@ def test_a_frame_without_resets_resets_every_manager_unless_turned_off(every_fra
     calls.clear()
     PolicyTask._reset_task_managers(task, torch.tensor([1]))
     assert calls == ["reward", *managers]
-    assert task.extras["time_outs"] is task.time_out_buf
 
 
 def test_command_and_randomization_terms_checkpoint_their_state() -> None:

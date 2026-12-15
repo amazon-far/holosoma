@@ -105,7 +105,7 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
         self.corpus = MotionCorpus.scan(cfg.motion_dir, "", expected_fps=env_fps, device=self.device)
         self._validate_corpus(robot_body_names, robot_joint_names)
         self.clip_lengths = self.corpus.motion_lengths
-        self.sampler = FailureAdaptiveSampler.from_config(
+        self.sampler = FailureAdaptiveSampler(
             cfg.failure_adaptive_sampler,
             self.clip_lengths,
             device=self.device,
@@ -152,7 +152,6 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
             body_names,
             joint_names,
             device=self.device,
-            recompute_velocities_from_positions=self.motion_cfg.recompute_velocities_from_positions,
             load_workers=self.motion_cfg.motion_load_workers,
         )
 

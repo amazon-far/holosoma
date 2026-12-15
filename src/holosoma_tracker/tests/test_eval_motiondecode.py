@@ -18,13 +18,11 @@ from typing import Any
 import pytest
 import yaml
 from _contract import write_tracker_onnx
-from _helpers import CONTRACT_FIXTURE, SHA256, printed, readme_table
+from _helpers import CONTRACT_FIXTURE, PACKAGE_DIR, SHA256, printed, readme_table
 
-import holosoma_tracker
 from holosoma_tracker import fetch_checkpoints
 from holosoma_tracker.eval.motiondecode import apply_harness_edits, fetch, score, stage_policies
 
-PACKAGE_DIR = Path(holosoma_tracker.__file__).resolve().parent
 KIT = PACKAGE_DIR / "eval" / "motiondecode"
 SPLIT_SIZES = {"locomotion": 80, "manipulation": 48, "ground": 60, "dance": 40}
 

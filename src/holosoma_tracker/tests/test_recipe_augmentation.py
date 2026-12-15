@@ -114,7 +114,7 @@ def test_freeze_frames_holds_a_pose_to_the_clip_end() -> None:
     clips._joint_pos[:, 0] = torch.arange(40, dtype=torch.float32)
     np.random.seed(0)
     frozen = freeze_frames(clips, 1.0)
-    for start, frame in zip((0, 20), frozen, strict=False):
+    for start, frame in zip((0, 20), frozen, strict=True):
         assert frame is not None
         held = clips._joint_pos[start + frame : start + 20, 0]
         assert torch.all(held == float(start + frame))

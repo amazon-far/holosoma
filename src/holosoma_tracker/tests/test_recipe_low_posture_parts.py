@@ -32,6 +32,8 @@ from holosoma_tracker.terms.reward import (
 )
 
 URDF = resolve_asset_path(g1_29dof_model15.asset.urdf_file, g1_29dof_model15.asset.asset_root)
+BODIES = len(G1_MODEL15_BODY_NAMES)
+PELVIS = G1_MODEL15_BODY_NAMES.index("pelvis")
 
 # ------------------------------------------------------------------------------------------------------ presets
 
@@ -79,14 +81,13 @@ def test_no_penalized_body_has_a_mesh_collider() -> None:
 def _contact_env(body_z: torch.Tensor, forces: torch.Tensor) -> SimpleNamespace:
     """Two environments on one 2-frame clip of the G1 bodies: the reference's bodies at heights ``body_z`` (frames,
     bodies) with identity orientations, and ``forces`` (envs, substeps, bodies, 3) recorded this control step."""
-    bodies = len(G1_MODEL15_BODY_NAMES)
     command = MotionCommand.__new__(MotionCommand)
-    position = torch.zeros(body_z.shape[0], bodies, 3)
+    position = torch.zeros(body_z.shape[0], BODIES, 3)
     position[..., 2] = body_z
-    quat = torch.zeros(body_z.shape[0], bodies, 4)
+    quat = torch.zeros(body_z.shape[0], BODIES, 4)
     quat[..., 3] = 1.0
     command.motion = cast(
-        "Any", SimpleNamespace(_body_pos_w=position, _body_quat_w=quat, _body_indexes=torch.arange(bodies))
+        "Any", SimpleNamespace(_body_pos_w=position, _body_quat_w=quat, _body_indexes=torch.arange(BODIES))
     )
     command.time_steps = torch.tensor([0, 1])
     return SimpleNamespace(
@@ -114,13 +115,11 @@ def _cfg(func: str, **params: Any) -> RewardTermCfg:
 
 
 def test_a_contact_the_reference_itself_makes_is_not_penalized() -> None:
-    bodies = len(G1_MODEL15_BODY_NAMES)
-    pelvis = G1_MODEL15_BODY_NAMES.index("pelvis")
     knee = G1_MODEL15_BODY_NAMES.index("left_knee_link")
-    body_z = torch.full((2, bodies), 1.0)
-    body_z[1, pelvis] = 0.0  # frame 1: the reference sits, its pelvis sphere well below the contact margin
-    forces = torch.zeros(2, 4, bodies, 3)
-    forces[:, -1, pelvis, 2] = 50.0  # both environments: pelvis contact
+    body_z = torch.full((2, BODIES), 1.0)
+    body_z[1, PELVIS] = 0.0  # frame 1: the reference sits, its pelvis sphere well below the contact margin
+    forces = torch.zeros(2, 4, BODIES, 3)
+    forces[:, -1, PELVIS, 2] = 50.0  # both environments: pelvis contact
     forces[:, -1, knee, 2] = 50.0  # and a knee contact the reference does not make
     env = _contact_env(body_z, forces)
     plain = UndesiredContactsRecentSubsteps(_cfg("plain"), env)
@@ -133,17 +132,14 @@ def test_a_contact_the_reference_itself_makes_is_not_penalized() -> None:
 
 
 def test_contacts_older_than_the_last_substeps_are_not_counted() -> None:
-    bodies = len(G1_MODEL15_BODY_NAMES)
-    pelvis = G1_MODEL15_BODY_NAMES.index("pelvis")
-    forces = torch.zeros(2, 4, bodies, 3)
-    forces[:, 0, pelvis, 2] = 50.0
-    env = _contact_env(torch.full((2, bodies), 1.0), forces)
+    forces = torch.zeros(2, 4, BODIES, 3)
+    forces[:, 0, PELVIS, 2] = 50.0
+    env = _contact_env(torch.full((2, BODIES), 1.0), forces)
     assert ReferenceAwareUndesiredContacts(_cfg("aware"), env)(env).tolist() == [0, 0]
 
 
 def test_a_parameter_the_term_does_not_read_is_rejected() -> None:
-    bodies = len(G1_MODEL15_BODY_NAMES)
-    env = _contact_env(torch.full((2, bodies), 1.0), torch.zeros(2, 4, bodies, 3))
+    env = _contact_env(torch.full((2, BODIES), 1.0), torch.zeros(2, 4, BODIES, 3))
     with pytest.raises(ValueError, match=r"unknown parameters \['contact_margin_v0'\]"):
         ReferenceAwareUndesiredContacts(_cfg("aware", contact_margin_v0=0.02), env)
 

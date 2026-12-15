@@ -13,6 +13,8 @@ pytest.importorskip("mujoco", reason="the corpus tools need MuJoCo (holosoma-tra
 from holosoma_tracker.data import cli, kinematics, motion, rebuild
 from holosoma_tracker.data.corpus import SOURCES_PATH, ClipRecord, load_sources, read_catalog, read_clip_list
 
+G1 = kinematics.G1Kinematics()
+
 
 def _qpos(frames: int, seed: int, fps: float) -> motion.Array:
     rng = np.random.default_rng(seed)
@@ -24,6 +26,10 @@ def _qpos(frames: int, seed: int, fps: float) -> motion.Array:
     qpos[:, 3:7] = 1.01 * quaternions  # and a norm it must restore
     qpos[:, 7:] = 0.2 * np.sin(2 * np.pi * 0.5 * time[:, None] + rng.uniform(0, 2 * np.pi, len(motion.JOINT_NAMES)))
     return qpos
+
+
+def _training_arrays(seed: int, frames: int = 40, name: str = "x") -> dict[str, motion.Array]:
+    return rebuild.qpos_training_arrays(_qpos(frames, seed, 50.0), source_fps=50.0, qpos_slice=0, model=G1, name=name)
 
 
 def _retargeted_snapshot(root: Path, fps: float, clips: dict[str, int]) -> None:
@@ -61,7 +67,7 @@ def test_qpos_rebuild_writes_training_clips_and_compares_them_with_the_catalog(t
     root = arrays["joint_pos"][:, 3:7].astype(np.float64)
     np.testing.assert_allclose(np.linalg.norm(root, axis=-1), 1.0, atol=1e-6)
     assert np.all(np.sum(root[1:] * root[:-1], axis=-1) > 0), "the root quaternion is sign-continuous"
-    positions, _ = kinematics.G1Kinematics().forward(arrays["joint_pos"])
+    positions, _ = G1.forward(arrays["joint_pos"])
     np.testing.assert_allclose(positions, arrays["body_pos_w"], atol=1e-5)
     np.testing.assert_allclose(
         arrays["body_lin_vel_w"],
@@ -119,12 +125,10 @@ def test_rebuild_inputs_follow_the_source_spec(tmp_path: Path) -> None:
 
 def test_qpos_rebuild_keeps_the_robot_columns(tmp_path: Path) -> None:
     qpos = np.concatenate((_qpos(30, 3, 30.0), np.ones((30, 7))), axis=1)
-    arrays = rebuild.qpos_training_arrays(
-        qpos, source_fps=30.0, qpos_slice=36, model=kinematics.G1Kinematics(), name="o"
-    )
+    arrays = rebuild.qpos_training_arrays(qpos, source_fps=30.0, qpos_slice=36, model=G1, name="o")
     assert arrays["joint_pos"].shape == (50, motion.QPOS_DIMS)
     with pytest.raises(RuntimeError, match="qpos must be finite"):
-        rebuild.qpos_training_arrays(qpos, source_fps=30.0, qpos_slice=0, model=kinematics.G1Kinematics(), name="x")
+        rebuild.qpos_training_arrays(qpos, source_fps=30.0, qpos_slice=0, model=G1, name="x")
 
 
 def test_groot_release_rebuild_packs_the_release_kinematics(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -182,9 +186,7 @@ def test_retargeted_hiphi_clips_are_hashed_and_compared(tmp_path: Path) -> None:
     soma_clip = "Body_movement-kneel_0037"  # in hiphi_soma_clips.txt: a fallback-solver clip, not rebuilt
     removed_clip = "Gesture-wave_0003"
     for seed, name in enumerate(("Gesture-wave_0001", "Gesture-wave_0001__mirror", soma_clip, removed_clip)):
-        arrays = rebuild.qpos_training_arrays(
-            _qpos(40, seed, 50.0), source_fps=50.0, qpos_slice=0, model=kinematics.G1Kinematics(), name=name
-        )
+        arrays = _training_arrays(seed, name=name)
         np.savez_compressed(clips / f"{name}.npz", **arrays)
     (clips / "rejected").mkdir()
     np.savez_compressed(clips / "rejected" / "Gesture-wave_0002.npz", **arrays)
@@ -204,9 +206,7 @@ def test_retargeted_hiphi_clips_are_hashed_and_compared(tmp_path: Path) -> None:
     cli.main([*args, "--output", str(tmp_path / "second")])
     summary = json.loads((tmp_path / "second" / "rebuild.json").read_text())
     assert summary["catalog"] == {"match": 1, "within tolerance": 1}
-    other = rebuild.qpos_training_arrays(
-        _qpos(40, 9, 50.0), source_fps=50.0, qpos_slice=0, model=kinematics.G1Kinematics(), name="other"
-    )
+    other = _training_arrays(9, name="other")
     np.savez_compressed(clips / "Gesture-wave_0001.npz", **other)
     with pytest.raises(SystemExit, match="1 rebuilt clips differ"):
         cli.main([*args, "--output", str(tmp_path / "third")])
@@ -256,11 +256,8 @@ def test_rebuild_specs_pin_every_rebuildable_source() -> None:
 
 
 def test_listed_differences_do_not_fail_the_rebuild(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    model = kinematics.G1Kinematics()
-
     def write_clip(path: Path, seed: int) -> None:
-        qpos = _qpos(60, seed, 50.0)
-        arrays = rebuild.qpos_training_arrays(qpos, source_fps=50.0, qpos_slice=0, model=model, name="x")
+        arrays = _training_arrays(seed, frames=60)
         motion.write_atomic(path, motion.npz_bytes({key: arrays[key] for key in motion.DENSE_KEYS}))
 
     clips = tmp_path / "hiphi_g1"

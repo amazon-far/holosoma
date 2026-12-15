@@ -15,7 +15,7 @@ from holosoma.utils.sampler import STAGE_RESET, STAGE_STEP, TermSampler
 from holosoma_tracker.config_values.recipe import holosoma_local_action, holosoma_local_randomization
 from holosoma_tracker.config_values.robot import G1_MODEL15_DOF_NAMES, g1_29dof_model15, g1_29dof_model15_controller
 from holosoma_tracker.robots import g1_model15
-from holosoma_tracker.terms.observation import constant, future_frame_indices, reserved_zeros
+from holosoma_tracker.terms.observation import future_frame_indices
 from holosoma_tracker.terms.randomization import (
     REFERENCE_PITCH_BIAS_TERM,
     ReferencePitchBias,
@@ -89,12 +89,6 @@ def test_future_frames_stay_inside_the_clip() -> None:
     )
     frames = future_frame_indices(cast("Any", command))
     assert frames.tolist() == [[0, 2, 4, 6, 8], [7, 9, 9, 9, 9], [11, 12, 12, 12, 12]]
-
-
-def test_reserved_and_constant_inputs() -> None:
-    env = SimpleNamespace(num_envs=3, device="cpu")
-    assert reserved_zeros(env, 240).shape == (3, 240)
-    torch.testing.assert_close(constant(env, [1.0, 0.0, 0.0]), torch.tensor([[1.0, 0.0, 0.0]] * 3))
 
 
 # ---------------------------------------------------------------------------------------------------- Model 15 plant

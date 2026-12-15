@@ -12,10 +12,10 @@
    "source": "scripts/tracking_experiment/compute_tracking_metrics.py",
    "source_sha256": "b1674d2d2ad268994d22ab2af052b72a63311e7eb7a4f43e34b198814c422ed3",
    "copy": "scripts/tracking_experiment/compute_tracking_metrics_md.py",
-   "patched_sha256": "5fe11d02fda83aa10f099f3854314c7a0818a121e3e579d7b26e9612fdccd31a"
+   "patched_sha256": "968e2dc9222aa23e69834a2554d70b7ea45e88606cf2b3bd58eb8b29786d7369"
   },
   "edits": "sim2real_7fb055e_edits.json",
-  "edits_sha256": "abb57365a2206b0c457b3f74fe3a883973e200ea8f251cd5bd9be775b577945c",
+  "edits_sha256": "20f14d97d9344cc3af9ca133f49b223b88e377a13788e7be7196af089187a0de",
   "plant_yaml": {
    "from": "holosoma_tracker/robots/g1_model15.yaml",
    "to": "sim2real/config/robots/g1_default_model_15.yaml"

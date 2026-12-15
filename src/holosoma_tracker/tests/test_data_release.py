@@ -154,6 +154,7 @@ def test_compact_round_trip_reproduces_the_training_view(g1: kinematics.G1Kinema
 @pytest.mark.parametrize("recompute", [False, True])
 def test_motion_loader_sees_the_same_clip(tmp_path: Path, g1: kinematics.G1Kinematics, recompute: bool) -> None:
     pytest.importorskip("torch")
+    from holosoma_tracker.command.augmentation import recompute_velocities
     from holosoma_tracker.command.loader import TrackerMotionLoader as MotionLoader
 
     original = _training_clip(g1, 90, 5, largest_positive=True)
@@ -162,13 +163,13 @@ def test_motion_loader_sees_the_same_clip(tmp_path: Path, g1: kinematics.G1Kinem
     np.savez(paths["original"], **original)
     motion.write_npz(paths["expanded"], kinematics.expand(compact, g1))
     loaded = {
-        label: MotionLoader(
-            str(path), list(motion.BODY_NAMES), list(motion.JOINT_NAMES), recompute_velocities_from_positions=recompute
-        )
+        label: MotionLoader(str(path), list(motion.BODY_NAMES), list(motion.JOINT_NAMES))
         for label, path in paths.items()
     }
     fields = ["joint_pos", "body_pos_w", "body_quat_w"]
-    if recompute:  # the velocities derived from positions agree too
+    if recompute:  # the velocities training derives from the poses (augmentation.recompute_velocities) agree too
+        for loader in loaded.values():
+            recompute_velocities(loader)
         fields += ["joint_vel", "body_lin_vel_w", "body_ang_vel_w"]
     for field in fields:
         atol = 1e-3 if "vel" in field else 1e-6
