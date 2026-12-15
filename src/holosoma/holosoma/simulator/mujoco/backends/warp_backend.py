@@ -242,6 +242,11 @@ class WarpBackend(IMujocoBackend):
                 "Install with: pip install warp-lang mujoco-warp"
             ) from e
 
+        # Must precede the first MJWarp kernel build (put_model below); see the module docstring.
+        from holosoma.simulator.mujoco.backends.mjwarp_hfield_fix import install as install_hfield_fix
+
+        install_hfield_fix()
+
         # Initialize Warp runtime
         wp.init()
         self.mjw_device = wp.get_device(device)
