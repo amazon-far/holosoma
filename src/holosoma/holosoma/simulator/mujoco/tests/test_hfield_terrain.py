@@ -7,6 +7,7 @@ from typing import cast
 
 import mujoco
 import numpy as np
+import numpy.typing as npt
 import pytest
 
 from holosoma.managers.terrain.base import TerrainTermBase
@@ -18,7 +19,7 @@ SAMPLES = 1201  # 120 m field: tile (0, 0) of holosoma's 160 x 240 m default sit
 PERIOD = 20  # cells; the surface repeats every 2 m, so every probe patch sees the same ground
 
 
-def _rough_raw(samples: int, seed: int = 0) -> np.ndarray:
+def _rough_raw(samples: int, seed: int = 0) -> npt.NDArray[np.int16]:
     """int16 heights in vertical_scale units: 5 mm steps on a 0.2 m grid, bilinear to 0.1 m, periodic."""
     coarse = np.random.default_rng(seed).integers(-6, 7, (PERIOD // 2, PERIOD // 2))
     idx = np.arange(PERIOD) / 2
@@ -31,7 +32,7 @@ def _rough_raw(samples: int, seed: int = 0) -> np.ndarray:
     return np.tile(np.round(tile), (reps, reps))[:samples, :samples].astype(np.int16)
 
 
-def _terrain_state(raw: np.ndarray, border: float = 0.0) -> SimpleNamespace:
+def _terrain_state(raw: npt.NDArray[np.int16], border: float = 0.0) -> SimpleNamespace:
     length = (raw.shape[0] - 1) * CELL
     width = (raw.shape[1] - 1) * CELL
     terrain = SimpleNamespace(
@@ -44,7 +45,7 @@ def _terrain_state(raw: np.ndarray, border: float = 0.0) -> SimpleNamespace:
     return SimpleNamespace(terrain=terrain, name="floor")
 
 
-def _hfield_spec(raw: np.ndarray) -> mujoco.MjSpec:
+def _hfield_spec(raw: npt.NDArray[np.int16]) -> mujoco.MjSpec:
     scene = SimpleNamespace(world_spec=mujoco.MjSpec())
     MujocoSceneManager._create_hfield(cast("MujocoSceneManager", scene), cast("TerrainTermBase", _terrain_state(raw)))
     return scene.world_spec
@@ -63,7 +64,7 @@ def test_hfield_has_a_solid_base_and_an_unchanged_surface() -> None:
     np.testing.assert_allclose(surface, expected, atol=1e-6)
 
 
-def _probe_model(raw: np.ndarray, geom: str) -> mujoco.MjModel:
+def _probe_model(raw: npt.NDArray[np.int16], geom: str) -> mujoco.MjModel:
     spec = _hfield_spec(raw)
     body = spec.worldbody.add_body(name="probe")
     body.add_freejoint()
@@ -74,14 +75,16 @@ def _probe_model(raw: np.ndarray, geom: str) -> mujoco.MjModel:
     return spec.compile()
 
 
-def _cpu_deepest(model: mujoco.MjModel, data: mujoco.MjData, qpos: np.ndarray) -> float:
+def _cpu_deepest(model: mujoco.MjModel, data: mujoco.MjData, qpos: npt.NDArray[np.float64]) -> float:
     data.qpos[:] = qpos
     mujoco.mj_kinematics(model, data)
     mujoco.mj_collision(model, data)
     return float(data.contact.dist[: data.ncon].min()) if data.ncon else np.inf
 
 
-def _resting_poses(model: mujoco.MjModel, anchor_xy: np.ndarray, n: int, seed: int) -> np.ndarray:
+def _resting_poses(
+    model: mujoco.MjModel, anchor_xy: npt.NDArray[np.float64], n: int, seed: int
+) -> npt.NDArray[np.float64]:
     """Probe poses 5-20 mm into the ground at random xy, yaw and up to 10 degrees of tilt."""
     rng = np.random.default_rng(seed)
     data = mujoco.MjData(model)

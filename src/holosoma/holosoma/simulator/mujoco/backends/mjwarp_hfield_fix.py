@@ -44,7 +44,7 @@ def _inflate_without_hfield_witness(
     margin1: float,
     margin2: float,
 ) -> tuple[float, wp.vec3, wp.vec3]:
-    return _inflate(result, geom1, geom2, (-1), geomtype2, margin1, margin2)
+    return _inflate(result, geom1, geom2, (-1), geomtype2, margin1, margin2)  # type: ignore[no-any-return]
 
 
 @wp.func
@@ -56,7 +56,7 @@ def _epa_witness_without_hfield_witness(
     geomtype2: int,
     face_idx: int,
 ) -> tuple[wp.vec3, wp.vec3, float]:
-    return _epa_witness(pt, geom1, geom2, (-1), geomtype2, face_idx)
+    return _epa_witness(pt, geom1, geom2, (-1), geomtype2, face_idx)  # type: ignore[no-any-return]
 
 
 def install(version: str | None = None) -> None:
