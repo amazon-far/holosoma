@@ -3,20 +3,21 @@
 from __future__ import annotations
 
 import importlib
+from collections.abc import Iterable
 from typing import Any
 
 from holosoma.config_types.termination import TerminationManagerCfg, TerminationTermCfg
 from holosoma.utils.safe_torch_import import torch
 
-from .base import TerminationTermBase
+from .base import TIMEOUT_REASON, TerminationTermBase
 
 
 class TerminationManager:
-    """Evaluate termination terms and aggregate reset/timeout flags.
+    """Evaluate termination terms and request the episode ends they flag.
 
     The termination manager runs the configured termination terms each
-    step, combining their boolean outputs into ``reset`` and ``timeout``
-    masks. Terms can be functions or subclasses of
+    step and submits each term's flags with its reasons to
+    ``env.request_episode_end``. Terms can be functions or subclasses of
     :class:`TerminationTermBase`, allowing environments to avoid
     duplicating termination logic.
 
@@ -41,15 +42,8 @@ class TerminationManager:
         self._term_names: list[str] = []
         self._term_cfgs: list[TerminationTermCfg] = []
 
-        # Expose non-timeout / timeout termination masks so that downstream
-        # consumers (e.g. adaptive motion sampling in MotionCommand) can
-        # distinguish failure-triggered resets from timeouts.  This mirrors
-        # IsaacLab's TerminationManager API which provides the same fields.
-        # Keeping this here avoids duplicating termination logic in individual
-        # command or reward terms and prevents synchronisation issues that
-        # would arise from maintaining a parallel copy.
-        self.terminated = torch.zeros(self.env.num_envs, dtype=torch.bool, device=self.device)
-        self.time_outs = torch.zeros_like(self.terminated)
+        # Rows reset since the last check, so terminated/time_outs report an ended episode to its reset only once.
+        self._reset_since_check = torch.ones(self.env.num_envs, dtype=torch.bool, device=self.device)
 
         self._initialize_terms()
 
@@ -84,36 +78,42 @@ class TerminationManager:
         """Whether this manager evaluates any configured termination terms."""
         return bool(self._term_names)
 
-    def check(self) -> tuple[torch.Tensor, torch.Tensor]:
-        """Evaluate termination terms.
+    @property
+    def time_outs(self) -> torch.Tensor:
+        """IsaacLab-style alias: ``env.time_out_buf`` without the envs reset since the last check."""
+        return self.env.time_out_buf & ~self._reset_since_check
 
-        Returns
-        -------
-        tuple[torch.Tensor, torch.Tensor]
-            reset_flags, timeout_flags
+    @property
+    def terminated(self) -> torch.Tensor:
+        """IsaacLab-style alias: envs a request without ``TIMEOUT_REASON`` ended, without those reset since.
+
+        An env that also timed out on that frame is in both this and :attr:`time_outs`.
         """
-        reset_flags = torch.zeros(self.env.num_envs, dtype=torch.bool, device=self.device)
-        timeout_flags = torch.zeros_like(reset_flags)
+        return self.env._terminated_buf & ~self._reset_since_check
 
+    def check(self) -> None:
+        """Evaluate termination terms and submit each term's flags to ``env.request_episode_end``.
+
+        A term returns a bool mask, or a dict from reason to bool mask to pick each episode's reason. With
+        ``is_timeout``, every episode the term ends also gets ``TIMEOUT_REASON``.
+        """
+        self._reset_since_check.zero_()
         for term_name, term_cfg in zip(self._term_names, self._term_cfgs, strict=False):
             if term_name in self._term_instances:
                 result = self._term_instances[term_name](self.env, **term_cfg.params)
             else:
                 result = self._term_funcs[term_name](self.env, **term_cfg.params)
 
-            if result.dtype != torch.bool:
-                raise TypeError(
-                    f"Termination term '{term_name}' returned dtype {result.dtype}, expected torch.bool tensor."
-                )
-
-            if term_cfg.is_timeout:
-                timeout_flags |= result
-            else:
-                reset_flags |= result
-
-        self.terminated = reset_flags.clone()
-        self.time_outs = timeout_flags.clone()
-        return reset_flags, timeout_flags
+            timeout = (TIMEOUT_REASON,) if term_cfg.is_timeout else ()
+            outcomes: Iterable[tuple[str | None, torch.Tensor]] = (
+                result.items() if isinstance(result, dict) else [(None, result)]
+            )
+            for reason, mask in outcomes:
+                if mask.dtype != torch.bool:
+                    raise TypeError(
+                        f"Termination term '{term_name}' returned dtype {mask.dtype}, expected torch.bool tensor."
+                    )
+                self.env.request_episode_end(mask, reasons=timeout if reason is None else (reason, *timeout))
 
     def reset(self, env_ids: torch.Tensor | None = None) -> None:
         """Reset stateful terms.
@@ -127,8 +127,6 @@ class TerminationManager:
             instance.reset(env_ids=env_ids)
 
         if env_ids is None:
-            self.terminated.zero_()
-            self.time_outs.zero_()
+            self._reset_since_check.fill_(True)
         else:
-            self.terminated[env_ids] = False
-            self.time_outs[env_ids] = False
+            self._reset_since_check[env_ids] = True

@@ -332,6 +332,21 @@ for ep in entry_points(group="holosoma.config.inference"): all_defaults[ep.name]
 
 `module.DEFAULTS` / `get_defaults()` still work but warn. Use an entry point, or `.add()` / `--import-file`.
 
+## Ending episodes and their reasons
+
+Termination terms and plugins end episodes through one request, `task.request_episode_end(env_ids, reasons=...)`.
+`env_ids` is a `[num_envs]` bool mask, env ids, or `None` for every env; the requested episodes end at this frame's
+reset boundary, after `FRAME_END`. A termination term picks each episode's reason by returning a dict from reason to
+bool mask instead of one mask, for example `{"success": reached, "failure": fell}`; a plain mask ends episodes without
+a reason. `TerminationTermCfg(..., is_timeout=True)` adds `TIMEOUT_REASON` (`"timeout"`, in
+`holosoma.managers.termination.base`) to every episode the term ends.
+Reasons don't change whether an episode ends, and consumers decide what each one means.
+After a step, `task.episode_end_mask_for("success")` returns the envs whose episode ended this frame with that reason,
+and `task.episode_end_reason_masks` holds every reason's mask.
+Timeout reads alias that query: `task.time_out_buf` is `episode_end_mask_for(TIMEOUT_REASON)`,
+`termination_manager.time_outs` is the same mask and `termination_manager.terminated` the ended episodes without
+`TIMEOUT_REASON`; the manager's two leave out envs that already reset since the frame's check.
+
 ## Tasks with explicit episode resets
 
 An external application can control episode resets through a `PolicyTask` subclass.

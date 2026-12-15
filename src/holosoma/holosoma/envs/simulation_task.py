@@ -66,18 +66,21 @@ class SimulationTask(BaseTask):
     def _init_buffers(self) -> None:
         super()._init_buffers()
         self._empty_reset_env_ids = torch.empty(0, device=self.device, dtype=torch.long)
+        self._ending_episodes = False
 
     def _check_termination(self) -> None:
-        if self.termination_manager.has_terms:
+        self._ending_episodes = self.termination_manager.has_terms or self._episode_end_requested
+        if self._ending_episodes:
             super()._check_termination()
             return
         self.reset_buf.zero_()
-        self.time_out_buf.zero_()
+        self._terminated_buf.zero_()
+        self.episode_end_reason_masks = {}
 
     def _get_reset_env_ids(self) -> torch.Tensor:
-        if self.termination_manager.has_terms:
+        if self._ending_episodes:
             return super()._get_reset_env_ids()
-        # Avoids CUDA nonzero's host sync: with no termination terms nothing resets.
+        # Avoids CUDA nonzero's host sync: without termination terms or requests nothing resets.
         return self._empty_reset_env_ids
 
     def _get_env_origins(self) -> torch.Tensor:
