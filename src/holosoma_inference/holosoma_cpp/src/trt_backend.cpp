@@ -84,7 +84,14 @@ std::vector<char> read_file(const std::filesystem::path& path) {
 std::vector<char> build_plan(const std::string& path, const ModelSignature& signature) {
   std::unique_ptr<nvinfer1::IBuilder> builder(nvinfer1::createInferBuilder(logger()));
   if (!builder) throw std::runtime_error("could not create a TensorRT builder");
-  std::unique_ptr<nvinfer1::INetworkDefinition> network(builder->createNetworkV2(0));
+  // JetPack 5 ships TensorRT 8, whose ONNX parser requires explicit batch.
+  // TensorRT 10 and newer make explicit batch the only network format.
+#if NV_TENSORRT_MAJOR < 10
+  constexpr uint32_t flags = 1U << static_cast<uint32_t>(nvinfer1::NetworkDefinitionCreationFlag::kEXPLICIT_BATCH);
+#else
+  constexpr uint32_t flags = 0;
+#endif
+  std::unique_ptr<nvinfer1::INetworkDefinition> network(builder->createNetworkV2(flags));
   std::unique_ptr<nvonnxparser::IParser> parser(nvonnxparser::createParser(*network, logger()));
   if (!parser->parseFromFile(path.c_str(), static_cast<int>(nvinfer1::ILogger::Severity::kWARNING))) {
     std::ostringstream errors;
