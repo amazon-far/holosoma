@@ -571,7 +571,6 @@ class IsaacSim(BaseSimulator):
             scene=self.scene,
             robot=self._robot,
             state=self.state,
-            robot_fixed_base=self.robot_config.asset.fix_base_link,
         )
 
         # Unified all-actors view: routes [indices] reads/writes through
@@ -637,6 +636,7 @@ class IsaacSim(BaseSimulator):
         body link velocity makes PhysX copy body COMs to the host.
         """
         data = self._robot.data
+        static_names = set(self.object_registry.static_names())
         self.state.device = self.sim_device
         # The robot and joint writers call the Isaac Lab handles, which write to PhysX immediately.
         joint_ids = torch.tensor(self.dof_ids, dtype=torch.long, device=self.sim_device)
@@ -646,7 +646,7 @@ class IsaacSim(BaseSimulator):
             return None if rows.numel() == self.num_envs else rows
 
         def write_robot_root_states(rows: torch.Tensor, root: torch.Tensor) -> None:
-            if self.robot_config.asset.fix_base_link:  # the adapter rejects velocity and skips same-pose writes
+            if "robot" in static_names:
                 self._state_adapter.write_object_states("robot", root[rows], rows)
                 return
             env_ids = env_ids_for(rows)
@@ -683,6 +683,12 @@ class IsaacSim(BaseSimulator):
         )
         object_names = self.object_state_names
         object_handles = [self.scene.rigid_objects[name] for name in object_names]
+        static_columns = [column for column, name in enumerate(object_names) if name in static_names]
+        free_columns = torch.tensor(
+            [column for column, name in enumerate(object_names) if name not in static_names],
+            device=self.sim_device,
+            dtype=torch.long,
+        )
 
         def read_object_root_states() -> torch.Tensor:
             if not object_handles:
@@ -712,11 +718,15 @@ class IsaacSim(BaseSimulator):
         def write_object_root_states(rows: torch.Tensor, states: torch.Tensor) -> None:
             if not object_handles:
                 return
+            if static_columns and torch.any(states[rows][:, static_columns, 7:13] != 0):
+                raise ValueError("Cannot set nonzero root velocity for static actors.")
             view, buffers = batched_object_view()
             flat = states.transpose(0, 1).reshape(-1, 13)  # PhysX applies only the rows in indices
             indices = (torch.arange(len(object_handles), device=rows.device)[:, None] * self.num_envs + rows).flatten()
             view.set_transforms(flat[:, :7].contiguous(), indices=indices)
-            view.set_velocities(flat[:, 7:].contiguous(), indices=indices)
+            if free_columns.numel():
+                velocity_indices = (free_columns[:, None] * self.num_envs + rows).flatten()
+                view.set_velocities(flat[:, 7:].contiguous(), indices=velocity_indices)
             # Written behind Isaac Lab's back, so its cached reads must come from PhysX again.
             for buffer in buffers:
                 buffer.timestamp = -1.0

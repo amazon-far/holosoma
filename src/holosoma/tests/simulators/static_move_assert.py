@@ -14,6 +14,8 @@ before/after on the free box's height (no second CONTROL sim, no inter-run gap t
      "physics honors the static, and stops honoring it once moved" signal — it needs no
      per-backend contact-tensor plumbing.
 
+Also checks static velocity rejection and mixed object-state tensor writes for an environment subset.
+
 Settling uses :func:`steps_for_seconds` so each backend runs the SAME amount of SIM-TIME
 regardless of its per-step ``sim_dt`` (every backend's ``simulate_at_each_physics_step`` /
 ``backend.step()`` advances exactly one ``sim_dt`` physics step).
@@ -133,6 +135,37 @@ def main() -> int:
 
     env_ids = torch.arange(num_envs, device=sim.sim_device)
     settle = steps_for_seconds(sim, SETTLE_SECONDS)
+
+    roots = sim.object_root_states
+    original = roots.clone()
+    names = list(sim.object_state_names)
+    before = sim.get_actor_states(names, env_ids).clone()
+    pillar = names.index("pillar")
+    freebox = names.index("freebox")
+    invalid = original.clone()
+    invalid[:, :, 0] += 0.5
+    invalid[:, pillar, 7] = 1e-12
+    roots.copy_(invalid)
+    try:
+        sim.write_state_updates()
+    except ValueError as exc:
+        if "nonzero root velocity" not in str(exc):
+            raise
+    else:
+        raise AssertionError("Static object tensor accepted nonzero velocity")
+    torch.testing.assert_close(sim.get_actor_states(names, env_ids), before)
+    roots.copy_(original)
+    sim.write_state_updates()
+
+    target = original.clone()
+    target[::2, pillar, 0] += 0.1
+    target[::2, freebox, 7] = 0.2
+    roots = sim.object_root_states
+    roots.copy_(target)
+    sim.write_state_updates()
+    torch.testing.assert_close(sim.object_root_states, target, atol=1e-4, rtol=1e-4)
+    sim.object_root_states.copy_(original)
+    sim.write_state_updates()
 
     # PHASE 1 — let the box settle onto the pillar. It must come to rest ON TOP of the pillar
     # (z ~= BOX_REST_Z) and clearly above the floor, proving the static body is solid at its pose.
