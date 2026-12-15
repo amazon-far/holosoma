@@ -138,10 +138,12 @@ def main() -> int:
 
     roots = sim.object_root_states
     original = roots.clone()
-    pillar = list(sim.object_state_names).index("pillar")
-    freebox = list(sim.object_state_names).index("freebox")
+    names = list(sim.object_state_names)
+    before = sim.get_actor_states(names, env_ids).clone()
+    pillar = names.index("pillar")
+    freebox = names.index("freebox")
     invalid = original.clone()
-    invalid[:, pillar, 0] += 0.5
+    invalid[:, :, 0] += 0.5
     invalid[:, pillar, 7] = 1e-12
     roots.copy_(invalid)
     try:
@@ -151,6 +153,7 @@ def main() -> int:
             raise
     else:
         raise AssertionError("Static object tensor accepted nonzero velocity")
+    torch.testing.assert_close(sim.get_actor_states(names, env_ids), before)
     roots.copy_(original)
     sim.write_state_updates()
 

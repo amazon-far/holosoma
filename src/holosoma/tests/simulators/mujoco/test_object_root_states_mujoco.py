@@ -74,12 +74,13 @@ def test_object_root_states_match_the_actor_api(backend: str) -> None:
     torch.testing.assert_close(sim.get_actor_states(["pillar"], env_ids), before)
 
     roots = sim.object_root_states
+    before = sim.get_actor_states(names, env_ids).clone()
     invalid = roots.clone()
-    invalid[:, pillar, 0] += 0.5
+    invalid[:, :, 0] += 0.5
     invalid[:, pillar, 7] = 1e-12
     roots.copy_(invalid)
     with pytest.raises(ValueError, match="nonzero root velocity.*static actors"):
         sim.write_state_updates()
+    torch.testing.assert_close(sim.get_actor_states(names, env_ids), before)
     roots.copy_(target)
     sim.write_state_updates()
-    torch.testing.assert_close(sim.get_actor_states(["pillar"], env_ids), before)

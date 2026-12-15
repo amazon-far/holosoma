@@ -1039,8 +1039,8 @@ class BaseSimulator:
 
         Convenience over :meth:`set_actor_states` for the common "move a static obstacle" case:
         it zero-pads the 7-wide pose to a full 13-wide state and forwards. Static actors
-        reject nonzero velocity commands. Works
-        the same on every backend (MuJoCo via body_pos/body_quat + forward-kinematics; IsaacSim
+        reject nonzero velocity commands. Works the same on every backend
+        (MuJoCo via body_pos/body_quat + forward-kinematics; IsaacSim
         via the kinematic rigid-body write).
 
         Parameters
