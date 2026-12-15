@@ -11,7 +11,6 @@ Static and free scene objects also reach this writer through ``write_object_stat
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any, cast
 
 import pytest
 import torch
@@ -62,14 +61,18 @@ def _current_xyzw(env_ids: torch.Tensor) -> torch.Tensor:
 
 def _adapter(*, fixed_base: bool) -> tuple[IsaacSimStateAdapter, _Articulation]:
     robot = _Articulation(_current_wxyz())
-    registry = SimpleNamespace(get_object_type=lambda _name: "robot")
+    registry = ObjectRegistry("cpu")
+    registry.setup_ranges(NUM_ENVS, robot_count=1, scene_count=0, individual_count=0)
+    registry.register_object(
+        "robot", ObjectType.ROBOT, 0, _current_xyzw(torch.arange(NUM_ENVS))[:, :7], is_static=fixed_base
+    )
+    registry.finalize_registration()
     adapter = IsaacSimStateAdapter(
         torch.device("cpu"),
-        cast("Any", registry),
+        registry,
         scene=None,
         robot=robot,
         state=SimState(),
-        robot_fixed_base=fixed_base,
     )
     return adapter, robot
 

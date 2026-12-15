@@ -48,14 +48,12 @@ class IsaacSimStateAdapter:
         scene: Any,
         robot: Any,
         state: SimState,
-        robot_fixed_base: bool = False,
     ) -> None:
         self.device = device
         self._object_registry = object_registry
         self._scene = scene
         self._robot = robot
         self._state = state
-        self._robot_fixed_base = robot_fixed_base
         self._objects_dirty = False
 
     def resolve_indices(self, indices: torch.Tensor) -> list[tuple[str, torch.Tensor]]:
@@ -172,8 +170,7 @@ class IsaacSimStateAdapter:
             # A scene rigid object — free (INDIVIDUAL) or static (SCENE). Every object,
             # including multi-body scene-file bodies, lives under its own name.
             rigid_object = self._scene.rigid_objects[obj_name]
-            is_static = self._object_registry.objects[self._object_registry.name_to_index[obj_name]].is_static
-            self._write_root_states(rigid_object, states, env_ids, fixed=is_static, label=f"static actor '{obj_name}'")
+            self._write_root_states(obj_name, rigid_object, states, env_ids)
 
         else:
             raise ValueError(f"Cannot resolve object '{obj_name}' (type '{obj_type}')")
@@ -188,20 +185,13 @@ class IsaacSimStateAdapter:
         and the pose is written (a kinematic teleport) only when it differs from the robot's current
         root pose; a zero-velocity same-pose write is a no-op. Does not mark the adapter dirty.
         """
-        self._write_root_states(
-            self._robot,
-            states,
-            env_ids,
-            fixed=self._robot_fixed_base,
-            label="a fixed-base robot (robot.asset.fix_base_link=True)",
-        )
+        self._write_root_states("robot", self._robot, states, env_ids)
 
-    def _write_root_states(
-        self, actor: Any, states: torch.Tensor, env_ids: torch.Tensor, *, fixed: bool, label: str
-    ) -> None:
+    def _write_root_states(self, actor_name: str, actor: Any, states: torch.Tensor, env_ids: torch.Tensor) -> None:
         """Write xyzw root states without marking the adapter dirty."""
+        fixed = self._object_registry.objects[self._object_registry.name_to_index[actor_name]].is_static
         if fixed and torch.any(states[:, 7:13] != 0):
-            raise ValueError(f"Cannot set nonzero root velocity for {label}.")
+            raise ValueError(f"Cannot set nonzero root velocity for static actor '{actor_name}'.")
         states_wxyz = fullstate_xyzw_to_wxyz(states)
         if fixed:
             current = actor.data.root_state_w[env_ids, :7]

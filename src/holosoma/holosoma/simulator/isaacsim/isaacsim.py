@@ -571,7 +571,6 @@ class IsaacSim(BaseSimulator):
             scene=self.scene,
             robot=self._robot,
             state=self.state,
-            robot_fixed_base=self.robot_config.asset.fix_base_link,
         )
 
         # Unified all-actors view: routes [indices] reads/writes through
@@ -637,6 +636,7 @@ class IsaacSim(BaseSimulator):
         body link velocity makes PhysX copy body COMs to the host.
         """
         data = self._robot.data
+        static_names = set(self.object_registry.static_names())
         self.state.device = self.sim_device
         # The robot and joint writers call the Isaac Lab handles, which write to PhysX immediately.
         joint_ids = torch.tensor(self.dof_ids, dtype=torch.long, device=self.sim_device)
@@ -646,7 +646,7 @@ class IsaacSim(BaseSimulator):
             return None if rows.numel() == self.num_envs else rows
 
         def write_robot_root_states(rows: torch.Tensor, root: torch.Tensor) -> None:
-            if self.robot_config.asset.fix_base_link:  # the adapter rejects velocity and skips same-pose writes
+            if "robot" in static_names:
                 self._state_adapter.write_object_states("robot", root[rows], rows)
                 return
             env_ids = env_ids_for(rows)
@@ -683,7 +683,6 @@ class IsaacSim(BaseSimulator):
         )
         object_names = self.object_state_names
         object_handles = [self.scene.rigid_objects[name] for name in object_names]
-        static_names = set(self.object_registry.static_names())
         static_columns = [column for column, name in enumerate(object_names) if name in static_names]
         free_columns = torch.tensor(
             [column for column, name in enumerate(object_names) if name not in static_names],
