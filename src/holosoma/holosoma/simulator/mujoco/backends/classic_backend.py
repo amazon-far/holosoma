@@ -164,6 +164,15 @@ class ClassicBackend(IMujocoBackend):
         mujoco.mj_step(self.model, self.data)
         self._kinematics_pending = True
 
+    def rest_worlds(self, env_ids: torch.Tensor) -> None:
+        if env_ids.numel() == 0:
+            return
+        self.invalidate_contact_forces()
+        data = self.data
+        data.qpos[:] = self.model.qpos0
+        for values in (data.qvel, data.qacc, data.qacc_warmstart, data.qfrc_applied, data.act, data.xfrc_applied):
+            values[:] = 0.0
+
     def invalidate_contact_forces(self) -> None:
         """Discard the snapshot before a native step, reset, or forward dynamics call."""
         self._contact_pairs = None

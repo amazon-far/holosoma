@@ -719,6 +719,14 @@ class BaseSimulator:
         """Recompute body poses from the simulation's joint/root state."""
         raise NotImplementedError("The '_forward_kinematics' method must be implemented in subclasses.")
 
+    # Divergence hooks for state the generic robot/object tensors don't cover; no-ops by default.
+    def _find_diverged_envs(self, max_abs_qvel: float) -> torch.Tensor | None:
+        """Return a ``[num_envs]`` bool mask of envs diverged outside the robot/object state tensors, or ``None``."""
+        return None
+
+    def _rest_envs(self, env_ids: torch.Tensor) -> None:
+        """Clear solver state of ``env_ids`` and make state outside the robot/object tensors finite and at rest."""
+
     # ----- Viewer Setup and Rendering Methods -----
 
     def setup_viewer(self) -> None:
