@@ -676,6 +676,7 @@ class FastSACAgent(BaseAlgo):
         self._restore_env_state(torch_checkpoint.get("env_state"))
 
     def learn(self) -> None:  # type: ignore[override]
+        self._require_independent_resets()
         args = self.config
         device = self.device
         uses_cudagraphs = False

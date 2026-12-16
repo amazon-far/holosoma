@@ -270,6 +270,7 @@ class DistillationBase(BaseAlgo):
     # -------------------------------------------------------------------- learn
 
     def learn(self, num_learning_iterations: int | None = None) -> None:  # type: ignore[override]
+        self._require_independent_resets()
         self._train_mode()
         self.policy.require_loaded_teachers()
 

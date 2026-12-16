@@ -55,6 +55,11 @@ class BaseAlgo:
     def learn(self) -> type[NotImplementedError]:
         return NotImplementedError
 
+    def _require_independent_resets(self) -> None:
+        """Raise if the task holds ended episodes, whose held frames training would learn from."""
+        if self.env.all_envs_reset_together:
+            raise ValueError(f"{type(self).__name__} cannot train with simulator.config.sim.all_envs_reset_together")
+
     def load(self, path: str) -> type[NotImplementedError]:
         return NotImplementedError
 

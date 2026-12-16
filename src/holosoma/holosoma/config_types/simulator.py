@@ -149,6 +149,12 @@ class SimEngineConfig:
     max_episode_length_s: float = 20.0
     """Maximum episode length in seconds."""
 
+    all_envs_reset_together: bool = False
+    """Hold envs whose episode ended until every env's episode has ended, then reset all of them in one call.
+
+    Held envs keep stepping and report ``done``, with the reasons their episode ended with, until that reset.
+    """
+
     kinematic_playback: bool = False
     """Disable physics: each step propagates externally written state through forward
     kinematics instead of integrating. No gravity, contacts, or actuation, for the WHOLE sim.

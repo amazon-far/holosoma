@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
@@ -14,6 +15,7 @@ from holosoma.managers.action.terms.joint_control import native_joint_drive
 from holosoma.managers.randomization import RandomizationManager
 from holosoma.managers.reset_events.manager import ResetEventManager
 from holosoma.managers.termination import TerminationManager
+from holosoma.managers.termination.base import TIMEOUT_REASON
 from holosoma.managers.terrain import TerrainManager
 from holosoma.simulator.base_simulator.base_simulator import BaseSimulator, _warn_deprecated
 from holosoma.simulator.session import get_local_rank, get_process_seed, resolve_simulation_device
@@ -37,6 +39,8 @@ class BaseTask:
     p_gains: torch.Tensor
     d_gains: torch.Tensor
     action_scales: torch.Tensor
+    all_envs_reset_together = False
+    """``sim.all_envs_reset_together``, read when the managers are built."""
 
     def __init__(self, tyro_config: EnvConfig) -> None:
         self._closed = False
@@ -215,7 +219,16 @@ class BaseTask:
     def _init_buffers(self) -> None:
         self.episode_length_buf = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
         self.reset_buf = torch.ones(self.num_envs, device=self.device, dtype=torch.long)
-        self.time_out_buf = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
+        self.episode_end_reason_masks: dict[str, torch.Tensor] = {}
+        """Each reason's subset of the envs whose episode ended this frame (``reset_buf``)."""
+        self._requested_episode_ends = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
+        self._requested_reasons: dict[str, torch.Tensor] = {}
+        self._requested_terminations = torch.zeros_like(self._requested_episode_ends)
+        self._terminated_buf = torch.zeros_like(self._requested_episode_ends)
+        self._held_terminations = torch.zeros_like(self._requested_episode_ends)
+        self._episode_end_requested = False
+        self._ended_episode_length = torch.zeros_like(self.episode_length_buf)
+        self._held_reasons: dict[str, torch.Tensor] = {}
 
         default_joint_angles = self.robot_config.default_dof_positions()
         self.default_dof_pos_base = torch.tensor(
@@ -227,6 +240,60 @@ class BaseTask:
         """Deprecated: reset every environment with :meth:`reset_envs_idx`."""
         _warn_deprecated("reset_all", "call reset_envs_idx(), then compute_reset_observations() on a PolicyTask")
         self.reset_envs_idx()
+
+    def request_episode_end(self, env_ids: torch.Tensor | None = None, *, reasons: Iterable[str] = ()) -> None:
+        """End the selected episodes at this frame's reset boundary.
+
+        Termination terms and plugins share this request. ``env_ids`` is a ``[num_envs]`` bool mask, env ids, or
+        None for every env. Reasons label the ended episodes in :attr:`episode_end_reason_masks`; they don't change
+        whether an episode ends, and consumers decide what each one means.
+        """
+        if env_ids is None:
+            mask = torch.ones_like(self._requested_episode_ends)
+        elif env_ids.dtype == torch.bool:
+            mask = env_ids.to(self.device)
+        else:
+            mask = torch.zeros_like(self._requested_episode_ends)
+            mask[self._ensure_long_tensor(env_ids)] = True
+        reasons = tuple(reasons)
+        self._requested_episode_ends |= mask
+        if TIMEOUT_REASON not in reasons:
+            self._requested_terminations |= mask
+        for reason in reasons:
+            if reason not in self._requested_reasons:
+                self._requested_reasons[reason] = torch.zeros_like(mask)
+            self._requested_reasons[reason] |= mask
+        self._episode_end_requested = True
+
+    def episode_end_mask_for(self, reason: str) -> torch.Tensor:
+        """Return the envs whose episode ended this frame with ``reason``."""
+        mask = self.episode_end_reason_masks.get(reason)
+        return torch.zeros_like(self._requested_episode_ends) if mask is None else mask.clone()
+
+    @property
+    def time_out_buf(self) -> torch.Tensor:
+        """Envs whose episode ended this frame with the ``TIMEOUT_REASON`` reason."""
+        return self.episode_end_mask_for(TIMEOUT_REASON)
+
+    def _consume_episode_end_requests(self) -> None:
+        """Add this frame's requests to ``reset_buf`` and publish their reason and termination masks."""
+        self.reset_buf |= self._requested_episode_ends.to(dtype=self.reset_buf.dtype)
+        self.episode_end_reason_masks = self._requested_reasons
+        terminations = self._requested_terminations
+        if self.all_envs_reset_together:
+            self._held_terminations |= terminations & self._episode_open
+            terminations = self._held_terminations
+            # Only open episodes can end; held envs keep reporting done, with their ending reasons, until reset.
+            self.reset_buf[~self._episode_open] = 1
+            for reason, mask in self._requested_reasons.items():
+                held = self._held_reasons.setdefault(reason, torch.zeros_like(mask))
+                held |= mask & self._episode_open
+            self.episode_end_reason_masks = {reason: mask.clone() for reason, mask in self._held_reasons.items()}
+        self._terminated_buf = terminations.clone()
+        self._requested_episode_ends.zero_()
+        self._requested_terminations.zero_()
+        self._requested_reasons = {}
+        self._episode_end_requested = False
 
     def _end_episodes(self, env_ids: torch.Tensor) -> None:
         self._episode_open[env_ids] = False
@@ -256,6 +323,15 @@ class BaseTask:
             # Managers' reset hooks run every control frame, resets or not; there is no state to apply.
             self._reset_task_managers(env_ids)
             return
+
+        # A request made before this reset belongs to the episode it ends.
+        self._requested_episode_ends[env_ids] = False
+        self._requested_terminations[env_ids] = False
+        self._held_terminations[env_ids] = False
+        for mask in self._requested_reasons.values():
+            mask[env_ids] = False
+        for mask in self._held_reasons.values():
+            mask[env_ids] = False
 
         # Initial reset starts an episode without inventing a preceding episode end.
         self._end_episodes(env_ids[self._episode_open[env_ids]])
@@ -337,6 +413,7 @@ class BaseTask:
     def _initialize_task_managers(self) -> None:
         """Build the task's managers; specializations extend it to build their own."""
         self.max_episode_length_s = self.config.simulator.config.sim.max_episode_length_s
+        self.all_envs_reset_together = self.config.simulator.config.sim.all_envs_reset_together
         self.max_episode_length = np.ceil(self.max_episode_length_s / self.dt)
         randomization_config = self.config.randomization or RandomizationManagerCfg()
         self.randomization_manager = RandomizationManager(randomization_config, self, self.device)
@@ -462,9 +539,25 @@ class BaseTask:
 
         Tasks with externally controlled episodes can override this operation to end
         episodes without changing their native state. Explicit resets still use
-        reset_envs_idx().
+        reset_envs_idx(). With ``sim.all_envs_reset_together``, ended episodes are held, still
+        reporting done, until none is open; then every env resets with its episode length recorded
+        at its end.
         """
-        self.reset_envs_idx(env_ids)
+        if not self.all_envs_reset_together:
+            self.reset_envs_idx(env_ids)
+            return
+        ended = env_ids[self._episode_open[env_ids]]
+        self._ended_episode_length[ended] = self.episode_length_buf[ended]
+        self._end_episodes(ended)
+        if not self._all_episodes_ended():
+            self.reset_envs_idx(env_ids[:0])
+            return
+        self.episode_length_buf.copy_(self._ended_episode_length)
+        self.reset_envs_idx(torch.arange(self.num_envs, device=self.device))
+
+    def _all_episodes_ended(self) -> bool:
+        """Whether no episode stays open past this frame's reset boundary."""
+        return not bool((self._episode_open & ~self.reset_buf.bool()).any())
 
     def _evaluate_frame(self, env_ids: torch.Tensor) -> None:
         """Evaluate the frame on the state ``env_ids``' episodes ended in, before they reset."""
@@ -475,12 +568,8 @@ class BaseTask:
 
     def _check_termination(self) -> None:
         self.reset_buf[:] = 0
-        self.time_out_buf[:] = 0
-
-        reset_flags, timeout_flags = self.termination_manager.check()
-        self.reset_buf |= reset_flags.to(dtype=self.reset_buf.dtype)
-        self.time_out_buf |= timeout_flags
-        self.reset_buf |= self.time_out_buf
+        self.termination_manager.check()
+        self._consume_episode_end_requests()
 
     def _ensure_long_tensor(self, tensor_like: Any) -> torch.Tensor:
         if isinstance(tensor_like, torch.Tensor):

@@ -332,6 +332,33 @@ for ep in entry_points(group="holosoma.config.inference"): all_defaults[ep.name]
 
 `module.DEFAULTS` / `get_defaults()` still work but warn. Use an entry point, or `.add()` / `--import-file`.
 
+## Ending episodes and their reasons
+
+Termination terms and plugins end episodes through one request, `task.request_episode_end(env_ids, reasons=...)`.
+`env_ids` is a `[num_envs]` bool mask, env ids, or `None` for every env; the requested episodes end at this frame's
+reset boundary, after `FRAME_END`. A termination term picks each episode's reason by returning a dict from reason to
+bool mask instead of one mask, for example `{"success": reached, "failure": fell}`; a plain mask ends episodes without
+a reason. `TerminationTermCfg(..., is_timeout=True)` adds `TIMEOUT_REASON` (`"timeout"`, in
+`holosoma.managers.termination.base`) to every episode the term ends.
+Reasons don't change whether an episode ends, and consumers decide what each one means.
+After a step, `task.episode_end_mask_for("success")` returns the envs whose episode ended this frame with that reason,
+and `task.episode_end_reason_masks` holds every reason's mask.
+Timeout reads alias that query: `task.time_out_buf` is `episode_end_mask_for(TIMEOUT_REASON)`,
+`termination_manager.time_outs` is the same mask and `termination_manager.terminated` the ended episodes without
+`TIMEOUT_REASON`; the manager's two leave out envs that already reset since the frame's check.
+
+## Resetting every env together
+
+Set `simulator.config.sim.all_envs_reset_together` to start every episode in one batch.
+An env whose episode ends is held until no episode is open, then every env resets in one `reset_envs_idx()` call.
+Per-reset-call costs, such as re-rendering every world, are then paid once per batch.
+Held envs keep stepping and get zero reward. They keep reporting `done`, with the reasons their episode ended with,
+until the batch reset; `EPISODE_END` fires once, on the frame the episode ends.
+Their recorded episode length is the length at the end, but reward-manager episode sums include the held frames.
+Training algorithms reject the setting, because held frames are not transitions to learn from.
+With the `PhysicsDiverged` termination term, an env whose physics diverges is put at rest at its start pose
+and held like any other ended env.
+
 ## Tasks with explicit episode resets
 
 An external application can control episode resets through a `PolicyTask` subclass.
@@ -357,6 +384,11 @@ The default implementation calls `reset_envs_idx(env_ids)`, which keeps automati
 A completion flag does not freeze the row: it runs every part of `step()` until the application resets it.
 `done` is recomputed each frame and can clear for terminations other than timeouts, so the application must latch completions itself.
 Command terms keep stepping too, and a motion command that reaches its clip end restarts the clip without an `EPISODE_START`.
+A row whose physics diverges would keep stepping a non-finite state; add the
+`holosoma.managers.termination.terms.common:PhysicsDiverged` termination term, or the
+`termination:physics-diverged` preset. It ends the row's episode with `PHYSICS_DIVERGED_REASON` (`"physics_diverged"`)
+and puts the row at rest at its start pose: the task's robot and object reset writes, with zero velocities.
+Plugins' episode-start logic does not re-run.
 
 `_capture_timeout_observations()` must also be overridden to defer timeouts.
 The default observes timed-out rows with `step_terminal()`, which requires those rows to reset before the next observation step.

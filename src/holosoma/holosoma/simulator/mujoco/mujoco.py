@@ -973,6 +973,15 @@ class MuJoCo(BaseSimulator):
         """Kinematics, COM position, camera/light and COM velocity stages; no collision or dynamics."""
         self.backend.forward_kinematics()
 
+    def _find_diverged_envs(self, max_abs_qvel: float) -> torch.Tensor:
+        qpos, qvel = (array if isinstance(array, torch.Tensor) else array() for array in self._mj_arrays()[:2])
+        diverged = ~(torch.isfinite(qpos).all(dim=1) & (qvel.abs() < max_abs_qvel).all(dim=1))
+        return diverged.to(self.sim_device)
+
+    def _rest_envs(self, env_ids: torch.Tensor) -> None:
+        with self.state.mutation(STATE):
+            self.backend.rest_worlds(env_ids)
+
     def _write_external_wrench_native(self, targets: list[WrenchTarget]) -> None:
         """Set world-frame wrenches into xfrc_applied (world frame at CoM).
 

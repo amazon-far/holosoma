@@ -314,6 +314,14 @@ class IMujocoBackend(abc.ABC):
         """
         return  # Default implementation - backends can override
 
+    @abc.abstractmethod
+    def rest_worlds(self, env_ids: torch.Tensor) -> None:
+        """Write the model's ``qpos0`` into ``env_ids`` and zero their velocities, accelerations, warm start and inputs.
+
+        Callers run forward kinematics afterwards.
+        """
+        ...
+
     def close(self) -> None:  # noqa: B027 - backends without native resources need no teardown.
         """Release backend-owned rendering resources. Must be idempotent."""
 

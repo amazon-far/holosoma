@@ -829,6 +829,12 @@ class WarpBackend(IMujocoBackend):
         self.qvel_t[self._batched_slice(env_ids, qvel_addr, 6)] = states[:, 7:13]
         # No mj_forward call - next step() will handle forward kinematics
 
+    def rest_worlds(self, env_ids: torch.Tensor) -> None:
+        self.qpos_t[env_ids] = torch.as_tensor(self.model.qpos0, dtype=self.qpos_t.dtype, device=self.qpos_t.device)
+        native = (self.mjw_data.qacc_warmstart, self.mjw_data.qfrc_applied, self.mjw_data.act)
+        for values in (self.qvel_t, self.qacc_t, self.xfrc_applied_t, *map(wp.to_torch, native)):
+            values[env_ids] = 0.0
+
     def set_static_body_world_pose(
         self,
         body_ids: list[int],
