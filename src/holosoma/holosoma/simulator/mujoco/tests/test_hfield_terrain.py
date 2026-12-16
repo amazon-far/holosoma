@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
-import mujoco
 import numpy as np
 import numpy.typing as npt
 import pytest
+
+if TYPE_CHECKING:
+    import mujoco
+
+else:
+    # no_sim lane runs in an env without the mujoco package (isaacsim conda); skip when unavailable.
+    mujoco = pytest.importorskip("mujoco")
 
 from holosoma.managers.terrain.base import TerrainTermBase
 from holosoma.simulator.mujoco.scene_manager import HFIELD_BASE_DEPTH, MujocoSceneManager
