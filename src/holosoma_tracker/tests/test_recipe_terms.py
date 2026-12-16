@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import math
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 import torch
@@ -82,12 +82,12 @@ def test_pitch_bias_preset_is_configured_under_the_name_the_observations_read() 
 
 
 def test_future_frames_stay_inside_the_clip() -> None:
-    command = SimpleNamespace(
+    command: Any = SimpleNamespace(
         motion=SimpleNamespace(motion_start_idx=torch.tensor([0, 10]), motion_end_idx=torch.tensor([10, 13])),
         motion_ids=torch.tensor([0, 0, 1]),
         time_steps=torch.tensor([0, 7, 11]),
     )
-    frames = future_frame_indices(cast("Any", command))
+    frames = future_frame_indices(command)
     assert frames.tolist() == [[0, 2, 4, 6, 8], [7, 9, 9, 9, 9], [11, 12, 12, 12, 12]]
 
 

@@ -52,15 +52,12 @@ def check_finite_observations(obs: torch.Tensor, group: str) -> None:
 
 def check_action_std(actor: Any) -> None:
     """Raise a ``FloatingPointError`` when the learned action std is not finite or not positive."""
-    with torch.no_grad():
-        std = actor.std
-        if not bool((~torch.isfinite(std) | (std <= 0)).any()):
-            return
-        values = std.detach().flatten()[:8].tolist()
-    raise FloatingPointError(
-        f"The policy's action std is not finite or not positive (first values {values}). Lower the learning rate, "
-        "or check the rewards and observations for non-finite values."
-    )
+    std = actor.std
+    if bool((~torch.isfinite(std) | (std <= 0)).any()):
+        raise FloatingPointError(
+            f"The policy's action std is not finite or not positive (first values {std.flatten()[:8].tolist()}). Lower "
+            "the learning rate, or check the rewards and observations for non-finite values."
+        )
 
 
 class GlobalPPO(PPO):

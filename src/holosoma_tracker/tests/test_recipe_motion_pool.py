@@ -3,7 +3,7 @@ from __future__ import annotations
 import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 import pytest
@@ -313,12 +313,12 @@ def test_rolling_pool_retires_oldest_first_and_drains_occupied_clips(tmp_path: P
     sampler = _sampler(corpus.motion_lengths.tolist())
     motion = TrackerMultiMotionLoader.from_files([corpus.path(0), corpus.path(1)], ["pelvis"], ["joint"])
     _install(sampler, [0, 1])
-    command = _Command(motion, pool_size=2, num_envs=3)
+    command: Any = _Command(motion, pool_size=2, num_envs=3)
     command.sampler = sampler
     command._recipients = [False] * corpus.num_clips
     command.motion_ids[:] = torch.tensor([0, 1, 1])
     command.time_steps[:] = torch.tensor([1, 2 + 2, 2 + 0])  # local steps 1, 2, 0
-    rolling = RollingMotionPool(cast("Any", command), sampler, corpus, interval=2, prefetch=False)
+    rolling = RollingMotionPool(command, sampler, corpus, interval=2, prefetch=False)
 
     # Iteration 0 retires slot 0, which environment 0 is still on: it drains instead of leaving.
     rolling.advance(0)

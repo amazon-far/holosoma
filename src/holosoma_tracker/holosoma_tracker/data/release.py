@@ -378,7 +378,7 @@ def _expand_one(job: tuple[Path, ClipRecord, Path, Path | None]) -> int:
     if motion.sha256_file(path) != record.sha256:
         raise RuntimeError(f"{record.clip_id}: sha256 differs from the catalog")
     dense = kinematics.expand(motion.load_npz(path), cached_kinematics(model_path), name=record.clip_id)
-    motion.write_npz(output_path, dense)
+    motion.write_atomic(output_path, motion.npz_bytes(dense))
     return record.frames
 
 

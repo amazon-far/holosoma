@@ -12,6 +12,7 @@ import yaml
 from _contract import write_tracker_onnx
 from _helpers import CONTRACT_FIXTURE, PACKAGE_DIR
 
+from holosoma_tracker.contract import ROBOT_KEYS
 from holosoma_tracker.eval.humantracker import holosoma_contract as contract
 
 OBS_DIM, ACTION_DIM = 12, 4
@@ -41,14 +42,11 @@ def test_unexpected_inputs_are_refused() -> None:
         contract.policy_inputs({"obs": [1, 12], "time_step": [1, 1], "extra": [1]})
 
 
-RELEASE_KEYS = ("dof_names", "kp", "kd", "action_scale", "default_joint_pos", "observation_names")
-
-
 def _release_and_training_metadata() -> tuple[dict[str, str], dict[str, str]]:
     """Release-contract metadata (no training config) and training metadata of the same Holosoma-Local actor."""
     fixture = json.loads(CONTRACT_FIXTURE.read_text(encoding="utf-8"))
     training = {**fixture["metadata"], "experiment_config": json.dumps(fixture["experiment_config"])}
-    release = {key: fixture["metadata"][key] for key in RELEASE_KEYS}
+    release = {key: fixture["metadata"][key] for key in ROBOT_KEYS}
     return release, training
 
 

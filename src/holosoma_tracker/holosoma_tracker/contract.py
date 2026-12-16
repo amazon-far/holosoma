@@ -134,9 +134,6 @@ class TrackerContract:
     def observation_names(self) -> tuple[str, ...]:
         return tuple(term.name for term in self.terms)
 
-    def uses(self, *kinds: str) -> bool:
-        return any(term.kind in kinds for term in self.terms)
-
     def to_metadata(self) -> dict[str, str]:
         """Serialize to ONNX metadata; ``parse_tracker_contract`` inverts this exactly."""
         metadata = {

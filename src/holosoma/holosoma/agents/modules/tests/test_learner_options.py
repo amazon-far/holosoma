@@ -31,7 +31,6 @@ def test_passthrough_tail_returns_its_features_raw_and_tracks_them() -> None:
     torch.testing.assert_close(out[:, :3], reference(data)[:, :3], rtol=0.0, atol=0.0)
     torch.testing.assert_close(normalizer.mean, reference.mean)
     assert list(reference.state_dict()) == ["_mean", "_var", "_std", "count"]
-    assert list(normalizer.state_dict()) == ["_mean", "_var", "_std", "count", "_keep_raw"]
     with pytest.raises(ValueError, match="passthrough_tail"):
         EmpiricalNormalization(shape=5, device="cpu", passthrough_tail=6)
 

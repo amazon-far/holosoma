@@ -180,7 +180,8 @@ class PPO(BaseAlgo):
         self._setup_storage()
 
     def _build_actor_critic(self) -> tuple[PPOActor, PPOCritic]:
-        """The actor and the critic, built in this order; a subclass overrides it to train other networks."""
+        """The actor, then the critic (the order fixes their initial weights under one seed); a subclass overrides it to
+        train other networks."""
         actor = setup_ppo_actor_module(
             obs_dim_dict=self.algo_obs_dim_dict,
             module_config=self.config.module_dict.actor,

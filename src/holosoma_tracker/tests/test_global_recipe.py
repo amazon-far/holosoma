@@ -11,12 +11,10 @@ from holosoma.managers.randomization.terms.locomotion import PushRandomizerState
 from holosoma.managers.utils import resolve_callable
 from holosoma_tracker.config_values.experiment import holosoma_global, holosoma_global_superodom
 
-EXP = holosoma_global
-
 
 def test_the_action_term_drives_explicit_torques() -> None:
-    assert EXP.action is not None
-    assert native_joint_drive(EXP.action, EXP.robot) is None
+    assert holosoma_global.action is not None
+    assert native_joint_drive(holosoma_global.action, holosoma_global.robot) is None
 
 
 @pytest.mark.parametrize("experiment", [holosoma_global, holosoma_global_superodom], ids=["mocap", "super_odometry"])

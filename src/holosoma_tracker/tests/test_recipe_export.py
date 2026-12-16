@@ -24,15 +24,15 @@ OBSERVATION = holosoma_local.observation
 
 def test_export_records_the_released_policy_interface(tmp_path: Path) -> None:
     released = json.loads(CONTRACT_FIXTURE.read_text(encoding="utf-8"))["metadata"]
-    path = local_export(tmp_path)
-    metadata = {entry.key: entry.value for entry in onnx.load(str(path)).metadata_props}
+    model = onnx.load(str(local_export(tmp_path)))
+    metadata = {entry.key: entry.value for entry in model.metadata_props}
     contract = parse_tracker_contract(metadata, observation_dim=local.OBS_DIM, action_dim=29)
     for key in ("dof_names", "kp", "kd", "action_scale"):
         assert list(getattr(contract, key)) == json.loads(released[key])
     defaults = dict(zip(json.loads(released["joint_names"]), json.loads(released["default_joint_pos"]), strict=True))
     assert list(contract.default_joint_pos) == [defaults[name] for name in contract.dof_names]
     assert (contract.kind, contract.robot, contract.history_initialization) == ("local", ROBOT_PRESET, "repeat_first")
-    assert {value.name for value in onnx.load(str(path)).graph.input} == {"obs"}
+    assert {value.name for value in model.graph.input} == {"obs"}
 
 
 def test_export_records_the_configured_history_initialization() -> None:

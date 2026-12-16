@@ -318,7 +318,6 @@ class TrackerPPO(PPO):
         normalized["critic_obs"] = self.critic_obs_normalizer(minibatch["critic_obs"], update=True)
         losses = self._compute_ppo_loss(cast("Minibatch", normalized))
         if self.config.desired_kl is not None and self.config.schedule == "adaptive":  # type: ignore[redundant-expr]
-            # The adaptive schedule steps here, once per applied update.
             self._update_learning_rate(losses["kl_mean"])
         self.actor_optimizer.zero_grad()
         (losses["actor_loss"] + losses["critic_loss"]).backward()

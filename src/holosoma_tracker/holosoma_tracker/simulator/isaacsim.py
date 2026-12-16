@@ -28,11 +28,10 @@ class IsaacSim(TerrainOriginIsaacSim):
         self.state.register("rigid_body_lin_vel_w", com_velocity, stale_with=(DERIVED,), stales=())
 
     def rewrite_robot_state(self, env_ids: torch.Tensor) -> None:
-        """Write ``env_ids``' current robot root pose, root velocity and joint state back to the simulation.
+        """Write ``env_ids``' current robot root and joint state back to the simulation.
 
-        Unchanged rows are not flushed by the state registry, so the writes are made here: root pose, root velocity,
-        then joint position and velocity. The articulation's accelerations restart from zero and every state tensor is
-        read again after.
+        The state registry does not flush unchanged rows, so the writes are explicit; the articulation's accelerations
+        restart from zero.
         """
         root_states = self.robot_root_states[env_ids]
         dof_pos = self.dof_pos[env_ids]

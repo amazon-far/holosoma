@@ -125,6 +125,3 @@ class EmpiricalNormalization(nn.Module):
     @torch.jit.unused
     def inverse(self, y: torch.Tensor) -> torch.Tensor:
         return y * (self._std + self.eps) + self._mean
-
-
-__all__ = ["EmpiricalNormalization"]

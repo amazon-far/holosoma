@@ -6,20 +6,19 @@ global tracker; the ``augmentation`` velocity helpers must reproduce them.
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 import torch
-from _helpers import failure_adaptive_sampler
+from _helpers import GLOBAL_FIXTURES, failure_adaptive_sampler
 
 from holosoma_tracker.command.augmentation import angular_velocity, joint_velocity, linear_velocity
 from holosoma_tracker.command.config import FailureAdaptiveSamplerConfig, GlobalMotionConfig
 from holosoma_tracker.command.global_motion_command import GlobalMotionCommand
 
-REFERENCE = Path(__file__).resolve().parent / "fixtures" / "global" / "reference_velocities.npz"
+REFERENCE = GLOBAL_FIXTURES / "reference_velocities.npz"
 
 
 def test_velocities_match_reference_implementation() -> None:

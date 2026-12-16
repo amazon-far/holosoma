@@ -145,6 +145,7 @@ PACKAGE_DIR = Path(holosoma_tracker.__file__).resolve().parent
 EVAL_README = PACKAGE_DIR / "eval" / "README.md"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 CONTRACT_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "holosoma_local_actor_contract.json"
+GLOBAL_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "global"
 
 
 def readme_table(heading: str) -> dict[str, list[str]]:
@@ -171,6 +172,7 @@ def yaw_pitch_quaternions(yaw: Any, pitch: Any = 0.0) -> Any:
 __all__ = [
     "CONTRACT_FIXTURE",
     "EVAL_README",
+    "GLOBAL_FIXTURES",
     "MOTION",
     "PACKAGE_DIR",
     "SHA256",

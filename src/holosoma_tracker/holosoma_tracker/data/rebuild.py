@@ -29,7 +29,7 @@ import numpy as np
 from holosoma_tracker.data import kinematics, motion, release
 from holosoma_tracker.data.corpus import (
     NAMESPACE,
-    SOURCES_PATH,
+    PACKAGE_DIR,
     ClipRecord,
     Source,
     clip_file_name,
@@ -412,7 +412,7 @@ def compare(row: dict[str, Any], record: ClipRecord, release_format: str) -> str
 
 def _listed(name: str) -> set[str]:
     """The clip ids of the package's clip list ``name`` (none for ``""``)."""
-    return set(read_clip_list(SOURCES_PATH.parent / name)) if name else set()
+    return set(read_clip_list(PACKAGE_DIR / name)) if name else set()
 
 
 def rebuild(

@@ -38,7 +38,7 @@ from holosoma.config_values.simulator import isaacsim
 from holosoma.config_values.terrain import terrain_locomotion_plane
 from holosoma.config_values.wbt.g1.command import init_pose_config
 from holosoma.config_values.wbt.g1.curriculum import g1_29dof_wbt_curriculum
-from holosoma_tracker.command.config import MOTION_COMMAND_TERM, TrackerMotionConfig
+from holosoma_tracker.command.config import MOTION_COMMAND_TERM, TrackerMotionConfig, TrackerMotionConfigBase
 from holosoma_tracker.config_values.robot import (
     G1_LOCAL_MASS_BODIES,
     G1_MODEL15_ACTION_CLIP,
@@ -357,7 +357,7 @@ holosoma_local_base_motion_config = TrackerMotionConfig(
 holosoma_local_motion_config = replace(holosoma_local_base_motion_config, oversample_spec="low_posture_oversample.json")
 
 
-def motion_command_manager(motion_config: Any, command: str = _COMMAND) -> CommandManagerCfg:
+def motion_command_manager(motion_config: TrackerMotionConfigBase, command: str = _COMMAND) -> CommandManagerCfg:
     """The command manager running the motion command ``command`` with ``motion_config`` in every stage."""
     return CommandManagerCfg(
         setup_terms={MOTION_COMMAND_TERM: CommandTermCfg(func=command, params={"motion_config": motion_config})},

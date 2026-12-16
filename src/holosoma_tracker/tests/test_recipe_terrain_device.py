@@ -79,9 +79,7 @@ def terrain_module(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Any, list[
         sys.modules.pop(name, None)
 
 
-def test_tiles_are_generated_on_the_terms_device_and_robots_start_on_tile_origins(
-    terrain_module: tuple[Any, list[str | None]],
-) -> None:
+def test_tiles_are_generated_on_the_terms_device(terrain_module: tuple[Any, list[str | None]]) -> None:
     terrain, generated = terrain_module
     cfg = holosoma_local_terrain.terrain_term
     terrain.IsaacLabRoughTerrain(cfg, 4, "cuda:2")
@@ -89,12 +87,16 @@ def test_tiles_are_generated_on_the_terms_device_and_robots_start_on_tile_origin
     terrain.IsaacLabRoughTerrain(cfg, 4, "cpu")
     assert generated == ["cuda:2", None]
 
-    for randomize_tiles in (True, False):
-        spawn_cfg = replace(cfg, spawn=replace(cfg.spawn, randomize_tiles=randomize_tiles))
-        rough = terrain.IsaacLabRoughTerrain(spawn_cfg, 4, "cpu")
-        term = SimpleNamespace(_cfg=spawn_cfg, terrain=rough, _env_origins=torch.full((4, 3), -1.0), device="cpu")
-        terrain.TerrainLocomotion._get_env_origins(term)
-        tiles = torch.as_tensor(rough.env_origin_grid, dtype=torch.float).reshape(-1, 3)
-        assert all(any(torch.equal(origin, tile) for tile in tiles) for origin in term._env_origins)
-        if not randomize_tiles:
-            assert torch.equal(term._env_origins, tiles[0].expand(4, 3))
+
+@pytest.mark.parametrize("randomize_tiles", [True, False])
+def test_robots_start_on_tile_origins(terrain_module: tuple[Any, list[str | None]], randomize_tiles: bool) -> None:
+    terrain, _ = terrain_module
+    cfg = holosoma_local_terrain.terrain_term
+    spawn_cfg = replace(cfg, spawn=replace(cfg.spawn, randomize_tiles=randomize_tiles))
+    rough = terrain.IsaacLabRoughTerrain(spawn_cfg, 4, "cpu")
+    term = SimpleNamespace(_cfg=spawn_cfg, terrain=rough, _env_origins=torch.full((4, 3), -1.0), device="cpu")
+    terrain.TerrainLocomotion._get_env_origins(term)
+    tiles = torch.as_tensor(rough.env_origin_grid, dtype=torch.float).reshape(-1, 3)
+    assert all(any(torch.equal(origin, tile) for tile in tiles) for origin in term._env_origins)
+    if not randomize_tiles:
+        assert torch.equal(term._env_origins, tiles[0].expand(4, 3))

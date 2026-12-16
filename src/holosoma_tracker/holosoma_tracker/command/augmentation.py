@@ -158,7 +158,7 @@ def freeze_frames(motion: ClipFrames, probability: float, *, loader_workers: int
     return frozen
 
 
-def freeze_range(motion: Any, start: int, end: int) -> None:
+def freeze_range(motion: ClipFrames, start: int, end: int) -> None:
     """Hold the poses (``FREEZE_FIELDS``) of frames ``start + 1 .. end - 1`` at frame ``start``."""
     for name in FREEZE_FIELDS:
         values = getattr(motion, name)

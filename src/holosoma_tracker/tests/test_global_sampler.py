@@ -7,18 +7,17 @@ repeated motion) and 50 steps of recorded exposure/failures. The sampler must re
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 import torch
-from _helpers import failure_adaptive_sampler
+from _helpers import GLOBAL_FIXTURES, failure_adaptive_sampler
 
 from holosoma_tracker.command.config import FailureAdaptiveSamplerConfig, GlobalMotionConfig
 from holosoma_tracker.command.global_motion_command import GlobalMotionCommand
 
-REFERENCE = Path(__file__).resolve().parent / "fixtures" / "global" / "sampler_reference.npz"
+REFERENCE = GLOBAL_FIXTURES / "sampler_reference.npz"
 
 
 SCHEDULE = ("pool_resample_interval_steps", "probability_refresh_interval_steps", "counter_sync_interval_steps")

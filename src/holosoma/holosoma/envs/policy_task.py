@@ -24,10 +24,8 @@ TERM_STATE_MANAGERS = ("command", "randomization")
 def _term_states(manager: Any) -> dict[str, Any]:
     """The non-empty ``state_dict()`` of ``manager``'s class-based terms, by term name."""
     states: dict[str, Any] = {}
-    if manager is None:
-        return states
     for stage in ("setup_terms", "reset_terms", "step_terms"):
-        for name in getattr(manager.cfg, stage, None) or {}:
+        for name in getattr(manager.cfg, stage):
             state_dict = getattr(manager.get_state(name), "state_dict", None)
             if name not in states and callable(state_dict) and (term_state := state_dict()):
                 states[name] = term_state
@@ -103,7 +101,7 @@ class PolicyTask(BaseTask):
         if curriculum_state:
             state["curriculum"] = curriculum_state
         for key in TERM_STATE_MANAGERS:
-            if term_states := _term_states(getattr(self, f"{key}_manager", None)):
+            if term_states := _term_states(getattr(self, f"{key}_manager")):
                 state[key] = term_states
         return state
 
@@ -112,9 +110,9 @@ class PolicyTask(BaseTask):
         if not state:
             return
         for key in TERM_STATE_MANAGERS:
-            manager = getattr(self, f"{key}_manager", None)
+            manager = getattr(self, f"{key}_manager")
             for name, term_state in (state.get(key) or {}).items():
-                term = None if manager is None else manager.get_state(name)
+                term = manager.get_state(name)
                 if term is None or not callable(getattr(term, "load_state_dict", None)):
                     logger.warning(f"Checkpoint has {key} state for unknown term '{name}'; ignoring it.")
                     continue

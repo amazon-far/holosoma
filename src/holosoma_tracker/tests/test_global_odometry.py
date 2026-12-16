@@ -10,11 +10,11 @@ produce the same states.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
+from _helpers import GLOBAL_FIXTURES
 
 from holosoma.config_types.randomization import RandomizationTermCfg
 from holosoma_tracker.terms.odometry import OdometryBias, OdometryCorruption, OdometryErrorProcess, PoseDropoutWindows
@@ -25,8 +25,7 @@ from holosoma_tracker.terms.odometry_config import (
     PoseDropoutModel,
 )
 
-FIXTURES = Path(__file__).resolve().parent / "fixtures" / "global"
-REFERENCE = dict(np.load(FIXTURES / "odometry_reference.npz").items())
+REFERENCE = dict(np.load(GLOBAL_FIXTURES / "odometry_reference.npz").items())
 
 
 def _tensor(key: str) -> torch.Tensor:

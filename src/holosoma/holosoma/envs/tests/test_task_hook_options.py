@@ -61,7 +61,8 @@ def test_command_and_randomization_terms_checkpoint_their_state() -> None:
     task: Any = object.__new__(PolicyTask)
     task.curriculum_manager = SimpleNamespace(state_dict=dict)
     task.command_manager = SimpleNamespace(cfg=stages, get_state=lambda name: term if name == "sampler" else None)
-    task.randomization_manager = SimpleNamespace(cfg=SimpleNamespace(), get_state=lambda _name: None)
+    no_stages = SimpleNamespace(setup_terms={}, reset_terms={}, step_terms={})
+    task.randomization_manager = SimpleNamespace(cfg=no_stages, get_state=lambda _name: None)
     state = PolicyTask.get_checkpoint_state(task)
     assert state == {"command": {"sampler": {"value": 3}}}
     term.value = 0

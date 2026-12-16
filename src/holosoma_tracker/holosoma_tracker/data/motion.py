@@ -21,8 +21,6 @@ from typing import Any, BinaryIO, TypeAlias
 import numpy as np
 import numpy.typing as npt
 
-from holosoma_tracker.eval.motiondecode import fetch
-
 Array: TypeAlias = npt.NDArray[Any]
 
 FPS = 50
@@ -111,8 +109,14 @@ COMPACT_KEYS = ("fps", "joint_pos", "body_quat_flip", "joint_names", "body_names
 FORMATS = ("compact", "dense")
 QUATERNION_NORM_TOLERANCE = 1e-4
 SIGNATURE_TOLERANCE = 1e-6
-# The one definition is the MotionDecode fetcher's, which runs as a plain script.
-sha256_file = fetch.sha256_file
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def load_npz(path: Path | BinaryIO) -> dict[str, Array]:
@@ -145,10 +149,6 @@ def write_atomic(path: Path, data: bytes) -> None:
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
-
-
-def write_npz(path: Path, arrays: dict[str, Array]) -> None:
-    write_atomic(path, npz_bytes(arrays))
 
 
 def content_sha256(arrays: dict[str, Array]) -> str:
@@ -184,14 +184,13 @@ def joint_pos_signature(joint_pos: Array) -> list[float]:
     ]
 
 
-def parse_fps(value: Array, *, name: str) -> float:
+def _check_fps(value: Array, *, name: str) -> None:
     array = np.asarray(value)
     if array.size != 1 or array.dtype.kind not in "iuf":
         raise RuntimeError(f"{name}: fps must be a numeric scalar, got shape={array.shape} dtype={array.dtype}")
     fps = float(array.item())
     if fps != FPS:
         raise RuntimeError(f"{name}: fps={fps:g}, expected {FPS}")
-    return fps
 
 
 def _names(arrays: dict[str, Array], key: str, expected: tuple[str, ...], *, name: str) -> None:
@@ -237,7 +236,7 @@ def validate_dense(arrays: dict[str, Array], *, name: str, extra_keys: bool = Fa
     ``extra_keys`` accepts keys beyond the schema (the release drops them).
     """
     _check_keys(arrays, DENSE_KEYS, name=name, extra=extra_keys)
-    parse_fps(arrays["fps"], name=name)
+    _check_fps(arrays["fps"], name=name)
     frames = _frame_count(arrays, name=name)
     bodies = len(BODY_NAMES)
     _require(arrays, "joint_pos", (frames, QPOS_DIMS), np.float32, name=name)
@@ -256,7 +255,7 @@ def validate_dense(arrays: dict[str, Array], *, name: str, extra_keys: bool = Fa
 def validate_compact(arrays: dict[str, Array], *, name: str) -> int:
     """Check one compact clip; returns its frame count."""
     _check_keys(arrays, COMPACT_KEYS, name=name, extra=False)
-    parse_fps(arrays["fps"], name=name)
+    _check_fps(arrays["fps"], name=name)
     frames = _frame_count(arrays, name=name)
     joint_pos = _require(arrays, "joint_pos", (frames, QPOS_DIMS), np.float32, name=name)
     _require(arrays, "body_quat_flip", (frames, FLIP_BYTES), np.uint8, name=name)

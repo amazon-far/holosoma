@@ -31,8 +31,7 @@ def limits_dof_pos(env: PolicyTask, soft_dof_pos_limit: float = 0.95, max_excess
     Args:
         env: The environment instance
         soft_dof_pos_limit: Soft limit as fraction of hard limit
-        max_excess: Cap of each joint's excess past its soft limit (rad), e.g. to bound the penalty when a physics
-            blow-up drives a joint far past its limits; None leaves it uncapped
+        max_excess: Cap on each joint's excess past its soft limit (rad); None leaves it uncapped
 
     Returns:
         Reward tensor [num_envs]
@@ -44,5 +43,5 @@ def limits_dof_pos(env: PolicyTask, soft_dof_pos_limit: float = 0.95, max_excess
     out_of_limits = -(env.simulator.dof_pos - lower_soft_limit).clip(max=0.0)  # lower limit
     out_of_limits += (env.simulator.dof_pos - upper_soft_limit).clip(min=0.0)
     if max_excess is not None:
-        out_of_limits = out_of_limits.clamp(max=float(max_excess))
+        out_of_limits = out_of_limits.clamp(max=max_excess)
     return torch.sum(out_of_limits, dim=1)

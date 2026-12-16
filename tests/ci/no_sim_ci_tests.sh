@@ -9,7 +9,7 @@ cd /workspace/holosoma
 source scripts/source_isaacsim_setup.sh
 python -m pip install -e 'src/holosoma[unitree,booster]'
 python -m pip install -e src/holosoma_inference
-# No data extra: its MuJoCo tests skip in this job.
+# Without the data extra (MuJoCo, SciPy), the corpus release tests skip.
 python -m pip install -e src/holosoma_tracker
 
 python -m pytest -s --strict-markers -m "no_sim" --ignore=thirdparty --ignore=src/holosoma_inference

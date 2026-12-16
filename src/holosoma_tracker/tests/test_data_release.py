@@ -161,7 +161,7 @@ def test_motion_loader_sees_the_same_clip(tmp_path: Path, g1: kinematics.G1Kinem
     compact, _, _ = release.compact_from_training(original, g1)
     paths = {"original": tmp_path / "original.npz", "expanded": tmp_path / "expanded.npz"}
     np.savez(paths["original"], **original)
-    motion.write_npz(paths["expanded"], kinematics.expand(compact, g1))
+    motion.write_atomic(paths["expanded"], motion.npz_bytes(kinematics.expand(compact, g1)))
     loaded = {
         label: MotionLoader(str(path), list(motion.BODY_NAMES), list(motion.JOINT_NAMES))
         for label, path in paths.items()

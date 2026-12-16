@@ -41,6 +41,7 @@ def load_suites() -> dict[str, Any]:
     return suites
 
 
+# Its own copy of holosoma_tracker.data.motion.sha256_file: this script runs outside the package.
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:

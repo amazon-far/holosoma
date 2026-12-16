@@ -46,11 +46,6 @@ def _blend(clean: torch.Tensor, bias: torch.Tensor, process: torch.Tensor, c: fl
     return clean + (1.0 - c) * (bias - clean) + c * (process - clean)
 
 
-def _uniform(like: torch.Tensor, generator: torch.Generator | None) -> torch.Tensor:
-    rand = torch.rand(like.shape, generator=generator, device=like.device, dtype=like.dtype)
-    return rand * 2.0 - 1.0
-
-
 class _OdometryTerm(ObservationTermBase):
     """Shared plumbing: the corruption term and the cross-fade white noise of a channel."""
 
@@ -66,7 +61,8 @@ class _OdometryTerm(ObservationTermBase):
         weight = (1.0 - corruption.fade_weight()) * self._bias_noise(corruption)
         if weight <= 0.0:
             return obs
-        return obs + _uniform(obs, generator) * weight
+        rand = torch.rand(obs.shape, generator=generator, device=obs.device, dtype=obs.dtype)
+        return obs + (rand * 2.0 - 1.0) * weight
 
 
 class OdometryRootPositionDelta(_OdometryTerm):

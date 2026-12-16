@@ -32,11 +32,16 @@ else:  # run as a file, next to fetch.py
 
 KIT_DIR = Path(__file__).resolve().parent
 BASELINES_PATH = KIT_DIR / "baselines.json"
-RELEASED = {
-    "holosoma_local": "21554e94a7fc81fbb7e04e3836addd01bc93fa03759a79ce4fbd56287a9d5b46",
-    "holosoma_local_fastsac": "60da9bc2a20e8f3c3f561b7a3e8c36d4e1aaf21b725a3409b9d52b6e416a0aee",
-    "holosoma_global_mocap": "b33d87e09bce1db6ec0d25bed8322de7f677b26646f5d9ea43000c54cd50cd14",
-}
+
+
+def released_sha256(names: Sequence[str]) -> dict[str, str]:
+    """``{name: sha256}`` of the released ``<name>.onnx`` files, from the package's ``SHA256SUMS``."""
+    words = (KIT_DIR.parents[1] / "SHA256SUMS").read_text(encoding="utf-8").split()
+    sums = dict(zip(words[1::2], words[::2], strict=True))
+    return {name: sums[f"{name}.onnx"] for name in names}
+
+
+RELEASED = released_sha256(("holosoma_local", "holosoma_local_fastsac", "holosoma_global_mocap"))
 # Released files that run with the policy yaml of another bundle (the same tracker contract).
 SHARED_POLICY = {
     "holosoma_local_fastsac": "holosoma_local",

@@ -7,14 +7,13 @@ observations computed from them by the code that trained the released Holosoma-G
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 import torch
-from _helpers import odometry_corruption
+from _helpers import GLOBAL_FIXTURES, odometry_corruption
 
 from holosoma.config_types.observation import ObsTermCfg
 from holosoma.managers.command.terms.wbt import MotionCommand
@@ -35,7 +34,7 @@ from holosoma_tracker.terms.observation import motion_command_future
 from holosoma_tracker.terms.odometry import OdometryErrorProcess, PoseDropoutWindows
 from holosoma_tracker.terms.odometry_config import OdometryCrossfade, OdometryErrorModel, PoseDropoutModel
 
-REFERENCE = Path(__file__).resolve().parent / "fixtures" / "global" / "observation_reference.npz"
+REFERENCE = GLOBAL_FIXTURES / "observation_reference.npz"
 
 
 class _StateMotionCommand(MotionCommand):

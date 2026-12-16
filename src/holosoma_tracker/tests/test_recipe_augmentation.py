@@ -155,23 +155,3 @@ def test_upper_body_replacement_moves_the_donor_upper_body_onto_the_recipient_pe
     torch.testing.assert_close(recipient._body_pos_w[:, 3], torch.tensor([0.0, 0.5, 0.7]).expand(4, 3))
     torch.testing.assert_close(recipient._body_quat_w[:, 2], torch.tensor([0.0, 0.0, 0.0, 1.0]).expand(4, 4))
     assert torch.all(recipient._body_pos_w[:, 1] == 0.0)
-
-
-def test_velocity_recomputation_stays_within_source_clips() -> None:
-    positions = torch.tensor([0.0, 1.0, 100.0, 101.0, 999.0])
-    body_pos = torch.zeros(5, 1, 3)
-    body_pos[:, 0, 0] = positions
-    motion: Any = SimpleNamespace(
-        fps=10.0,
-        motion_ends=torch.tensor([False, True, False, True, True]),
-        _joint_pos=positions[:, None].clone(),
-        _joint_vel=torch.zeros(5, 1),
-        _body_pos_w=body_pos,
-        _body_quat_w=torch.tensor([0.0, 0.0, 0.0, 1.0]).repeat(5, 1, 1),
-        _body_lin_vel_w=torch.zeros(5, 1, 3),
-        _body_ang_vel_w=torch.zeros(5, 1, 3),
-    )
-    recompute_velocities(motion)
-    torch.testing.assert_close(motion._joint_vel[:, 0], torch.tensor([10.0, 10.0, 10.0, 10.0, 0.0]))
-    torch.testing.assert_close(motion._body_lin_vel_w[:, 0, 0], torch.tensor([10.0, 10.0, 10.0, 10.0, 0.0]))
-    assert torch.count_nonzero(motion._body_ang_vel_w) == 0

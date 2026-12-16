@@ -26,8 +26,7 @@ positions, joint velocities, last actions."""
 PROPRIO_FRAME_DIM = sum(PROPRIO_TERM_DIMS)
 HISTORY_FRAMES_IN = 9
 HISTORY_FRAME_OFFSETS = (0, 4, 6, 7, 8)
-"""Buffered frames the decoder reads, oldest first. The newest frames are consecutive at 50 Hz, so an oscillation at
-the 25 Hz Nyquist rate of the 25 Hz reference stays observable."""
+"""Buffered frames the decoder reads, oldest first."""
 PROPRIO_IN_DIM = PROPRIO_FRAME_DIM * HISTORY_FRAMES_IN
 PROPRIO_DIM = PROPRIO_FRAME_DIM * len(HISTORY_FRAME_OFFSETS)
 NUM_FUTURE_FRAMES = 5

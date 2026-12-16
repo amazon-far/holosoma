@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -98,8 +98,9 @@ def test_penalty_feet_ori_sums_selected_foot_tilts(
 
 @pytest.mark.parametrize("sole_axes", [(0, 0), (0,), (0, 3), (1, 2, 0), (0.5, 1.5), ("0", "2"), (True, 2)])
 def test_penalty_feet_ori_rejects_invalid_sole_axes(sole_axes: tuple[Any, ...]) -> None:
+    env: Any = _StubEnv()
     with pytest.raises(ValueError, match="sole_axes must be two distinct integer axes"):
-        penalty_feet_ori(cast("Any", _StubEnv()), sole_axes=sole_axes)
+        penalty_feet_ori(env, sole_axes=sole_axes)
 
 
 @pytest.mark.parametrize(

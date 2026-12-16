@@ -8,18 +8,18 @@ released Holosoma-Global recipe evaluated on it by the code that trained it (``r
 from __future__ import annotations
 
 import importlib
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 import torch
+from _helpers import GLOBAL_FIXTURES
 
 from holosoma.managers.command.terms.wbt import MotionCommand
 from holosoma_tracker.config_values.global_recipe import holosoma_global_motion_config, holosoma_global_reward
 
-REFERENCE = Path(__file__).resolve().parent / "fixtures" / "global" / "reward_reference.npz"
+REFERENCE = GLOBAL_FIXTURES / "reward_reference.npz"
 REFERENCE_REWARDS = sorted(key.removeprefix("reward/") for key in np.load(REFERENCE).files if key.startswith("reward/"))
 
 STATE_FIELDS = (

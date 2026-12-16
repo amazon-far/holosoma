@@ -7,19 +7,18 @@ of the bias ramp, an error-process state, and the reference implementation's bia
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 import torch
-from _helpers import odometry_reference_env, odometry_term, patch_sparse_keypoints
+from _helpers import GLOBAL_FIXTURES, odometry_reference_env, odometry_term, patch_sparse_keypoints
 
 from holosoma_tracker.terms import global_odometry
 from holosoma_tracker.terms.odometry import PoseDropoutWindows, crossfade_weight
 from holosoma_tracker.terms.odometry_config import OdometryCrossfade, PoseDropoutModel
 
-_DATA = Path(__file__).resolve().parent / "fixtures" / "global" / "odometry_crossfade_reference.npz"
+_DATA = GLOBAL_FIXTURES / "odometry_crossfade_reference.npz"
 REF = {k: torch.from_numpy(v) for k, v in np.load(_DATA).items()}
 NUM_ENVS = REF["elen"].shape[0]
 CROSSFADE = OdometryCrossfade(iterations=500)

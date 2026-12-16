@@ -20,7 +20,6 @@ import yaml
 from _contract import write_tracker_onnx
 from _helpers import CONTRACT_FIXTURE, PACKAGE_DIR, SHA256, printed, readme_table
 
-from holosoma_tracker import fetch_checkpoints
 from holosoma_tracker.eval.motiondecode import apply_harness_edits, fetch, score, stage_policies
 
 KIT = PACKAGE_DIR / "eval" / "motiondecode"
@@ -229,12 +228,6 @@ def test_every_staged_checkpoint_has_a_bundle_and_an_expected_row() -> None:
     for name in stage_policies.RELEASED:
         assert (KIT / "policies" / stage_policies.SHARED_POLICY.get(name, name) / "policy.yaml").is_file(), name
     assert set(stage_policies.RELEASED) <= set(_json("expected.json")["rows"])
-
-
-def test_released_sha256_are_the_fetch_checksums() -> None:
-    public = fetch_checkpoints.read_sums()
-    for name, sha256 in stage_policies.RELEASED.items():
-        assert public.get(f"{name}.onnx", sha256) == sha256, name
 
 
 def _actor(path: Path, metadata: dict[str, str], obs_dim: int = 12) -> Path:

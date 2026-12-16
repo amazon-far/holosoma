@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -78,6 +79,14 @@ def _curriculum_cfg(*, penalty_key: str = "penalty_curriculum", enabled: bool = 
     )
 
 
+def _without_term_state(env: PolicyTask) -> None:
+    """Give ``env`` command and randomization managers without terms, so only the curriculum is checkpointed."""
+    empty = SimpleNamespace(
+        cfg=SimpleNamespace(setup_terms={}, reset_terms={}, step_terms={}), get_state=lambda _: None
+    )
+    env.command_manager = env.randomization_manager = cast("Any", empty)
+
+
 class _Env(PolicyTask):
     """Just enough of a locomotion env for its curriculum manager and checkpoint methods."""
 
@@ -89,6 +98,7 @@ class _Env(PolicyTask):
         self.reward_manager = cast("Any", _RewardManager())
         self.curriculum_manager = CurriculumManager(_curriculum_cfg(**cfg_kwargs), self, self.device)
         self.curriculum_manager.setup()
+        _without_term_state(self)
 
     @property
     def penalty(self) -> PenaltyCurriculum:
@@ -190,6 +200,7 @@ class _TrackerOnlyEnv(PolicyTask):
         )
         self.curriculum_manager = CurriculumManager(cfg, self, self.device)
         self.curriculum_manager.setup()
+        _without_term_state(self)
 
     @property
     def tracker(self) -> AverageEpisodeLengthTracker:

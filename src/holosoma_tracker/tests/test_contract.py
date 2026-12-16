@@ -39,11 +39,11 @@ def test_release_contracts_match_the_exported_actor_widths(kind: str, width: int
     assert parse_tracker_contract(contract.to_metadata(), observation_dim=width, action_dim=29) == contract
 
 
-def test_release_action_scales_are_a_quarter_of_effort_over_stiffness() -> None:
-    for kind in KINDS:
-        contract = release_contract(kind)
-        effort = np.asarray([resolve_dof_properties(holosoma_local.robot).effort[name] for name in contract.dof_names])
-        np.testing.assert_allclose(contract.action_scale, 0.25 * effort / np.asarray(contract.kp), rtol=1e-6)
+@pytest.mark.parametrize("kind", KINDS)
+def test_release_action_scales_are_a_quarter_of_effort_over_stiffness(kind: str) -> None:
+    contract = release_contract(kind)
+    effort = np.asarray([resolve_dof_properties(holosoma_local.robot).effort[name] for name in contract.dof_names])
+    np.testing.assert_allclose(contract.action_scale, 0.25 * effort / np.asarray(contract.kp), rtol=1e-6)
 
 
 def test_local_layout_reads_the_lookahead_targets_first() -> None:
@@ -192,5 +192,5 @@ def test_the_native_core_runs_the_contract(tmp_path: Path, kind: str) -> None:
     policy = native.Policy.from_live_model(str(path))
     assert policy.tracker_contract["kind"] == contract.kind
     assert policy.tracker_contract["observation_dim"] == contract.observation_dim
-    assert policy.tracker_contract["uses_pose_validity"] == contract.uses("pose_validity")
+    assert policy.tracker_contract["uses_pose_validity"] == any(term.kind == "pose_validity" for term in contract.terms)
     assert list(policy.lookahead_offsets) == [0, 2, 4, 6, 8]

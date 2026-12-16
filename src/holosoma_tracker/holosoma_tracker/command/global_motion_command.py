@@ -280,7 +280,7 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
         end_idx = self.motion.motion_end_idx[motion_ids]
         frames = self._failed_time_steps[keep] - self.motion_cfg.restart_near_failure_backoff_frames
         self.motion_ids[env_ids] = motion_ids
-        self.time_steps[env_ids] = torch.minimum(frames.clamp_min(0).maximum(start_idx), end_idx - 2)
+        self.time_steps[env_ids] = torch.minimum(frames.maximum(start_idx), end_idx - 2)
 
     # ------------------------------------------------------------------------------------------
     # Stepping
