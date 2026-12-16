@@ -73,8 +73,8 @@ The Super Odometry model is evaluated on the robot.
 
 ## License and attribution
 
-The code is released under Apache-2.0. License of the checkpoints: to be announced. They are trained on third-party
-motion data whose terms also apply:
+The code is released under Apache-2.0. The checkpoints are released under CC BY-NC 4.0
+(https://creativecommons.org/licenses/by-nc/4.0/). They are trained on third-party motion data whose terms also apply:
 
 - "Training data includes Motion Data by Bones Studio (https://bones.studio/). Use of the underlying dataset is
   subject to the BONES Motion Capture Dataset License Agreement."
