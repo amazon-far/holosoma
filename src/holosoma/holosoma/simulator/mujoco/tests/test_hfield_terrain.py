@@ -21,7 +21,7 @@ from holosoma.simulator.mujoco.scene_manager import HFIELD_BASE_DEPTH, MujocoSce
 
 CELL = 0.1  # m, holosoma's horizontal_scale for rough terrain
 VERTICAL_SCALE = 0.005
-SAMPLES = 1201  # 120 m field: tile (0, 0) of holosoma's 160 x 240 m default sits ~80 m from its centre
+SAMPLES = 1201  # 120 m field; its far patch is ~79 m from the centre, like tile (0, 0) on the default field (84 m)
 PERIOD = 20  # cells; the surface repeats every 2 m, so every probe patch sees the same ground
 
 
@@ -129,7 +129,7 @@ def test_warp_hfield_contacts_match_mujoco_c(geom: str, from_centre: str) -> Non
     raw = _rough_raw(SAMPLES)
     model = _probe_model(raw, geom)
     centre = model.geom_pos[0, :2]
-    # PERIOD-aligned patches: at the field centre, or ~79 m from it (holosoma's tile (0, 0) is 84 m out).
+    # PERIOD-aligned patch at the field centre or near its corner.
     anchor = centre if from_centre == "centre" else np.full(2, 4.0)
     n = 64
     qpos = _resting_poses(model, anchor, n, seed=1)
@@ -151,43 +151,37 @@ def test_warp_hfield_contacts_match_mujoco_c(geom: str, from_centre: str) -> Non
     np.minimum.at(warp, world, dist)
 
     assert np.isfinite(cpu).all(), "every probe pose must penetrate the ground in MuJoCo C"
-    # Before the fix: metre-deep phantom contacts far out, centimetre ones even at the centre, and missed
-    # contacts (inf), which assert_allclose reports as mismatches.
+    # A missed contact stays inf and fails assert_allclose like a wrong depth does.
     tolerance = 5e-4 if geom == "capsule" else 2.5e-2
     np.testing.assert_allclose(warp, cpu, atol=tolerance)
 
 
 @pytest.mark.mujoco_classic
-def test_hfield_fix_rejects_an_unchecked_mujoco_warp() -> None:
-    pytest.importorskip("mujoco_warp")
+def test_hfield_fix_rejects_an_unchecked_mujoco_warp(monkeypatch: pytest.MonkeyPatch) -> None:
+    mjw = pytest.importorskip("mujoco_warp")
     from holosoma.simulator.mujoco.backends import mjwarp_hfield_fix
 
+    monkeypatch.setattr(mjw, "__version__", "99.0.0")
     with pytest.raises(RuntimeError, match="mujoco_warp#2120"):
-        mjwarp_hfield_fix.install(version="99.0.0")
+        mjwarp_hfield_fix.install()
 
 
 @pytest.mark.mujoco_warp
-def test_warp_backend_installs_the_hfield_fix(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_warp_backend_without_a_heightfield_skips_the_hfield_fix(monkeypatch: pytest.MonkeyPatch) -> None:
     torch = pytest.importorskip("torch")
-    pytest.importorskip("mujoco_warp")
+    mjw = pytest.importorskip("mujoco_warp")
     if not torch.cuda.is_available():
         pytest.skip("WarpBackend requires CUDA")
-    from mujoco_warp._src import collision_gjk
-
     from holosoma.config_types.full_sim import FullSimConfig
     from holosoma.config_values.simulator import mujoco as mujoco_config
-    from holosoma.simulator.mujoco.backends import mjwarp_hfield_fix
     from holosoma.simulator.mujoco.backends.warp_backend import WarpBackend
 
-    # Start from stock functions even if an earlier test installed the fix; monkeypatch restores it after.
-    monkeypatch.setattr(collision_gjk, "_inflate", mjwarp_hfield_fix._inflate)
-    monkeypatch.setattr(collision_gjk, "_epa_witness", mjwarp_hfield_fix._epa_witness)
-    assert not mjwarp_hfield_fix.installed()
+    monkeypatch.setattr(mjw, "__version__", "99.0.0")
     model = mujoco.MjModel.from_xml_string(
-        "<mujoco><worldbody><body><freejoint/><geom size='.1'/></body></worldbody></mujoco>"
+        "<mujoco><worldbody><geom type='plane' size='1 1 .1'/><body><freejoint/><geom size='.1'/></body>"
+        "</worldbody></mujoco>"
     )
     config = cast(
         "FullSimConfig", SimpleNamespace(training=SimpleNamespace(num_envs=1), simulator=mujoco_config.config)
     )
     WarpBackend(model, mujoco.MjData(model), config, "cuda:0")
-    assert mjwarp_hfield_fix.installed()

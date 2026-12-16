@@ -1,19 +1,9 @@
-"""Disable MJWarp's heightfield witness correction, which returns metre-deep contacts on large fields.
+"""Skip MJWarp's heightfield witness correction, so heightfield contacts match MuJoCo C.
 
-For a convex geom against a heightfield prism, mujoco_warp's ``_inflate`` and ``_epa_witness``
-(``mujoco_warp/_src/collision_gjk.py``) discard the GJK/EPA distance and re-measure it vertically
-onto the prism top. Two defects make that re-measure unsafe:
-
-- It computes affine coordinates from products of absolute float32 heightfield-frame coordinates.
-  The witness point therefore drifts with distance from the heightfield centre, by metres at the
-  ~80 m that holosoma's default 160 x 240 m rough field reaches.
-- It passes a position to ``support()`` as if it were a direction, which costs capsules and boxes
-  0.1-0.2 m of depth even at the centre.
-
-The solver turns one such contact into a non-finite ``qacc``. MuJoCo C has no such branch; skipping
-it keeps the GJK/EPA result and matches MuJoCo C. Both functions read ``geomtype1`` only for this
-heightfield test, so the wrappers pass ``-1`` instead of ``GeomType.HFIELD`` and nothing else
-changes. This workaround is upstream issue https://github.com/google-deepmind/mujoco_warp/issues/2120.
+mujoco_warp's ``_inflate`` and ``_epa_witness`` re-measure convex-vs-heightfield contacts with a
+branch MuJoCo C doesn't have, and far from the field centre it returns metre-deep contacts. Both
+functions read ``geomtype1`` only for that branch, so the wrappers pass ``-1`` and keep the GJK/EPA
+result. Upstream issue: https://github.com/google-deepmind/mujoco_warp/issues/2120.
 
 Remove this module once mujoco_warp ships the heightfield collision refactor that deletes these
 branches. Any mujoco_warp version not in ``_CHECKED_VERSIONS`` raises, so a bump forces a re-check.
@@ -59,14 +49,14 @@ def _epa_witness_without_hfield_witness(
     return _epa_witness(pt, geom1, geom2, (-1), geomtype2, face_idx)  # type: ignore[no-any-return]
 
 
-def install(version: str | None = None) -> None:
+def install() -> None:
     """Swap the wrappers in; idempotent.
 
     Warp resolves ``@wp.func`` callees when it first loads a kernel's module, so a heightfield
     collision kernel already launched in this process keeps the stock functions. Call this before
-    the first MJWarp step on a heightfield; ``WarpBackend`` calls it before ``put_model``.
+    the first MJWarp step on a heightfield.
     """
-    version = mujoco_warp.__version__ if version is None else version
+    version = mujoco_warp.__version__
     if not version.startswith(_CHECKED_VERSIONS):
         raise RuntimeError(
             f"mujoco_warp {version}: the heightfield witness workaround (mujoco_warp#2120) was checked only "
@@ -78,10 +68,3 @@ def install(version: str | None = None) -> None:
     collision_gjk._inflate = _inflate_without_hfield_witness
     collision_gjk._epa_witness = _epa_witness_without_hfield_witness
     logger.info(f"mujoco_warp {version}: heightfield witness correction disabled (mujoco_warp#2120)")
-
-
-def installed() -> bool:
-    return (
-        collision_gjk._inflate is _inflate_without_hfield_witness
-        and collision_gjk._epa_witness is _epa_witness_without_hfield_witness
-    )
