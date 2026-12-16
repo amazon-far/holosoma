@@ -14,6 +14,7 @@ import re
 import zipfile
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -59,14 +60,25 @@ def _npy_shape(archive: zipfile.ZipFile, member: str) -> tuple[int, ...]:
     return tuple(int(value) for value in shape)
 
 
+def clip_fps(fps_value: Any, motion_file: str) -> float:
+    """A clip's frame rate: its ``fps`` entry, a finite positive scalar."""
+    fps_raw = np.asarray(fps_value)
+    if fps_raw.size != 1:
+        raise ValueError(f"{motion_file}: fps must be a scalar, got shape {fps_raw.shape}")
+    fps = float(fps_raw.item())
+    if not np.isfinite(fps) or fps <= 0:
+        raise ValueError(f"{motion_file}: fps must be finite and positive, got {fps}")
+    return fps
+
+
 def read_clip_header(path: Path | str) -> tuple[int, float]:
     """Frame count and frame rate of a motion NPZ, without loading its arrays."""
     with cached_open(str(path), "rb") as handle, zipfile.ZipFile(handle) as archive:
         frames = _npy_shape(archive, "joint_pos.npy")[0]
         with archive.open("fps.npy") as stream:
-            fps = float(np.asarray(np.load(stream, allow_pickle=False)).item())
-    if frames <= 0 or not np.isfinite(fps) or fps <= 0.0:
-        raise ValueError(f"{path}: invalid motion header (frames={frames}, fps={fps})")
+            fps = clip_fps(np.load(stream, allow_pickle=False), str(path))
+    if frames <= 0:
+        raise ValueError(f"{path}: invalid motion header (frames={frames})")
     return frames, fps
 
 
@@ -140,12 +152,11 @@ class MotionCorpus:
         loaders list for ``motion_dir`` (named by their local file names).
         """
         root = motion_dir.rstrip("/")
-        error: Exception | None = None
         names: list[str] = []
         sources: tuple[str, ...] = ()
         local_ids: list[int] = []
         local_lengths: list[int] = []
-        try:
+        with distributed.collective_errors(device, "Motion corpus scan"):
             if catalog:
                 names = read_catalog(resolve_path(catalog))
             else:
@@ -165,9 +176,6 @@ class MotionCorpus:
                     raise ValueError(f"{names[clip_id]}: {fps:g} fps, the tracker runs at {expected_fps:g} Hz")
                 local_ids.append(clip_id)
                 local_lengths.append(frames)
-        except Exception as caught:
-            error = caught
-        distributed.raise_collective_error(error, device, "Motion corpus scan")
         fingerprint = catalog_fingerprint(names)
         distributed.require_identical([len(names), fingerprint], device, "The motion corpus catalog")
 
@@ -188,6 +196,7 @@ __all__ = [
     "OBJECT_FRAME_ARRAYS",
     "MotionCorpus",
     "catalog_fingerprint",
+    "clip_fps",
     "clip_key",
     "read_catalog",
     "read_clip_header",

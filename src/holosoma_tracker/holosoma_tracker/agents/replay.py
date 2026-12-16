@@ -11,10 +11,7 @@ observation), so the recipe's 8,192-step replay fits on one GPU:
   never drawn as a start, nor is the slot after the newest transition;
 - samples refill the constant columns with their value plus fresh noise of the same distribution, and return float32.
 
-Samples follow the core buffer's n-step returns and equal its samples at the same start slots, with one difference: a
-sequence's rewards end at its first truncation as well as at its first done. The two differ only at the newest
-transition of a full buffer, which both mark truncated so that no sequence runs on into the oldest transitions; the
-core buffer still adds the oldest transitions' rewards.
+Samples are the core buffer's n-step returns; a sequence's rewards end at its first done or truncation.
 """
 
 from __future__ import annotations

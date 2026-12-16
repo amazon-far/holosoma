@@ -55,15 +55,6 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
 
     def setup(self) -> None:
         cfg = self.motion_cfg
-        low, high = cfg.time_warp_range
-        if not 0.0 < low <= high:
-            raise ValueError(f"time_warp_range must satisfy 0 < min <= max, got {cfg.time_warp_range}")
-        if not 0.0 <= cfg.restart_near_failure_prob <= 1.0 or cfg.restart_near_failure_backoff_frames < 0:
-            raise ValueError("restart_near_failure_prob must be in [0, 1] and the backoff non-negative")
-        if not 0.0 <= cfg.freeze_frame_prob <= 1.0:
-            raise ValueError("freeze_frame_prob must be in [0, 1]")
-        if cfg.freeze_frame_prob > 0.0 and not cfg.recompute_velocities:
-            raise ValueError("freeze_frame_prob requires recompute_velocities=True")
         if cfg.failure_adaptive_sampler is not None and not cfg.motion_dir:
             raise ValueError("failure_adaptive_sampler requires motion_dir")
         super().setup()
@@ -130,13 +121,9 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
         """Check every corpus clip loads (``corpus.validate_clip``) at startup, not when a pool first draws it; each
         rank checks its share."""
         assert self.corpus is not None
-        error: Exception | None = None
-        try:
+        with distributed.collective_errors(self.device, "Motion corpus validation"):
             for clip in range(distributed.rank(), self.corpus.num_clips, distributed.world_size()):
                 validate_clip(Path(self.corpus.path(clip)), robot_body_names, robot_joint_names)
-        except Exception as caught:
-            error = caught
-        distributed.raise_collective_error(error, self.device, "Motion corpus validation")
 
     def _set_clip_ids(self, clip_ids: torch.Tensor) -> None:
         self.clip_ids = clip_ids
@@ -240,7 +227,6 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
         self._failed_env_ids = failed_env_ids
 
         if self.sampler is not None and failed_env_ids.numel() > 0:
-            # A termination is credited to the bin the environment failed in.
             local = self._failed_time_steps - self.motion.motion_start_idx[self._failed_motion_ids]
             failures = torch.ones_like(failed_env_ids, dtype=torch.bool)
             self.sampler.record(self.clip_ids[self._failed_motion_ids], local, failures)

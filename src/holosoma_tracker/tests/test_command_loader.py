@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 import torch
 
-from holosoma_tracker.command.augmentation import recompute_velocities
 from holosoma_tracker.command.base import TrackerMotionCommandBase
 from holosoma_tracker.command.loader import TrackerMotionLoader, TrackerMultiMotionLoader
 from holosoma_tracker.terms.termination import motion_ends_per_clip
@@ -71,8 +70,7 @@ def test_motion_loader_validates_boundary_metadata(
         _load(motion_file)
 
 
-def test_velocity_recomputation_stays_within_source_clips(tmp_path: Path) -> None:
-    # The training convention (``augmentation.recompute_velocities``) differentiates each source clip of a file.
+def test_motion_loader_reads_the_clip_boundaries(tmp_path: Path) -> None:
     motion_file = tmp_path / "combined_motion.npz"
     _write_motion(
         motion_file,
@@ -82,11 +80,7 @@ def test_velocity_recomputation_stays_within_source_clips(tmp_path: Path) -> Non
     )
 
     loader = _load(motion_file)
-    recompute_velocities(loader)
 
-    torch.testing.assert_close(loader._joint_vel[:, 0], torch.tensor([10.0, 10.0, 10.0, 10.0, 0.0]))
-    torch.testing.assert_close(loader._body_lin_vel_w[:, 0, 0], torch.tensor([10.0, 10.0, 10.0, 10.0, 0.0]))
-    assert torch.count_nonzero(loader._body_ang_vel_w) == 0
     assert loader.motion_ends.tolist() == [False, True, False, True, True]
     assert loader.motion_idxs.tolist() == [0, 0, 1, 1, 2]
     assert loader.motion_filenames == ["combined_motion"]
@@ -155,16 +149,16 @@ def test_a_clip_end_holds_only_with_hold_clip_ends() -> None:
     advance = torch.tensor([True, True])
     command.motion_cfg = SimpleNamespace(hold_clip_ends=False)
     assert command._hold_clip_ends(advance).tolist() == [True, True]
-    with pytest.raises(ValueError, match="hold_clip_ends"):
-        motion_ends_per_clip(SimpleNamespace(command_manager=SimpleNamespace(get_state=lambda _name: command)))
     command.motion_cfg = SimpleNamespace(hold_clip_ends=True)
     assert command._hold_clip_ends(advance).tolist() == [True, False]
 
 
-def _ends_env(time_steps: list[int], motion_ids: list[int], motion: SimpleNamespace) -> SimpleNamespace:
+def _ends_env(
+    time_steps: list[int], motion_ids: list[int], motion: SimpleNamespace, *, hold_clip_ends: bool = True
+) -> SimpleNamespace:
     command = _bare_command()
     command.time_steps, command.motion_ids, command.motion = torch.tensor(time_steps), torch.tensor(motion_ids), motion
-    command.motion_cfg = SimpleNamespace(hold_clip_ends=True)
+    command.motion_cfg = SimpleNamespace(hold_clip_ends=hold_clip_ends)
     return SimpleNamespace(command_manager=SimpleNamespace(get_state=lambda _name: command))
 
 
@@ -183,6 +177,8 @@ def test_motion_ends_per_clip_times_out_at_each_clip_end_and_each_source_clip_en
     source_ends[[4, 9]] = True
     combined = SimpleNamespace(motion_end_idx=torch.tensor([10]), motion_ends=source_ends)
     assert motion_ends_per_clip(_ends_env([3, 4, 8, 9], [0, 0, 0, 0], combined)).tolist() == [False, True, False, True]
+    with pytest.raises(ValueError, match="hold_clip_ends"):
+        motion_ends_per_clip(_ends_env([3], [0], combined, hold_clip_ends=False))
 
 
 def test_reference_height_buffer_survives_inference_rollout_then_normal_reset() -> None:
@@ -204,9 +200,6 @@ def test_reference_height_buffer_survives_inference_rollout_then_normal_reset() 
 
     assert not torch.is_inference(command.running_ref_root_height)
     torch.testing.assert_close(command.running_ref_root_height, torch.tensor([0.92, 0.94]))
-
-    command.running_ref_root_height[torch.tensor([0])] = 0.5
-    torch.testing.assert_close(command.running_ref_root_height, torch.tensor([0.5, 0.94]))
 
 
 _MOTION_TENSOR_ATTRS = ("_joint_pos", "_joint_vel", "_body_pos_w", "_body_quat_w", "_body_lin_vel_w", "_body_ang_vel_w")

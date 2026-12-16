@@ -3,10 +3,9 @@ Holosoma backends for the HumanTracker evaluation harness, as a patch against th
 Upstream: https://github.com/GalaxyGeneralRobotics/HumanTracker
 Commit:   79d637da5e07b8e2c588ca613d3254f9d8acc0f7
 License:  Apache License 2.0 (the LICENSE file of the upstream repository). HumanTracker is the work of its
-          authors. We changed the modified files listed below; the added backends holosoma_local.py,
-          holosoma_global.py and holosoma_rollout.py are adapted from the upstream backends sonic.py and
-          twist2.py and remain under Apache-2.0. Per Apache-2.0 section 4(b), the modified upstream files are listed here as changed
-          by us.
+          authors. Per Apache-2.0 section 4(b), the upstream files we changed are listed below; the added backends
+          holosoma_local.py, holosoma_global.py and holosoma_rollout.py are adapted from the upstream backends
+          sonic.py and twist2.py and remain under Apache-2.0.
 
 Modified upstream files:
   src/humantracker/eval/backends/__init__.py           register the holosoma_local and holosoma_global backends
@@ -162,7 +161,7 @@ index 4b2556b..64e8c2c 100644
  }
 diff --git a/src/humantracker/eval/backends/holosoma_global.py b/src/humantracker/eval/backends/holosoma_global.py
 new file mode 100644
-index 0000000..5ab6ec1
+index 0000000..6c4cf7c
 --- /dev/null
 +++ b/src/humantracker/eval/backends/holosoma_global.py
 @@ -0,0 +1,346 @@
@@ -355,7 +354,7 @@ index 0000000..5ab6ec1
 +        self.hist = {k: np.zeros((HISTORY_FRAMES, d)) for k, d in
 +                     (("grav", 3), ("angvel", 3), ("q", NUM_JOINTS),
 +                      ("dq", NUM_JOINTS), ("act", NUM_JOINTS), ("linvel", 3))}
-+        self._filled = 0
++        self._hist_initialized = False
 +
 +        self.apply_delta = np.array([1.0, 0.0, 0.0, 0.0])
 +        self.pos_delta = np.zeros(3)
@@ -369,10 +368,10 @@ index 0000000..5ab6ec1
 +        self.pos_delta = np.asarray(base_pos) - rot @ self.ref_root_pos[0]
 +        for buf in self.hist.values():
 +            buf[:] = 0.0
-+        self._filled = 0
++        self._hist_initialized = False
 +
 +    def _push(self, key: str, value: np.ndarray):
-+        holosoma_rollout.push(self.hist[key], value, self._filled == 0 and self.history_init == "repeat_first")
++        holosoma_rollout.push(self.hist[key], value, not self._hist_initialized and self.history_init == "repeat_first")
 +
 +    def update_history(self, ang_vel, q_sdk, dq_sdk, last_action_sdk,
 +                       base_quat_wxyz, lin_vel_world):
@@ -383,7 +382,7 @@ index 0000000..5ab6ec1
 +        self._push("act", last_action_sdk)
 +        self._push("linvel", np.zeros(3) if self.zero_linvel
 +                   else _quat_rotate_inv(base_quat_wxyz, lin_vel_world))
-+        self._filled = min(self._filled + 1, HISTORY_FRAMES)
++        self._hist_initialized = True
 +
 +    def _aligned_quat(self, quat: np.ndarray) -> np.ndarray:
 +        return quat_mul(self.apply_delta, quat)
@@ -514,10 +513,10 @@ index 0000000..5ab6ec1
 +    return holosoma_rollout.context(args, xml_path, policy, evaluate_single_trajectory)
 diff --git a/src/humantracker/eval/backends/holosoma_local.py b/src/humantracker/eval/backends/holosoma_local.py
 new file mode 100644
-index 0000000..5eb3b0c
+index 0000000..a331d36
 --- /dev/null
 +++ b/src/humantracker/eval/backends/holosoma_local.py
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,296 @@
 +"""Holosoma-Local tracker backend for ``eval_parallel_tracker``.
 +
 +Runs Holosoma-Local exports: one ONNX graph ``actor(normalizer(obs))`` with an ``obs`` [1, 2267] input and one
@@ -560,7 +559,7 @@ index 0000000..5eb3b0c
 +    print_overall_summary,
 +    validate,
 +)
-+from humantracker.eval.core.geometry import get_sensor_data
++from humantracker.eval.core.geometry import get_sensor_data, quat_conj, quat_mul
 +from humantracker.eval.backends.sonic import (
 +    DEFAULT_ANGLES_ISAB,
 +    DEFAULT_ANGLES_MUJ,
@@ -573,7 +572,6 @@ index 0000000..5eb3b0c
 +    SonicMjSim,
 +    _compute_gravity_dir,
 +)
-+from humantracker.eval.core.geometry import quat_conj, quat_mul
 +from humantracker.eval.paths import required_file
 +
 +
@@ -718,9 +716,7 @@ index 0000000..5eb3b0c
 +        if not np.allclose(self.action_scale_muj, SONIC_ACTION_SCALE_MUJ, atol=1e-4):
 +            print(f"[Policy] action_scale deviates from the SONIC formula (using metadata): "
 +                  f"max diff {np.max(np.abs(self.action_scale_muj - SONIC_ACTION_SCALE_MUJ)):.4f}")
-+        # PD plant. Exports that carry SONIC's gains run on the shared SONIC plant (SonicMjSim gains + torque
-+        # table), exactly like the sonic row. Exports trained on another plant (the G1 Model 15: 5010 wrists,
-+        # 35 Nm ankles/waist) keep their native kp/kd/effort from the export; the scene MJCF is never changed.
++        # auto: the SONIC plant when the export's gains equal SONIC's, else the export's kp/kd/effort.
 +        kp_muj = np.asarray(_json.loads(meta["kp"]), dtype=np.float64)[MUJ_TO_ISAB]
 +        kd_muj = np.asarray(_json.loads(meta["kd"]), dtype=np.float64)[MUJ_TO_ISAB]
 +        effort_by_name = holosoma_contract.effort_limits(meta)
@@ -1106,7 +1102,7 @@ index 0000000..5b19d6b
 +              + (f"  RM={result['score']:.3f}" if result['score'] is not None else ""))
 +    return result
 diff --git a/src/humantracker/eval/backends/sonic.py b/src/humantracker/eval/backends/sonic.py
-index 05cb394..6c14729 100644
+index 05cb394..21155b7 100644
 --- a/src/humantracker/eval/backends/sonic.py
 +++ b/src/humantracker/eval/backends/sonic.py
 @@ -10,13 +10,18 @@ os.environ["ORT_LOG_LEVEL"] = "ERROR"
@@ -1135,14 +1131,12 @@ index 05cb394..6c14729 100644
  
  import warnings
  import numpy as np
-@@ -449,6 +454,12 @@ class SonicOnnxPolicy:
+@@ -449,6 +454,10 @@ class SonicOnnxPolicy:
              raise ValueError(f"Unsupported SONIC device: {device}")
  
          session_options = ort.SessionOptions()
 +        if providers[0] == "CPUExecutionProvider":
-+            # One thread per rollout worker: parallelism comes from the worker pool,
-+            # and ORT's default per-session threadpool (one thread per core) makes
-+            # N workers x cores threads thrash the box.
++            # One thread per rollout worker: parallelism comes from the worker pool.
 +            session_options.intra_op_num_threads = 1
 +            session_options.inter_op_num_threads = 1
          if providers[0] != "CPUExecutionProvider":

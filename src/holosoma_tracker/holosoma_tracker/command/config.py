@@ -158,6 +158,17 @@ class GlobalMotionConfig(TrackerMotionConfigBase):
     """Recompute reference velocities from the (augmented) poses with ``augmentation``'s convention, instead of using
     the file's."""
 
+    def __post_init__(self) -> None:
+        low, high = self.time_warp_range
+        if not 0.0 < low <= high:
+            raise ValueError(f"time_warp_range must satisfy 0 < min <= max, got {self.time_warp_range}")
+        if not 0.0 <= self.restart_near_failure_prob <= 1.0 or self.restart_near_failure_backoff_frames < 0:
+            raise ValueError("restart_near_failure_prob must be in [0, 1] and the backoff non-negative")
+        if not 0.0 <= self.freeze_frame_prob <= 1.0:
+            raise ValueError("freeze_frame_prob must be in [0, 1]")
+        if self.freeze_frame_prob > 0.0 and not self.recompute_velocities:
+            raise ValueError("freeze_frame_prob requires recompute_velocities=True")
+
 
 __all__ = [
     "LOCOMOTION_RECIPIENT_REGEX",

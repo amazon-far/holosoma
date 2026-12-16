@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -20,7 +20,6 @@ pytestmark = pytest.mark.no_sim
 
 NUM_ENVS = 5
 NUM_BODIES = 8
-NUM_DOF = 4
 FEET_BY_SPEC: dict[tuple[str, ...], list[int]] = {
     ("#feet",): [2, 5],
     ("#feet4",): [1, 2, 5, 6],
@@ -40,14 +39,6 @@ class _StubSimulator:
         self.rigid_body_quat_w = _unit_quats(NUM_ENVS, NUM_BODIES, gen=gen)
         self.rigid_body_pos_w = torch.randn(NUM_ENVS, NUM_BODIES, 3, generator=gen)
         self.contact_forces = torch.randn(NUM_ENVS, NUM_BODIES, 3, generator=gen)
-        self.dof_pos = 2.0 * torch.randn(NUM_ENVS, NUM_DOF, generator=gen)
-        lower = -0.5 - torch.rand(NUM_DOF, generator=gen)
-        upper = 0.5 + torch.rand(NUM_DOF, generator=gen)
-        self.dof_pos_limits = torch.stack([lower, upper], dim=1)
-
-    def get_dof_limits_properties(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        unused = torch.zeros(NUM_DOF)
-        return self.dof_pos_limits, unused, unused
 
 
 class _StubEnv:
@@ -75,18 +66,20 @@ class _StubEnv:
         return self
 
 
-def _env() -> Any:
-    return _StubEnv()
-
-
 @pytest.mark.parametrize(
-    ("sole_axes", "expected"),
-    [((0, 1), lambda n: [0.0, 1.0, n, 0.0, 0.0]), ((0, 2), lambda n: [n, n - 1.0, 0.0, n, n])],
-    ids=["sole-xy", "sole-xz"],
+    ("feet", "sole_axes", "expected"),
+    [
+        (["#feet"], (0, 1), [0.0, 1.0, 2.0, 0.0, 0.0]),
+        (["#feet"], (0, 2), [2.0, 1.0, 0.0, 2.0, 2.0]),
+        (["#feet4"], (0, 1), [0.0, 1.0, 4.0, 0.0, 0.0]),
+        (["#feet4"], (0, 2), [4.0, 3.0, 0.0, 4.0, 4.0]),
+    ],
+    ids=["two-feet-sole-xy", "two-feet-sole-xz", "four-feet-sole-xy", "four-feet-sole-xz"],
 )
-@pytest.mark.parametrize("feet", [["#feet"], ["#feet4"]], ids=["two-feet", "four-feet"])
-def test_penalty_feet_ori_sums_selected_foot_tilts(feet: list[str], sole_axes: tuple[int, int], expected: Any) -> None:
-    env = _env()
+def test_penalty_feet_ori_sums_selected_foot_tilts(
+    feet: list[str], sole_axes: tuple[int, int], expected: list[float]
+) -> None:
+    env: Any = _StubEnv()
     indices = FEET_BY_SPEC[tuple(feet)]
     # Every unselected body tilts 90 degrees about x. Only selected feet contribute: a flat foot's gravity is all on
     # its z axis, a foot turned 90 degrees about x has it all on its y axis.
@@ -100,20 +93,20 @@ def test_penalty_feet_ori_sums_selected_foot_tilts(feet: list[str], sole_axes: t
     out = penalty_feet_ori(env, feet=feet, sole_axes=sole_axes)
 
     assert env.resolve_calls == [tuple(feet)]
-    torch.testing.assert_close(out, torch.tensor(expected(float(len(indices)))))
+    torch.testing.assert_close(out, torch.tensor(expected))
 
 
 @pytest.mark.parametrize("sole_axes", [(0, 0), (0,), (0, 3), (1, 2, 0), (0.5, 1.5), ("0", "2"), (True, 2)])
 def test_penalty_feet_ori_rejects_invalid_sole_axes(sole_axes: tuple[Any, ...]) -> None:
     with pytest.raises(ValueError, match="sole_axes must be two distinct integer axes"):
-        penalty_feet_ori(_env(), sole_axes=sole_axes)
+        penalty_feet_ori(cast("Any", _StubEnv()), sole_axes=sole_axes)
 
 
 @pytest.mark.parametrize(
     "yaw_quat", [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 2**-0.5, 2**-0.5]], ids=["forward-x", "forward-y"]
 )
 def test_penalty_close_feet_uses_lateral_distance_and_strict_threshold(yaw_quat: list[float]) -> None:
-    env = _env()
+    env: Any = _StubEnv()
     env.simulator.base_quat[:] = torch.tensor(yaw_quat)
     env.simulator.rigid_body_pos_w.zero_()
     # Distances bracket the threshold, including equality and negative separation.
@@ -132,14 +125,14 @@ def test_penalty_close_feet_uses_lateral_distance_and_strict_threshold(yaw_quat:
 
 @pytest.mark.parametrize("feet", [["#feet4"], ["front_foot"]])
 def test_penalty_close_feet_xy_requires_exactly_two_feet(feet: list[str]) -> None:
-    env = _env()
+    env: Any = _StubEnv()
 
     with pytest.raises(ValueError, match=r"left/right pair.*expected exactly 2"):
         penalty_close_feet_xy(env, feet=feet)
 
 
 def test_penalty_stumble_any_over_resolved_feet() -> None:
-    env = _env()
+    env: Any = _StubEnv()
     forces = torch.zeros(NUM_ENVS, NUM_BODIES, 3)
     forces[..., 2] = 1.0  # vertical load everywhere
     forces[0, 5, 0] = 10.0  # env 0: a resolved foot hits a wall
@@ -159,7 +152,7 @@ def test_penalty_stumble_any_over_resolved_feet() -> None:
 
 @pytest.mark.parametrize("num_feet", [2, 4])
 def test_feet_phase_scores_known_gait_keyframes_and_sums_feet(num_feet: int) -> None:
-    env = _env()
+    env: Any = _StubEnv()
     env.phase = torch.tensor([-torch.pi, -torch.pi / 2, 0.0, torch.pi / 2, torch.pi]).unsqueeze(1).repeat(1, num_feet)
     env.feet_heights = torch.full((NUM_ENVS, num_feet), 0.02)
 
@@ -172,7 +165,7 @@ def test_feet_phase_scores_known_gait_keyframes_and_sums_feet(num_feet: int) -> 
 
 @pytest.mark.parametrize("feet_shape", [(NUM_ENVS, 0), (NUM_ENVS, 3), (0,)])
 def test_feet_phase_shape_mismatch_names_the_feet_height_tag(feet_shape: tuple[int, ...]) -> None:
-    env = _env()
+    env: Any = _StubEnv()
     env.feet_heights = torch.zeros(*feet_shape)
 
     with pytest.raises(ValueError, match=r"'feet_height' body tag.*TerrainTermCfg\.feet_height_bodies"):

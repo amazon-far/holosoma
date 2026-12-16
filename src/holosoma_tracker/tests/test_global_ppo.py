@@ -89,8 +89,7 @@ def test_warm_start_starts_a_new_run(tmp_path: Path, load_optimizer: bool) -> No
     assert agent.restored_env_state is None
     assert agent.actor_learning_rate == CONFIGURED_LR
     assert all(group["lr"] == CONFIGURED_LR for group in agent.actor_optimizer.param_groups)
-    has_moments = bool(agent.actor_optimizer.state)
-    assert has_moments == load_optimizer
+    assert bool(agent.actor_optimizer.state) == load_optimizer
 
 
 @pytest.mark.parametrize("pose_validity_input", [False, True], ids=["mocap", "super_odometry"])

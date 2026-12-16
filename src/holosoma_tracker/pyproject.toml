@@ -26,8 +26,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["mypy", "ruff", "pytest"]
-# Forward kinematics of the corpus release tool (holosoma-tracker-data).
-data = ["mujoco>=3.1"]
+# Forward kinematics and gaussian_filter1d(radius=...) of the corpus release tool (holosoma-tracker-data).
+data = ["mujoco>=3.1", "scipy>=1.10"]
 
 [project.scripts]
 holosoma-tracker-data = "holosoma_tracker.data.cli:main"
@@ -70,7 +70,6 @@ source-include = [
     "holosoma_tracker/**/*.md",
     "holosoma_tracker/**/*.patch",
     "holosoma_tracker/**/*.sh",
-    "holosoma_tracker/**/*.tsv",
     "holosoma_tracker/**/*.txt",
     "holosoma_tracker/**/*.urdf",
     "holosoma_tracker/SHA256SUMS",

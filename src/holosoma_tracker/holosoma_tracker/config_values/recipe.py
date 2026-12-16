@@ -357,16 +357,17 @@ holosoma_local_base_motion_config = TrackerMotionConfig(
 holosoma_local_motion_config = replace(holosoma_local_base_motion_config, oversample_spec="low_posture_oversample.json")
 
 
-def _motion_command(motion_config: TrackerMotionConfig) -> CommandManagerCfg:
+def motion_command_manager(motion_config: Any, command: str = _COMMAND) -> CommandManagerCfg:
+    """The command manager running the motion command ``command`` with ``motion_config`` in every stage."""
     return CommandManagerCfg(
-        setup_terms={MOTION_COMMAND_TERM: CommandTermCfg(func=_COMMAND, params={"motion_config": motion_config})},
-        reset_terms={MOTION_COMMAND_TERM: CommandTermCfg(func=_COMMAND)},
-        step_terms={MOTION_COMMAND_TERM: CommandTermCfg(func=_COMMAND)},
+        setup_terms={MOTION_COMMAND_TERM: CommandTermCfg(func=command, params={"motion_config": motion_config})},
+        reset_terms={MOTION_COMMAND_TERM: CommandTermCfg(func=command)},
+        step_terms={MOTION_COMMAND_TERM: CommandTermCfg(func=command)},
     )
 
 
-holosoma_local_base_command = _motion_command(holosoma_local_base_motion_config)
-holosoma_local_command = _motion_command(holosoma_local_motion_config)
+holosoma_local_base_command = motion_command_manager(holosoma_local_base_motion_config)
+holosoma_local_command = motion_command_manager(holosoma_local_motion_config)
 
 
 def tracking_experiment(name: str, algo: AlgoConfig, *, num_envs: int = 4096) -> ExperimentConfig:
@@ -435,5 +436,6 @@ __all__ = [
     "holosoma_local_robot",
     "holosoma_local_termination",
     "holosoma_local_terrain",
+    "motion_command_manager",
     "tracking_experiment",
 ]

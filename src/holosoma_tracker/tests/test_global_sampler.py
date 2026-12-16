@@ -13,10 +13,10 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from _helpers import failure_adaptive_sampler
 
 from holosoma_tracker.command.config import FailureAdaptiveSamplerConfig, GlobalMotionConfig
 from holosoma_tracker.command.global_motion_command import GlobalMotionCommand
-from holosoma_tracker.command.sampler import FailureAdaptiveSampler
 
 REFERENCE = Path(__file__).resolve().parent / "fixtures" / "global" / "sampler_reference.npz"
 
@@ -28,25 +28,23 @@ def _command(lengths: list[int] | torch.Tensor, prior: torch.Tensor | None = Non
     """A ``GlobalMotionCommand`` holding only its sampler and an active pool drawn from it: the ``SCHEDULE`` overrides
     set ``GlobalMotionConfig``'s schedule, the others ``FailureAdaptiveSamplerConfig``."""
     schedule = {name: overrides.pop(name) for name in SCHEDULE if name in overrides}
-    cfg = FailureAdaptiveSamplerConfig(**overrides)
     command: Any = object.__new__(GlobalMotionCommand)
     command.device = "cpu"
-    command.motion_cfg = GlobalMotionConfig(
-        motion_file="", body_name_ref=["pelvis"], body_names_to_track=[], failure_adaptive_sampler=cfg, **schedule
-    )
     command.clip_lengths = torch.as_tensor(lengths)
-    command.sampler = FailureAdaptiveSampler(cfg, command.clip_lengths, device="cpu", motion_prior=prior)
+    command.sampler = failure_adaptive_sampler(command.clip_lengths, motion_prior=prior, **overrides)
+    command.motion_cfg = GlobalMotionConfig(
+        motion_file="",
+        body_name_ref=["pelvis"],
+        body_names_to_track=[],
+        failure_adaptive_sampler=FailureAdaptiveSamplerConfig(**overrides),
+        **schedule,
+    )
     command._sampler_steps = 0
     command.reloads = 0
     command._reload_pool = lambda: setattr(command, "reloads", command.reloads + 1)
     command._redraw_frozen_frames = lambda: None
     command._redraw_pool()
     return command
-
-
-def _sampler(lengths: list[int], **overrides: Any) -> FailureAdaptiveSampler:
-    sampler: FailureAdaptiveSampler = _command(lengths, **overrides).sampler
-    return sampler
 
 
 def test_matches_reference_implementation() -> None:
@@ -67,7 +65,7 @@ def test_matches_reference_implementation() -> None:
 
 
 def test_small_corpus_uses_every_motion() -> None:
-    pool = _sampler([50] * 3, active_pool_size=8).pool_clip_ids
+    pool = _command([50] * 3, active_pool_size=8).sampler.pool_clip_ids
     assert pool is not None and pool.tolist() == [0, 1, 2]
 
 
@@ -101,4 +99,4 @@ def test_state_dict_round_trip() -> None:
 
 def test_rejects_invalid_lengths() -> None:
     with pytest.raises(ValueError, match="positive"):
-        _sampler([10, 0])
+        failure_adaptive_sampler([10, 0])

@@ -3,6 +3,7 @@
 # Model 15 has the 22.5-ratio hip pitch motors, N5010 wrist pitch/yaw motors, and N5020 motors driving the ankles
 # and the waist roll/pitch through the two-motor linkage. Ranges, effort and velocity limits follow Unitree's
 # g1_29dof_mode_15 URDF; the armatures are the reflected rotor and gear inertias of each motor.
+# Wrist pitch/yaw effort: 10 Nm per Unitree's motor docs (the mode-15 URDF lists 13.4 Nm).
 #
 # Gains follow one convention for every joint:
 #   kp = armature * (2*pi*natural_freq_hz)^2
@@ -36,8 +37,6 @@ motors:
   N7520-14.3: {armature: 0.01017752}
   N5020-16: {armature: 0.003609725}
   N5020-16x2: {armature: 0.00721945}
-  # Unitree's motor documentation rates it 10 Nm (torque-speed knee 9.5 Nm at
-  # 27 rad/s); the mode-15 URDF lists 13.4 Nm. We use 10 Nm.
   N5010-16: {armature: 0.0021812}
 
 joints:

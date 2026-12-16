@@ -39,6 +39,9 @@ ODOMETRY_CORRUPTION_TERM = "odometry_corruption"
 _PROCESS_STEP_DRAWS = 12
 _PROCESS_EPISODE_DRAWS = 5
 _PROCESS_STALE_DRAWS = 8
+_WINDOW_RESET_DRAWS = 6
+_WINDOW_STEP_DRAWS = 12
+_BIAS_DRAWS = 7
 
 
 _Model = TypeVar("_Model", OdometryErrorModel, PoseDropoutModel, OdometryCrossfade)
@@ -391,8 +394,8 @@ class OdometryCorruption(RandomizationTermBase):
             return
         env_ids = torch.arange(self.env.num_envs, device=self.env.device) if env_ids is None else env_ids
         self.process.resample(env_ids)
-        self.windows.resample(env_ids, self._window_draws(sampler, env_ids, 6, stream=0))
-        self.bias.resample(env_ids, self._uniforms(sampler, env_ids, 7, stream=3))
+        self.windows.resample(env_ids, self._window_draws(sampler, env_ids, _WINDOW_RESET_DRAWS, stream=0))
+        self.bias.resample(env_ids, self._uniforms(sampler, env_ids, _BIAS_DRAWS, stream=3))
 
     def step(self, sampler: TermSampler) -> None:
         if self.process is None or self.windows is None:
@@ -414,7 +417,7 @@ class OdometryCorruption(RandomizationTermBase):
             stale_uniforms=process_u[:, _PROCESS_EPISODE_DRAWS : _PROCESS_EPISODE_DRAWS + _PROCESS_STALE_DRAWS],
             step_gaussians=_gaussian(process_u[:, -_PROCESS_STEP_DRAWS:]),
         )
-        self.windows.step(self._window_draws(sampler, all_envs, 12, stream=2))
+        self.windows.step(self._window_draws(sampler, all_envs, _WINDOW_STEP_DRAWS, stream=2))
 
     def _uniforms(self, sampler: TermSampler, env_ids: torch.Tensor, count: int, stream: int) -> torch.Tensor:
         columns = torch.arange(count)[None, :]

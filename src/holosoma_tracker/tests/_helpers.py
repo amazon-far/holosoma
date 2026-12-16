@@ -96,18 +96,6 @@ def odometry_corruption(process: Any, windows: Any, crossfade: Any, fade_weight:
     return corruption
 
 
-def odometry_env(corruption: Any, body_quat: torch.Tensor, episode_length_buf: torch.Tensor) -> Any:
-    """An environment with an ``_OdometryCommand`` and ``corruption`` as its odometry corruption term."""
-    command = _OdometryCommand(body_quat)
-    return SimpleNamespace(
-        num_envs=int(body_quat.shape[0]),
-        episode_length_buf=episode_length_buf,
-        simulator=SimpleNamespace(base_quat=body_quat[:, 0]),
-        command_manager=SimpleNamespace(get_state=lambda _: command),
-        randomization_manager=SimpleNamespace(get_state=lambda _: corruption),
-    )
-
-
 def odometry_term(cls: Any, env: Any) -> Any:
     """The odometry observation term ``cls`` on ``env`` with default params (the recipe's key points for the sparse
     term)."""
@@ -129,13 +117,21 @@ def odometry_reference_env(
     episode_length_buf: torch.Tensor,
     bias_uniforms: torch.Tensor | None = None,
 ) -> Any:
-    """``odometry_env`` on the error state and robot pose of an odometry reference fixture ``ref``, with the biases
-    drawn from ``bias_uniforms`` if given."""
+    """An environment with an ``_OdometryCommand`` on the robot pose of an odometry reference fixture ``ref`` and an
+    odometry corruption term on its error state, with the biases drawn from ``bias_uniforms`` if given."""
     process = SimpleNamespace(e_pos_w=ref["e_pos_w"], v_hat_w=ref["v_hat_w"], stale=stale)
     corruption = odometry_corruption(process, windows, crossfade, fade_weight)
     if bias_uniforms is not None:
         corruption.bias.resample(torch.arange(int(stale.shape[0])), bias_uniforms)
-    return odometry_env(corruption, ref["body_quat"], episode_length_buf)
+    body_quat = ref["body_quat"]
+    command = _OdometryCommand(body_quat)
+    return SimpleNamespace(
+        num_envs=int(body_quat.shape[0]),
+        episode_length_buf=episode_length_buf,
+        simulator=SimpleNamespace(base_quat=body_quat[:, 0]),
+        command_manager=SimpleNamespace(get_state=lambda _: command),
+        randomization_manager=SimpleNamespace(get_state=lambda _: corruption),
+    )
 
 
 def patch_sparse_keypoints(monkeypatch: Any, poses: torch.Tensor, visibility: torch.Tensor) -> None:
@@ -182,7 +178,6 @@ __all__ = [
     "config_differences",
     "failure_adaptive_sampler",
     "odometry_corruption",
-    "odometry_env",
     "odometry_reference_env",
     "odometry_term",
     "patch_sparse_keypoints",

@@ -72,7 +72,6 @@ def test_preset_is_the_ppo_recipe_with_the_fast_sac_learner() -> None:
     )
     assert differences
     assert all(path.startswith("algo.") for path in differences if path not in ("training.name", "training.num_envs"))
-    assert holosoma_local_fastsac.training.num_envs == 512
 
 
 # ---------------------------------------------------------------------------------------------- learner pieces

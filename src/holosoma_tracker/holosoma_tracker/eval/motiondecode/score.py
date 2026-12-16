@@ -92,7 +92,7 @@ def md168(splits: Mapping[str, Stats]) -> Stats | None:
         return None
     total = sum(splits[name]["n"] for name in MD168_SPLITS)
     out = {"n": total}
-    for key in ("body_mm", "wrist_mm", "succ_pct", "body_ori_rad", "wrist_ori_rad", "return", "progress_pct"):
+    for key in [key for key in splits[MD168_SPLITS[0]] if key not in ("n", "root_m")]:
         out[key] = math.fsum(splits[name][key] * splits[name]["n"] for name in MD168_SPLITS) / total
     return out
 

@@ -6,11 +6,8 @@ it matches, 1 if none. The prior multiplies the corpus distribution of the adapt
 clip enters a pool; the reset distribution within a pool is unchanged (``FailureAdaptiveSampler``).
 
 A spec belongs to one catalog: it records the catalog's clip count and each category's match count, and a corpus whose
-counts differ is rejected, so a spec never silently weights a different set of clips. ``SPEC_DIR`` holds
-the specs this package ships:
-
-- ``low_posture_oversample.json``: low-posture clips (sitting, kneeling, lying and getting up) and reach clips (a
-  hand within 5 cm of the ground with the feet down), each 10 times as likely, on the released corpus catalog.
+counts differ is rejected, so a spec never silently weights a different set of clips. ``SPEC_DIR`` holds the specs
+this package ships.
 """
 
 from __future__ import annotations

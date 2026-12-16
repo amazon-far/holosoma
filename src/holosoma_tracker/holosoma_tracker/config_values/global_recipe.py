@@ -26,7 +26,6 @@ from __future__ import annotations
 from dataclasses import replace
 
 from holosoma.config_types.action import ActionManagerCfg, ActionTermCfg
-from holosoma.config_types.command import CommandManagerCfg, CommandTermCfg
 from holosoma.config_types.observation import ObservationManagerCfg, ObsGroupCfg, ObsTermCfg
 from holosoma.config_types.randomization import RandomizationManagerCfg, RandomizationTermCfg
 from holosoma.config_types.reward import RewardManagerCfg, RewardTermCfg
@@ -40,10 +39,11 @@ from holosoma.config_values.wbt.g1.randomization import (
     robot_state_dr_at_setup,
 )
 from holosoma.config_values.wbt.g1.reward import g1_29dof_wbt_reward
-from holosoma_tracker.command.config import MOTION_COMMAND_TERM, FailureAdaptiveSamplerConfig, GlobalMotionConfig
+from holosoma_tracker.command.config import FailureAdaptiveSamplerConfig, GlobalMotionConfig
 from holosoma_tracker.config_values.recipe import (
     holosoma_local_base_reward,
     holosoma_local_terrain,
+    motion_command_manager,
 )
 from holosoma_tracker.config_values.robot import (
     G1_MODEL15_ACTION_CLIP,
@@ -90,10 +90,10 @@ holosoma_global_action = ActionManagerCfg(
     record_processed_actions=True,
 )
 
-# The deploy contract's term names (``holosoma-global`` spec), in concatenation order; the mask and encoder-select terms
-# read the tracking mode the key-point term draws.
+# The mask and encoder-select terms read the tracking mode the key-point term draws.
 _SPARSE_TERM = {"group": "actor_targets", "term": "obs1_sparse_poses"}
 
+# Term names of the ``holosoma-global`` deploy spec (``holosoma_tracker.export.SPECS``), in concatenation order.
 holosoma_global_observation = ObservationManagerCfg(
     groups={
         "actor_obs": ObsGroupCfg(
@@ -262,15 +262,7 @@ holosoma_global_motion_config = GlobalMotionConfig(
     recompute_velocities=True,
 )
 
-holosoma_global_command = CommandManagerCfg(
-    setup_terms={
-        MOTION_COMMAND_TERM: CommandTermCfg(
-            func=_GLOBAL_COMMAND, params={"motion_config": holosoma_global_motion_config}
-        )
-    },
-    reset_terms={MOTION_COMMAND_TERM: CommandTermCfg(func=_GLOBAL_COMMAND)},
-    step_terms={MOTION_COMMAND_TERM: CommandTermCfg(func=_GLOBAL_COMMAND)},
-)
+holosoma_global_command = motion_command_manager(holosoma_global_motion_config, _GLOBAL_COMMAND)
 
 
 __all__ = [

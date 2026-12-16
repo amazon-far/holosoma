@@ -16,7 +16,7 @@ from _helpers import MOTION, config_differences, failure_adaptive_sampler
 from holosoma.config_types.reward import RewardTermCfg
 from holosoma.managers.command.terms.wbt import MotionCommand
 from holosoma.utils.path import resolve_asset_path
-from holosoma_tracker.command.oversample import SPEC_DIR, clip_prior, load_spec, spec_path
+from holosoma_tracker.command.oversample import clip_prior, load_spec
 from holosoma_tracker.command.sampler import FailureAdaptiveSampler
 from holosoma_tracker.config_values.experiment import (
     holosoma_local,
@@ -183,7 +183,6 @@ def test_a_spec_of_another_catalog_is_rejected(tmp_path: Path) -> None:
 
 
 def test_the_shipped_spec_belongs_to_the_released_catalog() -> None:
-    assert spec_path("low_posture_oversample.json") == SPEC_DIR / "low_posture_oversample.json"
     spec = load_spec("low_posture_oversample.json")
     assert spec["catalog_count"] == 174753
     assert set(spec["categories"]) == {"low_posture", "reach_stoop", "reach_squat"}

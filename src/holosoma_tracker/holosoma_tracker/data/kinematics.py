@@ -115,7 +115,7 @@ class G1Kinematics:
 
 def gaussian_filter_time(values: Array) -> Array:
     """Gaussian filter along axis 0 (sigma 2 frames, radius 8, edge values repeated)."""
-    return np.asarray(gaussian_filter1d(np.asarray(values, dtype=np.float64), 2.0, axis=0, mode="nearest"))
+    return np.asarray(gaussian_filter1d(np.asarray(values, dtype=np.float64), 2.0, axis=0, mode="nearest", radius=8))
 
 
 def joint_velocity(joint_pos: Array, fps: float) -> Array:

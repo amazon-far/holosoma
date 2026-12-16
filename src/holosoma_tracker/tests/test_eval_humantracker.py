@@ -27,7 +27,12 @@ def test_contract_pins() -> None:
     bench = contract["benchmark"]
     assert hashlib.sha256(PATCH.read_bytes()).hexdigest() == bench["harness_patch_sha256"]
     pins = (bench["scene_mjcf_sha256"], bench["robot_mjcf_sha256"], bench["reward_model_sha256"])
-    assert all(SHA256.fullmatch(value) for value in (*pins, contract["test_split"]["test_json_sha256"]))
+    split = contract["test_split"]
+    assert all(SHA256.fullmatch(value) for value in (*pins, split["test_json_sha256"]))
+    # the benchmark runner runs inside the harness checkout, so it carries its own copy of the split pins
+    patch = PATCH.read_text(encoding="utf-8")
+    assert f'+TEST_JSON_SHA256 = "{split["test_json_sha256"]}"' in patch
+    assert f"+TEST_SPLIT_SIZE = {split['count']}" in patch
 
 
 def test_patch_registers_the_backends() -> None:

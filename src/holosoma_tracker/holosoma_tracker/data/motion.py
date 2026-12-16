@@ -21,10 +21,14 @@ from typing import Any, BinaryIO, TypeAlias
 import numpy as np
 import numpy.typing as npt
 
+from holosoma_tracker.eval.motiondecode import fetch
+
 Array: TypeAlias = npt.NDArray[Any]
 
 FPS = 50
 ROOT_DIMS = 7
+# The released clips' joint and body order, frozen with the corpus: the core G1's dof_names, and its body_names without
+# the two foot contact points.
 JOINT_NAMES = (
     "left_hip_pitch_joint",
     "left_hip_roll_joint",
@@ -107,14 +111,8 @@ COMPACT_KEYS = ("fps", "joint_pos", "body_quat_flip", "joint_names", "body_names
 FORMATS = ("compact", "dense")
 QUATERNION_NORM_TOLERANCE = 1e-4
 SIGNATURE_TOLERANCE = 1e-6
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+# The one definition is the MotionDecode fetcher's, which runs as a plain script.
+sha256_file = fetch.sha256_file
 
 
 def load_npz(path: Path | BinaryIO) -> dict[str, Array]:

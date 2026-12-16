@@ -15,7 +15,7 @@
    "patched_sha256": "968e2dc9222aa23e69834a2554d70b7ea45e88606cf2b3bd58eb8b29786d7369"
   },
   "edits": "sim2real_7fb055e_edits.json",
-  "edits_sha256": "20f14d97d9344cc3af9ca133f49b223b88e377a13788e7be7196af089187a0de",
+  "edits_sha256": "d6713d87329a7636e59e97f6a6b2471ca8d6fbd259f91927847b87f6bf51ec7f",
   "plant_yaml": {
    "from": "holosoma_tracker/robots/g1_model15.yaml",
    "to": "sim2real/config/robots/g1_default_model_15.yaml"

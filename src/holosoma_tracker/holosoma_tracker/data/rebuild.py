@@ -19,6 +19,7 @@ import json
 import sys
 import types
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
@@ -74,24 +75,37 @@ def qpos_dataset_fps(root: Path) -> float | None:
     return 1.0 / float(payload["timestep"])
 
 
+def _inputs(source: Source, root: Path, pattern: str, name: Callable[[Path], str], missing: str) -> list[RebuildInput]:
+    """The files matching ``pattern`` under ``root``, one clip each, named ``name(path)``."""
+    items: dict[str, RebuildInput] = {}
+    for path in sorted(root.rglob(pattern)):
+        relative = path.relative_to(root).as_posix()
+        clip_id = f"{source.label}{NAMESPACE}{name(path)}"
+        if clip_id in items:
+            raise RuntimeError(f"{root}: {relative} and {items[clip_id].relative} map to the same clip {clip_id!r}")
+        items[clip_id] = RebuildInput(clip_id, path, relative)
+    if not items:
+        raise RuntimeError(f"{root}: {missing}")
+    return list(items.values())
+
+
 def qpos_inputs(source: Source, root: Path) -> list[RebuildInput]:
     """The ``**/*.npz`` trajectories under ``root`` (or under ``root/motions`` of a dataset directory), named by their
     relative path (``__``-joined) or file name."""
     if qpos_dataset_fps(root) is not None:
         root = root / "motions"
-    items: dict[str, RebuildInput] = {}
-    for path in sorted(root.rglob("*.npz")):
-        relative = path.relative_to(root).as_posix()
-        name = "__".join(path.relative_to(root).parts) if source.rebuild.names == "relpath" else path.name
-        clip_id = f"{source.label}{NAMESPACE}{name.removesuffix('.npz')}"
-        if clip_id in items:
-            raise RuntimeError(f"{root}: {relative} and {items[clip_id].relative} map to the same clip {clip_id!r}")
-        items[clip_id] = RebuildInput(clip_id, path, relative)
-    if not items:
-        raise RuntimeError(
-            f"{root}: no retargeted .npz trajectories; run holosoma_retargeting's robot-only retargeting"
-        )
-    return list(items.values())
+    relpath = source.rebuild.names == "relpath"
+
+    def name(path: Path) -> str:
+        return ("__".join(path.relative_to(root).parts) if relpath else path.name).removesuffix(".npz")
+
+    return _inputs(
+        source,
+        root,
+        "*.npz",
+        name,
+        "no retargeted .npz trajectories; run holosoma_retargeting's robot-only retargeting",
+    )
 
 
 def _unit(quaternions: motion.Array) -> motion.Array:
@@ -219,17 +233,9 @@ def _qpos_clip(job: RebuildJob) -> dict[str, motion.Array]:
 
 
 def groot_release_inputs(source: Source, root: Path) -> list[RebuildInput]:
-    items: dict[str, RebuildInput] = {}
-    for path in sorted(root.rglob("*.pkl")):
-        name = path.name.replace(" ", "_").removesuffix(".pkl")
-        clip_id = f"{source.label}{NAMESPACE}{name}"
-        relative = path.relative_to(root).as_posix()
-        if clip_id in items:
-            raise RuntimeError(f"{root}: {relative} and {items[clip_id].relative} map to the same clip {clip_id!r}")
-        items[clip_id] = RebuildInput(clip_id, path, relative)
-    if not items:
-        raise RuntimeError(f"{root}: no .pkl files")
-    return list(items.values())
+    return _inputs(
+        source, root, "*.pkl", lambda path: path.name.replace(" ", "_").removesuffix(".pkl"), "no .pkl files"
+    )
 
 
 def check_checkout(source: Source, checkout: Path) -> None:

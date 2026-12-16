@@ -25,7 +25,7 @@ ENV0_ROBOT = "/World/envs/env_0/Robot"
 
 def author_filtered_pairs(stage: Any, robot_prim_path: str, pairs: Sequence[tuple[str, str]]) -> None:
     """Filter collisions between each ``(body_a, body_b)`` under ``robot_prim_path``."""
-    from pxr import Sdf, UsdPhysics
+    from pxr import UsdPhysics
 
     for body_a, body_b in pairs:
         prim_a = stage.GetPrimAtPath(f"{robot_prim_path}/{body_a}")
@@ -33,7 +33,7 @@ def author_filtered_pairs(stage: Any, robot_prim_path: str, pairs: Sequence[tupl
         if not prim_a.IsValid() or not prim_b.IsValid():
             raise ValueError(f"filtered pair {body_a}/{body_b}: no such body under {robot_prim_path}")
         relationship = UsdPhysics.FilteredPairsAPI.Apply(prim_a).CreateFilteredPairsRel()
-        relationship.AddTarget(Sdf.Path(f"{robot_prim_path}/{body_b}"))
+        relationship.AddTarget(prim_b.GetPath())
 
 
 class IsaacSim(TrackerIsaacSim):

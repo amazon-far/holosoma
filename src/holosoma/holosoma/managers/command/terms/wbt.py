@@ -1637,8 +1637,8 @@ def anchor_reference_bodies(
     body_quat: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Reference body poses ``body_pos`` / ``body_quat`` moved from the reference anchor onto the robot anchor: rotated
-    by the yaw from ``ref_anchor_quat`` to ``robot_anchor_quat`` and placed at ``anchor_pos`` (all ``xyzw``, broadcast
-    over the bodies)."""
+    by the yaw from ``ref_anchor_quat`` to ``robot_anchor_quat`` and placed at ``anchor_pos`` (quaternions ``xyzw``).
+    The positions broadcast over the bodies; the quaternions must match ``body_quat``'s shape."""
     delta_quat = yaw_quat(
         quat_mul(robot_anchor_quat, quat_inverse(ref_anchor_quat, w_last=True), w_last=True), w_last=True
     )

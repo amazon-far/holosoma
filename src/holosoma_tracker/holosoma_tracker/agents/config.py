@@ -123,7 +123,7 @@ class _OffPolicyRecipeConfig(FastSACConfig):
 
     sampler_env_steps: int = 24
     """Environment steps per end-of-iteration call of the motion command (counter averaging, distribution refresh,
-    pool turnover): a 24-step PPO iteration, so the sampler runs at the PPO recipe's rate per environment step."""
+    pool turnover)."""
 
 
 @dataclass(frozen=True)

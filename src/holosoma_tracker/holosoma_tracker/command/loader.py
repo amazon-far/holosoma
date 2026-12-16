@@ -19,7 +19,7 @@ import numpy as np
 import torch
 
 from holosoma.managers.command.terms.wbt import MotionLoader, MultiMotionLoader
-from holosoma_tracker.command.corpus import CLIP_FRAME_ARRAYS, OBJECT_FRAME_ARRAYS
+from holosoma_tracker.command.corpus import CLIP_FRAME_ARRAYS, OBJECT_FRAME_ARRAYS, clip_fps
 
 
 def _motion_load_workers(num_files: int, configured: int | None = None) -> int:
@@ -40,22 +40,12 @@ def _motion_load_workers(num_files: int, configured: int | None = None) -> int:
     return max(1, min(workers, num_files))
 
 
-def _clip_fps(fps_value: Any, motion_file: str) -> float:
-    fps_raw = np.asarray(fps_value)
-    if fps_raw.size != 1:
-        raise ValueError(f"{motion_file}: fps must be a scalar, got shape {fps_raw.shape}")
-    fps = float(fps_raw.item())
-    if not np.isfinite(fps) or fps <= 0:
-        raise ValueError(f"{motion_file}: fps must be finite and positive, got {fps}")
-    return fps
-
-
 class TrackerMotionLoader(MotionLoader):
     """``MotionLoader`` with clip boundaries and validated arrays (module docstring)."""
 
     def _post_load(self, data: np.lib.npyio.NpzFile, motion_file: str, device: str) -> None:
         self._motion_filename = Path(motion_file).stem
-        self.fps = _clip_fps(self.fps, motion_file)
+        self.fps = clip_fps(self.fps, motion_file)
         num_frames = int(self._joint_pos.shape[0])
         if num_frames == 0:
             raise ValueError(f"{motion_file}: motion must contain at least one frame")

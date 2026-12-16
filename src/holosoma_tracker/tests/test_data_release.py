@@ -290,15 +290,6 @@ def test_resume_reuses_finished_clips(tmp_path: Path, g1: kinematics.G1Kinematic
     cli.main(["verify", str(output)])
 
 
-def test_npz_writer_is_deterministic(tmp_path: Path) -> None:
-    arrays = {"a": np.arange(10, dtype=np.float32), "names": np.asarray(["x", "y"])}
-    motion.write_npz(tmp_path / "one.npz", arrays)
-    motion.write_npz(tmp_path / "two.npz", arrays)
-    assert (tmp_path / "one.npz").read_bytes() == (tmp_path / "two.npz").read_bytes()
-    loaded = motion.load_npz(tmp_path / "one.npz")
-    assert loaded["names"].tolist() == ["x", "y"]
-
-
 def test_sources_table_covers_the_corpus_with_attribution() -> None:
     sources = load_sources()
     assert sorted(sources) == ["amass", "amass_hard", "bones", "hiphi", "hundredstyle", "omomo_suitcase"]

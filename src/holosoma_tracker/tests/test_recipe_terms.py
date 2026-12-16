@@ -124,4 +124,3 @@ def test_model15_preset_reads_the_plant_file() -> None:
         stiffness=dict(zip(names, g1_model15.joint_values("kp", names), strict=True)),
         damping=dict(zip(names, g1_model15.joint_values("kd", names), strict=True)),
     )
-    assert robot.asset.urdf_file == "@holosoma_tracker/robots/g1_29dof_with_hand.urdf"

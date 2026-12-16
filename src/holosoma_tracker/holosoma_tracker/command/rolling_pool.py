@@ -155,12 +155,10 @@ class RollingMotionPool:
 
     def advance(self, completed_iteration: int) -> None:
         quota = retirement_quota(completed_iteration, self.pool_size, self.interval)
-        batch = self._pending
-        self._pending = None
-        if batch is None or batch.target_iteration != completed_iteration:
-            if batch is not None:
-                self._pending = batch
-                self._discard_pending()
+        if self._pending is not None and self._pending.target_iteration != completed_iteration:
+            self._discard_pending()
+        batch, self._pending = self._pending, None
+        if batch is None:
             batch = self._draw(completed_iteration, quota)
             self._start_load(batch)
         if int(batch.global_ids.numel()) != quota:

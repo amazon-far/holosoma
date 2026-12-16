@@ -22,20 +22,21 @@ from holosoma_tracker.agents.ppo import TrackerPPO
 from holosoma_tracker.config_values import experiment as presets
 
 
-def _release(path: Path, experiment: str, critic_normalizer: dict[str, torch.Tensor], **parts: Any) -> dict[str, Any]:
-    """A released checkpoint as the release ships it: plain tensors and a plain config."""
-    torch.manual_seed(0)
+def _release(
+    path: Path,
+    experiment: str,
+    critic_normalizer: dict[str, torch.Tensor],
+    config: dict[str, Any] | None = None,
+    **parts: Any,
+) -> dict[str, Any]:
+    """A released checkpoint as the release ships it: plain tensors and a plain config (``config`` adds to it)."""
     preset = getattr(presets, trainer_checkpoint.PRESETS[experiment])
     released = {
         "actor_model_state_dict": nn.Linear(4, 2).state_dict(),
         "critic_model_state_dict": nn.Linear(3, 1).state_dict(),
         "critic_obs_normalizer_state_dict": critic_normalizer,
+        "experiment_config": {"experiment": experiment, "dof_names": list(preset.robot.dof_names), **(config or {})},
         **parts,
-    }
-    released["experiment_config"] = {
-        "experiment": experiment,
-        "dof_names": list(preset.robot.dof_names),
-        **released.pop("config", {}),
     }
     torch.save(released, path)
     return released
@@ -113,11 +114,13 @@ def test_a_global_checkpoint_loads_in_global_ppo(tmp_path: Path, experiment: str
     assert ppo.current_learning_iteration == 0
 
 
-def test_a_checkpoint_of_another_joint_order_is_refused(tmp_path: Path) -> None:
-    released = _release(tmp_path / "release.pt", "exp:holosoma-local", {}, actor_obs_normalizer_state_dict={})
-    released["experiment_config"]["dof_names"].reverse()
-    with pytest.raises(ValueError, match="joint order"):
-        trainer_checkpoint.to_trainer_checkpoint(released)
-    released["experiment_config"]["experiment"] = "exp:other"
-    with pytest.raises(ValueError, match="unknown experiment"):
-        trainer_checkpoint.to_trainer_checkpoint(released)
+@pytest.mark.parametrize(
+    ("experiment", "reverse_joints", "match"),
+    [("exp:holosoma-local", True, "joint order"), ("exp:other", False, "unknown experiment")],
+    ids=["another_joint_order", "unknown_experiment"],
+)
+def test_mismatched_checkpoints_are_refused(experiment: str, reverse_joints: bool, match: str) -> None:
+    dof_names = list(presets.holosoma_local.robot.dof_names)
+    config = {"experiment": experiment, "dof_names": dof_names[::-1] if reverse_joints else dof_names}
+    with pytest.raises(ValueError, match=match):
+        trainer_checkpoint.to_trainer_checkpoint({"experiment_config": config})

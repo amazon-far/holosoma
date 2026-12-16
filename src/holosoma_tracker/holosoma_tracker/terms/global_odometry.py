@@ -101,10 +101,9 @@ class OdometryRootPositionDelta(_OdometryTerm):
         noisy = super().generate_noise(obs, generator)
         windows = self._corruption(self.env).windows
         assert windows is not None
-        zeroed = windows.zeroed if obs.shape[0] == windows.zeroed.shape[0] else None
-        if zeroed is None:  # a row subset (terminal observations): noise only, windows already applied
+        if obs.shape[0] != windows.zeroed.shape[0]:  # a row subset (terminal observations): windows already applied
             return noisy
-        return torch.where(zeroed[:, None], torch.zeros_like(noisy), noisy)
+        return torch.where(windows.zeroed[:, None], torch.zeros_like(noisy), noisy)
 
 
 class OdometryBaseLinVel(_OdometryTerm):

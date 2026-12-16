@@ -22,12 +22,6 @@ assert holosoma_local.observation is not None
 OBSERVATION = holosoma_local.observation
 
 
-def _config() -> TrackerPPOConfig:
-    config = holosoma_local.algo.config
-    assert isinstance(config, TrackerPPOConfig)
-    return config
-
-
 def test_export_records_the_released_policy_interface(tmp_path: Path) -> None:
     released = json.loads(CONTRACT_FIXTURE.read_text(encoding="utf-8"))["metadata"]
     path = local_export(tmp_path)
@@ -49,6 +43,7 @@ def test_export_records_the_configured_history_initialization() -> None:
 
 
 def test_tracker_ppo_exports_the_contract_of_its_environment() -> None:
-    config = _config()
+    config = holosoma_local.algo.config
+    assert isinstance(config, TrackerPPOConfig)
     ppo: Any = SimpleNamespace(env=local_export_env(), config=config, actor_obs_keys=config.module_dict.actor.input_dim)
     assert TrackerPPO._export_metadata(ppo) == release_metadata("local", robot_preset=ROBOT_PRESET)

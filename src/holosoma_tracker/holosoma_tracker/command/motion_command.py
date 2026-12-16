@@ -76,13 +76,9 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
         self.corpus = MotionCorpus.scan(cfg.motion_dir, cfg.motion_catalog, expected_fps=env_fps, device=self.device)
         # The prior belongs to the training corpus; evaluation corpora are drawn without it.
         prior: torch.Tensor | None = None
-        error: Exception | None = None
-        try:
+        with distributed.collective_errors(self.device, "Oversampling spec"):
             if not self._env.is_evaluating:
                 prior = clip_prior(cfg.oversample_spec, self.corpus.names, self.device)
-        except Exception as caught:
-            error = caught
-        distributed.raise_collective_error(error, self.device, "Oversampling spec")
         self.sampler = FailureAdaptiveSampler(
             cfg.failure_adaptive_sampler, self.corpus.motion_lengths, device=self.device, motion_prior=prior
         )
@@ -101,8 +97,7 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
         probabilities = self.sampler.initial_clip_probabilities() if initial else None
         global_ids = self.sampler.draw_pool(self.motion_cfg.failure_adaptive_sampler.active_pool_size, probabilities)
         motion: TrackerMultiMotionLoader | None = None
-        error: Exception | None = None
-        try:
+        with distributed.collective_errors(self.device, "Motion pool load"):
             motion = TrackerMultiMotionLoader.from_files(
                 [self.corpus.path(clip) for clip in global_ids.tolist()],
                 robot_body_names,
@@ -111,9 +106,6 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
                 load_workers=self.motion_cfg.motion_load_workers,
             )
             self._augment_pool(motion, global_ids, robot_joint_names)
-        except Exception as caught:
-            error = caught
-        distributed.raise_collective_error(error, self.device, "Motion pool load")
         assert motion is not None
         self._loaded_global_ids = global_ids
         return motion
@@ -224,23 +216,15 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
         if self._env.is_evaluating:
             return
         self._iterations_since_sync += 1
-        error: Exception | None = None
         if self._iterations_since_sync >= self.motion_cfg.adaptive_counter_sync_iterations:
             self._iterations_since_sync = 0
-            try:
+            with distributed.collective_errors(self.device, "Adaptive sampler credit"):
                 self._raise_range_errors()
-            except ValueError as caught:
-                error = caught
-            distributed.raise_collective_error(error, self.device, "Adaptive sampler credit")
             self.sampler.synchronize()
-        error = None
-        try:
+        with distributed.collective_errors(self.device, "Motion pool turnover"):
             self.sampler.refresh()
             if self._rolling_pool is not None:
                 self._rolling_pool.advance(iteration)
-        except Exception as caught:
-            error = caught
-        distributed.raise_collective_error(error, self.device, "Motion pool turnover")
 
     def resume_after_iteration(self, completed_iteration: int) -> None:
         """Align the counter-sync schedule with a run resumed after ``completed_iteration``."""
@@ -256,16 +240,12 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
         """Restore the counters and draw a fresh pool from them; pool membership itself is not checkpointed."""
-        error: Exception | None = None
-        try:
+        with distributed.collective_errors(self.device, "Adaptive sampler restore"):
             if int(state.get("version", 0)) != COUNTER_STATE_VERSION:
                 raise RuntimeError("unsupported adaptive sampler checkpoint version")
             if int(state.get("catalog_fingerprint", -1)) != self.corpus.fingerprint:
                 raise RuntimeError("the checkpointed sampler counters belong to a different motion catalog")
             self.sampler.load_state_dict(state)
-        except Exception as caught:
-            error = caught
-        distributed.raise_collective_error(error, self.device, "Adaptive sampler restore")
         self._iterations_since_sync = 0
         self.reload_pool()
 

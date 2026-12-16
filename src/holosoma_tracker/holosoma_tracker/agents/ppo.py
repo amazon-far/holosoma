@@ -42,8 +42,8 @@ from holosoma_tracker.envs.tracker_manager import TrackerManager
 from holosoma_tracker.export import environment_contract_metadata, export_learner_onnx
 from holosoma_tracker.networks.local import HolosomaLocalActor, HolosomaLocalCritic
 
-ACTOR_NETWORKS = ("HolosomaLocal",)
-CRITIC_NETWORKS = ("HolosomaLocalCritic",)
+ACTOR_NETWORK = "HolosomaLocal"
+CRITIC_NETWORK = "HolosomaLocalCritic"
 _MINIBATCH_KEYS = (
     "actor_obs",
     "critic_obs",
@@ -62,11 +62,11 @@ _LOSS_NAMES = {"value_loss": "Value", "surrogate_loss": "Surrogate", "entropy_lo
 
 def build_actor_network(module: ModuleConfig, obs_dim: int, num_actions: int) -> nn.Module:
     layers = module.layer_config
-    if module.type == "HolosomaLocal":
+    if module.type == ACTOR_NETWORK:
         return HolosomaLocalActor(
             obs_dim, num_actions, decoder_hidden=tuple(layers.hidden_dims), activation=layers.activation
         )
-    raise ValueError(f"Unknown tracker actor type {module.type!r}; expected one of {ACTOR_NETWORKS}")
+    raise ValueError(f"Unknown tracker actor type {module.type!r}; expected {ACTOR_NETWORK!r}")
 
 
 def build_actor(config: TrackerPPOConfig, obs_dim: int, num_actions: int) -> TrackerActor:
@@ -88,10 +88,10 @@ def apply_matmul_precision(config: TrackerLearnerConfig) -> None:
 
 
 def build_critic_network(module: ModuleConfig, obs_dim: int) -> nn.Module:
-    if module.type == "HolosomaLocalCritic":
+    if module.type == CRITIC_NETWORK:
         layers = module.layer_config
         return HolosomaLocalCritic(obs_dim, hidden=tuple(layers.hidden_dims), activation=layers.activation)
-    raise ValueError(f"Unknown tracker critic type {module.type!r}; expected one of {CRITIC_NETWORKS}")
+    raise ValueError(f"Unknown tracker critic type {module.type!r}; expected {CRITIC_NETWORK!r}")
 
 
 class TrackerPPO(PPO):
@@ -204,14 +204,10 @@ class TrackerPPO(PPO):
             self._write_checkpoint(self.current_learning_iteration)
 
     def _write_checkpoint(self, iteration: int) -> None:
-        error: Exception | None = None
-        if self.is_main_process:
-            try:
+        with distributed.collective_errors(self.device, f"Checkpoint {iteration} write"):
+            if self.is_main_process:
                 self.save(os.path.join(self.log_dir, f"model_{iteration:05d}.pt"))
                 self.export(onnx_file_path=os.path.join(self.log_dir, f"model_{iteration:05d}.onnx"))
-            except Exception as caught:
-                error = caught
-        distributed.raise_collective_error(error, self.device, f"Checkpoint {iteration} write")
 
     # ------------------------------------------------------------------ rollout
 
@@ -389,18 +385,6 @@ class TrackerPPO(PPO):
             logger.info(f"Resuming at iteration {self.current_learning_iteration}")
         return infos
 
-    @property
-    def actor_onnx_wrapper(self) -> nn.Module:
-        class ActorWrapper(nn.Module):
-            def __init__(self, actor: TrackerActor) -> None:
-                super().__init__()
-                self.actor = actor
-
-            def forward(self, obs: torch.Tensor) -> torch.Tensor:
-                return self.actor.act_inference({"actor_obs": obs})
-
-        return ActorWrapper(cast("TrackerActor", self.actor))
-
     def export(self, onnx_file_path: str) -> None:
         """Write the actor (``obs`` -> ``actions``) as ONNX carrying the release tracker contract (see
         ``holosoma_tracker.export``), so the deploy runtimes load it as exported."""
@@ -431,8 +415,8 @@ def _nonfinite_tensors(tensors: list[torch.Tensor]) -> torch.Tensor:
 
 
 __all__ = [
-    "ACTOR_NETWORKS",
-    "CRITIC_NETWORKS",
+    "ACTOR_NETWORK",
+    "CRITIC_NETWORK",
     "TrackerPPO",
     "apply_matmul_precision",
     "build_actor",

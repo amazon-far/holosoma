@@ -286,7 +286,6 @@ class ObservationManager:
             buffer.append(obs)
             history = list(buffer)
         elif reset_rows:
-            assert env_ids is not None
             if not buffer:
                 buffer.append(torch.zeros(self.env.num_envs, obs.shape[1], device=obs.device, dtype=obs.dtype))
             buffer[-1][env_ids] = obs

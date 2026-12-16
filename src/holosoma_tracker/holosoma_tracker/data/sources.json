@@ -68,8 +68,8 @@
         "repository": "https://huggingface.co/datasets/noitomrobotics/HiPHI",
         "revision": "58f3b6d655d2c4c4b67a287b02577733dc5104d6",
         "fallback_clips": "hiphi_soma_clips.txt",
-        "known_differences": "hiphi_gmr_differences.tsv",
-        "known_rejections": "hiphi_gmr_rejected.tsv"
+        "known_differences": "hiphi_gmr_differences.txt",
+        "known_rejections": "hiphi_gmr_rejected.txt"
       }
     },
     "hundredstyle": {

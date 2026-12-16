@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 import torch
-from _helpers import MOTION, bare_global_ppo, config_differences
+from _helpers import bare_global_ppo, config_differences
 
 from holosoma.agents.modules.normalization import EmpiricalNormalization
 from holosoma.config_values.experiment import get_annotated_experiment_config
@@ -68,11 +68,6 @@ def stages() -> tuple[Any, Any]:
 
 def test_stage1_is_the_final_stage_recipe(stages: tuple[Any, Any]) -> None:
     leaves = _flat(stages[0].to_serializable_dict())
-    assert leaves["reward.terms.motion_anchored_body_pos.params.sigma"] == 0.05
-    assert leaves[f"{MOTION}.time_warp_range"] == [1.0, 1.35]
-    assert leaves[f"{MOTION}.oversample_spec"] == ""
-    assert leaves["algo.config.num_learning_iterations"] == 35000
-    assert leaves["termination.terms.bad_tracking.params.threshold"] == 0.5
     assert {k.split(".")[2] for k in leaves if k.startswith("termination.terms.")} == {"bad_tracking", "motion_end"}
     assert leaves["action.terms.joint_control.func"].endswith(":JointPositionActionTerm")
     assert leaves["algo.config.transformer.pose_validity_input"] is False

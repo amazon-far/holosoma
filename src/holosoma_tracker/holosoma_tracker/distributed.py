@@ -6,6 +6,9 @@ timeout. ``raise_collective_error`` turns a rank-local exception into an error r
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
+
 import torch
 import torch.distributed as dist
 
@@ -49,6 +52,17 @@ def raise_collective_error(error: Exception | None, device: str | torch.device, 
     raise collective
 
 
+@contextlib.contextmanager
+def collective_errors(device: str | torch.device, operation: str) -> Iterator[None]:
+    """Run the block on every rank, then raise on every rank if it raised on any (``raise_collective_error``)."""
+    error: Exception | None = None
+    try:
+        yield
+    except Exception as caught:
+        error = caught
+    raise_collective_error(error, device, operation)
+
+
 def require_identical(values: list[int], device: str | torch.device, what: str) -> None:
     """Raise on every rank unless all ranks hold the same integers."""
     if not is_distributed():
@@ -62,4 +76,12 @@ def require_identical(values: list[int], device: str | torch.device, what: str) 
         raise RuntimeError(f"{what} differs across ranks: local={values}, min={low.tolist()}, max={high.tolist()}")
 
 
-__all__ = ["is_distributed", "mean_across_ranks", "raise_collective_error", "rank", "require_identical", "world_size"]
+__all__ = [
+    "collective_errors",
+    "is_distributed",
+    "mean_across_ranks",
+    "raise_collective_error",
+    "rank",
+    "require_identical",
+    "world_size",
+]

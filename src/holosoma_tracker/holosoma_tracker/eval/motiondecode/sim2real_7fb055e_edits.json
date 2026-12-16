@@ -31,10 +31,6 @@
   "  sim2real/sim_env/integrated_sim2sim.py                      graph-driven time_step feeding (a one-input graph gets",
   "                                                             no time_step) and extra trajectory fields"
  ],
- "base": {
-  "commit": "7fb055ebe9bf0d96bc79f92fcec94739224d588e",
-  "graft_commit": "73b3bec1d4a95c49ed61888a6cf6d59263243f6b"
- },
  "files": {
   "scripts/tracking_experiment/compute_tracking_metrics_md.py": {
    "sha256_before": "b1674d2d2ad268994d22ab2af052b72a63311e7eb7a4f43e34b198814c422ed3",

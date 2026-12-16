@@ -125,30 +125,21 @@ def recompute_velocities(motion: ClipFrames, slots: Iterable[int] | None = None)
     """Replace joint and body velocities with the tracker's convention, from the current poses.
 
     Without ``slots``, every source clip: clips end at the ``motion_ends`` markers, so a file holding several clips is
-    differentiated per clip. With ``slots``, the frames of those loaded clips, each differentiated as one clip, in
-    place.
+    differentiated per clip. With ``slots``, the frames of those loaded clips, each differentiated as one clip. The
+    velocity arrays are written in place.
     """
     fps = float(motion.fps)
-    if slots is not None:
-        for slot in slots:
-            start, end = int(motion.motion_start_idx[slot]), int(motion.motion_end_idx[slot])
-            motion._joint_vel[start:end] = joint_velocity(motion._joint_pos[start:end], fps)
-            motion._body_lin_vel_w[start:end] = linear_velocity(motion._body_pos_w[start:end], fps)
-            motion._body_ang_vel_w[start:end] = angular_velocity(motion._body_quat_w[start:end], fps)
-        return
-    clip_ends = (motion.motion_ends.nonzero(as_tuple=False).flatten() + 1).tolist()
-    if not clip_ends or clip_ends[-1] != int(motion._joint_pos.shape[0]):
-        raise ValueError("velocity recomputation needs an end marker on the last frame of every clip")
-    joint_vel = torch.zeros_like(motion._joint_vel)
-    body_lin_vel = torch.zeros_like(motion._body_lin_vel_w)
-    body_ang_vel = torch.zeros_like(motion._body_ang_vel_w)
-    for start, end in zip([0, *clip_ends[:-1]], clip_ends, strict=False):
-        joint_vel[start:end] = joint_velocity(motion._joint_pos[start:end], fps)
-        body_lin_vel[start:end] = linear_velocity(motion._body_pos_w[start:end], fps)
-        body_ang_vel[start:end] = angular_velocity(motion._body_quat_w[start:end], fps)
-    motion._joint_vel = joint_vel
-    motion._body_lin_vel_w = body_lin_vel
-    motion._body_ang_vel_w = body_ang_vel
+    if slots is None:
+        clip_ends = (motion.motion_ends.nonzero(as_tuple=False).flatten() + 1).tolist()
+        if not clip_ends or clip_ends[-1] != int(motion._joint_pos.shape[0]):
+            raise ValueError("velocity recomputation needs an end marker on the last frame of every clip")
+        ranges = list(zip([0, *clip_ends[:-1]], clip_ends, strict=True))
+    else:
+        ranges = [(int(motion.motion_start_idx[slot]), int(motion.motion_end_idx[slot])) for slot in slots]
+    for start, end in ranges:
+        motion._joint_vel[start:end] = joint_velocity(motion._joint_pos[start:end], fps)
+        motion._body_lin_vel_w[start:end] = linear_velocity(motion._body_pos_w[start:end], fps)
+        motion._body_ang_vel_w[start:end] = angular_velocity(motion._body_quat_w[start:end], fps)
 
 
 def freeze_frames(motion: ClipFrames, probability: float, *, loader_workers: int = 1) -> list[int | None]:
@@ -184,7 +175,7 @@ def freeze_frame_draws(lengths: list[int], probability: float, *, loader_workers
     if probability <= 0.0 or not lengths:
         return [None] * len(lengths)
     jobs = min(int(loader_workers), len(lengths))
-    if jobs <= 8 or len(lengths) <= 128:
+    if jobs <= 8 or len(lengths) <= 128:  # the released checkpoints' loader forked workers only above these sizes
         jobs = 1
     chunk_size = -(-len(lengths) // jobs)
     inherited_state = np.random.get_state()

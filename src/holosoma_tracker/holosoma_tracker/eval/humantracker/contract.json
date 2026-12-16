@@ -3,7 +3,7 @@
   "repo": "https://github.com/GalaxyGeneralRobotics/HumanTracker",
   "harness_commit": "79d637da5e07b8e2c588ca613d3254f9d8acc0f7",
   "harness_patch": "humantracker_79d637da.patch",
-  "harness_patch_sha256": "dfa92325eb7d13da7299039978bc1ad738c173455b7ba5d3c5d87da74082c583",
+  "harness_patch_sha256": "558857b37a27eef8b0af8f233802ac97d96de70918c3bbe43e4095b17afcb319",
   "dataset": "hf://datasets/GalaxyGeneralRobotics/HumanTracker@e93959fe6d898fbe91da0e9000cffd5c71c2c5f0/motions",
   "scene_mjcf": "storage/assets/unitree_g1_5010/scene_mjx_track_papergray.xml",
   "scene_mjcf_sha256": "a681dcfe8ca098fc6ede77f452e23e12e6e0ef024b54156cc57dc3f5b2d82d3e",

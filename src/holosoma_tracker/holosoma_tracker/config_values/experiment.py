@@ -1,16 +1,13 @@
-"""Experiment presets of the Holosoma trackers (the package README has the full commands).
+"""Experiment presets of the Holosoma trackers (the package README has the commands).
 
-- ``holosoma-local``: the Holosoma tracking recipe (``recipe.py``) with the PPO learner, on IsaacSim; e.g. 64 GPUs
-  with ``--training.num_envs=262144`` (the total over all GPUs); it runs 40,000 iterations.
+- ``holosoma-local``: the Holosoma tracking recipe (``recipe.py``) with the PPO learner, on IsaacSim.
 - ``holosoma-local-base``: the recipe without its three low-posture parts (``recipe.as_base_recipe``).
-- ``holosoma-local-fastsac``: the same tracker, environment and 2267-D interface with the FastSAC learner
-  (``holosoma_tracker.agents.fast_sac``) and its 512 environments per GPU.
-- ``holosoma-global``: the global tracker (world-frame tracking from the dense reference or from two, three or five
-  key points) on the Model 15 plant with the explicit-torque PD drive; e.g. 32 GPUs with
-  ``--training.num_envs=65536``, 35,000 iterations.
-- ``holosoma-global-superodom``: the second training stage of Holosoma-Global (``global_superodom.py``): it warm-starts
-  from an ``exp:holosoma-global`` checkpoint that ``holosoma-tracker-expand-pose-validity`` gave the pose-validity
-  input, and trains the same recipe against an onboard odometry.
+- ``holosoma-local-fastsac``: the same tracker and environment with the FastSAC learner
+  (``holosoma_tracker.agents.fast_sac``).
+- ``holosoma-global``: the global tracker (world-frame tracking from the dense reference or from key points) on the
+  Model 15 plant with the explicit-torque PD drive.
+- ``holosoma-global-superodom``: the second training stage of Holosoma-Global against an onboard odometry
+  (``global_superodom.py``).
 """
 
 from __future__ import annotations
@@ -44,7 +41,7 @@ holosoma_local_base = as_base_recipe(holosoma_local, "holosoma_local_base")
 
 holosoma_local_fastsac = tracking_experiment("holosoma_local_fastsac", algo.holosoma_local_fast_sac, num_envs=512)
 
-# Holosoma-Global keeps the recipe's curriculum; everything listed here replaces the recipe's.
+# Holosoma-Global keeps the recipe's curriculum.
 holosoma_global = replace(
     holosoma_local,
     env_class="holosoma.envs.policy_task.PolicyTask",

@@ -57,8 +57,8 @@ def match_visual_colors_to_groups(colors: Sequence[Rgb | None], groups: Sequence
     """Map ordered URDF visuals to ordered imported USD visual groups.
 
     IsaacLab's importer preserves one top-level group per URDF ``<visual>`` in document order. If a uniformly
-    coloured visual is split into several groups, applying that one colour to every group is also unambiguous.
-    A mixed-colour count mismatch is left untouched because guessing would recolour the wrong geometry.
+    coloured visual is split into several groups, that one colour applies to every group. A mixed-colour count mismatch
+    returns an empty mapping.
     """
     if len(colors) == len(groups):
         return {group: color for group, color in zip(groups, colors) if color is not None}
@@ -86,7 +86,7 @@ def _material_network(stage: Any, material_path: Any) -> dict[Any, dict[str, lis
         prim = stage.GetPrimAtPath(path)
         if not prim:
             # Keep the unresolved endpoint in the network so a selected visual can be skipped without losing
-            # sharing information about the valid nodes. Unrelated incomplete materials are otherwise harmless.
+            # sharing information about the valid nodes.
             network[path] = {}
             continue
         connections = {attr.GetName(): attr.GetConnections() for attr in prim.GetAttributes()}

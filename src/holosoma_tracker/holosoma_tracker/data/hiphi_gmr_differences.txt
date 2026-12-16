@@ -1,5 +1,5 @@
 # HiPHI clips of the corpus that the released cascaded retargeting pipeline rebuilds differently from the corpus:
-# a joint_pos value differs by more than 1e-3, or `holosoma-tracker-data rebuild` reports `differs`. Names only.
+# a joint_pos value differs by more than 1e-3, or `holosoma-tracker-data rebuild` reports `differs`.
 hiphi--Adjusting-adjust_0006.npz
 hiphi--Adjusting-adjust_0006__mirror.npz
 hiphi--Adjusting-adjust_0054__mirror.npz

@@ -1,4 +1,4 @@
-"""Reward terms of Holosoma-Global: re-anchored body tracking, end-effector points and the root position.
+"""Reward terms of Holosoma-Global: re-anchored body tracking and the root position.
 
 Body terms average a squared error over the tracked bodies (``body_names_to_track``), or over the subset given by
 ``body_names``, and return ``exp(-error / sigma**2)``.

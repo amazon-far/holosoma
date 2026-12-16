@@ -148,7 +148,7 @@ def _write_motion(path: Path, frames: int) -> None:
 
 class _RecordingLoader(MotionLoader):
     def _post_load(self, data: Any, motion_file: str, device: str) -> None:
-        self.post_loaded = (Path(motion_file).name, sorted(data.files), self._joint_pos.shape)
+        self.post_loaded = (Path(motion_file).name, self._joint_pos.shape)
 
 
 class _RecordingMultiLoader(MultiMotionLoader):
@@ -165,8 +165,7 @@ def test_loaders_call_their_post_load_hooks(tmp_path: Path) -> None:
     _write_motion(tmp_path / "a.npz", 3)
     _write_motion(tmp_path / "b.npz", 2)
     single = _RecordingLoader(str(tmp_path / "a.npz"), ["pelvis"], ["joint"])
-    assert single.post_loaded[0] == "a.npz" and single.post_loaded[2] == (3, 1)
-    assert "body_quat_w" in single.post_loaded[1]
+    assert single.post_loaded == ("a.npz", (3, 1))
     multi = _RecordingMultiLoader(str(tmp_path), ["pelvis"], ["joint"])
     assert multi.clip_files == ["a.npz", "b.npz"]
     assert multi.time_step_total == 5 and multi.motion_end_idx.tolist() == [3, 5]

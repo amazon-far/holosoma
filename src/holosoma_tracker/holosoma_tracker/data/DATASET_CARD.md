@@ -185,10 +185,10 @@ count as `fallback_not_rebuilt_count` instead of missing inputs.
 
 The pipeline retargets on Holosoma's G1 without meshes, with a torso mass of 8.8665 kg (its default scene).
 `rebuild` compares each clip with the catalog by content hash and `joint_pos_signature` and reports it as `within
-tolerance`, `differs` or, for a clip that `hiphi_gmr_differences.tsv` of this package lists as a known difference,
+tolerance`, `differs` or, for a clip that `hiphi_gmr_differences.txt` of this package lists as a known difference,
 `listed difference` (`match` needs every stored array bit-identical, and the stored velocities and body poses agree to
 float32 rounding), and exits with an error only when a clip that the table does not list `differs`.
-`hiphi_gmr_rejected.tsv` lists the corpus clips that the pipeline rejects on rebuild (they count as
+`hiphi_gmr_rejected.txt` lists the corpus clips that the pipeline rejects on rebuild (they count as
 `rejected_not_rebuilt_count`); packages that the pipeline admits but the catalog does not list are left out.
 
 The cascaded retargeting of the full HiPHI release takes about 190 CPU-hours (5 to 7 ms of one CPU core per 50 Hz
@@ -231,7 +231,7 @@ Every source keeps its own terms; `sources.json` in the release lists them per s
 
 ## Checksums
 
-- `sources.json` of this package: `b61a6721fd5d09086a6bb253caf06896929f0e2f979b36efc275c2aa8f15dd6e`
+- `sources.json` of this package: `321c945e3ebc9cdacf3bf9f3dea87f480b0b1b6de24881661714430995a031c7`
 - The hashes-only catalog of the full corpus (`catalog.jsonl` of a compact `--hashes-only` release, 174,753 rows,
   every row with `training_content_sha256` and `joint_pos_signature`):
   `1afb0a31ff42041452a6dc31de3dd8e32953a041eb63eca32739669066a687d3`
