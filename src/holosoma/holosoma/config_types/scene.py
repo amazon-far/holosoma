@@ -19,6 +19,8 @@ from holosoma.config_types.light import DEFAULT_LIGHT_KEY, DefaultLightConfig, L
 from holosoma.config_types.mujoco import MujocoGeomPhysicsConfig as MujocoPhysicsConfig
 from holosoma.config_types.value_types import UnitQuaternionWXYZ
 from holosoma.utils.config_registry import UseRegistry
+from holosoma.utils.name_tags import expand_joint_value_map
+from holosoma.utils.robot_properties import resolve_dof_properties
 
 # Reject unknown fields on the physics configs so a typo'd or misplaced field (e.g. a damping
 # field that belongs on ``physx``) fails loud at construction instead of being ignored.
@@ -347,6 +349,83 @@ class RigidObjectConfig:
 
 
 @dataclass(frozen=True)
+class ArticulatedObjectConfig:
+    """An object made of links joined by passive hinge/slide joints in a tree (a lid, flap or drawer).
+
+    Keyed in :attr:`SceneConfig.articulated_objects` by its actor name. The root pose is a column of
+    ``object_root_states``; joint state is served as ``object_dof_pos/<name>`` and ``object_dof_vel/<name>``
+    in ``dof_names`` order. Joints carry no actuators; per-DOF tables follow :class:`RobotConfig`'s and
+    override the asset only for the joints they name.
+    """
+
+    dof_names: list[str]
+    """Every non-fixed joint of the asset, each a named hinge/revolute or slide/prismatic joint. This order
+    is the column order of the joint state on every backend."""
+
+    urdf_file: str | None = None
+    usd_file: str | None = None
+    xml_file: str | None = None
+
+    asset_root: str | None = None
+    """Optional per-asset root; falls back to SceneConfig.asset_root when None."""
+
+    position: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    """Root position [x, y, z]. Defaults to [0.0, 0.0, 0.0]."""
+
+    orientation: UnitQuaternionWXYZ = field(
+        default_factory=lambda: [1.0, 0.0, 0.0, 0.0], metadata={"validate_default": True}
+    )
+    """Root unit quaternion [w, x, y, z]. Norm deviations up to 1e-4 are normalized."""
+
+    fixed: bool = False
+    """If True the root link is welded to the world (ObjectType.SCENE); its joints still move."""
+
+    default_joint_positions: dict[str, float] = field(default_factory=dict)
+    """Joint positions at spawn and reset (rad for hinges, m for slides) by exact ``dof_names`` entry.
+    Unspecified joints start at zero. Also the rest position of ``dof_stiffness`` springs."""
+
+    dof_pos_limits: dict[str, tuple[float, float]] | None = None
+    """Name -> (lower, upper) position bounds (rad / m). Unspecified joints keep asset limits."""
+    dof_armature: dict[str, float] | None = None
+    """Name -> armature. Unspecified joints keep asset values."""
+    dof_joint_friction: dict[str, float] | None = None
+    """Name -> joint friction, as :attr:`RobotConfig.dof_joint_friction`. Unspecified joints keep asset values."""
+    dof_damping: dict[str, float] | None = None
+    """Name -> passive damping (N m s/rad for hinges, N s/m for slides). Unspecified joints keep asset values."""
+    dof_stiffness: dict[str, float] | None = None
+    """Name -> passive spring stiffness about the default position (N m/rad for hinges, N/m for slides).
+    Unspecified joints keep asset values."""
+
+    physics: PhysicsConfig | None = None
+    """Physics configuration applied to every link (density, contact properties; not mass). Defaults to None."""
+
+    def default_dof_positions(self) -> dict[str, float]:
+        """Exact DOF names to default joint positions, in ``dof_names`` order; unspecified joints get zero."""
+        supplied = expand_joint_value_map(
+            self.default_joint_positions,
+            {},
+            self.dof_names,
+            what="ArticulatedObjectConfig.default_joint_positions",
+            required=False,
+        )
+        return {name: supplied.get(name, 0.0) for name in self.dof_names}
+
+    @model_validator(mode="after")
+    def _validate_dofs(self) -> ArticulatedObjectConfig:
+        if not self.dof_names:
+            raise ValueError("ArticulatedObjectConfig.dof_names must not be empty; use a RigidObjectConfig.")
+        if len(set(self.dof_names)) != len(self.dof_names):
+            raise ValueError(f"ArticulatedObjectConfig.dof_names has duplicate entries: {self.dof_names}")
+        if self.physics is not None and self.physics.mass is not None:
+            raise ValueError(
+                "ArticulatedObjectConfig.physics applies to every link and cannot carry mass; set link masses in "
+                "the asset or use density."
+            )
+        resolve_dof_properties(self, label="ArticulatedObjectConfig")
+        return self
+
+
+@dataclass(frozen=True)
 class SceneConfig:
     """Composition of scene assets for the simulator."""
 
@@ -363,6 +442,9 @@ class SceneConfig:
 
     rigid_objects: dict[str, RigidObjectConfig] = field(default_factory=dict)
     """Standalone rigid objects to instantiate, keyed by actor name (the ObjectRegistry key)."""
+
+    articulated_objects: dict[str, ArticulatedObjectConfig] = field(default_factory=dict)
+    """Objects with passive joints, keyed by actor name (the ObjectRegistry key)."""
 
     env_spacing: float = 20.0
     """Distance between parallel environments in the grid layout."""
@@ -382,14 +464,15 @@ class SceneConfig:
         """Names are ObjectRegistry keys and must be unique across the whole scene.
 
         Keys are unique within each dict by construction; the remaining hazard is a key
-        shared between ``rigid_objects`` and ``scene_files`` (their namespaces are one
-        space), which would let a file body (``{file}_{body}``) silently shadow a
+        shared between ``rigid_objects``, ``scene_files`` and ``articulated_objects`` (their
+        namespaces are one space), which would let a file body (``{file}_{body}``) silently shadow a
         standalone object, so reject overlaps up front (the registry is the final backstop).
         """
-        dupes = set(self.rigid_objects) & set(self.scene_files)
+        names = [set(self.rigid_objects), set(self.scene_files), set(self.articulated_objects)]
+        dupes = {name for i, group in enumerate(names) for other in names[i + 1 :] for name in group & other}
         if dupes:
             raise ValueError(
-                f"Duplicate names across scene rigid_objects/scene_files: {sorted(dupes)}. "
-                f"Each rigid_objects name and each scene_files name must be unique."
+                f"Duplicate names across scene rigid_objects/scene_files/articulated_objects: {sorted(dupes)}. "
+                f"Each rigid_objects, scene_files and articulated_objects name must be unique."
             )
         return self

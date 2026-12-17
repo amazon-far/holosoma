@@ -12,7 +12,7 @@ import numpy.typing as npt
 from loguru import logger
 
 from holosoma.config_types.robot import RobotConfig
-from holosoma.config_types.scene import PhysicsConfig, RigidObjectConfig, SceneFileConfig
+from holosoma.config_types.scene import ArticulatedObjectConfig, PhysicsConfig, RigidObjectConfig, SceneFileConfig
 from holosoma.config_types.sensor import CameraSensorConfig, LidarSensorConfig
 from holosoma.config_types.simulator import MujocoXMLFilterCfg, SimulatorInitConfig
 from holosoma.managers.terrain.base import TerrainTermBase
@@ -80,6 +80,9 @@ class MujocoSceneManager:
         # by exact body (avoids prefix-startswith collisions like "a_" vs "a_b_").
         self.robot_root_body: str | None = None  # Set when adding robot
         self.rigid_object_root_bodies: dict[str, str] = {}  # name -> prefixed root body name
+        self.articulated_object_root_bodies: dict[str, str] = {}  # name -> prefixed root body name
+        # Per articulated object, its element inventory captured pre-attach (see ActorSpecMeta).
+        self.articulated_object_meta: dict[str, ActorSpecMeta] = {}
         # Scene-file (1->N) bodies: registered name -> (prefixed root body, is_static).
         # A multi-body file is attached once (preserving inter-body relative poses); each
         # top-level body becomes its own actor, free (has freejoint) or static (jointless).
@@ -470,6 +473,48 @@ class MujocoSceneManager:
 
         # Store the prefixed root-body name for addressing (freejoint or static pose).
         self.rigid_object_root_bodies[name] = f"{prefix}{root_body}"
+
+    def add_articulated_object(
+        self,
+        name: str,
+        obj_config: ArticulatedObjectConfig,
+        supported_formats: list[str],
+        xml_filter: MujocoXMLFilterCfg | None = None,
+        scene_asset_root: str | None = None,
+    ) -> None:
+        """Add an object with passive joints to the world (before compile).
+
+        Loaded like :meth:`add_rigid_object`, keeping the joints below the root. Every non-free joint
+        must be a named hinge or slide; no actuators are added. The element inventory is recorded in
+        :attr:`articulated_object_meta` for joint addressing after compile.
+        """
+        _fmt, asset_rel = select_asset_format(obj_config, supported_formats)
+        asset_path = resolve_asset_path(asset_rel, obj_config.asset_root or scene_asset_root)
+        prefix = f"{name}_"
+
+        logger.info(f"Adding articulated object '{name}' from: {asset_path} with prefix: {prefix}")
+        obj_spec = mujoco.MjSpec.from_file(asset_path)
+        if xml_filter and getattr(xml_filter, "enable", False):
+            obj_spec = self._filter_worldbody(obj_spec, xml_filter)
+
+        root_body = self._ensure_single_root_body(obj_spec, name, free=not obj_config.fixed)
+        validate_robot_joint_types(obj_spec, name)
+        worldbody_name = obj_spec.worldbody.name
+        for body in obj_spec.bodies:
+            if body.name and body.name != worldbody_name:
+                self._apply_physics_to_body(body, obj_config.physics, f"{name}/{body.name}", apply_mass=False)
+        root = obj_spec.worldbody.bodies[0]
+        if not obj_config.fixed:
+            root.pos = [0.0, 0.0, 0.0]
+            root.quat = [1.0, 0.0, 0.0, 0.0]
+            root.alt.type = mujoco.mjtOrientation.mjORIENTATION_QUAT
+
+        self.articulated_object_meta[name] = self._capture_spec_meta(obj_spec, prefix, root_body)
+        frame = self.world_spec.worldbody.add_frame()
+        frame.pos = list(obj_config.position)
+        frame.quat = list(obj_config.orientation)  # [w, x, y, z]
+        self.world_spec.attach(obj_spec, frame=frame, prefix=prefix)
+        self.articulated_object_root_bodies[name] = f"{prefix}{root_body}"
 
     def add_scene_file(
         self,

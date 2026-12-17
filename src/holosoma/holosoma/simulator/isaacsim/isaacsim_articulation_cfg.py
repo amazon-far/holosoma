@@ -16,11 +16,13 @@ from holosoma.simulator.isaacsim.converters import (
     physics_to_rigid_body_props,
 )
 from holosoma.simulator.isaacsim.urdf_visual_colors import spawn_from_urdf_with_visual_colors
+from holosoma.simulator.shared.asset_format import select_asset_format
 from holosoma.utils.path import resolve_asset_path
 from holosoma.utils.robot_properties import resolve_dof_properties
 
 if TYPE_CHECKING:
     from holosoma.config_types.robot import RobotConfig
+    from holosoma.config_types.scene import ArticulatedObjectConfig
     from holosoma.config_types.simulator import JointDriveCfg
 
 ARTICULATION_CFG = ArticulationCfg(
@@ -163,6 +165,55 @@ def build_actuator_cfgs(
     return actuators
 
 
+def _articulation_spawn_cfg(
+    fmt: str,
+    asset_path: str,
+    *,
+    fix_base: bool,
+    merge_fixed_joints: bool,
+    replace_cylinders_with_capsules: bool,
+    drive_target_type: str,
+    activate_contact_sensors: bool,
+    rigid_props: Any,
+    collision_props: Any,
+    mass_props: Any,
+    articulation_props: sim_utils.ArticulationRootPropertiesCfg,
+) -> sim_utils.UrdfFileCfg | sim_utils.UsdFileCfg:
+    """Spawn cfg for the articulation at ``asset_path``: a ``"urdf"`` converted to USD at spawn, or a ``"usd"``."""
+    if fmt == "urdf":
+        # Get local rank to avoid race conditions in multi-GPU setups
+        local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+        usd_conversion_dir = os.path.join(os.path.dirname(asset_path), f"converted_rank{local_rank}")
+        return sim_utils.UrdfFileCfg(
+            # IsaacLab's URDF spawn plus the URDF visual colours on the converted meshes (the importer leaves
+            # STL visuals white); wrapped with ``clone`` like the stock spawner so env cloning still works.
+            func=clone(spawn_from_urdf_with_visual_colors),
+            usd_dir=usd_conversion_dir,
+            asset_path=asset_path,
+            fix_base=fix_base,
+            merge_fixed_joints=merge_fixed_joints,
+            replace_cylinders_with_capsules=replace_cylinders_with_capsules,
+            force_usd_conversion=True,
+            joint_drive=sim_utils.UrdfConverterCfg.JointDriveCfg(
+                gains=sim_utils.UrdfConverterCfg.JointDriveCfg.PDGainsCfg(stiffness=0, damping=0),
+                target_type=drive_target_type,
+            ),
+            activate_contact_sensors=activate_contact_sensors,
+            rigid_props=rigid_props,
+            collision_props=collision_props,
+            mass_props=mass_props,
+            articulation_props=articulation_props,
+        )
+    return sim_utils.UsdFileCfg(
+        usd_path=asset_path,
+        activate_contact_sensors=activate_contact_sensors,
+        rigid_props=rigid_props,
+        collision_props=collision_props,
+        mass_props=mass_props,
+        articulation_props=articulation_props,
+    )
+
+
 def build_robot_articulation_cfg(
     robot_config: RobotConfig, joint_drive: JointDriveCfg | None = None
 ) -> ArticulationCfg:
@@ -219,47 +270,22 @@ def build_robot_articulation_cfg(
         articulation_kwargs["fix_root_link"] = True
     robot_articulation_props = sim_utils.ArticulationRootPropertiesCfg(**articulation_kwargs)
 
-    spawn: sim_utils.UrdfFileCfg | sim_utils.UsdFileCfg
-    if robot_asset_cfg.usd_file is None:
-        # convert from urdf dynamically
-        full_urdf_path = resolve_asset_path(robot_asset_cfg.urdf_file, robot_asset_cfg.asset_root)
-
-        # Get local rank to avoid race conditions in multi-GPU setups
-        local_rank = int(os.environ.get("LOCAL_RANK", "0"))
-        usd_conversion_dir = os.path.join(os.path.dirname(full_urdf_path), f"converted_rank{local_rank}")
-
-        spawn = sim_utils.UrdfFileCfg(
-            # IsaacLab's URDF spawn plus the URDF visual colours on the converted meshes (the importer leaves
-            # STL visuals white); wrapped with ``clone`` like the stock spawner so env cloning still works.
-            func=clone(spawn_from_urdf_with_visual_colors),
-            usd_dir=usd_conversion_dir,
-            asset_path=full_urdf_path,
-            fix_base=robot_asset_cfg.fix_base_link,
-            merge_fixed_joints=robot_asset_cfg.collapse_fixed_joints,
-            replace_cylinders_with_capsules=robot_asset_cfg.replace_cylinder_with_capsule,
-            force_usd_conversion=True,
-            joint_drive=sim_utils.UrdfConverterCfg.JointDriveCfg(
-                gains=sim_utils.UrdfConverterCfg.JointDriveCfg.PDGainsCfg(
-                    stiffness=0,
-                    damping=0,
-                ),
-                target_type="none" if joint_drive is None else "position",
-            ),
-            activate_contact_sensors=True,
-            rigid_props=robot_rigid_props,
-            collision_props=robot_collision_props,
-            mass_props=robot_mass_props,
-            articulation_props=robot_articulation_props,
-        )
-    else:
-        spawn = sim_utils.UsdFileCfg(
-            usd_path=resolve_asset_path(robot_asset_cfg.usd_file, robot_asset_cfg.asset_root),
-            activate_contact_sensors=True,
-            rigid_props=robot_rigid_props,
-            collision_props=robot_collision_props,
-            mass_props=robot_mass_props,
-            articulation_props=robot_articulation_props,
-        )
+    fmt, asset_rel = (
+        ("urdf", robot_asset_cfg.urdf_file) if robot_asset_cfg.usd_file is None else ("usd", robot_asset_cfg.usd_file)
+    )
+    spawn = _articulation_spawn_cfg(
+        fmt,
+        resolve_asset_path(asset_rel, robot_asset_cfg.asset_root),
+        fix_base=robot_asset_cfg.fix_base_link,
+        merge_fixed_joints=robot_asset_cfg.collapse_fixed_joints,
+        replace_cylinders_with_capsules=robot_asset_cfg.replace_cylinder_with_capsule,
+        drive_target_type="none" if joint_drive is None else "position",
+        activate_contact_sensors=True,
+        rigid_props=robot_rigid_props,
+        collision_props=robot_collision_props,
+        mass_props=robot_mass_props,
+        articulation_props=robot_articulation_props,
+    )
 
     dof_names_list = [re.escape(name) for name in robot_config.dof_names]
     init_state = ArticulationCfg.InitialStateCfg(
@@ -273,6 +299,75 @@ def build_robot_articulation_cfg(
 
     return ARTICULATION_CFG.replace(
         prim_path="/World/envs/env_.*/Robot", spawn=spawn, init_state=init_state, actuators=actuators
+    )
+
+
+def build_object_articulation_cfg(
+    name: str, obj: ArticulatedObjectConfig, supported_formats: list[str], scene_asset_root: str | None
+) -> ArticulationCfg:
+    """Assemble the ``ArticulationCfg`` of articulated object ``name``, spawned at ``/World/envs/env_.*/{name}``.
+
+    Joints are passive: implicit drives carry the configured stiffness (a spring about the default position, set
+    as the drive target after spawn) and damping. Properties a joint is not configured with keep the asset's values.
+    """
+    fmt, asset_rel = select_asset_format(obj, supported_formats)
+    rigid_props = physics_to_rigid_body_props(obj.physics, fixed=False)
+    collision_props = (
+        physics_to_collision_props(obj.physics)
+        if obj.physics is not None and obj.physics.isaacsim is not None
+        else None
+    )
+    articulation_kwargs: dict[str, Any] = {
+        "enabled_self_collisions": False,
+        "solver_position_iteration_count": 8,
+        "solver_velocity_iteration_count": 4,
+    }
+    if obj.fixed:
+        articulation_kwargs["fix_root_link"] = True
+    spawn = _articulation_spawn_cfg(
+        fmt,
+        resolve_asset_path(asset_rel, obj.asset_root or scene_asset_root),
+        fix_base=obj.fixed,
+        merge_fixed_joints=False,
+        replace_cylinders_with_capsules=False,
+        drive_target_type="position",
+        activate_contact_sensors=False,
+        rigid_props=rigid_props,
+        collision_props=collision_props,
+        mass_props=physics_to_mass_props(obj.physics),
+        articulation_props=sim_utils.ArticulationRootPropertiesCfg(**articulation_kwargs),
+    )
+
+    overrides = resolve_dof_properties(obj, label=f"articulated_objects[{name!r}]")
+    property_sources = {
+        "stiffness": overrides.stiffness,
+        "damping": overrides.damping,
+        "armature": overrides.armature,
+        "friction": overrides.friction,
+    }
+    groups: dict[tuple[bool, ...], list[str]] = {}
+    for dof in obj.dof_names:
+        groups.setdefault(tuple(dof in values for values in property_sources.values()), []).append(dof)
+    actuators: dict[str, ImplicitActuatorCfg] = {}
+    for index, (supplied, dofs) in enumerate(groups.items()):
+        expressions = {dof: re.escape(dof) for dof in dofs}
+        parameters = {
+            prop: {expressions[dof]: values[dof] for dof in dofs} if present else None
+            for (prop, values), present in zip(property_sources.items(), supplied, strict=True)
+        }
+        # Uncapped, so an asset drive limit (a URDF effort of 0) cannot clip the spring.
+        actuators[f"joints_{index}"] = ImplicitActuatorCfg(
+            joint_names_expr=list(expressions.values()), effort_limit_sim=1.0e9, **parameters
+        )
+
+    init_state = ArticulationCfg.InitialStateCfg(
+        pos=tuple(obj.position),
+        rot=tuple(obj.orientation),  # [w,x,y,z], IsaacLab's convention too
+        joint_pos={re.escape(dof): value for dof, value in obj.default_dof_positions().items()},
+        joint_vel={".*": 0.0},
+    )
+    return ArticulationCfg(
+        prim_path=f"/World/envs/env_.*/{name}", spawn=spawn, init_state=init_state, actuators=actuators
     )
 
 

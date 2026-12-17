@@ -472,7 +472,7 @@ class BaseTask:
         self.simulator.dof_vel[env_ids] = 0.0
 
     def _reset_objects_callback(self, env_ids: torch.Tensor) -> None:
-        """Reset registered rigid objects to their initial pose and velocity.
+        """Reset registered objects to their initial pose and velocity, and articulated objects' joints to defaults.
 
         Default implementation iterates the simulator's registered rigid objects and
         writes each back to its configured initial pose (env_origins already applied) and
@@ -483,15 +483,18 @@ class BaseTask:
         objects from motion data) may override this. No-op for robot-only scenes.
         """
         object_names = self.simulator.object_registry.get_names_by_type(ObjectType.INDIVIDUAL)
-        if not object_names:
-            return
+        if object_names:
+            init_poses = self.simulator.get_actor_initial_poses(object_names, env_ids)  # [n*len(env_ids), 7]
+            init_vels = self.simulator.get_actor_initial_velocities(object_names, env_ids)  # type: ignore[attr-defined]  # [n*len(env_ids), 6]
+            states = torch.zeros(init_poses.shape[0], 13, device=self.device)
+            states[:, :7] = init_poses  # pose
+            states[:, 7:] = init_vels  # configured initial velocity
+            self.simulator.set_actor_states(object_names, env_ids, states)
 
-        init_poses = self.simulator.get_actor_initial_poses(object_names, env_ids)  # [n*len(env_ids), 7]
-        init_vels = self.simulator.get_actor_initial_velocities(object_names, env_ids)  # type: ignore[attr-defined]  # [n*len(env_ids), 6]
-        states = torch.zeros(init_poses.shape[0], 13, device=self.device)
-        states[:, :7] = init_poses  # pose
-        states[:, 7:] = init_vels  # configured initial velocity
-        self.simulator.set_actor_states(object_names, env_ids, states)
+        for name, obj in self.simulator.scene_config.articulated_objects.items():
+            defaults = torch.tensor(list(obj.default_dof_positions().values()), device=self.device)
+            self.simulator.object_dof_pos(name)[env_ids] = defaults
+            self.simulator.object_dof_vel(name)[env_ids] = 0.0
 
     def _reset_task_managers(self, env_ids: torch.Tensor) -> None:
         """Reset the task's managers; specializations extend it to reset their own."""

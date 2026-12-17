@@ -459,6 +459,19 @@ class BaseSimulator:
         """Names of all non-robot actors in the cached root-state column order."""
         return tuple(name for name, _env_ids in self._object_state_pairs)
 
+    @property
+    def object_dof_names(self) -> dict[str, list[str]]:
+        """Joint names of each articulated object, in the column order of its joint state."""
+        return {name: list(obj.dof_names) for name, obj in self.scene_config.articulated_objects.items()}
+
+    def object_dof_pos(self, name: str) -> torch.Tensor:
+        """Joint positions of articulated object ``name``, ``[num_envs, n]``: writable ``object_dof_pos/<name>``."""
+        return self.state.get(f"object_dof_pos/{name}")
+
+    def object_dof_vel(self, name: str) -> torch.Tensor:
+        """Joint velocities of articulated object ``name``, ``[num_envs, n]``: writable ``object_dof_vel/<name>``."""
+        return self.state.get(f"object_dof_vel/{name}")
+
     def _collect_spawned_actors(
         self,
     ) -> tuple[torch.Tensor, list[tuple[str, bool, torch.Tensor, torch.Tensor | None]]]:
