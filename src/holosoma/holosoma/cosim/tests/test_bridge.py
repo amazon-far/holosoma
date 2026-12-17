@@ -70,6 +70,7 @@ def peer(monkeypatch: pytest.MonkeyPatch) -> PeerFixture:
             "handshake": {
                 "dof_names": ["a", "b"],
                 "object_names": [],
+                "object_dof_names": {},
                 "env_origins": [[0.0, 0.0, 0.0]],
                 "num_rerenders_on_reset": 0,
             },
@@ -124,6 +125,7 @@ def peer(monkeypatch: pytest.MonkeyPatch) -> PeerFixture:
         dof_names=["a", "b"],
         body_names=["pelvis"],
         object_state_names=(),
+        object_dof_names={},
         scene=SimpleNamespace(env_origins=torch.zeros(1, 3)),
         state=SimpleNamespace(
             names=lambda: [*values, *sensors.state.names()],
@@ -169,7 +171,16 @@ def test_peer_snapshot_lifecycle(peer: PeerFixture) -> None:
 
 
 @pytest.mark.parametrize(
-    "mismatch", ["dof_names", "object_names", "env_origins", "num_rerenders_on_reset", "gpu_uuid", "state_layout"]
+    "mismatch",
+    [
+        "dof_names",
+        "object_names",
+        "object_dof_names",
+        "env_origins",
+        "num_rerenders_on_reset",
+        "gpu_uuid",
+        "state_layout",
+    ],
 )
 def test_layout_mismatch_fails_before_mapping(peer: PeerFixture, mismatch: str) -> None:
     worker, calls, replies, messages = peer
@@ -411,6 +422,7 @@ def plugin(monkeypatch: pytest.MonkeyPatch) -> PluginFixture:
         dof_names=["a"],
         body_names=["pelvis"],
         object_state_names=(),
+        object_dof_names={},
         scene=SimpleNamespace(env_origins=torch.zeros(2, 3)),
         time=lambda: 0.5,
     )

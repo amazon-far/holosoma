@@ -4,11 +4,13 @@ A camera with ``remote`` set to the plugin's slot takes its images from the rend
 plugin by subclassing :class:`holosoma.cosim.base.PeerHandler`; :mod:`.renderer` is the Holosoma one.
 
 - ``handshake`` (:func:`scene_layout`): ``dof_names``, ``body_names`` and ``object_names`` give the column
-  order of the joint, robot-body and object fields; ``env_origins`` ``[E, 3]`` is where the head simulated
+  order of the joint, robot-body and object fields; ``object_dof_names`` maps each articulated object to the
+  column order of its joint fields; ``env_origins`` ``[E, 3]`` is where the head simulated
   each environment, and the renderer places its environments there; ``num_rerenders_on_reset`` is the
   head's ``sim.num_rerenders_on_reset``.
 - State: every non-empty SimState field. Roots are world-frame ``[pos, quat xyzw, lin vel, ang vel]``;
   ``rigid_body_pos_w`` and ``rigid_body_quat_w`` are each body's world position and xyzw orientation;
+  ``object_dof_pos/<object>`` and ``object_dof_vel/<object>`` are an articulated object's joint state;
   ``mount_pose/<sensor>`` ``[E, 7]`` is a sensor's current offset from its mount, XYZ + XYZW. A renderer
   must apply it for remote cameras to follow ``set_mount_pose()``; the head warns once if one moves unread.
 - Writes: the remote cameras' SimState fields, ``camera/<name>/rgb``
@@ -47,12 +49,14 @@ if TYPE_CHECKING:
 
 
 def scene_layout(sim: BaseSimulator) -> dict[str, Any]:
-    """The ``handshake``: joint, body and object order of the state fields, environment origins and re-render count."""
+    """The ``handshake``: joint, body, object and object-joint order of the state fields, environment origins and
+    re-render count."""
     layout: dict[str, Any] = as_received(
         {
             "dof_names": list(sim.dof_names),
             "body_names": list(sim.body_names),
             "object_names": list(sim.object_state_names),
+            "object_dof_names": sim.object_dof_names,
             "env_origins": sim.scene.env_origins.cpu().tolist(),
             "num_rerenders_on_reset": sim.simulator_config.sim.num_rerenders_on_reset,
         }

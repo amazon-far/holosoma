@@ -223,11 +223,6 @@ class TestStateAccessors:
                 else:
                     raise NotImplementedError("Unknown type")
 
-        # Setup scene with all rigid objects
-        mock_scene = Mock()
-        mock_scene.env_origins = torch.zeros(num_envs, 3)
-        mock_scene.rigid_objects = all_rigid_objects
-
         # Add _get_permuted_clone method to robot_states_mock for clone() compatibility
         def get_permuted_clone():
             # Return empty tensor to avoid double-counting robot in clone()
@@ -239,7 +234,7 @@ class TestStateAccessors:
         return IsaacSimStateAdapter(
             device=torch.device("cpu"),
             object_registry=create_object_registry(),
-            scene=mock_scene,
+            objects=all_rigid_objects,
             robot=robot_mock,
             state=Mock(get=Mock(return_value=robot_states_mock)),
         )

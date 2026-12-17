@@ -16,6 +16,7 @@ import torch
 from loguru import logger
 
 from holosoma.config_types.full_sim import FullSimConfig
+from holosoma.config_types.scene import ArticulatedObjectConfig, RigidObjectConfig
 from holosoma.config_types.sensor import CameraSensorConfig, LidarSensorConfig
 from holosoma.config_types.simulator import MujocoBackend
 from holosoma.hooks import HookRegistry, Phase
@@ -281,7 +282,10 @@ class MuJoCo(BaseSimulator):
         meta = self.scene_manager.robot_spec_meta
         assert meta is not None, "robot_spec_meta must be captured in scene_manager.add_robot"
         apply_dof_properties_from_config(self.root_model, meta, self.robot_config)
-        if self.robot_config.dof_armature is not None:
+        self._set_articulated_object_joints()
+        if self.robot_config.dof_armature is not None or any(
+            obj.dof_armature is not None for obj in self.scene_config.articulated_objects.values()
+        ):
             # Armature changes the reference inertia and constraint weights. Rebuild these
             # constants before either backend uses them or Warp copies the model to the GPU.
             mujoco.mj_setConst(self.root_model, self.root_data)
@@ -384,6 +388,15 @@ class MuJoCo(BaseSimulator):
                 scene_asset_root=self.scene_config.asset_root,
             )
 
+        for name, articulated in self.scene_config.articulated_objects.items():
+            self.scene_manager.add_articulated_object(
+                name,
+                articulated,
+                supported_formats,
+                xml_filter=self.simulator_config.robot_mjcf_filter,
+                scene_asset_root=self.scene_config.asset_root,
+            )
+
         # Add multi-body scene files (1->N): each file expands to N free/static bodies.
         for scene_file_name, scene_file in self.scene_config.scene_files.items():
             self.scene_manager.add_scene_file(
@@ -479,9 +492,11 @@ class MuJoCo(BaseSimulator):
         assert self.root_model
         # Static (SCENE) actors: standalone ``fixed`` objects + scene-file bodies the file
         # marked static. Free/static must be decided the same way as in every backend.
-        static_names = {
-            name for name, obj in self.scene_config.rigid_objects.items() if obj.fixed
-        } | self.scene_file_static_names
+        static_names = (
+            {name for name, obj in self.scene_config.rigid_objects.items() if obj.fixed}
+            | {name for name, obj in self.scene_config.articulated_objects.items() if obj.fixed}
+            | self.scene_file_static_names
+        )
         # A fixed-base robot is welded like a static object: no freejoint, pose read from xpos.
         # Config-side twin of the registry's is_static flag (addressing runs before registration).
         if self.robot_config.asset.fix_base_link:
@@ -495,6 +510,7 @@ class MuJoCo(BaseSimulator):
         # separately via self.body_ids).
         object_roots = {
             **self.scene_manager.rigid_object_root_bodies,
+            **self.scene_manager.articulated_object_root_bodies,
             **{name: root for name, (root, _is_static) in self.scene_manager.scene_file_bodies.items()},
         }
         self._object_root_body_ids: dict[str, int] = {}
@@ -503,6 +519,19 @@ class MuJoCo(BaseSimulator):
             if obj_body_id == -1:
                 raise ValueError(f"Root body '{root_body}' for actor '{name}' not found in model.")
             self._object_root_body_ids[name] = obj_body_id
+
+    def _set_articulated_object_joints(self) -> None:
+        """Resolve each articulated object's joint qpos/qvel addresses and apply its configured joint properties."""
+        assert self.root_model
+        self.object_dof_addrs: dict[str, tuple[list[int], list[int]]] = {}
+        for name, obj in self.scene_config.articulated_objects.items():
+            meta = self.scene_manager.articulated_object_meta[name]
+            qpos_addrs, qvel_addrs = resolve_dof_addresses(
+                self.root_model, obj.dof_names, build_joint_name_map(meta, obj)
+            )
+            validate_dof_addressing(qpos_addrs, qvel_addrs)
+            apply_dof_properties_from_config(self.root_model, meta, obj, label=f"articulated_objects[{name!r}]")
+            self.object_dof_addrs[name] = (qpos_addrs, qvel_addrs)
 
     def _collect_spawned_actors(
         self,
@@ -527,6 +556,10 @@ class MuJoCo(BaseSimulator):
             )
             for name, obj in self.scene_config.rigid_objects.items()
         ]
+        items.extend(
+            (name, obj.fixed, self._object_pose(obj.position, obj.orientation, add_origins=True, wxyz=True), None)
+            for name, obj in self.scene_config.articulated_objects.items()
+        )
         for actor_name, (_root, is_static) in self.scene_manager.scene_file_bodies.items():
             pos, quat_wxyz = self._scene_file_body_world_pose(actor_name, is_static)
             items.append((actor_name, is_static, self._object_pose(pos, quat_wxyz, add_origins=True, wxyz=True), None))
@@ -584,13 +617,20 @@ class MuJoCo(BaseSimulator):
         after _set_object_addressing).
         """
         assert self.root_data
-        for name, obj in self.scene_config.rigid_objects.items():
+        objects: dict[str, RigidObjectConfig | ArticulatedObjectConfig] = {
+            **self.scene_config.rigid_objects,
+            **self.scene_config.articulated_objects,
+        }
+        for name, obj in objects.items():
             if obj.fixed:
                 continue  # static body: no freejoint qpos slice; pose fixed at spawn frame
             qpos_addr = self.object_addrs[name]["qpos_addr"]
             w, x, y, z = obj.orientation  # config is wxyz; MuJoCo qpos quat is wxyz too
             self.root_data.qpos[qpos_addr : qpos_addr + 3] = obj.position
             self.root_data.qpos[qpos_addr + 3 : qpos_addr + 7] = [w, x, y, z]
+        for name, articulated in self.scene_config.articulated_objects.items():
+            qpos_addrs, _qvel_addrs = self.object_dof_addrs[name]
+            self.root_data.qpos[qpos_addrs] = list(articulated.default_dof_positions().values())
 
     def _set_initial_joint_angles(self) -> None:
         """Set initial joint angles from robot configuration.
@@ -842,6 +882,18 @@ class MuJoCo(BaseSimulator):
                 stales=(DERIVED,),
             )
         state.register("dof_acc", Columns(qacc, self.dof_qvel_addrs), stale_with=(DERIVED,), stales=())
+        for obj_name, (obj_qpos_addrs, obj_qvel_addrs) in self.object_dof_addrs.items():
+            for name, source, ids in (
+                (f"object_dof_pos/{obj_name}", qpos, obj_qpos_addrs),
+                (f"object_dof_vel/{obj_name}", qvel, obj_qvel_addrs),
+            ):
+                state.register(
+                    name,
+                    Columns(source, ids),
+                    write=write_columns(source, ids),
+                    stale_with=(STATE,),
+                    stales=(DERIVED,),
+                )
 
         if self.robot_config.asset.fix_base_link:
             state.register(

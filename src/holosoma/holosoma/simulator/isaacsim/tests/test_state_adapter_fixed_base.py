@@ -70,7 +70,7 @@ def _adapter(*, fixed_base: bool) -> tuple[IsaacSimStateAdapter, _Articulation]:
     adapter = IsaacSimStateAdapter(
         torch.device("cpu"),
         registry,
-        scene=None,
+        objects={},
         robot=robot,
         state=SimState(),
     )
@@ -209,9 +209,7 @@ def _scene_adapter(*, is_static: bool) -> tuple[IsaacSimStateAdapter, _Articulat
         "prop", ObjectType.SCENE, 0, _current_xyzw(torch.arange(NUM_ENVS))[:, :7], is_static=is_static
     )
     registry.finalize_registration()
-    adapter = IsaacSimStateAdapter(
-        torch.device("cpu"), registry, SimpleNamespace(rigid_objects={"prop": body}), None, SimState()
-    )
+    adapter = IsaacSimStateAdapter(torch.device("cpu"), registry, {"prop": body}, None, SimState())
     return adapter, body
 
 

@@ -164,6 +164,7 @@ class _AddressingSceneManager:
     def __init__(self, robot_root_body: str) -> None:
         self.robot_root_body = robot_root_body
         self.rigid_object_root_bodies: dict[str, str] = {}
+        self.articulated_object_root_bodies: dict[str, str] = {}
         self.scene_file_bodies: dict[str, tuple[str, bool]] = {}
 
 
