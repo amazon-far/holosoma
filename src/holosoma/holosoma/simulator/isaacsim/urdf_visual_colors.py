@@ -5,13 +5,13 @@ from __future__ import annotations
 import hashlib
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
-from typing import Any, Tuple
+from typing import Any
 
 from loguru import logger
 
 # Shader colour inputs to overwrite: OmniPBR (what the importer's mesh converter emits) and UsdPreviewSurface.
 _COLOR_INPUTS = ("inputs:diffuse_color_constant", "inputs:diffuseColor")
-Rgb = Tuple[float, float, float]
+Rgb = tuple[float, float, float]
 
 
 def urdf_visual_color_groups(urdf_path: str) -> dict[str, list[Rgb | None]]:
@@ -57,8 +57,8 @@ def match_visual_colors_to_groups(colors: Sequence[Rgb | None], groups: Sequence
     """Map ordered URDF visuals to ordered imported USD visual groups.
 
     IsaacLab's importer preserves one top-level group per URDF ``<visual>`` in document order. If a uniformly
-    coloured visual is split into several groups, applying that one colour to every group is also unambiguous.
-    A mixed-colour count mismatch is left untouched because guessing would recolour the wrong geometry.
+    coloured visual is split into several groups, that one colour applies to every group. A mixed-colour count mismatch
+    returns an empty mapping.
     """
     if len(colors) == len(groups):
         return {group: color for group, color in zip(groups, colors) if color is not None}
@@ -86,7 +86,7 @@ def _material_network(stage: Any, material_path: Any) -> dict[Any, dict[str, lis
         prim = stage.GetPrimAtPath(path)
         if not prim:
             # Keep the unresolved endpoint in the network so a selected visual can be skipped without losing
-            # sharing information about the valid nodes. Unrelated incomplete materials are otherwise harmless.
+            # sharing information about the valid nodes.
             network[path] = {}
             continue
         connections = {attr.GetName(): attr.GetConnections() for attr in prim.GetAttributes()}
@@ -337,16 +337,43 @@ def try_apply_urdf_visual_colors(urdf_path: str, usd_path: str) -> int:
 
 
 def spawn_from_urdf_with_visual_colors(
-    prim_path: str, cfg: Any, translation: Any = None, orientation: Any = None
+    prim_path: str, cfg: Any, translation: Any = None, orientation: Any = None, keep_inertial_fixed_links: bool = False
 ) -> Any:
     """IsaacLab URDF spawn with a best-effort visual-colour pass between conversion and spawning.
 
     Mirrors ``isaaclab.sim.spawners.from_files.spawn_from_urdf`` (convert, then spawn the USD) and must be wrapped
-    with ``isaaclab.sim.utils.clone`` where it is assigned, like the original.
+    with ``isaaclab.sim.utils.clone`` where it is assigned, like the original. ``keep_inertial_fixed_links`` imports
+    through ``_inertial_link_urdf_converter``.
     """
     from isaaclab.sim.converters import UrdfConverter
     from isaaclab.sim.spawners.from_files.from_files import _spawn_from_usd_file
 
-    converter = UrdfConverter(cfg)
+    converter = (_inertial_link_urdf_converter() if keep_inertial_fixed_links else UrdfConverter)(cfg)
     try_apply_urdf_visual_colors(cfg.asset_path, converter.usd_path)
     return _spawn_from_usd_file(prim_path, converter.usd_path, cfg, translation, orientation)
+
+
+def spawn_from_urdf_keeping_inertial_links(
+    prim_path: str, cfg: Any, translation: Any = None, orientation: Any = None
+) -> Any:
+    """``spawn_from_urdf_with_visual_colors`` through ``_inertial_link_urdf_converter``."""
+    return spawn_from_urdf_with_visual_colors(prim_path, cfg, translation, orientation, keep_inertial_fixed_links=True)
+
+
+def _inertial_link_urdf_converter() -> Any:
+    """Isaac Lab's ``UrdfConverter``, importing with fixed joints merged only into links without inertia."""
+    from isaaclab.sim.converters import UrdfConverter
+
+    class InertialLinkUrdfConverter(UrdfConverter):
+        def _get_urdf_import_config(self) -> Any:
+            import_config = super()._get_urdf_import_config()
+            # Isaac Lab sets this from merge_fixed_joints; the importer's own default is False.
+            if not hasattr(import_config, "set_merge_fixed_ignore_inertia"):
+                raise RuntimeError(
+                    "keep_inertial_fixed_links needs a URDF importer with set_merge_fixed_ignore_inertia; this one "
+                    "would merge every fixed joint"
+                )
+            import_config.set_merge_fixed_ignore_inertia(False)
+            return import_config
+
+    return InertialLinkUrdfConverter

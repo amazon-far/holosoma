@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -78,6 +79,14 @@ def _curriculum_cfg(*, penalty_key: str = "penalty_curriculum", enabled: bool = 
     )
 
 
+def _without_term_state(env: PolicyTask) -> None:
+    """Give ``env`` command and randomization managers without terms, so only the curriculum is checkpointed."""
+    empty = SimpleNamespace(
+        cfg=SimpleNamespace(setup_terms={}, reset_terms={}, step_terms={}), get_state=lambda _: None
+    )
+    env.command_manager = env.randomization_manager = cast("Any", empty)
+
+
 class _Env(PolicyTask):
     """Just enough of a locomotion env for its curriculum manager and checkpoint methods."""
 
@@ -89,6 +98,7 @@ class _Env(PolicyTask):
         self.reward_manager = cast("Any", _RewardManager())
         self.curriculum_manager = CurriculumManager(_curriculum_cfg(**cfg_kwargs), self, self.device)
         self.curriculum_manager.setup()
+        _without_term_state(self)
 
     @property
     def penalty(self) -> PenaltyCurriculum:
@@ -190,6 +200,7 @@ class _TrackerOnlyEnv(PolicyTask):
         )
         self.curriculum_manager = CurriculumManager(cfg, self, self.device)
         self.curriculum_manager.setup()
+        _without_term_state(self)
 
     @property
     def tracker(self) -> AverageEpisodeLengthTracker:
@@ -209,6 +220,17 @@ def test_first_reset_after_restore_keeps_tracker_average(env_cls: type) -> None:
     resumed.load_checkpoint_state(state)
     resumed.tracker.reset(torch.arange(resumed.num_envs))
     assert float(resumed.tracker.get_average()) == pytest.approx(300.0)
+
+
+def test_set_average_sets_whether_the_next_update_is_skipped() -> None:
+    tracker = _TrackerOnlyEnv().tracker
+    tracker.set_average(10.0)
+    tracker.update(torch.tensor([0]), torch.tensor([50.0]))
+    assert tracker.get_average_value() == 10.0
+    tracker.set_average(11.0)
+    tracker.set_average(12.0, suppress_update=False)
+    tracker.update(torch.tensor([0]), torch.tensor([50.0]))
+    assert tracker.get_average_value() == 50.0
 
 
 def _sync_worker(rank: int, init_file: str, results: Any) -> None:

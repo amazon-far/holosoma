@@ -87,6 +87,10 @@ class ObservationManager:
             if group_cfg.history_length > 1 and group_cfg.history_initialization == "repeat_first_valid_obs":
                 self._history_pending[group_name] = torch.ones(self.env.num_envs, dtype=torch.bool, device=self.device)
 
+    def set_noise_generator(self, generator: torch.Generator | None) -> None:
+        """Draw observation noise from ``generator``; None draws it from torch's global random stream."""
+        self._noise_generator = generator
+
     def new_frame(self) -> None:
         """Mark that the simulation advanced, allowing one :meth:`step_terminal` and one :meth:`step`.
 
@@ -282,7 +286,6 @@ class ObservationManager:
             buffer.append(obs)
             history = list(buffer)
         elif reset_rows:
-            assert env_ids is not None
             if not buffer:
                 buffer.append(torch.zeros(self.env.num_envs, obs.shape[1], device=obs.device, dtype=obs.dtype))
             buffer[-1][env_ids] = obs
@@ -379,6 +382,10 @@ class ObservationManager:
         for group_terms in self._terms.values():
             for term in group_terms.values():
                 term.reset(env_ids_tensor)
+
+    def get_term(self, group_name: str, term_name: str) -> ObservationTermBase:
+        """The term instance ``term_name`` of group ``group_name`` (e.g. to read a stateful term's state)."""
+        return self._terms[group_name][term_name]
 
     def term_shape(self, group_name: str, term_name: str) -> tuple[int, ...]:
         """Per-env output shape of one term, measured without advancing it.

@@ -14,12 +14,12 @@ from loguru import logger
 from holosoma.agents.base_algo.base_algo import BaseAlgo, require_joint_aligned_actions
 from holosoma.agents.fast_sac.fast_sac import Actor, CNNActor, CNNCritic, Critic
 from holosoma.agents.fast_sac.fast_sac_utils import (
-    EmpiricalNormalization,
     SimpleReplayBuffer,
     save_params,
 )
 from holosoma.agents.modules.augmentation_utils import SymmetryUtils
 from holosoma.agents.modules.logging_utils import LoggingHelper
+from holosoma.agents.modules.normalization import EmpiricalNormalization
 from holosoma.config_types.algo import FastSACConfig
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.utils.average_meters import TensorAverageMeterDict
@@ -1064,14 +1064,17 @@ class FastSACAgent(BaseAlgo):
 
         # Restore original training state
         if was_training:
-            self.actor.train()
-            if self.obs_normalization:
-                self.obs_normalizer.train()
+            self._train_mode()
 
     def _eval_mode(self) -> None:
         self.actor.eval()
         if self.obs_normalization:
             self.obs_normalizer.eval()
+
+    def _train_mode(self) -> None:
+        self.actor.train()
+        if self.obs_normalization:
+            self.obs_normalizer.train()
 
     @torch.no_grad()
     def evaluate_policy(self, max_eval_steps: int | None = None) -> None:

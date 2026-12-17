@@ -15,7 +15,10 @@ from holosoma.simulator.isaacsim.converters import (
     physics_to_mass_props,
     physics_to_rigid_body_props,
 )
-from holosoma.simulator.isaacsim.urdf_visual_colors import spawn_from_urdf_with_visual_colors
+from holosoma.simulator.isaacsim.urdf_visual_colors import (
+    spawn_from_urdf_keeping_inertial_links,
+    spawn_from_urdf_with_visual_colors,
+)
 from holosoma.utils.path import resolve_asset_path
 from holosoma.utils.robot_properties import resolve_dof_properties
 
@@ -209,7 +212,7 @@ def build_robot_articulation_cfg(
 
     articulation_kwargs: dict[str, Any] = {
         "enabled_self_collisions": robot_asset_cfg.enable_self_collisions,
-        # NOTE: (4, 0) -> (8, 4) necessary for reproducing FAR-tracking-implementation
+        # The tracker recipes train with 8 position and 4 velocity solver iterations.
         "solver_position_iteration_count": 8,
         "solver_velocity_iteration_count": 4,
     }
@@ -229,9 +232,12 @@ def build_robot_articulation_cfg(
         usd_conversion_dir = os.path.join(os.path.dirname(full_urdf_path), f"converted_rank{local_rank}")
 
         spawn = sim_utils.UrdfFileCfg(
-            # IsaacLab's URDF spawn plus the URDF visual colours on the converted meshes (the importer leaves
-            # STL visuals white); wrapped with ``clone`` like the stock spawner so env cloning still works.
-            func=clone(spawn_from_urdf_with_visual_colors),
+            # The URDF importer leaves STL visuals white.
+            func=clone(
+                spawn_from_urdf_keeping_inertial_links
+                if robot_asset_cfg.keep_inertial_fixed_links
+                else spawn_from_urdf_with_visual_colors
+            ),
             usd_dir=usd_conversion_dir,
             asset_path=full_urdf_path,
             fix_base=robot_asset_cfg.fix_base_link,

@@ -1,0 +1,264 @@
+"""Motion command of the Holosoma trackers: a per-rank pool of clips drawn adaptively from the whole corpus.
+
+At setup each rank reads the corpus metadata, draws ``failure_adaptive_sampler.active_pool_size`` clips with
+replacement from the corpus distribution of a ``FailureAdaptiveSampler``, loads them and applies the load-time
+augmentations: upper-body replacement of recipient clips, freeze-frame, and velocities re-derived from the augmented
+poses. Resets draw a clip, a bin and a frame from the pool. Every environment step credits a visit to each
+environment's bin, and a failed episode's failure to the bin the environment resets into, not the bin it failed in:
+the released Holosoma-Local checkpoints trained with this credit. At the end of every training iteration the
+distributions are refreshed from the counters, the counters are averaged across ranks every
+``adaptive_counter_sync_iterations``, and the pool rolls over a slice of its clips (``RollingMotionPool``).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import torch
+from loguru import logger
+
+from holosoma_tracker import distributed
+from holosoma_tracker.command.augmentation import (
+    UpperBodyReplacer,
+    freeze_frames,
+    plan_upper_body_replacements,
+    recompute_velocities,
+)
+from holosoma_tracker.command.base import TrackerMotionCommandBase
+from holosoma_tracker.command.config import TrackerMotionConfig
+from holosoma_tracker.command.corpus import MotionCorpus
+from holosoma_tracker.command.loader import TrackerMotionLoader, TrackerMultiMotionLoader
+from holosoma_tracker.command.oversample import clip_prior
+from holosoma_tracker.command.rolling_pool import RollingMotionPool
+from holosoma_tracker.command.sampler import FailureAdaptiveSampler
+
+COUNTER_STATE_VERSION = 2
+
+
+class TrackerMotionCommand(TrackerMotionCommandBase):
+    """Motion command with the corpus-wide adaptive sampler, the rolling motion pool and the load augmentations."""
+
+    motion_cfg: TrackerMotionConfig
+    # TrackerManager refreshes the relative body targets once the reset scene is written.
+    refresh_targets_on_reset = False
+
+    motion_config_class = TrackerMotionConfig
+
+    def __init__(self, cfg: Any, env: Any) -> None:
+        super().__init__(cfg, env)
+        if self.motion_cfg.use_adaptive_timesteps_sampler:
+            raise ValueError("use_adaptive_timesteps_sampler must be False: the command draws with its corpus sampler")
+        self._rolling_pool: RollingMotionPool | None = None
+
+    # ------------------------------------------------------------------ setup
+
+    def setup(self) -> None:
+        if not self.motion_cfg.motion_dir:
+            raise ValueError(f"{type(self).__name__} motion config: motion_dir must name the corpus directory")
+        super().setup()
+        self.install_pool(self._pool(), self._loaded_global_ids)
+        self._pending_failures = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self._slot_errors = torch.zeros((), dtype=torch.bool, device=self.device)
+        self._in_step = False
+        self._suppress_reset_credit = False
+        self._iterations_since_sync = 0
+        if self.corpus.num_clips > self.motion_cfg.failure_adaptive_sampler.active_pool_size:
+            self._rolling_pool = RollingMotionPool(
+                self, self.sampler, self.corpus, interval=self.motion_cfg.adaptive_motion_pool_resample_iterations
+            )
+
+    def _load_motion(
+        self, robot_body_names: list[str], robot_joint_names: list[str]
+    ) -> TrackerMotionLoader | TrackerMultiMotionLoader:
+        cfg = self.motion_cfg
+        self._robot_names = (robot_body_names, robot_joint_names)
+        env_fps = round(1.0 / float(self._env.dt))
+        self.corpus = MotionCorpus.scan(cfg.motion_dir, cfg.motion_catalog, expected_fps=env_fps, device=self.device)
+        # The prior belongs to the training corpus; evaluation corpora are drawn without it.
+        prior: torch.Tensor | None = None
+        with distributed.collective_errors(self.device, "Oversampling spec"):
+            if not self._env.is_evaluating:
+                prior = clip_prior(cfg.oversample_spec, self.corpus.names, self.device)
+        self.sampler = FailureAdaptiveSampler(
+            cfg.failure_adaptive_sampler, self.corpus.motion_lengths, device=self.device, motion_prior=prior
+        )
+        self._recipients = self.corpus.recipient_mask(cfg.upper_body_replacement_recipient_filename_regex)
+        if cfg.upper_body_replacement_prob > 0.0 and not any(self._recipients):
+            raise ValueError("upper_body_replacement_prob > 0 but no corpus clip matches the recipient regex")
+        logger.info(
+            f"Motion corpus: {self.corpus.num_clips} clips, {int(self.corpus.motion_lengths.sum())} frames; "
+            f"{sum(self._recipients)} upper-body recipients"
+        )
+        return self._draw_and_load_pool(robot_body_names, robot_joint_names, initial=True)
+
+    def _draw_and_load_pool(
+        self, robot_body_names: list[str], robot_joint_names: list[str], *, initial: bool = False
+    ) -> TrackerMultiMotionLoader:
+        probabilities = self.sampler.initial_clip_probabilities() if initial else None
+        global_ids = self.sampler.draw_pool(self.motion_cfg.failure_adaptive_sampler.active_pool_size, probabilities)
+        motion: TrackerMultiMotionLoader | None = None
+        with distributed.collective_errors(self.device, "Motion pool load"):
+            motion = TrackerMultiMotionLoader.from_files(
+                [self.corpus.path(clip) for clip in global_ids.tolist()],
+                robot_body_names,
+                robot_joint_names,
+                device=self.device,
+                load_workers=self.motion_cfg.motion_load_workers,
+            )
+            self._augment_pool(motion, global_ids, robot_joint_names)
+        assert motion is not None
+        self._loaded_global_ids = global_ids
+        return motion
+
+    def _augment_pool(
+        self, motion: TrackerMultiMotionLoader, global_ids: torch.Tensor, robot_joint_names: list[str]
+    ) -> None:
+        """Upper-body replacement and freeze-frame (training only), then the velocity convention."""
+        if not self._env.is_evaluating:
+            probability = self.motion_cfg.upper_body_replacement_prob
+            if probability > 0.0:
+                recipient = [self._recipients[clip] for clip in global_ids.tolist()]
+                chosen, donors, seeds = plan_upper_body_replacements(
+                    recipient, probability, list(range(len(recipient))), recipient
+                )
+                replacer = UpperBodyReplacer(motion, robot_joint_names, list(self._env.simulator.body_names))
+                for slot, donor, seed in zip(chosen, donors, seeds, strict=True):
+                    replacer.replace(motion, slot, motion, donor, seed)
+                logger.info(f"Upper-body replacement: {len(chosen)} of {sum(recipient)} recipient clips in the pool")
+        self._freeze_and_recompute_velocities(motion)
+
+    def _freeze_and_recompute_velocities(self, motion: TrackerMultiMotionLoader) -> None:
+        """Freeze-frame (training only), then the velocity convention: the end of every pool load."""
+        if not self._env.is_evaluating:
+            config = self.motion_cfg
+            freeze_frames(motion, config.freeze_frame_aug_prob, loader_workers=config.freeze_frame_loader_workers)
+        recompute_velocities(motion)
+
+    def _pool(self) -> TrackerMultiMotionLoader:
+        if not isinstance(self.motion, TrackerMultiMotionLoader):
+            raise TypeError("the tracker motion command holds a TrackerMultiMotionLoader pool")
+        return self.motion
+
+    def install_pool(
+        self, motion: TrackerMultiMotionLoader, global_ids: torch.Tensor, sampling_mask: torch.Tensor | None = None
+    ) -> None:
+        """Make ``motion``, whose slot ``i`` is corpus clip ``global_ids[i]``, the sampler's pool; ``sampling_mask``
+        keeps slots loaded but out of the reset distribution."""
+        lengths = (motion.motion_end_idx - motion.motion_start_idx).to(self.sampler.device)
+        global_ids = global_ids.to(device=self.sampler.device, dtype=torch.long)
+        if lengths.shape != global_ids.shape:
+            raise ValueError("pool boundaries and corpus ids must be matching vectors")
+        if bool(torch.any(global_ids < 0)) or bool(torch.any(global_ids >= self.sampler.num_motions)):
+            raise ValueError("the pool contains an out-of-range corpus clip id")
+        if not torch.equal(lengths, self.sampler.motion_lengths[global_ids]):
+            raise ValueError("pool clip lengths do not match the corpus frame counts")
+        self.sampler.set_pool(global_ids, sampling_mask)
+
+    # ------------------------------------------------------------------ episodes
+
+    def reset(self, env_ids: torch.Tensor | None) -> None:
+        env_ids = self._ensure_index_tensor(env_ids)
+        if env_ids.numel() == 0:
+            return
+        suppress = self._suppress_reset_credit
+        self._suppress_reset_credit = False
+        self._pending_failures[env_ids] = False
+        if not self._env.is_evaluating and not self._in_step and not suppress:
+            # Credited at the next step, to the bin the environment resets into (module docstring).
+            self._pending_failures[env_ids] = self._terminated_at_reset(env_ids)
+        super().reset(env_ids)
+
+    def _sample_motion_frames(self, env_ids: torch.Tensor) -> None:
+        slots, local_steps = self.sampler.sample(env_ids.numel())
+        if self._env.is_evaluating:
+            slots = env_ids % self.motion.num_motions
+            local_steps = torch.zeros_like(local_steps)
+        self.motion_ids[env_ids] = slots
+        start_idx = self.motion.motion_start_idx[slots]
+        self.time_steps[env_ids] = start_idx + local_steps
+        # ``end_idx + 1`` lets a reset start on the clip's last frame; only the start-at-first-frame draw applies.
+        self._finish_reset_time_steps(env_ids, start_idx, self.motion.motion_end_idx[slots] + 1)
+
+    def step(self) -> None:
+        if not self._env.is_evaluating:
+            self._record_exposure(self._pending_failures)
+            self._pending_failures.zero_()
+        self._in_step = True
+        try:
+            super().step()
+        finally:
+            self._in_step = False
+
+    # ------------------------------------------------------------------ training iterations
+
+    def _record_exposure(self, failed: torch.Tensor) -> None:
+        """Credit this step's exposure (and ``failed``) to every environment's bin; an out-of-range slot is clamped
+        and raised at the next counter read."""
+        pool = self.sampler.pool_clip_ids
+        assert pool is not None
+        slots = self.motion_ids
+        self._slot_errors |= ((slots < 0) | (slots >= pool.numel())).any()
+        clips = pool[slots.clamp(0, pool.numel() - 1)]
+        self.sampler.record(clips, self.time_steps - self.motion.motion_start_idx[slots], failed)
+
+    def _raise_range_errors(self) -> None:
+        if bool(self._slot_errors):
+            raise ValueError("the sampler was credited an out-of-range pool slot")
+        self.sampler.raise_range_errors()
+
+    def update_metrics(self) -> None:
+        super().update_metrics()
+        stats = self.sampler.stats()
+        self.metrics.update({f"motion/{name.removeprefix('motion_')}": value for name, value in stats.items()})
+
+    def end_learning_iteration(self, iteration: int) -> None:
+        """Refresh the distributions, average the counters across ranks when due, and roll the pool."""
+        if self._env.is_evaluating:
+            return
+        self._iterations_since_sync += 1
+        if self._iterations_since_sync >= self.motion_cfg.adaptive_counter_sync_iterations:
+            self._iterations_since_sync = 0
+            with distributed.collective_errors(self.device, "Adaptive sampler credit"):
+                self._raise_range_errors()
+            self.sampler.synchronize()
+        with distributed.collective_errors(self.device, "Motion pool turnover"):
+            self.sampler.refresh()
+            if self._rolling_pool is not None:
+                self._rolling_pool.advance(iteration)
+
+    def resume_after_iteration(self, completed_iteration: int) -> None:
+        """Align the counter-sync schedule with a run resumed after ``completed_iteration``."""
+        self._iterations_since_sync = (int(completed_iteration) + 1) % self.motion_cfg.adaptive_counter_sync_iterations
+
+    def state_dict(self) -> dict[str, Any]:
+        self._raise_range_errors()
+        return {
+            "version": COUNTER_STATE_VERSION,
+            "catalog_fingerprint": self.corpus.fingerprint,
+            **self.sampler.state_dict(),
+        }
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        """Restore the counters and draw a fresh pool from them; pool membership itself is not checkpointed."""
+        with distributed.collective_errors(self.device, "Adaptive sampler restore"):
+            if int(state.get("version", 0)) != COUNTER_STATE_VERSION:
+                raise RuntimeError("unsupported adaptive sampler checkpoint version")
+            if int(state.get("catalog_fingerprint", -1)) != self.corpus.fingerprint:
+                raise RuntimeError("the checkpointed sampler counters belong to a different motion catalog")
+            self.sampler.load_state_dict(state)
+        self._iterations_since_sync = 0
+        self.reload_pool()
+
+    def reload_pool(self) -> None:
+        """Replace the whole pool with a fresh draw (environments must be reset afterwards)."""
+        motion = self._draw_and_load_pool(*self._robot_names)
+        self.motion = motion
+        self.refresh_motion_indexes()
+        self.install_pool(motion, self._loaded_global_ids)
+        self._pending_failures.zero_()
+        self._suppress_reset_credit = True
+        if self._rolling_pool is not None:
+            self._rolling_pool.reset_after_full_reload()
+
+
+__all__ = ["COUNTER_STATE_VERSION", "TrackerMotionCommand"]

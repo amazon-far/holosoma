@@ -30,10 +30,11 @@ repos:
   rev: v5.0.0
   hooks:
   - id: end-of-file-fixer
-    # Exclude mesh/material assets, including uppercase extensions such as .STL.
-    exclude: (?i:\.(dae|obj|mtl|stl)$)
+    # Exclude mesh/material assets, including uppercase extensions such as .STL, and the HumanTracker patch, which
+    # git apply needs byte-exact.
+    exclude: (?i:\.(dae|obj|mtl|stl)$)|^src/holosoma_tracker/holosoma_tracker/eval/humantracker/humantracker_79d637da\.patch$
   - id: trailing-whitespace
-    exclude: (?i:\.(dae|obj|mtl|stl)$)
+    exclude: (?i:\.(dae|obj|mtl|stl)$)|^src/holosoma_tracker/holosoma_tracker/eval/humantracker/humantracker_79d637da\.patch$
   - id: mixed-line-ending
     args: [--fix=lf] # Ensures consistent line endings (LF) and removes CR
     exclude: (?i:\.(dae|obj|mtl|stl)$)

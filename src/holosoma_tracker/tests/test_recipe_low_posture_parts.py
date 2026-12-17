@@ -1,0 +1,253 @@
+"""The low-posture parts of the Holosoma-Local recipe: reference-aware undesired contacts, the pelvis / hip_roll
+self-collision filter and the oversampling prior of the corpus distribution."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+import torch
+from _helpers import MOTION, config_differences, failure_adaptive_sampler
+
+from holosoma.config_types.reward import RewardTermCfg
+from holosoma.managers.command.terms.wbt import MotionCommand
+from holosoma.utils.path import resolve_asset_path
+from holosoma_tracker.command.oversample import clip_prior, load_spec
+from holosoma_tracker.command.sampler import FailureAdaptiveSampler
+from holosoma_tracker.config_values.experiment import (
+    holosoma_local,
+    holosoma_local_base,
+)
+from holosoma_tracker.config_values.recipe import UNDESIRED_CONTACT_BODIES_REGEX
+from holosoma_tracker.config_values.robot import G1_MODEL15_BODY_NAMES, G1_PELVIS_HIP_ROLL_PAIRS, g1_29dof_model15
+from holosoma_tracker.terms.reward import (
+    DEFAULT_REFERENCE_CONTACT_MARGIN,
+    ReferenceAwareUndesiredContacts,
+    UndesiredContactsRecentSubsteps,
+    urdf_collider_segments,
+)
+
+URDF = resolve_asset_path(g1_29dof_model15.asset.urdf_file, g1_29dof_model15.asset.asset_root)
+BODIES = len(G1_MODEL15_BODY_NAMES)
+PELVIS = G1_MODEL15_BODY_NAMES.index("pelvis")
+
+# ------------------------------------------------------------------------------------------------------ presets
+
+
+def test_the_recipe_differs_from_the_base_recipe_only_by_its_low_posture_parts() -> None:
+    changed = config_differences(holosoma_local.to_serializable_dict(), holosoma_local_base.to_serializable_dict())
+    assert sorted(changed) == sorted(
+        [
+            "simulator._target_",
+            "reward.terms.undesired_contacts.func",
+            "reward.terms.undesired_contacts.params.reference_contact_margin",
+            f"{MOTION}.oversample_spec",
+            "training.name",
+        ]
+    )
+    assert holosoma_local.reward is not None
+    margin = holosoma_local.reward.terms["undesired_contacts"].params["reference_contact_margin"]
+    assert margin == DEFAULT_REFERENCE_CONTACT_MARGIN
+
+
+# ------------------------------------------------------------------------------------------------- colliders
+
+
+def test_urdf_colliders_are_the_primitives_isaacsim_builds() -> None:
+    colliders = urdf_collider_segments(URDF)
+    (pelvis,) = colliders["pelvis"]
+    radius, start, end = pelvis  # type: ignore[misc]
+    assert radius > 0.0 and start == end  # a sphere
+    for side in ("left", "right"):
+        segments = colliders[f"{side}_hip_roll_link"]
+        assert segments and all(s is not None and s[1] != s[2] for s in segments)  # capsules
+    assert any(s is None for s in colliders["left_wrist_yaw_link"])  # a mesh collider
+
+
+def test_no_penalized_body_has_a_mesh_collider() -> None:
+    colliders = urdf_collider_segments(URDF)
+    penalized = [name for name in G1_MODEL15_BODY_NAMES if re.match(UNDESIRED_CONTACT_BODIES_REGEX, name)]
+    assert penalized
+    assert not [name for name in penalized if any(s is None for s in colliders.get(name, []))]
+
+
+# ------------------------------------------------------------------------------------- reference-aware contacts
+
+
+def _contact_env(body_z: torch.Tensor, forces: torch.Tensor) -> SimpleNamespace:
+    """Two environments on one 2-frame clip of the G1 bodies: the reference's bodies at heights ``body_z`` (frames,
+    bodies) with identity orientations, and ``forces`` (envs, substeps, bodies, 3) recorded this control step."""
+    command = MotionCommand.__new__(MotionCommand)
+    position = torch.zeros(body_z.shape[0], BODIES, 3)
+    position[..., 2] = body_z
+    quat = torch.zeros(body_z.shape[0], BODIES, 4)
+    quat[..., 3] = 1.0
+    command.motion = cast(
+        "Any", SimpleNamespace(_body_pos_w=position, _body_quat_w=quat, _body_indexes=torch.arange(BODIES))
+    )
+    command.time_steps = torch.tensor([0, 1])
+    return SimpleNamespace(
+        device="cpu",
+        num_envs=2,
+        robot_config=g1_29dof_model15,
+        simulator=SimpleNamespace(
+            body_names=list(G1_MODEL15_BODY_NAMES), contact_recorder=SimpleNamespace(recorded_forces=forces)
+        ),
+        command_manager=SimpleNamespace(get_state=lambda _name: command),
+    )
+
+
+def _cfg(func: str, **params: Any) -> RewardTermCfg:
+    return RewardTermCfg(
+        func=func,
+        params={
+            "threshold": 1.0,
+            "undesired_contacts_body_names": UNDESIRED_CONTACT_BODIES_REGEX,
+            "substeps": 3,
+            **params,
+        },
+        weight=-0.1,
+    )
+
+
+def test_a_contact_the_reference_itself_makes_is_not_penalized() -> None:
+    knee = G1_MODEL15_BODY_NAMES.index("left_knee_link")
+    body_z = torch.full((2, BODIES), 1.0)
+    body_z[1, PELVIS] = 0.0  # frame 1: the reference sits, its pelvis sphere well below the contact margin
+    forces = torch.zeros(2, 4, BODIES, 3)
+    forces[:, -1, PELVIS, 2] = 50.0  # both environments: pelvis contact
+    forces[:, -1, knee, 2] = 50.0  # and a knee contact the reference does not make
+    env = _contact_env(body_z, forces)
+    plain = UndesiredContactsRecentSubsteps(_cfg("plain"), env)
+    aware = ReferenceAwareUndesiredContacts(_cfg("aware"), env)
+    assert plain(env).tolist() == [2, 2]
+    assert aware(env).tolist() == [2, 1]  # env 1 is on frame 1: its pelvis contact is the reference's own
+    lowest = aware.reference_lowest_collider_z()
+    column = aware.penalized_body_names.index("pelvis")
+    assert float(lowest[0, column]) > DEFAULT_REFERENCE_CONTACT_MARGIN >= float(lowest[1, column])
+
+
+def test_contacts_older_than_the_last_substeps_are_not_counted() -> None:
+    forces = torch.zeros(2, 4, BODIES, 3)
+    forces[:, 0, PELVIS, 2] = 50.0
+    env = _contact_env(torch.full((2, BODIES), 1.0), forces)
+    assert ReferenceAwareUndesiredContacts(_cfg("aware"), env)(env).tolist() == [0, 0]
+
+
+def test_a_parameter_the_term_does_not_read_is_rejected() -> None:
+    env = _contact_env(torch.full((2, BODIES), 1.0), torch.zeros(2, 4, BODIES, 3))
+    with pytest.raises(ValueError, match=r"unknown parameters \['contact_margin_v0'\]"):
+        ReferenceAwareUndesiredContacts(_cfg("aware", contact_margin_v0=0.02), env)
+
+
+# ---------------------------------------------------------------------------------------------- oversampling
+
+
+def _write_spec(tmp_path: Path, categories: dict[str, Any], count: int) -> str:
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps({"catalog_count": count, "categories": categories}), encoding="utf-8")
+    return str(path)
+
+
+def test_a_clip_gets_the_largest_factor_of_its_categories(tmp_path: Path) -> None:
+    names = ["a--sit_01.npz", "a--sit_02.npz", "b--walk_01.npz", "b--reach_01.npz"]
+    spec = _write_spec(
+        tmp_path,
+        {
+            "sit": {"factor": 10.0, "count": 2, "regex": "^a\\-\\-sit_0[12]$"},
+            "reach": {"factor": 4.0, "count": 2, "regex": "^(?:a\\-\\-sit_01|b\\-\\-reach_01)$"},
+        },
+        len(names),
+    )
+    prior = clip_prior(spec, names, "cpu")
+    assert prior is not None and prior.dtype == torch.float32
+    assert prior.tolist() == [10.0, 10.0, 1.0, 4.0]
+    assert clip_prior("", names, "cpu") is None
+
+
+def test_a_spec_of_another_catalog_is_rejected(tmp_path: Path) -> None:
+    names = ["a--sit_01.npz", "b--walk_01.npz"]
+    spec = _write_spec(tmp_path, {"sit": {"factor": 10.0, "count": 1, "regex": "^a\\-\\-sit_01$"}}, 3)
+    with pytest.raises(RuntimeError, match="3-clip catalog"):
+        clip_prior(spec, names, "cpu")
+    spec = _write_spec(tmp_path, {"sit": {"factor": 10.0, "count": 2, "regex": "^a\\-\\-sit_01$"}}, 2)
+    with pytest.raises(RuntimeError, match="matches 1 clips"):
+        clip_prior(spec, names, "cpu")
+    spec = _write_spec(tmp_path, {"sit": {"factor": 0.5, "count": 1, "regex": "^a\\-\\-sit_01$"}}, 2)
+    with pytest.raises(ValueError, match="at least 1"):
+        clip_prior(spec, names, "cpu")
+
+
+def test_the_shipped_spec_belongs_to_the_released_catalog() -> None:
+    spec = load_spec("low_posture_oversample.json")
+    assert spec["catalog_count"] == 174753
+    assert set(spec["categories"]) == {"low_posture", "reach_stoop", "reach_squat"}
+    for category in spec["categories"].values():
+        assert category["factor"] == 10.0 and category["count"] > 0
+        # anchored: each category matches its listed clip names exactly, never a clip that merely contains one
+        assert category["regex"].startswith("^") and category["regex"].endswith("$")
+    with pytest.raises(FileNotFoundError, match="not found"):
+        load_spec("not_shipped_oversample.json")
+
+
+# ------------------------------------------------------------------------------------------------- sampler prior
+
+
+def _sampler(prior: torch.Tensor | None) -> FailureAdaptiveSampler:
+    return failure_adaptive_sampler([120, 50, 75, 300], motion_prior=prior, pre_failure_window_frames=10)
+
+
+def test_the_prior_shapes_the_corpus_distribution_but_not_the_pool_distribution() -> None:
+    prior = torch.tensor([1.0, 10.0, 1.0, 1.0])
+    plain, weighted = _sampler(None), _sampler(prior)
+    expected = plain.motion_probabilities * prior
+    torch.testing.assert_close(weighted.motion_probabilities, expected / expected.sum())
+    for sampler in (plain, weighted):
+        sampler.set_pool(torch.tensor([0, 1]))
+    torch.testing.assert_close(weighted.pool_bin_probabilities, plain.pool_bin_probabilities)
+
+
+def test_the_first_pool_of_a_weighted_run_is_drawn_from_length_over_bins_times_the_prior() -> None:
+    prior = torch.tensor([1.0, 10.0, 1.0, 1.0])
+    lengths = torch.tensor([120, 50, 75, 300])
+    bins = torch.div(lengths + 49, 50, rounding_mode="floor")
+    scores = lengths.float() / bins.float()
+    expected = scores / scores.sum() * prior
+    assert torch.equal(_sampler(prior).initial_clip_probabilities(), expected / expected.sum())
+    plain = _sampler(None)
+    assert plain.initial_clip_probabilities() is plain.motion_probabilities
+    torch.manual_seed(3)
+    first = plain.draw_clips(64, plain.initial_clip_probabilities())
+    torch.manual_seed(3)
+    assert torch.equal(first, plain.draw_clips(64))
+
+
+def test_an_invalid_prior_is_rejected() -> None:
+    with pytest.raises(ValueError, match="one factor per clip"):
+        _sampler(torch.ones(3))
+    with pytest.raises(ValueError, match="non-negative"):
+        _sampler(torch.tensor([1.0, -0.5, 1.0, 1.0]))
+
+
+# ------------------------------------------------------------------------------------------- filtered pairs
+
+
+def test_the_filter_targets_both_hip_roll_links_from_the_pelvis() -> None:
+    pytest.importorskip("pxr", reason="needs Isaac Sim's USD")
+    filtered_pairs = pytest.importorskip("holosoma_tracker.simulator.filtered_pairs", reason="needs Isaac Lab")
+    from pxr import Usd, UsdGeom, UsdPhysics
+
+    stage = Usd.Stage.CreateInMemory()
+    robot = "/World/envs/env_0/Robot"
+    for body in ("pelvis", "left_hip_roll_link", "right_hip_roll_link"):
+        UsdGeom.Xform.Define(stage, f"{robot}/{body}")
+    filtered_pairs.author_filtered_pairs(stage, robot, G1_PELVIS_HIP_ROLL_PAIRS)
+    targets = UsdPhysics.FilteredPairsAPI(stage.GetPrimAtPath(f"{robot}/pelvis")).GetFilteredPairsRel().GetTargets()
+    assert sorted(str(target).removeprefix(f"{robot}/") for target in targets) == [
+        "left_hip_roll_link",
+        "right_hip_roll_link",
+    ]

@@ -17,6 +17,20 @@ from holosoma.managers.reward import RewardManager
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.sim_utils import setup_keyboard_listener
 
+TERM_STATE_MANAGERS = ("command", "randomization")
+"""Managers whose class-based terms' ``state_dict()`` is checkpointed, under ``env_state[<manager>][<term>]``."""
+
+
+def _term_states(manager: Any) -> dict[str, Any]:
+    """The non-empty ``state_dict()`` of ``manager``'s class-based terms, by term name."""
+    states: dict[str, Any] = {}
+    for stage in ("setup_terms", "reset_terms", "step_terms"):
+        for name in getattr(manager.cfg, stage):
+            state_dict = getattr(manager.get_state(name), "state_dict", None)
+            if name not in states and callable(state_dict) and (term_state := state_dict()):
+                states[name] = term_state
+    return states
+
 
 def _rows(obs: dict[str, Any], env_ids: torch.Tensor) -> dict[str, Any]:
     """The ``env_ids`` rows of an observation dict, recursing into per-term groups."""
@@ -25,6 +39,10 @@ def _rows(obs: dict[str, Any], env_ids: torch.Tensor) -> dict[str, Any]:
 
 class PolicyTask(BaseTask):
     """BaseTask specialization for policy training and evaluation."""
+
+    reset_managers_every_frame: bool = True
+    """Run every manager's reset on a control frame without resets (with no environments). False runs only the reward
+    manager's, which refreshes the episode statistics of the logs."""
 
     def __init__(self, tyro_config: EnvConfig) -> None:
         for name in ("observation", "action", "reward", "termination", "command", "curriculum"):
@@ -82,15 +100,30 @@ class PolicyTask(BaseTask):
         self._pending_torque_rfi: tuple[bool, float] = (False, 0.0)
 
     def get_checkpoint_state(self) -> dict[str, Any]:
-        """Return environment-specific state to persist in checkpoints."""
+        """Return environment-specific state to persist in checkpoints: the curriculum's, and the ``state_dict()`` of
+        class-based command and randomization terms."""
         state: dict[str, Any] = {}
         curriculum_state = self.curriculum_manager.state_dict()
         if curriculum_state:
             state["curriculum"] = curriculum_state
+        for key in TERM_STATE_MANAGERS:
+            if term_states := _term_states(getattr(self, f"{key}_manager")):
+                state[key] = term_states
         return state
 
     def load_checkpoint_state(self, state: dict[str, Any] | None) -> None:
         """Restore environment-specific state from a checkpoint."""
+        if not state:
+            return
+        for key in TERM_STATE_MANAGERS:
+            manager = getattr(self, f"{key}_manager")
+            for name, term_state in (state.get(key) or {}).items():
+                term = manager.get_state(name)
+                if term is None or not callable(getattr(term, "load_state_dict", None)):
+                    logger.warning(f"Checkpoint has {key} state for unknown term '{name}'; ignoring it.")
+                    continue
+                term.load_state_dict(term_state)
+        state = {key: value for key, value in state.items() if key not in TERM_STATE_MANAGERS}
         if not state:
             return
         if "curriculum" not in state:
@@ -151,6 +184,8 @@ class PolicyTask(BaseTask):
         self.extras["raw_episode_all"] = reward_extras.get("raw_episode_all", {})
 
         self.extras["time_outs"] = self.time_out_buf
+        if env_ids.numel() == 0 and not self.reset_managers_every_frame:
+            return
 
         # Not super(): it resets the termination manager first, and command terms read
         # termination_manager.terminated for the episode that just ended.

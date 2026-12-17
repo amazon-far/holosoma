@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import field
 from enum import Enum
+from typing import Literal
 
 from pydantic.dataclasses import dataclass
 
@@ -142,6 +143,10 @@ class TerrainTermCfg:
 
     height_scanner: bool = True
     """Initialize the automatic terrain height scanner where supported by the backend."""
+
+    mesh_material_combine_mode: Literal["average", "min", "multiply", "max"] | None = None
+    """Friction and restitution combine mode of a mesh terrain's physics material in Isaac Sim (``"multiply"``, as the
+    plane terrain uses); ``None`` keeps the simulator's default."""
 
     horizontal_scale: float = 0.1
     """Horizontal resolution of terrain grid in meters."""
