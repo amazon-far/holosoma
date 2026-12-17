@@ -11,6 +11,7 @@ import pathlib
 import trimesh
 
 from holosoma.utils.robot_names import configure_robot_names, validate_asset_names
+from holosoma.utils.robot_properties import resolve_dof_properties
 from holosoma.config_types.full_sim import FullSimConfig
 import isaaclab.sim as sim_utils
 import isaaclab.terrains as terrain_gen
@@ -75,6 +76,27 @@ from holosoma.simulator.shared.virtual_gantry import (
 )
 
 from holosoma.simulator.types import ActorNames, ActorIndices, EnvIds, ActorStates, ActorPoses
+
+
+def _write_position_limits(
+    articulation: Articulation,
+    joint_ids: list[int],
+    dof_names: list[str],
+    limits: dict[str, tuple[float, float]],
+    num_envs: int,
+) -> torch.Tensor:
+    """Write ``limits`` by DOF name over ``articulation``'s position limits of ``joint_ids`` (``dof_names`` order).
+
+    Returns the resulting ``[len(dof_names), 2]`` limits; nothing is written when ``limits`` is empty.
+    """
+    pos_limits = articulation.data.joint_pos_limits[0, joint_ids].clone()
+    for name, bounds in limits.items():
+        pos_limits[dof_names.index(name)] = torch.tensor(bounds, device=pos_limits.device)
+    if limits:
+        articulation.write_joint_position_limit_to_sim(
+            pos_limits.unsqueeze(0).expand(num_envs, -1, -1), joint_ids=joint_ids
+        )
+    return pos_limits
 
 
 class IsaacSim(BaseSimulator):
@@ -498,8 +520,6 @@ class IsaacSim(BaseSimulator):
         Configured position limits are written during environment creation, before either the task
         or direct-simulation API can start stepping.
         """
-        from holosoma.utils.robot_properties import resolve_dof_properties
-
         robot_config = self.robot_config
         overrides = resolve_dof_properties(robot_config)
         device = self.sim_device
@@ -510,13 +530,9 @@ class IsaacSim(BaseSimulator):
             self._dof_limit_properties = self.dof_pos_limits, self.dof_vel_limits, self.torque_limits
             return
 
-        pos_limits = self._robot.data.joint_pos_limits[0, self.dof_ids].clone()
-        for name, bounds in overrides.position.items():
-            pos_limits[robot_config.dof_names.index(name)] = torch.tensor(bounds, device=pos_limits.device)
-        if overrides.position:
-            self._robot.write_joint_position_limit_to_sim(
-                pos_limits.unsqueeze(0).expand(self.num_envs, -1, -1), joint_ids=self.dof_ids
-            )
+        pos_limits = _write_position_limits(
+            self._robot, self.dof_ids, robot_config.dof_names, overrides.position, self.num_envs
+        )
 
         # Explicit actuators clip at their own effort_limit, independently of effort_limit_sim.
         vel_limits = torch.full((self._robot.num_joints,), float("inf"), device=pos_limits.device)
@@ -534,18 +550,12 @@ class IsaacSim(BaseSimulator):
     def _initialize_object_joints(self) -> None:
         """Write each articulated object's configured position limits, and start its joints and drive targets at the
         defaults."""
-        from holosoma.utils.robot_properties import resolve_dof_properties
-
         for name, obj in self.scene_config.articulated_objects.items():
             articulation, joint_ids = self.articulated_objects[name], self._object_joint_ids[name]
-            overrides = resolve_dof_properties(obj, label=f"articulated_objects[{name!r}]")
-            if overrides.position:
-                limits = articulation.data.joint_pos_limits[0, joint_ids].clone()
-                for dof, bounds in overrides.position.items():
-                    limits[obj.dof_names.index(dof)] = torch.tensor(bounds, device=limits.device)
-                articulation.write_joint_position_limit_to_sim(
-                    limits.unsqueeze(0).expand(self.num_envs, -1, -1), joint_ids=joint_ids
-                )
+            overrides = resolve_dof_properties(
+                obj, label=f"articulated_objects[{name!r}]", defaults_field="default_joint_positions"
+            )
+            _write_position_limits(articulation, joint_ids, obj.dof_names, overrides.position, self.num_envs)
             defaults = torch.tensor(list(obj.default_dof_positions().values()), device=self.sim_device)
             defaults = defaults.expand(self.num_envs, -1)
             articulation.write_joint_state_to_sim(defaults, torch.zeros_like(defaults), joint_ids=joint_ids)
@@ -569,16 +579,11 @@ class IsaacSim(BaseSimulator):
         robot_pose = torch.tensor(init_pose, device=self.sim_device, dtype=torch.float32).repeat(self.num_envs, 1)
         robot_pose[:, :3] += self.scene.env_origins
 
-        static_names = (
-            {name for name, obj in self.scene_config.rigid_objects.items() if obj.fixed}
-            | {name for name, obj in self.scene_config.articulated_objects.items() if obj.fixed}
-            | self.scene_file_static_names
-        )
-        # scene.rigid_objects is a superset of scene_config.rigid_objects: it also holds
-        # scene-file (1->N) bodies, which have no standalone config. Map name -> config so each
-        # spawned body can look up its configured velocity (None for scene-file bodies; zero for
-        # fixed bodies, enforced by RigidObjectConfig).
-        cfg_by_name = dict(self.scene_config.rigid_objects)
+        static_names = self.scene_config.static_object_names(self.scene_file_static_names)
+        # The handles also hold scene-file (1->N) bodies, which have no standalone config. Map name ->
+        # config so each spawned body can look up its configured velocity (None for scene-file bodies;
+        # zero for fixed bodies, enforced by SceneObjectConfig).
+        cfg_by_name = self.scene_config.standalone_objects
         names = list(self.object_handles)
         items = []
         if names:
@@ -1021,6 +1026,7 @@ class IsaacSim(BaseSimulator):
             env_ids = torch.arange(num_envs, device=self.sim_device)
 
         # Get base poses for each object (one per object)
+        handles = self.object_handles
         base_poses = []
         for obj_name in names:
             if obj_name == "robot":
@@ -1028,15 +1034,14 @@ class IsaacSim(BaseSimulator):
                 init_pose = self.robot_config.init_state.root_state_list()[:7]
                 base_poses.append(torch.tensor(init_pose, device=self.sim_device, dtype=torch.float32))
 
-            elif obj_name in self.object_handles:
+            elif obj_name in handles:
                 # Get object pose from its handle (scene-file bodies and articulated objects included).
-                rigid_object = self.object_handles[obj_name]
-                default_state = rigid_object.data.default_root_state[0]  # [13]
+                default_state = handles[obj_name].data.default_root_state[0]  # [13]
                 pose = default_state[[0, 1, 2, 4, 5, 6, 3]]  # [x,y,z,qx,qy,qz,qw] reorder from wxyz to xyzw
                 base_poses.append(pose)
 
             else:
-                available_objects = ["robot", *self.object_handles]
+                available_objects = ["robot", *handles]
                 raise KeyError(f"Object '{obj_name}' not found. Available: {available_objects}")
 
         base_poses_tensor = torch.stack(base_poses)  # [n, 7], env-independent config pose

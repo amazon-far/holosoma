@@ -136,8 +136,7 @@ class IsaacSimStateAdapter:
         elif obj_type in ("individual", "scene") and obj_name in self._objects:
             # A scene object — free (INDIVIDUAL) or kinematic/static (SCENE). Every object,
             # including multi-body scene-file bodies, has its own handle; read directly (wxyz->xyzw).
-            rigid_object = self._objects[obj_name]
-            raw_states = rigid_object.data.root_state_w[env_ids]
+            raw_states = self._objects[obj_name].data.root_state_w[env_ids]
             return fullstate_wxyz_to_xyzw(raw_states)
 
         else:
@@ -169,8 +168,7 @@ class IsaacSimStateAdapter:
         elif obj_type in ("individual", "scene") and obj_name in self._objects:
             # A scene object — free (INDIVIDUAL) or static (SCENE). Every object,
             # including multi-body scene-file bodies, has its own handle.
-            rigid_object = self._objects[obj_name]
-            self._write_root_states(obj_name, rigid_object, states, env_ids)
+            self._write_root_states(obj_name, self._objects[obj_name], states, env_ids)
 
         else:
             raise ValueError(f"Cannot resolve object '{obj_name}' (type '{obj_type}')")

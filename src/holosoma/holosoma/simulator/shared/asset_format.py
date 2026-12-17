@@ -24,12 +24,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from holosoma.config_types.scene import ArticulatedObjectConfig, RigidObjectConfig, SceneFileConfig
+    from holosoma.config_types.scene import SceneFileConfig, SceneObjectConfig
 
 
-def select_asset_format(
-    obj: RigidObjectConfig | SceneFileConfig | ArticulatedObjectConfig, supported_formats: list[str]
-) -> tuple[str, str]:
+def select_asset_format(obj: SceneObjectConfig | SceneFileConfig, supported_formats: list[str]) -> tuple[str, str]:
     """Pick the asset format to load for ``obj`` on a backend supporting ``supported_formats``.
 
     Parameters

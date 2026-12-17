@@ -293,11 +293,8 @@ class SceneFileConfig:
 
 
 @dataclass(frozen=True)
-class RigidObjectConfig:
-    """Configuration for an individual rigid object (a free body / manipuland).
-
-    Keyed in :attr:`SceneConfig.rigid_objects` by its actor name (the ObjectRegistry key).
-    """
+class SceneObjectConfig:
+    """Asset, placement and physics of a standalone scene object, keyed by its actor name (the ObjectRegistry key)."""
 
     # --- asset format (tri-format sibling fields) ---
     # what format is used depends on the simulator preference
@@ -310,36 +307,36 @@ class RigidObjectConfig:
 
     # --- placement & physics ---
     position: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
-    """Position [x, y, z] of the object. Defaults to [0.0, 0.0, 0.0]."""
+    """Position [x, y, z] of the object's root body. Defaults to [0.0, 0.0, 0.0]."""
 
     orientation: UnitQuaternionWXYZ = field(
         default_factory=lambda: [1.0, 0.0, 0.0, 0.0], metadata={"validate_default": True}
     )
-    """Object unit quaternion [w, x, y, z]. Norm deviations up to 1e-4 are normalized."""
+    """Root unit quaternion [w, x, y, z]. Norm deviations up to 1e-4 are normalized."""
 
     fixed: bool = False
-    """If True the object is static — attached to the world with no joint, so it holds
+    """If True the root body is static — attached to the world with no joint, so it holds
     its pose and never moves; registered as ObjectType.SCENE with a read-only pose. If
     False (default) it is a free body (ObjectType.INDIVIDUAL) with a free joint."""
 
     linear_velocity: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
-    """Initial world-frame linear velocity [vx, vy, vz] of the free body. Defaults to [0, 0, 0].
+    """Initial world-frame linear velocity [vx, vy, vz] of the free root. Defaults to [0, 0, 0].
     A non-zero value on a ``fixed`` object is rejected by ``validate_velocity_requires_free``."""
 
     angular_velocity: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
-    """Initial angular velocity [wx, wy, wz] of the free body. Defaults to [0, 0, 0].
+    """Initial angular velocity [wx, wy, wz] of the free root. Defaults to [0, 0, 0].
     A non-zero value on a ``fixed`` object is rejected by ``validate_velocity_requires_free``."""
 
     physics: PhysicsConfig | None = None
     """Physics configuration for the object. Defaults to None."""
 
     @model_validator(mode="after")
-    def validate_velocity_requires_free(self) -> RigidObjectConfig:
+    def validate_velocity_requires_free(self) -> SceneObjectConfig:
         """A static (``fixed=True``) object is welded to the world and cannot move, so an
         initial velocity on it can never take effect."""
         if self.fixed and (any(self.linear_velocity) or any(self.angular_velocity)):
             raise ValueError(
-                f"A fixed=True (static) RigidObjectConfig sets a non-zero "
+                f"A fixed=True (static) {type(self).__name__} sets a non-zero "
                 f"initial velocity (linear_velocity={self.linear_velocity}, "
                 f"angular_velocity={self.angular_velocity}). A static object is welded to the "
                 f"world and cannot move; set fixed=False for a moving body, or leave the "
@@ -349,40 +346,31 @@ class RigidObjectConfig:
 
 
 @dataclass(frozen=True)
-class ArticulatedObjectConfig:
+class RigidObjectConfig(SceneObjectConfig):
+    """Configuration for an individual rigid object (a free body / manipuland).
+
+    Keyed in :attr:`SceneConfig.rigid_objects` by its actor name (the ObjectRegistry key).
+    """
+
+
+@dataclass(frozen=True)
+class ArticulatedObjectConfig(SceneObjectConfig):
     """An object made of links joined by passive hinge/slide joints in a tree (a lid, flap or drawer).
 
+    ``fixed`` welds the root link; the joints still move. ``physics`` applies to every link and cannot carry mass.
     Keyed in :attr:`SceneConfig.articulated_objects` by its actor name. The root pose is a column of
     ``object_root_states``; joint state is served as ``object_dof_pos/<name>`` and ``object_dof_vel/<name>``
     in ``dof_names`` order. Joints carry no actuators; per-DOF tables follow :class:`RobotConfig`'s and
     override the asset only for the joints they name.
     """
 
-    dof_names: list[str]
+    dof_names: list[str] = field(default_factory=list)
     """Every non-fixed joint of the asset, each a named hinge/revolute or slide/prismatic joint. This order
-    is the column order of the joint state on every backend."""
-
-    urdf_file: str | None = None
-    usd_file: str | None = None
-    xml_file: str | None = None
-
-    asset_root: str | None = None
-    """Optional per-asset root; falls back to SceneConfig.asset_root when None."""
-
-    position: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
-    """Root position [x, y, z]. Defaults to [0.0, 0.0, 0.0]."""
-
-    orientation: UnitQuaternionWXYZ = field(
-        default_factory=lambda: [1.0, 0.0, 0.0, 0.0], metadata={"validate_default": True}
-    )
-    """Root unit quaternion [w, x, y, z]. Norm deviations up to 1e-4 are normalized."""
-
-    fixed: bool = False
-    """If True the root link is welded to the world (ObjectType.SCENE); its joints still move."""
+    is the column order of the joint state on every backend. Required."""
 
     default_joint_positions: dict[str, float] = field(default_factory=dict)
     """Joint positions at spawn and reset (rad for hinges, m for slides) by exact ``dof_names`` entry.
-    Unspecified joints start at zero. Also the rest position of ``dof_stiffness`` springs."""
+    Unspecified joints start at zero. Also the rest position of every joint's spring, configured or authored."""
 
     dof_pos_limits: dict[str, tuple[float, float]] | None = None
     """Name -> (lower, upper) position bounds (rad / m). Unspecified joints keep asset limits."""
@@ -393,11 +381,23 @@ class ArticulatedObjectConfig:
     dof_damping: dict[str, float] | None = None
     """Name -> passive damping (N m s/rad for hinges, N s/m for slides). Unspecified joints keep asset values."""
     dof_stiffness: dict[str, float] | None = None
-    """Name -> passive spring stiffness about the default position (N m/rad for hinges, N/m for slides).
-    Unspecified joints keep asset values."""
+    """Name -> passive spring stiffness (N m/rad for hinges, N/m for slides). Unspecified joints keep asset
+    values."""
 
-    physics: PhysicsConfig | None = None
-    """Physics configuration applied to every link (density, contact properties; not mass). Defaults to None."""
+    @property
+    def joint_tags(self) -> dict[str, set[str]]:
+        """No joint tags: properties are keyed by exact joint name."""
+        return {}
+
+    @property
+    def dof_vel_limits(self) -> dict[str, float] | None:
+        """Passive joints take no velocity limits."""
+        return None
+
+    @property
+    def dof_effort_limits(self) -> dict[str, float] | None:
+        """Passive joints take no effort limits."""
+        return None
 
     def default_dof_positions(self) -> dict[str, float]:
         """Exact DOF names to default joint positions, in ``dof_names`` order; unspecified joints get zero."""
@@ -421,7 +421,7 @@ class ArticulatedObjectConfig:
                 "ArticulatedObjectConfig.physics applies to every link and cannot carry mass; set link masses in "
                 "the asset or use density."
             )
-        resolve_dof_properties(self, label="ArticulatedObjectConfig")
+        resolve_dof_properties(self, label="ArticulatedObjectConfig", defaults_field="default_joint_positions")
         return self
 
 
@@ -458,6 +458,15 @@ class SceneConfig:
     lights: dict[str, Annotated[LightConfig, UseRegistry(holosoma.config_values.light.LIGHT_REGISTRY)]] = field(
         default_factory=lambda: {DEFAULT_LIGHT_KEY: DefaultLightConfig()}
     )
+
+    @property
+    def standalone_objects(self) -> dict[str, SceneObjectConfig]:
+        """Rigid and articulated objects by actor name."""
+        return {**self.rigid_objects, **self.articulated_objects}
+
+    def static_object_names(self, scene_file_static_names: set[str]) -> set[str]:
+        """Names of every static actor: fixed standalone objects plus the given static scene-file bodies."""
+        return {name for name, obj in self.standalone_objects.items() if obj.fixed} | scene_file_static_names
 
     @model_validator(mode="after")
     def validate_unique_names(self) -> SceneConfig:

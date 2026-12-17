@@ -22,7 +22,7 @@ from holosoma.utils.robot_properties import resolve_dof_properties
 
 if TYPE_CHECKING:
     from holosoma.config_types.robot import RobotConfig
-    from holosoma.config_types.scene import ArticulatedObjectConfig
+    from holosoma.config_types.scene import ArticulatedObjectConfig, PhysicsConfig
     from holosoma.config_types.simulator import JointDriveCfg
 
 ARTICULATION_CFG = ArticulationCfg(
@@ -119,6 +119,29 @@ ARTICULATION_CFG = ArticulationCfg(
 )
 
 
+def _group_dof_parameters(
+    dof_names: list[str], property_sources: dict[str, dict[str, float]]
+) -> list[tuple[list[str], dict[str, dict[str, float] | None]]]:
+    """Group ``dof_names`` by which ``property_sources`` tables name them, in first-seen order.
+
+    Each group comes with one actuator parameter per table, keyed by escaped joint name, or ``None`` where the
+    table names none of the group's DOFs (the asset value is kept), so every parameter covers its whole group.
+    """
+    groups: dict[tuple[bool, ...], list[str]] = {}
+    for name in dof_names:
+        groups.setdefault(tuple(name in values for values in property_sources.values()), []).append(name)
+    return [
+        (
+            names,
+            {
+                prop: {re.escape(name): values[name] for name in names} if present else None
+                for (prop, values), present in zip(property_sources.items(), supplied, strict=True)
+            },
+        )
+        for supplied, names in groups.items()
+    ]
+
+
 def build_actuator_cfgs(
     robot_config: RobotConfig, joint_drive: JointDriveCfg | None = None
 ) -> dict[str, IdealPDActuatorCfg | ImplicitActuatorCfg]:
@@ -128,38 +151,29 @@ def build_actuator_cfgs(
     with it, ``ImplicitActuatorCfg`` carrying its stiffness and damping.
     """
     overrides = resolve_dof_properties(robot_config)
-    # Group DOFs by their configured properties so each actuator parameter covers the complete group.
-    # Unspecified parameters retain asset values.
-    property_sources = {
-        "effort_limit": overrides.effort,
-        "velocity_limit": overrides.velocity,
-        "armature": overrides.armature,
-        "friction": overrides.friction,
-    }
-    groups: dict[tuple[bool, ...], list[str]] = {}
-    for name in robot_config.dof_names:
-        supplied = tuple(name in values for values in property_sources.values())
-        groups.setdefault(supplied, []).append(name)
+    groups = _group_dof_parameters(
+        robot_config.dof_names,
+        {
+            "effort_limit": overrides.effort,
+            "velocity_limit": overrides.velocity,
+            "armature": overrides.armature,
+            "friction": overrides.friction,
+        },
+    )
     actuators: dict[str, IdealPDActuatorCfg | ImplicitActuatorCfg] = {}
-    for index, (supplied, names) in enumerate(groups.items()):
-        expressions = {name: re.escape(name) for name in names}
-        parameters = {
-            prop: {expressions[name]: values[name] for name in names} if present else None
-            for (prop, values), present in zip(property_sources.items(), supplied)
-        }
+    for index, (names, parameters) in enumerate(groups):
+        expressions = [re.escape(name) for name in names]
         key = "all_dofs" if len(groups) == 1 else f"dofs_{index}"
         if joint_drive is None:
             parameters["velocity_limit_sim"] = parameters["velocity_limit"]
-            actuators[key] = IdealPDActuatorCfg(
-                joint_names_expr=list(expressions.values()), stiffness=0.0, damping=0.0, **parameters
-            )
+            actuators[key] = IdealPDActuatorCfg(joint_names_expr=expressions, stiffness=0.0, damping=0.0, **parameters)
         else:
             parameters["effort_limit_sim"] = parameters.pop("effort_limit")
             parameters["velocity_limit_sim"] = parameters.pop("velocity_limit")
             actuators[key] = ImplicitActuatorCfg(
-                joint_names_expr=list(expressions.values()),
-                stiffness={expressions[name]: joint_drive.stiffness[name] for name in names},
-                damping={expressions[name]: joint_drive.damping[name] for name in names},
+                joint_names_expr=expressions,
+                stiffness={re.escape(name): joint_drive.stiffness[name] for name in names},
+                damping={re.escape(name): joint_drive.damping[name] for name in names},
                 **parameters,
             )
     return actuators
@@ -169,17 +183,37 @@ def _articulation_spawn_cfg(
     fmt: str,
     asset_path: str,
     *,
+    physics: PhysicsConfig | None,
     fix_base: bool,
+    self_collisions: bool,
     merge_fixed_joints: bool,
     replace_cylinders_with_capsules: bool,
     drive_target_type: str,
     activate_contact_sensors: bool,
-    rigid_props: Any,
-    collision_props: Any,
-    mass_props: Any,
-    articulation_props: sim_utils.ArticulationRootPropertiesCfg,
 ) -> sim_utils.UrdfFileCfg | sim_utils.UsdFileCfg:
-    """Spawn cfg for the articulation at ``asset_path``: a ``"urdf"`` converted to USD at spawn, or a ``"usd"``."""
+    """Spawn cfg for the articulation at ``asset_path``: a ``"urdf"`` converted to USD at spawn, or a ``"usd"``.
+
+    ``physics`` reaches every link through the converters scene objects use; it must not carry ``mass``.
+    """
+    # The articulation is never a kinematic body, so fixed=False; a welded base is fix_root_link below.
+    rigid_props = physics_to_rigid_body_props(physics, fixed=False)
+    # physics_to_collision_props always returns a cfg, and applying one stamps a PhysxCollisionAPI on every
+    # collider, so it is passed only when an isaacsim collision offset is configured.
+    collision_props = (
+        physics_to_collision_props(physics) if physics is not None and physics.isaacsim is not None else None
+    )
+    mass_props = physics_to_mass_props(physics)
+    articulation_kwargs: dict[str, Any] = {
+        "enabled_self_collisions": self_collisions,
+        # NOTE: (4, 0) -> (8, 4) necessary for reproducing FAR-tracking-implementation
+        "solver_position_iteration_count": 8,
+        "solver_velocity_iteration_count": 4,
+    }
+    if fix_base:
+        # Welds the root for a USD asset too (the URDF converter already honours fix_base below);
+        # left unset otherwise so an authored USD keeps its own root setting.
+        articulation_kwargs["fix_root_link"] = True
+    articulation_props = sim_utils.ArticulationRootPropertiesCfg(**articulation_kwargs)
     if fmt == "urdf":
         # Get local rank to avoid race conditions in multi-GPU setups
         local_rank = int(os.environ.get("LOCAL_RANK", "0"))
@@ -228,63 +262,18 @@ def build_robot_articulation_cfg(
     torque). ``joint_drive`` (the gains of the native PD drive, ``FullSimConfig.joint_drive``) builds
     ``ImplicitActuatorCfg`` groups carrying its stiffness and damping, so PhysX integrates the drive inside the solver.
     """
-    robot_asset_cfg = robot_config.asset
-
-    # PhysX solver knobs (damping, velocity caps) come from the shared link_physics.physx via the
-    # converter objects use (physics_to_rigid_body_props), so a robot link and a scene object map
-    # the physx sub-config identically. fixed=False (the robot is a free-base articulation, never
-    # a kinematic body); None link_physics gives the converter's PhysXPhysicsConfig defaults.
-    # @apply_nested on the articulation, so it reaches every link (body_names='.*' semantics).
-    robot_link_physics = robot_asset_cfg.link_physics
-    robot_rigid_props = physics_to_rigid_body_props(robot_link_physics, fixed=False)
-
-    # Collision offsets (contact/rest offset, torsional patch) from link_physics.isaacsim, if set,
-    # via the converter objects use. @apply_nested over every link collider. Gated on the isaacsim
-    # sub-config being present (not just link_physics): physics_to_collision_props always returns a
-    # non-None cfg, and passing it would run modify_collision_properties (stamping an empty
-    # PhysxCollisionAPI on every robot collider) even when no offset is configured. Gating keeps it
-    # None, and thus byte-for-byte the prior spawn, unless an offset is set.
-    robot_collision_props = (
-        physics_to_collision_props(robot_link_physics)
-        if robot_link_physics is not None and robot_link_physics.isaacsim is not None
-        else None
-    )
-
-    # density (a shared core field) reaches the robot links the way it reaches objects:
-    # physics_to_mass_props gives a MassPropertiesCfg, @apply_nested over every link.
-    # link_physics.mass is validator-rejected (_validate_link_physics), so only density flows,
-    # matching how MuJoCo (geom.density) honors it on a robot
-    # link. physics_to_mass_props returns None when neither mass nor density is set, so this is
-    # byte-for-byte the prior spawn for a robot with no link_physics density (e.g. g1).
-    robot_mass_props = physics_to_mass_props(robot_link_physics)
-
-    articulation_kwargs: dict[str, Any] = {
-        "enabled_self_collisions": robot_asset_cfg.enable_self_collisions,
-        # NOTE: (4, 0) -> (8, 4) necessary for reproducing FAR-tracking-implementation
-        "solver_position_iteration_count": 8,
-        "solver_velocity_iteration_count": 4,
-    }
-    if robot_asset_cfg.fix_base_link:
-        # Welds the root for a USD asset too (the URDF converter already honours fix_base below);
-        # left unset otherwise so an authored USD keeps its own root setting.
-        articulation_kwargs["fix_root_link"] = True
-    robot_articulation_props = sim_utils.ArticulationRootPropertiesCfg(**articulation_kwargs)
-
-    fmt, asset_rel = (
-        ("urdf", robot_asset_cfg.urdf_file) if robot_asset_cfg.usd_file is None else ("usd", robot_asset_cfg.usd_file)
-    )
+    asset = robot_config.asset
+    fmt, asset_rel = ("urdf", asset.urdf_file) if asset.usd_file is None else ("usd", asset.usd_file)
     spawn = _articulation_spawn_cfg(
         fmt,
-        resolve_asset_path(asset_rel, robot_asset_cfg.asset_root),
-        fix_base=robot_asset_cfg.fix_base_link,
-        merge_fixed_joints=robot_asset_cfg.collapse_fixed_joints,
-        replace_cylinders_with_capsules=robot_asset_cfg.replace_cylinder_with_capsule,
+        resolve_asset_path(asset_rel, asset.asset_root),
+        physics=asset.link_physics,
+        fix_base=asset.fix_base_link,
+        self_collisions=asset.enable_self_collisions,
+        merge_fixed_joints=asset.collapse_fixed_joints,
+        replace_cylinders_with_capsules=asset.replace_cylinder_with_capsule,
         drive_target_type="none" if joint_drive is None else "position",
         activate_contact_sensors=True,
-        rigid_props=robot_rigid_props,
-        collision_props=robot_collision_props,
-        mass_props=robot_mass_props,
-        articulation_props=robot_articulation_props,
     )
 
     dof_names_list = [re.escape(name) for name in robot_config.dof_names]
@@ -308,58 +297,39 @@ def build_object_articulation_cfg(
     """Assemble the ``ArticulationCfg`` of articulated object ``name``, spawned at ``/World/envs/env_.*/{name}``.
 
     Joints are passive: implicit drives carry the configured stiffness (a spring about the default position, set
-    as the drive target after spawn) and damping. Properties a joint is not configured with keep the asset's values.
+    as every joint's drive target after spawn) and damping. Unconfigured properties keep the asset's values.
     """
     fmt, asset_rel = select_asset_format(obj, supported_formats)
-    rigid_props = physics_to_rigid_body_props(obj.physics, fixed=False)
-    collision_props = (
-        physics_to_collision_props(obj.physics)
-        if obj.physics is not None and obj.physics.isaacsim is not None
-        else None
-    )
-    articulation_kwargs: dict[str, Any] = {
-        "enabled_self_collisions": False,
-        "solver_position_iteration_count": 8,
-        "solver_velocity_iteration_count": 4,
-    }
-    if obj.fixed:
-        articulation_kwargs["fix_root_link"] = True
     spawn = _articulation_spawn_cfg(
         fmt,
         resolve_asset_path(asset_rel, obj.asset_root or scene_asset_root),
+        physics=obj.physics,
         fix_base=obj.fixed,
+        self_collisions=False,
         merge_fixed_joints=False,
         replace_cylinders_with_capsules=False,
         drive_target_type="position",
         activate_contact_sensors=False,
-        rigid_props=rigid_props,
-        collision_props=collision_props,
-        mass_props=physics_to_mass_props(obj.physics),
-        articulation_props=sim_utils.ArticulationRootPropertiesCfg(**articulation_kwargs),
     )
-
-    overrides = resolve_dof_properties(obj, label=f"articulated_objects[{name!r}]")
-    property_sources = {
-        "stiffness": overrides.stiffness,
-        "damping": overrides.damping,
-        "armature": overrides.armature,
-        "friction": overrides.friction,
-    }
-    groups: dict[tuple[bool, ...], list[str]] = {}
-    for dof in obj.dof_names:
-        groups.setdefault(tuple(dof in values for values in property_sources.values()), []).append(dof)
-    actuators: dict[str, ImplicitActuatorCfg] = {}
-    for index, (supplied, dofs) in enumerate(groups.items()):
-        expressions = {dof: re.escape(dof) for dof in dofs}
-        parameters = {
-            prop: {expressions[dof]: values[dof] for dof in dofs} if present else None
-            for (prop, values), present in zip(property_sources.items(), supplied, strict=True)
-        }
+    overrides = resolve_dof_properties(
+        obj, label=f"articulated_objects[{name!r}]", defaults_field="default_joint_positions"
+    )
+    groups = _group_dof_parameters(
+        obj.dof_names,
+        {
+            "stiffness": overrides.stiffness,
+            "damping": overrides.damping,
+            "armature": overrides.armature,
+            "friction": overrides.friction,
+        },
+    )
+    actuators = {
         # Uncapped, so an asset drive limit (a URDF effort of 0) cannot clip the spring.
-        actuators[f"joints_{index}"] = ImplicitActuatorCfg(
-            joint_names_expr=list(expressions.values()), effort_limit_sim=1.0e9, **parameters
+        f"dofs_{index}": ImplicitActuatorCfg(
+            joint_names_expr=[re.escape(dof) for dof in dofs], effort_limit_sim=1.0e9, **parameters
         )
-
+        for index, (dofs, parameters) in enumerate(groups)
+    }
     init_state = ArticulationCfg.InitialStateCfg(
         pos=tuple(obj.position),
         rot=tuple(obj.orientation),  # [w,x,y,z], IsaacLab's convention too

@@ -27,7 +27,7 @@ from holosoma.simulator.mujoco.robot_addressing import (
     resolve_dof_addresses,
     validate_dof_actuators,
     validate_dof_addressing,
-    validate_robot_joint_types,
+    validate_dof_joint_types,
 )
 from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta
 from holosoma.simulator.mujoco.tests._robot_spec import compile_robot_spec
@@ -70,7 +70,7 @@ def _check_actuators(actuators: str, extra: str = "") -> list[int]:
     return validate_dof_actuators(model, meta, meta.dof_joint_names, clean_to_prefixed)
 
 
-# --- validate_robot_joint_types ---------------------------------------------------------------------
+# --- validate_dof_joint_types ---------------------------------------------------------------------
 
 
 def test_joint_types_reject_ball_joint() -> None:
@@ -81,7 +81,7 @@ def test_joint_types_reject_ball_joint() -> None:
         )
     )
     with pytest.raises(ValueError, match=r"'j0', 'link0', 'ball'"):
-        validate_robot_joint_types(spec, _ROBOT)
+        validate_dof_joint_types(spec, _ROBOT)
 
 
 def test_joint_types_reject_unnamed_hinge() -> None:
@@ -92,7 +92,7 @@ def test_joint_types_reject_unnamed_hinge() -> None:
         )
     )
     with pytest.raises(ValueError, match=r"'<unnamed>', 'link0', 'hinge'"):
-        validate_robot_joint_types(spec, _ROBOT)
+        validate_dof_joint_types(spec, _ROBOT)
 
 
 def test_joint_types_accept_unnamed_freejoint_root() -> None:
@@ -104,7 +104,7 @@ def test_joint_types_accept_unnamed_freejoint_root() -> None:
         )
     )
     assert [j.name for j in spec.joints if j.type == mujoco.mjtJoint.mjJNT_FREE] == [""]
-    validate_robot_joint_types(spec, _ROBOT)
+    validate_dof_joint_types(spec, _ROBOT)
 
 
 # --- validate_dof_actuators -------------------------------------------------------------------------

@@ -14,7 +14,7 @@ import math
 import os
 import sys
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from types import SimpleNamespace
 from typing import Any, NoReturn
 
@@ -132,6 +132,7 @@ def build_run_sim_config(
     record_dir: str | None = None,
     video_camera: Any = None,
     show_command_overlay: bool = True,
+    extra_args: Sequence[str] = (),
 ) -> RunSimConfig:
     """Parse a ``RunSimConfig`` as the CLI would, with the bridge + virtual gantry disabled.
 
@@ -144,11 +145,12 @@ def build_run_sim_config(
     per-key ``--sensor`` CLI (a multi-camera rig can't be named by one token). When ``record_dir`` is
     set, enable video recording every episode to that dir (mp4, no wandb). ``video_camera`` overrides
     the camera config (e.g. an object-framing camera); ``show_command_overlay`` toggles the
-    robot-command text overlay (off for object scenarios where it is irrelevant).
+    robot-command text overlay (off for object scenarios where it is irrelevant). ``extra_args`` are
+    simulator options (e.g. ``--simulator.config.isaacsim.kit-args=...``), parsed after the simulator subcommand.
     """
     from holosoma.config_types.simulator import BridgeConfig, VirtualGantryCfg
 
-    argv = [f"simulator:{simulator}", f"robot:{robot}", f"terrain:{terrain}", f"scene:{scene}"]
+    argv = [f"simulator:{simulator}", *extra_args, f"robot:{robot}", f"terrain:{terrain}", f"scene:{scene}"]
     config = tyro.cli(RunSimConfig, args=argv)
     if sensors is not None:
         config = dataclasses.replace(config, sensor=dict(sensors))
