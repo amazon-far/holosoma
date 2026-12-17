@@ -119,8 +119,8 @@ def test_floating_base_gets_exactly_one_freejoint(root_joint: str) -> None:
 @pytest.mark.parametrize("root_joint", ["", "<freejoint/>"], ids=["jointless", "authored-freejoint"])
 @pytest.mark.parametrize("fixed", [True, False], ids=["fixed", "free"])
 def test_rigid_object_root_joint_follows_fixed(tmp_path: Path, root_joint: str, fixed: bool) -> None:
-    # The real add_rigid_object path: a fixed object compiles welded (an authored freejoint is dropped)
-    # with its pose baked into the attach frame; a free object has exactly one freejoint (authored or added).
+    # The real add_rigid_object path: both attach at the configured pose. A fixed object compiles welded
+    # (an authored freejoint is dropped); a free object has exactly one freejoint (authored or added).
     asset = tmp_path / "arm.xml"
     asset.write_text(_arm_mjcf(root_joint))
     position = [1.0, 2.0, 3.0]
@@ -147,11 +147,19 @@ def test_rigid_object_root_joint_follows_fixed(tmp_path: Path, root_joint: str, 
         assert _free_joint_count(model) == 1
         assert model.body_jntnum[base_id] == 1
         assert model.nq == 7 + 3
-        # A free object attaches at the unit frame; its configured pose is written later through the freejoint.
+        # qpos0 holds the configured pose, so a fresh forward pass does not stack free objects at the origin.
+        qpos_addr = model.jnt_qposadr[model.body_jntadr[base_id]]
+        np.testing.assert_allclose(model.qpos0[qpos_addr : qpos_addr + 3], position)
+        np.testing.assert_allclose(model.qpos0[qpos_addr + 3 : qpos_addr + 7], yaw90_wxyz, atol=1e-6)
         data = mujoco.MjData(model)
         mujoco.mj_forward(model, data)
-        np.testing.assert_allclose(data.xpos[base_id], [0.0, 0.0, 0.0])
-        np.testing.assert_allclose(data.xquat[base_id], [1.0, 0.0, 0.0, 0.0])
+        np.testing.assert_allclose(data.xpos[base_id], position)
+        np.testing.assert_allclose(data.xquat[base_id], yaw90_wxyz, atol=1e-6)
+        # The freejoint qpos stays an absolute world pose: the attach frame is not composed onto it.
+        data.qpos[qpos_addr : qpos_addr + 7] = [-4.0, 5.0, 0.5, 1.0, 0.0, 0.0, 0.0]
+        mujoco.mj_forward(model, data)
+        np.testing.assert_allclose(data.xpos[base_id], [-4.0, 5.0, 0.5])
+        np.testing.assert_allclose(data.xquat[base_id], [1.0, 0.0, 0.0, 0.0], atol=1e-6)
 
 
 class _AddressingSceneManager:
