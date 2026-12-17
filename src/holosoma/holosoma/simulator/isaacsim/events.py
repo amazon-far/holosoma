@@ -187,7 +187,7 @@ def randomize_body_com(
     else:
         raise ValueError(f"Unknown operation: '{operation}'. Use 'add', 'abs' or 'scale'.")
 
-    asset.root_physx_view.set_coms(coms, env_ids)
+    env.set_body_coms(coms, env_ids)
 
 
 def randomize_rigid_body_inertia(

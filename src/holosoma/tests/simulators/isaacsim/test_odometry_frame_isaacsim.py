@@ -30,3 +30,18 @@ def test_odometry_frame_isaacsim(tmp_path):
         timeout=900,
         result_file=result_file,
     )
+
+
+def test_link_velocity_follows_a_randomized_com_isaacsim(tmp_path):
+    result_file = tmp_path / "isaacsim-odometry-com-shift.ok"
+    run_harness(
+        _HARNESS,
+        "--simulator",
+        "isaacsim",
+        "--shift-pelvis-com",
+        "--result-file",
+        str(result_file),
+        label="isaacsim/arbitrary-frame-odometry-com-shift",
+        timeout=900,
+        result_file=result_file,
+    )

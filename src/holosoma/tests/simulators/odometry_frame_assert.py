@@ -46,6 +46,8 @@ POSE_ROTATION_ATOL = 3e-4
 LINEAR_VELOCITY_ATOL = 6e-2
 ANGULAR_VELOCITY_ATOL = 8e-2
 
+PELVIS_COM_SHIFT_B = (0.05, -0.04, 0.06)  # m
+
 
 def _rotation_xyzw(quaternion: np.ndarray) -> np.ndarray:
     """Quaternion-to-matrix conversion independent of holosoma's rotation helpers."""
@@ -115,6 +117,27 @@ def _build(simulator: str):
     return sim
 
 
+def _shift_pelvis_com(sim) -> None:
+    """Move the pelvis COM through Isaac Sim's COM randomizer."""
+    import torch
+    from isaaclab.managers import SceneEntityCfg
+
+    from holosoma.config_types.distribution import DistributionSpec
+    from holosoma.simulator.isaacsim.events import randomize_body_com
+    from holosoma.utils.sampler import STAGE_SETUP, TermSampler
+
+    asset_cfg = SceneEntityCfg("robot", body_names=[BODY_NAME])
+    asset_cfg.resolve(sim.scene)
+    randomize_body_com(
+        sim,
+        torch.zeros(1, dtype=torch.long),
+        asset_cfg,
+        [DistributionSpec.parse([shift, shift]) for shift in PELVIS_COM_SHIFT_B],
+        operation="add",
+        sampler=TermSampler.bind(0, "odometry_frame_assert", STAGE_SETUP, None),
+    )
+
+
 def _seed_motion(sim) -> None:
     import torch
 
@@ -170,9 +193,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Cross-backend arbitrary-frame odometry regression.")
     parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
     parser.add_argument("--result-file", type=Path)
+    parser.add_argument("--shift-pelvis-com", action="store_true", help="Isaac Sim: randomize the pelvis COM first.")
     args = parser.parse_args()
 
     sim = _build(args.simulator)
+    if args.shift_pelvis_com:
+        _shift_pelvis_com(sim)
     _seed_motion(sim)
     plugin = _make_plugin(sim)
 
