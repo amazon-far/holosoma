@@ -14,6 +14,7 @@ from holosoma.utils.robot_names import configure_robot_names
 from holosoma.config_types.full_sim import FullSimConfig
 import isaaclab.sim as sim_utils
 import isaaclab.terrains as terrain_gen
+import isaaclab.utils.math as math_utils
 import isaacsim.core.utils.stage as stage_utils
 import omni.log
 import torch
@@ -176,6 +177,8 @@ class IsaacSim(BaseSimulator):
             sensor_setup.sync_camera_fabric_transforms(self)
 
         self.default_coms = self._robot.root_physx_view.get_coms().clone()
+        # Each body's COM in its link frame; randomize_body_com keeps it current.
+        self.body_com_pos_b = self.default_coms[..., :3].to(self.sim_device, copy=True)
         self.base_com_bias = torch.zeros((self.training_config.num_envs, 3), dtype=torch.float, device="cpu")
 
         self.events_cfg = EventCfg()
@@ -744,11 +747,18 @@ class IsaacSim(BaseSimulator):
             # Isaac Lab stores wxyz; holosoma uses xyzw.
             "rigid_body_quat_w": lambda: data.body_quat_w.roll(-1, dims=-1),
             # Link-frame linear velocity, to match rigid_body_pos_w: body_lin_vel_w is the COM velocity.
-            "rigid_body_lin_vel_w": lambda: data.body_link_lin_vel_w,
+            "rigid_body_lin_vel_w": self._body_link_lin_vel_w,
             "rigid_body_ang_vel_w": lambda: data.body_ang_vel_w,
         }
         for name, source in body_sources.items():
             self.state.register(name, Columns(source, self.body_ids), stale_with=(DERIVED,), stales=())
+
+    def _body_link_lin_vel_w(self) -> torch.Tensor:
+        """Linear velocity of each link origin, from the COM velocity and the cached COM offsets."""
+        # Isaac Lab's body_link_lin_vel_w reads the COM offsets back from PhysX on every step.
+        data = self._robot.data
+        com_offset_w = math_utils.quat_apply(data.body_link_quat_w, self.body_com_pos_b)
+        return data.body_com_lin_vel_w - torch.linalg.cross(data.body_com_ang_vel_w, com_offset_w, dim=-1)
 
     def _robot_contact_forces(self) -> torch.Tensor:
         """Return legacy contact forces in canonical robot body order."""
