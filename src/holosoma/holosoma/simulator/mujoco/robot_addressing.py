@@ -30,7 +30,7 @@ def _joint_type_label(jnt_type: mujoco.mjtJoint) -> str:
     return str(jnt_type.name).split("_", 1)[-1].lower()
 
 
-def validate_robot_joint_types(spec: mujoco.MjSpec, robot_name: str) -> None:
+def validate_dof_joint_types(spec: mujoco.MjSpec, name: str) -> None:
     """Require every non-free joint of an isolated robot or articulated-object spec to be a named hinge or slide.
 
     Runs on the actor's own ``MjSpec`` before attach. Freejoints are skipped first: t1's root
@@ -49,7 +49,7 @@ def validate_robot_joint_types(spec: mujoco.MjSpec, robot_name: str) -> None:
             offenders.append((joint.name or "<unnamed>", str(joint.parent.name), _joint_type_label(joint.type)))
     if offenders:
         raise ValueError(
-            f"'{robot_name}' has joints that cannot be DOFs; every non-free joint must be a named "
+            f"'{name}' has joints that cannot be DOFs; every non-free joint must be a named "
             f"1-DOF hinge or slide joint. Offenders (name, parent body, type): {offenders}"
         )
 
@@ -94,17 +94,17 @@ def dof_address_index(addrs: Sequence[int]) -> slice | list[int]:
     return list(addrs)
 
 
-def build_joint_name_map(meta: ActorSpecMeta, robot_config: DofPropertySource) -> dict[str, str]:
+def build_joint_name_map(meta: ActorSpecMeta, config: DofPropertySource) -> dict[str, str]:
     """Canonical joint -> prefixed asset joint, independently of the body namespace."""
     from holosoma.utils.robot_names import validate_asset_names
 
     validate_asset_names(
-        robot_config.dof_names,
+        config.dof_names,
         meta.dof_joint_names,
         kind="joint",
         require_all=True,
     )
-    return {name: f"{meta.prefix}{name}" for name in robot_config.dof_names}
+    return {name: f"{meta.prefix}{name}" for name in config.dof_names}
 
 
 def validate_dof_actuators(
@@ -320,7 +320,12 @@ def _effective_effort(model: mujoco.MjModel, actuator_id: int, joint_id: int) ->
 
 
 def apply_dof_properties_from_config(
-    model: mujoco.MjModel, meta: ActorSpecMeta, robot_config: DofPropertySource, *, label: str = "RobotConfig"
+    model: mujoco.MjModel,
+    meta: ActorSpecMeta,
+    config: DofPropertySource,
+    *,
+    label: str = "RobotConfig",
+    defaults_field: str = "init_state.default_joint_positions",
 ) -> None:
     """Apply configured position/effort limits, armature, friction, damping and stiffness to a compiled articulation.
 
@@ -328,13 +333,12 @@ def apply_dof_properties_from_config(
     effort at its joint; other drives keep their parameters. Velocity limits are reported only.
     Call before creating backend model copies. Changed authored values are logged.
     """
-    overrides = resolve_dof_properties(robot_config, label=label)
-    dof_names = robot_config.dof_names
+    overrides = resolve_dof_properties(config, label=label, defaults_field=defaults_field)
+    dof_names = config.dof_names
     if not dof_names:
         return
-    clean_to_prefixed = build_joint_name_map(meta, robot_config)
+    clean_to_prefixed = build_joint_name_map(meta, config)
     joint_ids = _dof_joint_ids(model, dof_names, clean_to_prefixed)
-    defaults = robot_config.default_dof_positions()
     dof_addrs = [int(model.jnt_dofadr[j]) for j in joint_ids]
     actuator_ids = _dof_actuator_ids(model, dof_names, clean_to_prefixed)
     inf = float("inf")
@@ -373,12 +377,13 @@ def apply_dof_properties_from_config(
 
         return write
 
-    def _set_stiffness(i: int, value: float) -> float:
-        j = joint_ids[i]
-        authored = float(model.jnt_stiffness[j])
-        model.jnt_stiffness[j] = value
-        model.qpos_spring[int(model.jnt_qposadr[j])] = defaults[dof_names[i]]
-        return authored
+    def _set_joint_array(array: Any) -> Callable[[int, float], float]:
+        def write(i: int, value: float) -> float:
+            authored = float(array[joint_ids[i]])
+            array[joint_ids[i]] = value
+            return authored
+
+        return write
 
     writes = (
         ("jnt_range lower", {n: v[0] for n, v in overrides.position.items()}, _set_range(0, -1.0)),
@@ -387,7 +392,7 @@ def apply_dof_properties_from_config(
         ("dof_armature", overrides.armature, _set_dof_array(model.dof_armature)),
         ("dof_frictionloss", overrides.friction, _set_dof_array(model.dof_frictionloss)),
         ("dof_damping", overrides.damping, _set_dof_array(model.dof_damping)),
-        ("jnt_stiffness", overrides.stiffness, _set_stiffness),
+        ("jnt_stiffness", overrides.stiffness, _set_joint_array(model.jnt_stiffness)),
     )
     for attr, values, write in writes:
         changed = []
@@ -535,7 +540,6 @@ def resolve_actor_addressing(
     actors = {
         "robot": scene_manager.robot_root_body,
         **scene_manager.rigid_object_root_bodies,
-        **scene_manager.articulated_object_root_bodies,
         **scene_file_actors,
     }
     for name, root_body in actors.items():

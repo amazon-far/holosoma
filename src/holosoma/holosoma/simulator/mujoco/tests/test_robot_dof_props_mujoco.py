@@ -102,6 +102,8 @@ def _robot(
             dof_effort_limits=None if effort is None else dict(zip(dof_names, effort, strict=False)),
             dof_armature=None if armature is None else dict(zip(dof_names, armature, strict=False)),
             dof_joint_friction=None if friction is None else dict(zip(dof_names, friction, strict=False)),
+            dof_damping=None,
+            dof_stiffness=None,
             default_dof_positions=lambda: dict.fromkeys(dof_names, 0.0),
         ),
     )

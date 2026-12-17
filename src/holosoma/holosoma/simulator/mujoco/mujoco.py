@@ -16,7 +16,6 @@ import torch
 from loguru import logger
 
 from holosoma.config_types.full_sim import FullSimConfig
-from holosoma.config_types.scene import ArticulatedObjectConfig, RigidObjectConfig
 from holosoma.config_types.sensor import CameraSensorConfig, LidarSensorConfig
 from holosoma.config_types.simulator import MujocoBackend
 from holosoma.hooks import HookRegistry, Phase
@@ -377,21 +376,12 @@ class MuJoCo(BaseSimulator):
             terrain_state, self.robot_config, xml_filter=self.simulator_config.robot_mjcf_filter
         )
 
-        # Add individual free rigid bodies from the scene config
+        # Add standalone rigid and articulated objects from the scene config.
         supported_formats = self.get_supported_scene_formats()
-        for name, obj in self.scene_config.rigid_objects.items():
-            self.scene_manager.add_rigid_object(
+        for name, obj in self.scene_config.standalone_objects.items():
+            self.scene_manager.add_object(
                 name,
                 obj,
-                supported_formats,
-                xml_filter=self.simulator_config.robot_mjcf_filter,
-                scene_asset_root=self.scene_config.asset_root,
-            )
-
-        for name, articulated in self.scene_config.articulated_objects.items():
-            self.scene_manager.add_articulated_object(
-                name,
-                articulated,
                 supported_formats,
                 xml_filter=self.simulator_config.robot_mjcf_filter,
                 scene_asset_root=self.scene_config.asset_root,
@@ -492,11 +482,7 @@ class MuJoCo(BaseSimulator):
         assert self.root_model
         # Static (SCENE) actors: standalone ``fixed`` objects + scene-file bodies the file
         # marked static. Free/static must be decided the same way as in every backend.
-        static_names = (
-            {name for name, obj in self.scene_config.rigid_objects.items() if obj.fixed}
-            | {name for name, obj in self.scene_config.articulated_objects.items() if obj.fixed}
-            | self.scene_file_static_names
-        )
+        static_names = self.scene_config.static_object_names(self.scene_file_static_names)
         # A fixed-base robot is welded like a static object: no freejoint, pose read from xpos.
         # Config-side twin of the registry's is_static flag (addressing runs before registration).
         if self.robot_config.asset.fix_base_link:
@@ -510,7 +496,6 @@ class MuJoCo(BaseSimulator):
         # separately via self.body_ids).
         object_roots = {
             **self.scene_manager.rigid_object_root_bodies,
-            **self.scene_manager.articulated_object_root_bodies,
             **{name: root for name, (root, _is_static) in self.scene_manager.scene_file_bodies.items()},
         }
         self._object_root_body_ids: dict[str, int] = {}
@@ -521,7 +506,8 @@ class MuJoCo(BaseSimulator):
             self._object_root_body_ids[name] = obj_body_id
 
     def _set_articulated_object_joints(self) -> None:
-        """Resolve each articulated object's joint qpos/qvel addresses and apply its configured joint properties."""
+        """Resolve each articulated object's joint qpos/qvel addresses, apply its configured joint properties and rest
+        its springs at the default positions."""
         assert self.root_model
         self.object_dof_addrs: dict[str, tuple[list[int], list[int]]] = {}
         for name, obj in self.scene_config.articulated_objects.items():
@@ -530,7 +516,15 @@ class MuJoCo(BaseSimulator):
                 self.root_model, obj.dof_names, build_joint_name_map(meta, obj)
             )
             validate_dof_addressing(qpos_addrs, qvel_addrs)
-            apply_dof_properties_from_config(self.root_model, meta, obj, label=f"articulated_objects[{name!r}]")
+            apply_dof_properties_from_config(
+                self.root_model,
+                meta,
+                obj,
+                label=f"articulated_objects[{name!r}]",
+                defaults_field="default_joint_positions",
+            )
+            # Every joint's spring, configured or authored, rests at the default position, as Isaac Sim's drives do.
+            self.root_model.qpos_spring[qpos_addrs] = list(obj.default_dof_positions().values())
             self.object_dof_addrs[name] = (qpos_addrs, qvel_addrs)
 
     def _collect_spawned_actors(
@@ -554,12 +548,8 @@ class MuJoCo(BaseSimulator):
                 self._object_pose(obj.position, obj.orientation, add_origins=True, wxyz=True),
                 self._object_velocity(obj.linear_velocity, obj.angular_velocity),
             )
-            for name, obj in self.scene_config.rigid_objects.items()
+            for name, obj in self.scene_config.standalone_objects.items()
         ]
-        items.extend(
-            (name, obj.fixed, self._object_pose(obj.position, obj.orientation, add_origins=True, wxyz=True), None)
-            for name, obj in self.scene_config.articulated_objects.items()
-        )
         for actor_name, (_root, is_static) in self.scene_manager.scene_file_bodies.items():
             pos, quat_wxyz = self._scene_file_body_world_pose(actor_name, is_static)
             items.append((actor_name, is_static, self._object_pose(pos, quat_wxyz, add_origins=True, wxyz=True), None))
@@ -609,19 +599,15 @@ class MuJoCo(BaseSimulator):
         return vel.unsqueeze(0).expand(self.num_envs, 6)
 
     def _set_object_initial_states(self) -> None:
-        """Write each rigid object's initial pose into its freejoint qpos.
+        """Write each free standalone object's initial root pose into its freejoint qpos, and each articulated
+        object's default joint positions into its joint qpos.
 
         Mirrors _set_robot_initial_state: the freejoint qpos is the absolute world pose,
-        written here after compile + addressing. Velocity defaults to zero
-        (RigidObjectConfig carries no initial velocity). Requires object_addrs (call
-        after _set_object_addressing).
+        written here after compile + addressing. Initial velocities are applied in prepare_sim.
+        Requires object_addrs and object_dof_addrs (call after _set_object_addressing).
         """
         assert self.root_data
-        objects: dict[str, RigidObjectConfig | ArticulatedObjectConfig] = {
-            **self.scene_config.rigid_objects,
-            **self.scene_config.articulated_objects,
-        }
-        for name, obj in objects.items():
+        for name, obj in self.scene_config.standalone_objects.items():
             if obj.fixed:
                 continue  # static body: no freejoint qpos slice; pose fixed at spawn frame
             qpos_addr = self.object_addrs[name]["qpos_addr"]

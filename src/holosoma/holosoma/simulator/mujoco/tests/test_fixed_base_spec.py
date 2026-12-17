@@ -5,7 +5,7 @@ Mirrors ``MujocoSceneManager.add_robot``'s isolated-spec path on a tiny 2-hinge 
 robot, rigid-object and scene-file paths -- a welded body has no root freejoint (an authored one is
 dropped), a free body has exactly one -- and ``resolve_actor_addressing`` classifies a static robot
 by root body id instead of resolving a freejoint, rejecting a static actor whose root body has a
-joint. The rigid-object case drives the real ``add_rigid_object`` on a temp MJCF.
+joint. The rigid-object case drives the real ``add_object`` on a temp MJCF.
 """
 
 from __future__ import annotations
@@ -119,7 +119,7 @@ def test_floating_base_gets_exactly_one_freejoint(root_joint: str) -> None:
 @pytest.mark.parametrize("root_joint", ["", "<freejoint/>"], ids=["jointless", "authored-freejoint"])
 @pytest.mark.parametrize("fixed", [True, False], ids=["fixed", "free"])
 def test_rigid_object_root_joint_follows_fixed(tmp_path: Path, root_joint: str, fixed: bool) -> None:
-    # The real add_rigid_object path: both attach at the configured pose. A fixed object compiles welded
+    # The real add_object path: both attach at the configured pose. A fixed object compiles welded
     # (an authored freejoint is dropped) and composes with the authored root pose; a free object has
     # exactly one freejoint (authored or added) and its qpos0 is the configured pose.
     asset = tmp_path / "arm.xml"
@@ -131,7 +131,7 @@ def test_rigid_object_root_joint_follows_fixed(tmp_path: Path, root_joint: str, 
     cfg = RigidObjectConfig(xml_file=str(asset), fixed=fixed, position=position, orientation=yaw90_wxyz)
 
     scene_manager = _scene_manager()
-    scene_manager.add_rigid_object("obj", cfg, ["xml"])
+    scene_manager.add_object("obj", cfg, ["xml"])
     assert scene_manager.rigid_object_root_bodies == {"obj": "obj_base"}
     model = scene_manager.compile()
 
@@ -164,7 +164,6 @@ class _AddressingSceneManager:
     def __init__(self, robot_root_body: str) -> None:
         self.robot_root_body = robot_root_body
         self.rigid_object_root_bodies: dict[str, str] = {}
-        self.articulated_object_root_bodies: dict[str, str] = {}
         self.scene_file_bodies: dict[str, tuple[str, bool]] = {}
 
 

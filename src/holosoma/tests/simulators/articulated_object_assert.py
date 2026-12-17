@@ -8,7 +8,7 @@ spring-loaded lid, joints listed in the reverse of the asset's order), then chec
   2. LIMIT — the chest lid, released open, closes under gravity and stops at its lower limit.
   3. SPRING — the crate lid settles where its spring balances gravity, and its free root lands on the ground.
   4. WRITE — joint positions written through ``object_dof_pos`` read back after a step.
-  5. RESET — the task's object reset restores the default joint positions and zero joint velocities.
+  5. RESET — after the task's object reset and a step, moving joints are back at their defaults and near rest.
 
 Exits 0 on success, non-zero with a message on failure. Other arguments set simulator options
 (e.g. ``--simulator.config.isaacsim.kit-args=...``).
@@ -31,12 +31,14 @@ import sys
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
-import tyro
-
-from holosoma.config_types.run_sim import RunSimConfig
 from holosoma.config_types.scene import ArticulatedObjectConfig, SceneConfig
-from holosoma.config_types.simulator import BridgeConfig, VirtualGantryCfg
-from tests.simulators._sim_harness import launch_simulator, run_and_hard_exit, step, steps_for_seconds
+from tests.simulators._sim_harness import (
+    build_run_sim_config,
+    launch_simulator,
+    run_and_hard_exit,
+    step,
+    steps_for_seconds,
+)
 
 _ASSET = "holosoma/data/scene_objects/hinged_box/hinged_box"
 LID_OPEN = 1.0  # rad
@@ -85,18 +87,9 @@ def _spring_equilibrium() -> float:
 
 
 def _build(simulator: str, num_envs: int, extra: list[str]):
-    # Pass-through arguments follow the simulator subcommand, whose options they set.
-    argv = [f"simulator:{simulator}", *extra, "robot:g1-29dof", "terrain:terrain_locomotion_plane", "scene:empty"]
-    config = tyro.cli(RunSimConfig, args=argv)
-    sim_cfg = dataclasses.replace(
-        config.simulator,
-        config=dataclasses.replace(
-            config.simulator.config, bridge=BridgeConfig(enabled=False), virtual_gantry=VirtualGantryCfg(enabled=False)
-        ),
-    )
+    config = build_run_sim_config(simulator, "empty", "g1-29dof", "terrain_locomotion_plane", extra_args=extra)
     config = dataclasses.replace(
         config,
-        simulator=sim_cfg,
         scene=SCENE,
         device=("cpu" if simulator == "mujoco" else "cuda:0"),
         training=dataclasses.replace(config.training, num_envs=num_envs),
@@ -170,14 +163,17 @@ def main() -> int:
     if not torch.allclose(read, written.expand_as(read), atol=5e-3):
         failures.append(f"chest joints read {read.tolist()} after writing {written.tolist()}")
 
-    # 5. RESET
+    # 5. RESET: from moving joints away from their defaults, the reset must reach the physics.
+    for name in defaults:
+        sim.object_dof_vel(name)[:] = 2.0
     task = BaseTask.__new__(BaseTask)
     task.simulator, task.device, task.num_envs = sim, sim.sim_device, num_envs
     task._reset_objects_callback(torch.arange(num_envs, device=sim.sim_device))
+    step(sim, 1)
     for name, default in defaults.items():
         pos, vel = sim.object_dof_pos(name), sim.object_dof_vel(name)
-        print(f"  RESET {name}: {pos.tolist()}")
-        if not torch.allclose(pos, default.expand_as(pos)) or bool(vel.abs().gt(0).any()):
+        print(f"  RESET {name}: {pos.tolist()} at {vel.tolist()}")
+        if not torch.allclose(pos, default.expand_as(pos), atol=5e-3) or bool(vel.abs().gt(0.5).any()):
             failures.append(f"{name} reset to {pos.tolist()} / {vel.tolist()}, expected {default.tolist()} at rest")
 
     if failures:
