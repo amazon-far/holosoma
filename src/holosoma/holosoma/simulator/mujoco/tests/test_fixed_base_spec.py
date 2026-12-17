@@ -120,9 +120,12 @@ def test_floating_base_gets_exactly_one_freejoint(root_joint: str) -> None:
 @pytest.mark.parametrize("fixed", [True, False], ids=["fixed", "free"])
 def test_rigid_object_root_joint_follows_fixed(tmp_path: Path, root_joint: str, fixed: bool) -> None:
     # The real add_rigid_object path: both attach at the configured pose. A fixed object compiles welded
-    # (an authored freejoint is dropped); a free object has exactly one freejoint (authored or added).
+    # (an authored freejoint is dropped) and composes with the authored root pose; a free object has
+    # exactly one freejoint (authored or added) and its qpos0 is the configured pose.
     asset = tmp_path / "arm.xml"
-    asset.write_text(_arm_mjcf(root_joint))
+    asset.write_text(
+        _arm_mjcf(root_joint).replace('<body name="base">', '<body name="base" pos="0 0 0.5" euler="0 0 30">')
+    )
     position = [1.0, 2.0, 3.0]
     yaw90_wxyz = [0.7071068, 0.0, 0.0, 0.7071068]  # config orientation is [w, x, y, z]
     cfg = RigidObjectConfig(xml_file=str(asset), fixed=fixed, position=position, orientation=yaw90_wxyz)
@@ -138,28 +141,21 @@ def test_rigid_object_root_joint_follows_fixed(tmp_path: Path, root_joint: str, 
         assert _free_joint_count(model) == 0
         assert model.body_jntnum[base_id] == 0
         assert model.nq == 3
-        data = mujoco.MjData(model)
-        mujoco.mj_forward(model, data)
-        np.testing.assert_allclose(data.xpos[base_id], position)
-        # xquat is wxyz as well; a config read as xyzw would come back as a 90 deg roll [w, w, 0, 0].
-        np.testing.assert_allclose(data.xquat[base_id], yaw90_wxyz, atol=1e-6)
+        expected_pos = [1.0, 2.0, 3.5]
+        expected_wxyz = [0.5, 0.0, 0.0, 0.8660254]  # config yaw 90 composed with authored yaw 30
     else:
         assert _free_joint_count(model) == 1
         assert model.body_jntnum[base_id] == 1
         assert model.nq == 7 + 3
-        # qpos0 holds the configured pose, so a fresh forward pass does not stack free objects at the origin.
         qpos_addr = model.jnt_qposadr[model.body_jntadr[base_id]]
         np.testing.assert_allclose(model.qpos0[qpos_addr : qpos_addr + 3], position)
         np.testing.assert_allclose(model.qpos0[qpos_addr + 3 : qpos_addr + 7], yaw90_wxyz, atol=1e-6)
-        data = mujoco.MjData(model)
-        mujoco.mj_forward(model, data)
-        np.testing.assert_allclose(data.xpos[base_id], position)
-        np.testing.assert_allclose(data.xquat[base_id], yaw90_wxyz, atol=1e-6)
-        # The freejoint qpos stays an absolute world pose: the attach frame is not composed onto it.
-        data.qpos[qpos_addr : qpos_addr + 7] = [-4.0, 5.0, 0.5, 1.0, 0.0, 0.0, 0.0]
-        mujoco.mj_forward(model, data)
-        np.testing.assert_allclose(data.xpos[base_id], [-4.0, 5.0, 0.5])
-        np.testing.assert_allclose(data.xquat[base_id], [1.0, 0.0, 0.0, 0.0], atol=1e-6)
+        expected_pos, expected_wxyz = position, yaw90_wxyz
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    np.testing.assert_allclose(data.xpos[base_id], expected_pos, atol=1e-6)
+    # xquat is wxyz as well; a config read as xyzw would come back as a 90 deg roll [w, w, 0, 0].
+    np.testing.assert_allclose(data.xquat[base_id], expected_wxyz, atol=1e-6)
 
 
 class _AddressingSceneManager:

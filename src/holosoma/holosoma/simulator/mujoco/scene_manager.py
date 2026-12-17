@@ -452,11 +452,17 @@ class MujocoSceneManager:
 
         # Apply the per-object physics override (shared PhysicsConfig) to the body before attach,
         # while the spec still holds only this object's elements.
-        self._apply_physics_to_body(obj_spec.worldbody.bodies[0], obj_config.physics, name)
+        root = obj_spec.worldbody.bodies[0]
+        self._apply_physics_to_body(root, obj_config.physics, name)
+        if not obj_config.fixed:
+            # A free object's configured pose is its root body's world pose (what its freejoint qpos
+            # holds), so an authored root offset is cleared and qpos0 equals the configured pose.
+            root.pos = [0.0, 0.0, 0.0]
+            root.quat = [1.0, 0.0, 0.0, 0.0]
+            root.alt.type = mujoco.mjtOrientation.mjORIENTATION_QUAT
 
         # Attach at the configured pose (config orientation is wxyz, which MjSpec frames use).
-        # A static object has no qpos, so this is its pose; a free object's qpos0 starts here,
-        # so the compiled model does not stack every free object at the origin.
+        # A static object has no qpos, so this is its pose; a free object's qpos0 starts here.
         frame = self.world_spec.worldbody.add_frame()
         frame.pos = list(obj_config.position)
         frame.quat = list(obj_config.orientation)  # [w, x, y, z]

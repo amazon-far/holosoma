@@ -579,9 +579,9 @@ class MuJoCo(BaseSimulator):
         """Write each rigid object's initial pose into its freejoint qpos.
 
         Mirrors _set_robot_initial_state: the freejoint qpos is the absolute world pose,
-        written here after compile + addressing. Velocity
-        defaults to zero (RigidObjectConfig carries no initial velocity). Requires
-        object_addrs (call after _set_object_addressing).
+        written here after compile + addressing. Velocity defaults to zero
+        (RigidObjectConfig carries no initial velocity). Requires object_addrs (call
+        after _set_object_addressing).
         """
         assert self.root_data
         for name, obj in self.scene_config.rigid_objects.items():
