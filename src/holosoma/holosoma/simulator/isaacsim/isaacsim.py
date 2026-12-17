@@ -177,7 +177,7 @@ class IsaacSim(BaseSimulator):
             sensor_setup.sync_camera_fabric_transforms(self)
 
         self.default_coms = self._robot.root_physx_view.get_coms().clone()
-        # Each body's COM in its link frame; randomize_body_com keeps it current.
+        # Each body's COM in its link frame; write COMs through set_body_coms to keep it current.
         self.body_com_pos_b = self.default_coms[..., :3].to(self.sim_device, copy=True)
         self.base_com_bias = torch.zeros((self.training_config.num_envs, 3), dtype=torch.float, device="cpu")
 
@@ -759,6 +759,11 @@ class IsaacSim(BaseSimulator):
         data = self._robot.data
         com_offset_w = math_utils.quat_apply(data.body_link_quat_w, self.body_com_pos_b)
         return data.body_com_lin_vel_w - torch.linalg.cross(data.body_com_ang_vel_w, com_offset_w, dim=-1)
+
+    def set_body_coms(self, coms: torch.Tensor, env_ids: torch.Tensor) -> None:
+        """Write the robot's body COMs for ``env_ids``; ``coms`` is the full ``get_coms()`` tensor."""
+        self._robot.root_physx_view.set_coms(coms, env_ids)
+        self.body_com_pos_b[env_ids] = coms[env_ids, :, :3].to(self.body_com_pos_b.device)
 
     def _robot_contact_forces(self) -> torch.Tensor:
         """Return legacy contact forces in canonical robot body order."""
