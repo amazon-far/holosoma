@@ -12,13 +12,13 @@ import numpy.typing as npt
 from loguru import logger
 
 from holosoma.config_types.robot import RobotConfig
-from holosoma.config_types.scene import PhysicsConfig, RigidObjectConfig, SceneFileConfig
+from holosoma.config_types.scene import ArticulatedObjectConfig, PhysicsConfig, SceneFileConfig, SceneObjectConfig
 from holosoma.config_types.sensor import CameraSensorConfig, LidarSensorConfig
 from holosoma.config_types.simulator import MujocoXMLFilterCfg, SimulatorInitConfig
 from holosoma.managers.terrain.base import TerrainTermBase
 from holosoma.simulator.mujoco.geom_groups import tag_compiled_robot_geom_groups
 from holosoma.simulator.mujoco.native_config import apply_fields, apply_world_config
-from holosoma.simulator.mujoco.robot_addressing import add_missing_dof_motors, validate_robot_joint_types
+from holosoma.simulator.mujoco.robot_addressing import add_missing_dof_motors, validate_dof_joint_types
 from holosoma.simulator.shared.asset_format import select_asset_format
 from holosoma.utils.path import resolve_asset_path
 
@@ -79,7 +79,10 @@ class MujocoSceneManager:
         # Actor name -> prefixed root-body name, for resolving each actor's freejoint
         # by exact body (avoids prefix-startswith collisions like "a_" vs "a_b_").
         self.robot_root_body: str | None = None  # Set when adding robot
-        self.rigid_object_root_bodies: dict[str, str] = {}  # name -> prefixed root body name
+        # Standalone (rigid or articulated) object name -> prefixed root body name.
+        self.rigid_object_root_bodies: dict[str, str] = {}
+        # Per articulated object, its element inventory captured pre-attach (see ActorSpecMeta).
+        self.articulated_object_meta: dict[str, ActorSpecMeta] = {}
         # Scene-file (1->N) bodies: registered name -> (prefixed root body, is_static).
         # A multi-body file is attached once (preserving inter-body relative poses); each
         # top-level body becomes its own actor, free (has freejoint) or static (jointless).
@@ -380,7 +383,7 @@ class MujocoSceneManager:
         root_body = self._ensure_single_root_body(robot_spec, robot_config.asset.robot_type, free=not fixed)
         # Every non-free joint must be a named hinge/slide (one qpos/dof address per DOF); a DOF joint
         # without a motor of its name gets one.
-        validate_robot_joint_types(robot_spec, robot_config.asset.robot_type)
+        validate_dof_joint_types(robot_spec, robot_config.asset.robot_type)
         add_missing_dof_motors(robot_spec, robot_config.asset.robot_type)
 
         # Apply the robot's shared link_physics (geom material/density) to every link body via the
@@ -405,15 +408,15 @@ class MujocoSceneManager:
         # element membership / name maps come from robot_spec_meta, captured above, not a prefix.)
         self.robot_root_body = f"{prefix}{root_body}"
 
-    def add_rigid_object(
+    def add_object(
         self,
         name: str,
-        obj_config: RigidObjectConfig,
+        obj_config: SceneObjectConfig,
         supported_formats: list[str],
         xml_filter: MujocoXMLFilterCfg | None = None,
         scene_asset_root: str | None = None,
     ) -> None:
-        """Add a rigid object to the world (before compile).
+        """Add a standalone rigid or articulated object to the world (before compile).
 
         A free object (``fixed=False``) gets a free joint so it can move and is
         addressed via its qpos slice. A static object (``fixed=True``) is attached to
@@ -421,11 +424,15 @@ class MujocoSceneManager:
         pose; it has no qpos slice and its pose is read from xpos. The asset format is
         chosen by ``supported_formats`` preference order via ``select_asset_format``.
 
+        An articulated object keeps the joints below its root: each must be a named hinge or slide, no
+        actuators are added, its physics applies to every link, and its element inventory is recorded in
+        :attr:`articulated_object_meta` for joint addressing after compile.
+
         Parameters
         ----------
         name : str
             Actor name (the ObjectRegistry key); used as the attach prefix.
-        obj_config : RigidObjectConfig
+        obj_config : SceneObjectConfig
             Object configuration: asset file(s), pose, and ``fixed`` flag.
         supported_formats : list[str]
             Asset formats this backend loads, in preference order (the simulator's
@@ -440,7 +447,7 @@ class MujocoSceneManager:
         asset_path = resolve_asset_path(asset_rel, obj_config.asset_root or scene_asset_root)
         prefix = f"{name}_"
 
-        logger.info(f"Adding rigid object '{name}' from: {asset_path} with prefix: {prefix}")
+        logger.info(f"Adding object '{name}' from: {asset_path} with prefix: {prefix}")
         obj_spec = mujoco.MjSpec.from_file(asset_path)
 
         if xml_filter and getattr(xml_filter, "enable", False):
@@ -450,10 +457,18 @@ class MujocoSceneManager:
         # Resolve one physical root with mobility matching the object configuration.
         root_body = self._ensure_single_root_body(obj_spec, name, free=not obj_config.fixed)
 
-        # Apply the per-object physics override (shared PhysicsConfig) to the body before attach,
-        # while the spec still holds only this object's elements.
+        # Apply the per-object physics override (shared PhysicsConfig) before attach, while the spec
+        # still holds only this object's elements.
         root = obj_spec.worldbody.bodies[0]
-        self._apply_physics_to_body(root, obj_config.physics, name)
+        articulated = isinstance(obj_config, ArticulatedObjectConfig)
+        if articulated:
+            validate_dof_joint_types(obj_spec, name)
+            worldbody_name = obj_spec.worldbody.name
+            for body in obj_spec.bodies:
+                if body.name and body.name != worldbody_name:
+                    self._apply_physics_to_body(body, obj_config.physics, f"{name}/{body.name}", apply_mass=False)
+        else:
+            self._apply_physics_to_body(root, obj_config.physics, name)
         if not obj_config.fixed:
             # A free object's configured pose is its root body's world pose (what its freejoint qpos
             # holds), so an authored root offset is cleared and qpos0 equals the configured pose.
@@ -466,6 +481,8 @@ class MujocoSceneManager:
         frame = self.world_spec.worldbody.add_frame()
         frame.pos = list(obj_config.position)
         frame.quat = list(obj_config.orientation)  # [w, x, y, z]
+        if articulated:
+            self.articulated_object_meta[name] = self._capture_spec_meta(obj_spec, prefix, root_body)
         self.world_spec.attach(obj_spec, frame=frame, prefix=prefix)
 
         # Store the prefixed root-body name for addressing (freejoint or static pose).

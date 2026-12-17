@@ -7,6 +7,7 @@ format and holosoma's standard xyzw format.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -33,8 +34,8 @@ class IsaacSimStateAdapter:
         Device for tensor operations
     object_registry : ObjectRegistry
         Registry for object index resolution
-    scene : InteractiveScene
-        IsaacLab scene containing rigid objects
+    objects : Mapping[str, Any]
+        Isaac Lab handle of every non-robot actor by name (rigid objects and articulated objects)
     robot : Articulation
         Robot articulation handle used by write_object_states
     state : SimState
@@ -45,13 +46,13 @@ class IsaacSimStateAdapter:
         self,
         device: torch.device,
         object_registry: ObjectRegistry,
-        scene: Any,
+        objects: Mapping[str, Any],
         robot: Any,
         state: SimState,
     ) -> None:
         self.device = device
         self._object_registry = object_registry
-        self._scene = scene
+        self._objects = objects
         self._robot = robot
         self._state = state
         self._objects_dirty = False
@@ -132,12 +133,10 @@ class IsaacSimStateAdapter:
         if obj_type == "robot":
             return self._state.get("robot_root_states")[env_ids]
 
-        elif obj_type in ("individual", "scene") and obj_name in self._scene.rigid_objects:
-            # A scene rigid object — free (INDIVIDUAL) or kinematic/static (SCENE). Every
-            # object, including multi-body scene-file bodies, lives under its own name in
-            # scene.rigid_objects; read directly (wxyz->xyzw).
-            rigid_object = self._scene.rigid_objects[obj_name]
-            raw_states = rigid_object.data.root_state_w[env_ids]
+        elif obj_type in ("individual", "scene") and obj_name in self._objects:
+            # A scene object — free (INDIVIDUAL) or kinematic/static (SCENE). Every object,
+            # including multi-body scene-file bodies, has its own handle; read directly (wxyz->xyzw).
+            raw_states = self._objects[obj_name].data.root_state_w[env_ids]
             return fullstate_wxyz_to_xyzw(raw_states)
 
         else:
@@ -166,11 +165,10 @@ class IsaacSimStateAdapter:
             # Robot states are world-frame with env origins included, as robot_root_states serves them.
             self.write_robot_root_states(states, env_ids)
 
-        elif obj_type in ("individual", "scene") and obj_name in self._scene.rigid_objects:
-            # A scene rigid object — free (INDIVIDUAL) or static (SCENE). Every object,
-            # including multi-body scene-file bodies, lives under its own name.
-            rigid_object = self._scene.rigid_objects[obj_name]
-            self._write_root_states(obj_name, rigid_object, states, env_ids)
+        elif obj_type in ("individual", "scene") and obj_name in self._objects:
+            # A scene object — free (INDIVIDUAL) or static (SCENE). Every object,
+            # including multi-body scene-file bodies, has its own handle.
+            self._write_root_states(obj_name, self._objects[obj_name], states, env_ids)
 
         else:
             raise ValueError(f"Cannot resolve object '{obj_name}' (type '{obj_type}')")

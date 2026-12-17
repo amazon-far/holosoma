@@ -6,12 +6,34 @@ import math
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 from holosoma.utils.name_tags import expand_name_assignments, expand_name_spec
 
-if TYPE_CHECKING:
-    from holosoma.config_types.robot import RobotConfig
+
+class DofPropertySource(Protocol):
+    """An articulation config with sparse per-DOF property tables: a robot or an articulated object."""
+
+    @property
+    def dof_names(self) -> list[str]: ...
+    @property
+    def joint_tags(self) -> dict[str, set[str]]: ...
+    @property
+    def dof_pos_limits(self) -> dict[str, tuple[float, float]] | None: ...
+    @property
+    def dof_vel_limits(self) -> dict[str, float] | None: ...
+    @property
+    def dof_effort_limits(self) -> dict[str, float] | None: ...
+    @property
+    def dof_armature(self) -> dict[str, float] | None: ...
+    @property
+    def dof_joint_friction(self) -> dict[str, float] | None: ...
+    @property
+    def dof_damping(self) -> dict[str, float] | None: ...
+    @property
+    def dof_stiffness(self) -> dict[str, float] | None: ...
+
+    def default_dof_positions(self) -> dict[str, float]: ...
 
 
 @dataclass(frozen=True)
@@ -21,6 +43,8 @@ class DofPropertyOverrides:
     effort: dict[str, float]
     armature: dict[str, float]
     friction: dict[str, float]
+    damping: dict[str, float]
+    stiffness: dict[str, float]
 
 
 def _ordered_dof_names(names: Sequence[Any], *, what: str) -> list[str]:
@@ -99,40 +123,54 @@ def dof_limits_from_sequences(
     }
 
 
-def resolve_dof_properties(robot: RobotConfig) -> DofPropertyOverrides:
+def resolve_dof_properties(
+    config: DofPropertySource,
+    *,
+    label: str = "RobotConfig",
+    defaults_field: str = "init_state.default_joint_positions",
+) -> DofPropertyOverrides:
     """Resolve sparse physical-property assignments to canonical names.
 
     Reject overlapping keys, invalid values, and defaults outside configured position limits.
-    Unspecified joints retain asset values.
+    Unspecified joints retain asset values. ``label`` and ``defaults_field`` name the config and its
+    default-position field in error messages.
     """
 
     def resolve(spec: Sequence[str]) -> list[str]:
-        return expand_name_spec(spec, robot.joint_tags, robot.dof_names, kind="joint")
+        return expand_name_spec(spec, config.joint_tags, config.dof_names, kind="joint")
 
     positions = expand_name_assignments(
-        robot.dof_pos_limits or {}, resolve, what="RobotConfig.dof_pos_limits", kind="DOF"
+        config.dof_pos_limits or {}, resolve, what=f"{label}.dof_pos_limits", kind="DOF"
     )
     for name, (lower, upper) in positions.items():
         if math.isnan(lower) or math.isnan(upper) or lower > upper or lower == math.inf or upper == -math.inf:
-            raise ValueError(f"RobotConfig.dof_pos_limits: DOF {name!r} has invalid range [{lower}, {upper}].")
+            raise ValueError(f"{label}.dof_pos_limits: DOF {name!r} has invalid range [{lower}, {upper}].")
 
-    defaults = robot.default_dof_positions()
+    defaults = config.default_dof_positions()
     for name, (lower, upper) in positions.items():
         default = defaults[name]
         if not lower <= default <= upper:
             raise ValueError(
-                "RobotConfig.init_state.default_joint_positions: "
+                f"{label}.{defaults_field}: "
                 f"DOF {name!r} default {default} is outside configured position range [{lower}, {upper}]."
             )
 
+    tables = {
+        "dof_vel_limits": config.dof_vel_limits,
+        "dof_effort_limits": config.dof_effort_limits,
+        "dof_armature": config.dof_armature,
+        "dof_joint_friction": config.dof_joint_friction,
+        "dof_damping": config.dof_damping,
+        "dof_stiffness": config.dof_stiffness,
+    }
     scalar_maps = []
-    for field in ("dof_vel_limits", "dof_effort_limits", "dof_armature", "dof_joint_friction"):
-        values = expand_name_assignments(getattr(robot, field) or {}, resolve, what=f"RobotConfig.{field}", kind="DOF")
+    for field, table in tables.items():
+        values = expand_name_assignments(table or {}, resolve, what=f"{label}.{field}", kind="DOF")
         for name, value in values.items():
-            finite_required = field in ("dof_armature", "dof_joint_friction")
+            finite_required = field not in ("dof_vel_limits", "dof_effort_limits")
             if math.isnan(value) or value < 0 or (finite_required and not math.isfinite(value)):
                 raise ValueError(
-                    f"RobotConfig.{field}: DOF {name!r} needs a nonnegative "
+                    f"{label}.{field}: DOF {name!r} needs a nonnegative "
                     f"{'finite ' if finite_required else ''}value, got {value}."
                 )
         scalar_maps.append(values)

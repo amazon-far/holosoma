@@ -27,6 +27,8 @@ def test_isaacsim_renderer_fills_the_head_remote_camera() -> None:
     assert rendered["exports_in_place"] and sent["imports_in_place"]
     torch.testing.assert_close(rendered["robot_root_states"], sent["robot_root_states"], atol=1e-4, rtol=0)
     torch.testing.assert_close(rendered["dof_pos"], sent["dof_pos"], atol=1e-4, rtol=0)
+    torch.testing.assert_close(rendered["object_dof_pos"], sent["object_dof_pos"], atol=1e-4, rtol=0)
+    assert not torch.equal(sent["object_dof_pos"], sent["first"]["object_dof_pos"])  # the lid moved
     # Isaac Sim's own kinematics poses every body where the head's does.
     assert rendered["body_names"] == sent["body_names"]
     torch.testing.assert_close(rendered["body_pos"], sent["body_pos"], atol=1e-4, rtol=0)

@@ -193,6 +193,16 @@ class RobotConfig:
     ``default_joint_positions`` keys, or
     algorithm configurations such as symmetry augmentation's two-joint ``#mirror_*`` tags."""
 
+    @property
+    def dof_damping(self) -> dict[str, float] | None:
+        """Robots take no passive joint damping; their joints are driven."""
+        return None
+
+    @property
+    def dof_stiffness(self) -> dict[str, float] | None:
+        """Robots take no passive joint springs; their joints are driven."""
+        return None
+
     @field_serializer("body_tags", "joint_tags")
     def _serialize_tags(self, tags: dict[str, set[str]]) -> dict[str, list[str]]:
         """Serialize set membership as sorted arrays for saved configurations."""

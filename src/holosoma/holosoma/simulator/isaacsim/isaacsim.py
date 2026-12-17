@@ -10,7 +10,8 @@ from typing import Any
 import pathlib
 import trimesh
 
-from holosoma.utils.robot_names import configure_robot_names
+from holosoma.utils.robot_names import configure_robot_names, validate_asset_names
+from holosoma.utils.robot_properties import resolve_dof_properties
 from holosoma.config_types.full_sim import FullSimConfig
 import isaaclab.sim as sim_utils
 import isaaclab.terrains as terrain_gen
@@ -18,7 +19,7 @@ import isaacsim.core.utils.stage as stage_utils
 import omni.log
 import torch
 from pxr import Usd
-from isaaclab.assets import Articulation
+from isaaclab.assets import Articulation, RigidObject
 from isaaclab.envs import ViewerCfg, mdp
 from isaaclab.managers import EventManager, SceneEntityCfg
 from isaaclab.managers import EventTermCfg as EventTerm
@@ -47,6 +48,7 @@ from holosoma.simulator.isaacsim.viewer_input import ViewerInputController
 from holosoma.simulator.isaacsim.isaaclab_viewpoint_camera_controller import ViewportCameraController
 from holosoma.simulator.isaacsim.isaacsim_articulation_cfg import (
     build_contact_sensor_cfg,
+    build_object_articulation_cfg,
     build_robot_articulation_cfg,
 )
 from holosoma.simulator.isaacsim.object_spawner import (
@@ -76,6 +78,27 @@ from holosoma.simulator.shared.virtual_gantry import (
 from holosoma.simulator.types import ActorNames, ActorIndices, EnvIds, ActorStates, ActorPoses
 
 
+def _write_position_limits(
+    articulation: Articulation,
+    joint_ids: list[int],
+    dof_names: list[str],
+    limits: dict[str, tuple[float, float]],
+    num_envs: int,
+) -> torch.Tensor:
+    """Write ``limits`` by DOF name over ``articulation``'s position limits of ``joint_ids`` (``dof_names`` order).
+
+    Returns the resulting ``[len(dof_names), 2]`` limits; nothing is written when ``limits`` is empty.
+    """
+    pos_limits = articulation.data.joint_pos_limits[0, joint_ids].clone()
+    for name, bounds in limits.items():
+        pos_limits[dof_names.index(name)] = torch.tensor(bounds, device=pos_limits.device)
+    if limits:
+        articulation.write_joint_position_limit_to_sim(
+            pos_limits.unsqueeze(0).expand(num_envs, -1, -1), joint_ids=joint_ids
+        )
+    return pos_limits
+
+
 class IsaacSim(BaseSimulator):
     def __init__(self, tyro_config: FullSimConfig, terrain_manager: TerrainManager, device: str, hooks: HookRegistry):
         super().__init__(tyro_config, terrain_manager, device, hooks)
@@ -89,6 +112,8 @@ class IsaacSim(BaseSimulator):
         # Names (prefixed {file}_{body}) of scene-file bodies spawned static (kinematic),
         # populated by _load_scene_files; read in _collect_spawned_actors to classify.
         self.scene_file_static_names: set[str] = set()
+        # Articulated objects by actor name, populated by _load_articulated_objects.
+        self.articulated_objects: dict[str, Articulation] = {}
         self.contact_readers: dict[str, IsaacContactReader] = {}
         self.contact_views: dict[str, ContactSensor] = {}
 
@@ -404,6 +429,8 @@ class IsaacSim(BaseSimulator):
         # Load individual rigid objects
         self._load_rigid_objects(self.scene_config)
 
+        self._load_articulated_objects(self.scene_config)
+
     def _load_scene_files(self, scene_config: SceneConfig) -> None:
         """Load multi-body scene files (1->N) by expanding each into per-body RigidObjects.
 
@@ -431,6 +458,17 @@ class IsaacSim(BaseSimulator):
                 obj_name, obj, self.get_supported_scene_formats(), scene_config.asset_root
             )
 
+    def _load_articulated_objects(self, scene_config: SceneConfig) -> None:
+        """Spawn each articulated object as its own Isaac Lab ``Articulation``."""
+        for name, obj in scene_config.articulated_objects.items():
+            cfg = build_object_articulation_cfg(name, obj, self.get_supported_scene_formats(), scene_config.asset_root)
+            self.articulated_objects[name] = self.scene.articulations[name] = Articulation(cfg)
+
+    @property
+    def object_handles(self) -> dict[str, RigidObject | Articulation]:
+        """Every non-robot actor's Isaac Lab handle by name: rigid objects, scene-file bodies, articulated objects."""
+        return {**self.scene.rigid_objects, **self.articulated_objects}
+
     def setup(self) -> None:
         self.sim_dt = 1.0 / self.simulator_config.sim.fps
 
@@ -441,6 +479,11 @@ class IsaacSim(BaseSimulator):
         """Resolve canonical robot names and map contact-sensor bodies into that order."""
 
         configure_robot_names(self, list(self._robot.joint_names), list(self._robot.body_names))
+        self._object_joint_ids: dict[str, list[int]] = {}
+        for name, obj in self.scene_config.articulated_objects.items():
+            articulation = self.articulated_objects[name]
+            validate_asset_names(obj.dof_names, list(articulation.joint_names), kind="joint", require_all=True)
+            self._object_joint_ids[name] = articulation.find_joints(obj.dof_names, preserve_order=True)[0]
 
         self._contact_to_robot_body_ids = torch.tensor(
             [self.contact_sensor.body_names.index(self.body_name_map[body_name]) for body_name in self.body_names],
@@ -453,6 +496,7 @@ class IsaacSim(BaseSimulator):
     ) -> tuple[InteractiveScene, Articulation]:
         self.num_envs = num_envs
         self._initialize_dof_limit_properties()
+        self._initialize_object_joints()
         # IsaacSim does NOT honor the passed env_origins: InteractiveScene clones the envs on its own
         # env_spacing grid (built in __init__), and every internal placement (robot/object poses,
         # terrain) uses self.scene.env_origins, not the argument. Storing the passed value here left
@@ -476,8 +520,6 @@ class IsaacSim(BaseSimulator):
         Configured position limits are written during environment creation, before either the task
         or direct-simulation API can start stepping.
         """
-        from holosoma.utils.robot_properties import resolve_dof_properties
-
         robot_config = self.robot_config
         overrides = resolve_dof_properties(robot_config)
         device = self.sim_device
@@ -488,13 +530,9 @@ class IsaacSim(BaseSimulator):
             self._dof_limit_properties = self.dof_pos_limits, self.dof_vel_limits, self.torque_limits
             return
 
-        pos_limits = self._robot.data.joint_pos_limits[0, self.dof_ids].clone()
-        for name, bounds in overrides.position.items():
-            pos_limits[robot_config.dof_names.index(name)] = torch.tensor(bounds, device=pos_limits.device)
-        if overrides.position:
-            self._robot.write_joint_position_limit_to_sim(
-                pos_limits.unsqueeze(0).expand(self.num_envs, -1, -1), joint_ids=self.dof_ids
-            )
+        pos_limits = _write_position_limits(
+            self._robot, self.dof_ids, robot_config.dof_names, overrides.position, self.num_envs
+        )
 
         # Explicit actuators clip at their own effort_limit, independently of effort_limit_sim.
         vel_limits = torch.full((self._robot.num_joints,), float("inf"), device=pos_limits.device)
@@ -508,6 +546,20 @@ class IsaacSim(BaseSimulator):
         self.dof_vel_limits = vel_limits[self.dof_ids].to(device=device, dtype=torch.float)
         self.torque_limits = effort_limits[self.dof_ids].to(device=device, dtype=torch.float)
         self._dof_limit_properties = self.dof_pos_limits, self.dof_vel_limits, self.torque_limits
+
+    def _initialize_object_joints(self) -> None:
+        """Write each articulated object's configured position limits, and start its joints and drive targets at the
+        defaults."""
+        for name, obj in self.scene_config.articulated_objects.items():
+            articulation, joint_ids = self.articulated_objects[name], self._object_joint_ids[name]
+            overrides = resolve_dof_properties(
+                obj, label=f"articulated_objects[{name!r}]", defaults_field="default_joint_positions"
+            )
+            _write_position_limits(articulation, joint_ids, obj.dof_names, overrides.position, self.num_envs)
+            defaults = torch.tensor(list(obj.default_dof_positions().values()), device=self.sim_device)
+            defaults = defaults.expand(self.num_envs, -1)
+            articulation.write_joint_state_to_sim(defaults, torch.zeros_like(defaults), joint_ids=joint_ids)
+            articulation.set_joint_position_target(defaults, joint_ids=joint_ids)
 
     def find_rigid_body_indice(self, body_name: str) -> int:
         """Return the canonical body-observation index; raise ``ValueError`` for an unknown name."""
@@ -527,15 +579,12 @@ class IsaacSim(BaseSimulator):
         robot_pose = torch.tensor(init_pose, device=self.sim_device, dtype=torch.float32).repeat(self.num_envs, 1)
         robot_pose[:, :3] += self.scene.env_origins
 
-        static_names = {
-            name for name, obj in self.scene_config.rigid_objects.items() if obj.fixed
-        } | self.scene_file_static_names
-        # scene.rigid_objects is a superset of scene_config.rigid_objects: it also holds
-        # scene-file (1->N) bodies, which have no standalone config. Map name -> config so each
-        # spawned body can look up its configured velocity (None for scene-file bodies; zero for
-        # fixed bodies, enforced by RigidObjectConfig).
-        cfg_by_name = dict(self.scene_config.rigid_objects)
-        names = list(self.scene.rigid_objects.keys())  # InteractiveScene always exposes this dict (empty if none)
+        static_names = self.scene_config.static_object_names(self.scene_file_static_names)
+        # The handles also hold scene-file (1->N) bodies, which have no standalone config. Map name ->
+        # config so each spawned body can look up its configured velocity (None for scene-file bodies;
+        # zero for fixed bodies, enforced by SceneObjectConfig).
+        cfg_by_name = self.scene_config.standalone_objects
+        names = list(self.object_handles)
         items = []
         if names:
             # Per-env world poses for every object, reshaped to [n, num_envs, 7] (rows are
@@ -568,7 +617,7 @@ class IsaacSim(BaseSimulator):
         self._state_adapter = IsaacSimStateAdapter(
             device=self.sim_device,
             object_registry=self.object_registry,
-            scene=self.scene,
+            objects=self.object_handles,
             robot=self._robot,
             state=self.state,
         )
@@ -653,10 +702,12 @@ class IsaacSim(BaseSimulator):
             source = root if env_ids is None else root[rows]
             self._robot.write_root_state_to_sim(fullstate_xyzw_to_wxyz(source), env_ids=env_ids)
 
-        def joint_writer(write: Callable[..., None]) -> Callable[[torch.Tensor, torch.Tensor], None]:
+        def joint_writer(
+            write: Callable[..., None], ids: torch.Tensor = joint_ids
+        ) -> Callable[[torch.Tensor, torch.Tensor], None]:
             def flush(rows: torch.Tensor, values: torch.Tensor) -> None:
                 env_ids = env_ids_for(rows)
-                write(values if env_ids is None else values[rows], joint_ids=joint_ids, env_ids=env_ids)
+                write(values if env_ids is None else values[rows], joint_ids=ids, env_ids=env_ids)
 
             return flush
 
@@ -682,10 +733,17 @@ class IsaacSim(BaseSimulator):
             stales=(DERIVED,),
         )
         object_names = self.object_state_names
-        object_handles = [self.scene.rigid_objects[name] for name in object_names]
+        handles_by_name = self.object_handles
+        object_handles = [handles_by_name[name] for name in object_names]
+        rigid_columns = [column for column, name in enumerate(object_names) if name in self.scene.rigid_objects]
+        rigid_handles = [object_handles[column] for column in rigid_columns]
+        articulated_columns = [
+            (column, name) for column, name in enumerate(object_names) if name in self.articulated_objects
+        ]
         static_columns = [column for column, name in enumerate(object_names) if name in static_names]
+        rigid_names = [object_names[column] for column in rigid_columns]
         free_columns = torch.tensor(
-            [column for column, name in enumerate(object_names) if name not in static_names],
+            [column for column, name in enumerate(rigid_names) if name not in static_names],
             device=self.sim_device,
             dtype=torch.long,
         )
@@ -698,16 +756,16 @@ class IsaacSim(BaseSimulator):
         batched: list[Any] = []  # [view, cached buffers], built on the first write
 
         def batched_object_view() -> list[Any]:
-            """One PhysX view over every object, object-major, and every cached buffer of their Isaac Lab data."""
+            """One PhysX view over every rigid object, object-major, and every cached buffer of their Isaac Lab data."""
             if batched:
                 return batched
-            paths = [path for handle in object_handles for path in handle.root_physx_view.prim_paths]
+            paths = [path for handle in rigid_handles for path in handle.root_physx_view.prim_paths]
             view = SimulationManager.get_physics_sim_view().create_rigid_body_view(paths)
-            one_body_each = all(handle.root_physx_view.count == self.num_envs for handle in object_handles)
+            one_body_each = all(handle.root_physx_view.count == self.num_envs for handle in rigid_handles)
             if not one_body_each or list(view.prim_paths) != paths:
                 raise RuntimeError("Batched object writes need one body per object per environment, in view order")
             buffers = []
-            for handle in object_handles:
+            for handle in rigid_handles:
                 cached = [value for value in vars(handle.data).values() if isinstance(value, TimestampedBuffer)]
                 if not cached:
                     raise RuntimeError(f"Isaac Lab data of {type(handle).__name__} has no cached buffers to refresh")
@@ -720,9 +778,14 @@ class IsaacSim(BaseSimulator):
                 return
             if static_columns and torch.any(states[rows][:, static_columns, 7:13] != 0):
                 raise ValueError("Cannot set nonzero root velocity for static actors.")
+            for column, name in articulated_columns:
+                self._state_adapter.write_object_states(name, states[rows, column], rows)
+            if not rigid_handles:
+                return
             view, buffers = batched_object_view()
-            flat = states.transpose(0, 1).reshape(-1, 13)  # PhysX applies only the rows in indices
-            indices = (torch.arange(len(object_handles), device=rows.device)[:, None] * self.num_envs + rows).flatten()
+            rigid_states = states[:, rigid_columns]
+            flat = rigid_states.transpose(0, 1).reshape(-1, 13)  # PhysX applies only the rows in indices
+            indices = (torch.arange(len(rigid_handles), device=rows.device)[:, None] * self.num_envs + rows).flatten()
             view.set_transforms(flat[:, :7].contiguous(), indices=indices)
             if free_columns.numel():
                 velocity_indices = (free_columns[:, None] * self.num_envs + rows).flatten()
@@ -738,6 +801,20 @@ class IsaacSim(BaseSimulator):
             stale_with=(STATE,),
             stales=(DERIVED,),
         )
+        for name, joint_ids_list in self._object_joint_ids.items():
+            articulation = self.articulated_objects[name]
+            object_joint_ids = torch.tensor(joint_ids_list, dtype=torch.long, device=self.sim_device)
+            for field, read_joints, write_joints in (
+                ("object_dof_pos", lambda a=articulation: a.data.joint_pos, articulation.write_joint_position_to_sim),
+                ("object_dof_vel", lambda a=articulation: a.data.joint_vel, articulation.write_joint_velocity_to_sim),
+            ):
+                self.state.register(
+                    f"{field}/{name}",
+                    Columns(read_joints, joint_ids_list),
+                    write=joint_writer(write_joints, object_joint_ids),
+                    stale_with=(STATE,),
+                    stales=(DERIVED,),
+                )
         self.state.register("contact_forces", self._robot_contact_forces, stale_with=(DERIVED,), stales=())
         body_sources = {
             "rigid_body_pos_w": lambda: data.body_pos_w,
@@ -828,8 +905,8 @@ class IsaacSim(BaseSimulator):
             self._wrench_id_cache: dict[tuple[str, tuple[int, ...]], tuple[list[int], torch.Tensor]] = {}
         for target in targets:
             # Robot: the articulation, holosoma body columns mapped to raw isaaclab ids.
-            # Object: its single-body RigidObject handle, body 0 (body_ids is ignored by IsaacLab).
-            handle = self._robot if target.is_robot else self.scene.rigid_objects[target.actor_name]
+            # Object: its RigidObject or articulated-object handle, body 0 (the root link).
+            handle = self._robot if target.is_robot else self.object_handles[target.actor_name]
             cols = target.write_cols
             key = (target.actor_name, tuple(cols))
             if key not in self._wrench_id_cache:
@@ -949,6 +1026,7 @@ class IsaacSim(BaseSimulator):
             env_ids = torch.arange(num_envs, device=self.sim_device)
 
         # Get base poses for each object (one per object)
+        handles = self.object_handles
         base_poses = []
         for obj_name in names:
             if obj_name == "robot":
@@ -956,15 +1034,14 @@ class IsaacSim(BaseSimulator):
                 init_pose = self.robot_config.init_state.root_state_list()[:7]
                 base_poses.append(torch.tensor(init_pose, device=self.sim_device, dtype=torch.float32))
 
-            elif obj_name in self.scene.rigid_objects:
-                # Get object pose from its rigid object (scene-file bodies included).
-                rigid_object = self.scene.rigid_objects[obj_name]
-                default_state = rigid_object.data.default_root_state[0]  # [13]
+            elif obj_name in handles:
+                # Get object pose from its handle (scene-file bodies and articulated objects included).
+                default_state = handles[obj_name].data.default_root_state[0]  # [13]
                 pose = default_state[[0, 1, 2, 4, 5, 6, 3]]  # [x,y,z,qx,qy,qz,qw] reorder from wxyz to xyzw
                 base_poses.append(pose)
 
             else:
-                available_objects = ["robot"] + list(self.scene.rigid_objects.keys())
+                available_objects = ["robot", *handles]
                 raise KeyError(f"Object '{obj_name}' not found. Available: {available_objects}")
 
         base_poses_tensor = torch.stack(base_poses)  # [n, 7], env-independent config pose
