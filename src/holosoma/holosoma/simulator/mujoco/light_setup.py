@@ -40,17 +40,24 @@ def _add_light(spec: mujoco.MjSpec, name: str, cfg: LightConfigBase) -> None:
     base = kelvin_to_rgb(cfg.color_temperature_k) if cfg.color_temperature_k is not None else cfg.color
     scale = 2.0**cfg.exposure
     diffuse = [float(c) * scale for c in base]
+    if not isinstance(cfg, (DistantLightConfig, SphereLightConfig)):
+        logger.warning(f"MuJoCo does not support light '{name}' ({type(cfg).__name__}); skipping")
+        return
     if isinstance(cfg, DistantLightConfig):
-        spec.worldbody.add_light(
+        light = spec.worldbody.add_light(
             dir=list(light_ray_direction(cfg.orientation)),
             diffuse=diffuse,
             type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL,
         )
-    elif isinstance(cfg, SphereLightConfig):
-        spec.worldbody.add_light(
+        if cfg.position is not None:
+            light.pos = list(cfg.position)
+    else:
+        light = spec.worldbody.add_light(
             pos=list(cfg.position),
             diffuse=diffuse,
             type=mujoco.mjtLightType.mjLIGHT_POINT,
         )
-    else:
-        logger.warning(f"MuJoCo does not support light '{name}' ({type(cfg).__name__}); skipping")
+    if cfg.ambient is not None:
+        light.ambient = list(cfg.ambient)
+    if cfg.specular is not None:
+        light.specular = list(cfg.specular)

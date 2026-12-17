@@ -137,6 +137,16 @@ class DistantLightConfig(LightConfigBase):
     orientation: UnitQuaternionWXYZTuple = field(default=(1.0, 0.0, 0.0, 0.0), metadata={"validate_default": True})
     """Orientation quaternion (w, x, y, z); rotates the default straight-down (-Z) ray direction."""
 
+    position: tuple[float, float, float] | None = None
+    """MuJoCo-only world position of the light, which centres its shadow map; Isaac Sim ignores it. None places it
+    at the origin."""
+
+    ambient: tuple[float, float, float] | None = None
+    """MuJoCo-only ambient RGB of the light; Isaac Sim ignores it. None keeps MuJoCo's default."""
+
+    specular: tuple[float, float, float] | None = None
+    """MuJoCo-only specular RGB of the light; Isaac Sim ignores it. None keeps MuJoCo's default."""
+
 
 @dataclass(frozen=True, config=_FORBID_EXTRA)
 class SphereLightConfig(LightConfigBase):
@@ -147,6 +157,12 @@ class SphereLightConfig(LightConfigBase):
 
     position: tuple[float, float, float] = (0.0, 0.0, 0.0)
     """World-frame position in metres."""
+
+    ambient: tuple[float, float, float] | None = None
+    """MuJoCo-only ambient RGB of the light; Isaac Sim ignores it. None keeps MuJoCo's default."""
+
+    specular: tuple[float, float, float] | None = None
+    """MuJoCo-only specular RGB of the light; Isaac Sim ignores it. None keeps MuJoCo's default."""
 
 
 @dataclass(frozen=True, config=_FORBID_EXTRA)
