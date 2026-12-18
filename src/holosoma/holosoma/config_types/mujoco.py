@@ -15,6 +15,7 @@ from tyro.constructors import PrimitiveConstructorSpec
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 Count = Annotated[int, Field(ge=0, strict=True)]
 SignedInt = Annotated[int, Field(ge=-2147483648, le=2147483647, strict=True)]
+LEGACY_EXTRA_OPTIONS = frozenset({"fricmix", "solmix"})
 
 
 def _validate_finite_vector(value: list[float]) -> list[float]:
@@ -82,6 +83,7 @@ class MujocoWarpConfig:
     """Use conditional CUDA graph nodes for solver loops; set before capture. None keeps MJWarp's default."""
     extras: ExtraSettings = field(default_factory=dict)
     """Advanced MJWarp Option fields or make_data inputs, using bare names; applied before capture.
+    MJWarp 4.1 accepts flag names for ``deterministic`` and ``warn_overflow``. Join names with ``|``.
     Upstream validation does not guarantee support throughout Holosoma."""
 
     @model_validator(mode="after")
@@ -110,8 +112,9 @@ class MujocoConfig:
     Other simulators ignore this block. Reconstruct the simulator to change it.
     """
 
-    integrator: Literal["euler", "rk4", "implicit", "implicitfast"] | None = None
-    """Native time integration method; None preserves the world setting. Both backends support all four."""
+    integrator: Literal["euler", "rk4", "implicit", "implicitfast", "discrete"] | None = None
+    """Native time integration method. None preserves the world setting.
+    Discrete integration requires the 4.1 stack on either backend."""
     solver: Literal["pgs", "cg", "newton"] | None = None
     """Constraint solver algorithm; MJWarp supports cg/newton. None preserves the world setting."""
     cone: Literal["pyramidal", "elliptic"] | None = None
@@ -129,13 +132,19 @@ class MujocoConfig:
     ls_tolerance: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
     """CG/Newton line-search stopping tolerance; zero disables early stopping. None preserves it."""
     noslip_iterations: Count | None = None
-    """Classic no-slip post-solver iterations; zero disables it. MJWarp supports only zero."""
+    """No-slip post-solver iterations; zero disables it. Some MJWarp revisions support only zero."""
     disableflags: tuple[str, ...] | None = None
     """Replace the disable mask with upstream names (e.g. contact); () clears it, None preserves it.
     Advanced flags may affect behavior Holosoma does not support."""
     enableflags: tuple[str, ...] | None = None
     """Replace the enable mask with upstream names; () clears it, None preserves it.
     Advanced flags may exceed Holosoma support; Warp rejects sleep because state resets cannot wake trees."""
+    fricmix: Literal["max", "geometric", "min"] | None = field(default=None, kw_only=True)
+    """Rule for combining friction at equal-priority contacts. Requires classic MuJoCo 4.1.
+    None preserves the world setting. MJWarp rejects explicit overrides and non-default values in the model XML."""
+    solmix: Literal["average", "series"] | None = field(default=None, kw_only=True)
+    """Rule for combining solver parameters at equal-priority contacts. Requires classic MuJoCo 4.1.
+    None preserves the world setting. MJWarp rejects explicit overrides and non-default values in the model XML."""
     warp: MujocoWarpConfig = field(default_factory=MujocoWarpConfig)
     """MJWarp-only allocation and execution settings; retained but unused when the backend is classic."""
     extra: ExtraSettings = field(default_factory=dict)
@@ -148,6 +157,9 @@ class MujocoConfig:
         for name in self.extra:
             if name == "timestep":
                 raise ValueError(f"extra.{name}: sim.fps owns timestep; set sim.fps instead")
+            # Accept saved values from extra when the corresponding named field is unset.
+            if name in LEGACY_EXTRA_OPTIONS and getattr(self, name) is None:
+                continue
             if name in self.__dataclass_fields__:
                 raise ValueError(f"extra.{name}: use the explicit {name} field")
         return self
@@ -180,7 +192,7 @@ class MujocoGeomPhysicsConfig:
     """Higher-priority geom supplies mixed contact parameters; equal priority uses native mixing.
     None preserves each geom's priority."""
     solmix: Finite | None = None
-    """Relative weight for equal-priority solver-parameter mixing; applied per geom. None preserves the asset."""
+    """Per-geom solver mixing for MuJoCo 3.x. MuJoCo 4.1 rejects non-null overrides during scene setup."""
     margin: Finite | None = None
     """Contact detection distance in metres; contacts activate below margin-gap. None preserves each geom's value."""
     gap: Finite | None = None

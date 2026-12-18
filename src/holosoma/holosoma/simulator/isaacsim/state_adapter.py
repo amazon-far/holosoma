@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
+from holosoma.simulator.shared.root_states import root_pose_changed
+
 from .state_utils import fullstate_wxyz_to_xyzw, fullstate_xyzw_to_wxyz
 
 if TYPE_CHECKING:
@@ -152,31 +154,52 @@ class IsaacSimStateAdapter:
             New states in xyzw format, shape [len(env_ids), 13]
         env_ids : torch.Tensor
             Environment IDs to update
+
+        Raises
+        ------
+        ValueError
+            If the object cannot be resolved or a static actor receives nonzero velocity.
         """
         obj_type = self._object_registry.get_object_type(obj_name)
 
         if obj_type == "robot":
             # Robot states are world-frame with env origins included, as robot_root_states serves them.
-            converted_states = fullstate_xyzw_to_wxyz(states)
-            self._robot.write_root_pose_to_sim(converted_states[:, :7], env_ids)
-            self._robot.write_root_velocity_to_sim(converted_states[:, 7:], env_ids)
+            self.write_robot_root_states(states, env_ids)
 
         elif obj_type in ("individual", "scene") and obj_name in self._scene.rigid_objects:
             # A scene rigid object — free (INDIVIDUAL) or static (SCENE). Every object,
             # including multi-body scene-file bodies, lives under its own name.
             rigid_object = self._scene.rigid_objects[obj_name]
-            converted_states = fullstate_xyzw_to_wxyz(states)
-            # For now, do NOT apply env origins as WBT does this itself. We need to update WBT first
-            # before uncommenting this.
-            # converted_states[:, 0:3] += self._scene.env_origins[env_ids]  # Apply environment origins
-            rigid_object.write_root_pose_to_sim(converted_states[:, :7], env_ids)
-            rigid_object.write_root_velocity_to_sim(converted_states[:, 7:], env_ids)
+            self._write_root_states(obj_name, rigid_object, states, env_ids)
 
         else:
             raise ValueError(f"Cannot resolve object '{obj_name}' (type '{obj_type}')")
 
         # Mark states as dirty for batch synchronization
         self.mark_dirty()
+
+    def write_robot_root_states(self, states: torch.Tensor, env_ids: torch.Tensor) -> None:
+        """Write ``[len(env_ids), 13]`` xyzw robot root states; the single robot root writer.
+
+        Floating base: pose and velocity go to the sim. Fixed base: nonzero velocity raises ValueError,
+        and the pose is written (a kinematic teleport) only when it differs from the robot's current
+        root pose; a zero-velocity same-pose write is a no-op. Does not mark the adapter dirty.
+        """
+        self._write_root_states("robot", self._robot, states, env_ids)
+
+    def _write_root_states(self, actor_name: str, actor: Any, states: torch.Tensor, env_ids: torch.Tensor) -> None:
+        """Write xyzw root states without marking the adapter dirty."""
+        fixed = self._object_registry.objects[self._object_registry.name_to_index[actor_name]].is_static
+        if fixed and torch.any(states[:, 7:13] != 0):
+            raise ValueError(f"Cannot set nonzero root velocity for static actor '{actor_name}'.")
+        states_wxyz = fullstate_xyzw_to_wxyz(states)
+        if fixed:
+            current = actor.data.root_state_w[env_ids, :7]
+            if root_pose_changed(states_wxyz[:, :7], current):
+                actor.write_root_pose_to_sim(states_wxyz[:, :7], env_ids)
+            return
+        actor.write_root_pose_to_sim(states_wxyz[:, :7], env_ids)
+        actor.write_root_velocity_to_sim(states_wxyz[:, 7:], env_ids)
 
     def is_dirty(self) -> bool:
         """Check if states have been modified and need synchronization.

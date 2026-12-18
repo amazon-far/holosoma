@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import importlib
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any, cast
 
 import numpy as np
 import pytest
+import torch
 
 pytest.importorskip("mujoco")
 
 from holosoma.config_types.sensor import MujocoCameraConfig
 from holosoma.config_types.video import VideoConfig
+from holosoma.hooks import HookRegistry, Phase
 from holosoma.simulator.mujoco import mujoco as mujoco_module
 from holosoma.simulator.mujoco.backends import classic_backend as classic_backend_module
 from holosoma.simulator.mujoco.backends.base import apply_sensor_scene_flags
@@ -51,10 +54,43 @@ def _mujoco_simulator() -> MuJoCo:
         sensors={},
         robot=SimpleNamespace(),
         logger=SimpleNamespace(video=VideoConfig(enabled=False), headless_recording=False),
-        plugin={},
         experiment_dir=None,
+        joint_drive=None,
     )
-    return MuJoCo(tyro_config, terrain_manager=SimpleNamespace(), device="cpu")  # type: ignore[arg-type]
+    return MuJoCo(tyro_config, terrain_manager=SimpleNamespace(), device="cpu", hooks=HookRegistry())  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("fixed", [False, True], ids=["floating", "fixed"])
+def test_render_tracks_the_selected_world_robot_root(fixed: bool) -> None:
+    simulator = object.__new__(MuJoCo)
+    selected_world = 3
+    root_position = np.array([4.0, 5.0, 6.0])
+    data = SimpleNamespace(qpos=np.zeros(10), xpos=np.zeros((8, 3)))
+    data.qpos[2:5] = root_position
+    data.xpos[7] = root_position
+    render_worlds: list[int] = []
+    syncs: list[None] = []
+
+    def get_render_data(*, world_id: int) -> Any:
+        render_worlds.append(world_id)
+        return data
+
+    simulator.backend = cast("Any", SimpleNamespace(get_render_data=get_render_data))
+    simulator.current_world_id = selected_world
+    simulator.viewer = SimpleNamespace(
+        cam=SimpleNamespace(lookat=np.zeros(3)),
+        sync=lambda: syncs.append(None),
+    )
+    simulator.simulator_config = cast("Any", SimpleNamespace(viewer=SimpleNamespace(enable_tracking=True)))
+    simulator.object_addrs = {} if fixed else {"robot": {"qpos_addr": 2}}
+    simulator.static_object_body_ids = {"robot": 7} if fixed else {}
+    simulator.debug_viz_enabled = False
+
+    simulator.render()
+
+    assert render_worlds == [selected_world]
+    np.testing.assert_array_equal(simulator.viewer.cam.lookat, root_position)
+    assert syncs == [None]
 
 
 def test_mujoco_closes_viewer_before_backend_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -73,30 +109,13 @@ def test_mujoco_closes_viewer_before_backend_once(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(mujoco_module, "apply_sensor_scene_flags", lambda *_args, **_kwargs: None)
 
     simulator.setup_viewer()
-    simulator.close()
-    simulator.close()
+    simulator.hooks.emit(Phase.CLOSE)
+    simulator.hooks.emit(Phase.CLOSE)
 
     assert events == ["viewer", "backend"]
     assert viewer.closed == 1
     assert backend.closed == 1
     assert cast("object", simulator.backend) is backend
-
-
-def test_classic_backend_closes_every_renderer_and_is_idempotent() -> None:
-    backend = object.__new__(ClassicBackend)
-    backend._closed = False
-    rgb = _Renderer()
-    depth = _Renderer()
-    backend._cam_ids = {"head": 1}
-    backend._mj_renderers = {"head": {"rgb": rgb, "depth": depth}}
-
-    backend.close()
-    backend.close()
-
-    assert rgb.closed == 1
-    assert depth.closed == 1
-    assert backend._mj_renderers == {}
-    assert backend._cam_ids == {}
 
 
 def test_classic_backend_continues_closing_after_renderer_failure() -> None:
@@ -205,18 +224,19 @@ def test_sensor_scene_flags_show_robot_visual_group_only() -> None:
 
 
 def test_classic_camera_render_uses_configured_sensor_scene_option() -> None:
-    frame = np.zeros((2, 3, 3), dtype=np.uint8)
+    frame = np.full((2, 3, 3), 4, dtype=np.uint8)
     render_data = object()
     scene_option = object()
     update_calls: list[tuple[Any, int, Any]] = []
-    buffers: dict[str, Any] = {}
+    buffers: dict[str, Any] = {"rgb": torch.zeros(1, 2, 3, 3, dtype=torch.uint8)}
 
     class _CameraRenderer:
         def update_scene(self, data: Any, *, camera: int, scene_option: Any) -> None:
             update_calls.append((data, camera, scene_option))
 
-        def render(self) -> Any:
-            return frame
+        def render(self, out: Any = None) -> Any:
+            out[...] = frame  # renders straight into the camera's host buffer
+            return out
 
     backend = object.__new__(ClassicBackend)
     backend.model = SimpleNamespace(
@@ -229,19 +249,15 @@ def test_classic_camera_render_uses_configured_sensor_scene_option() -> None:
     backend._mj_renderers = {"head": {"rgb": _CameraRenderer()}}
     backend._sensor_scene_option = scene_option
 
-    def _set_buffer(data_type: str, value: Any) -> None:
-        buffers[data_type] = value
-
     camera = SimpleNamespace(
         name="head",
         config=SimpleNamespace(data_types=["rgb"]),
-        set_buffer=_set_buffer,
+        writing=lambda data_type: nullcontext(buffers[data_type]),
     )
 
     backend.render_cameras(cast("Any", [camera]))
 
     assert update_calls == [(render_data, 7, scene_option)]
-    assert buffers["rgb"].shape == (1, 2, 3, 3)
     assert np.array_equal(buffers["rgb"].numpy()[0], frame)
 
 

@@ -10,6 +10,9 @@ from holosoma.utils.safe_torch_import import torch
 if TYPE_CHECKING:
     from holosoma.config_types.termination import TerminationTermCfg
 
+TIMEOUT_REASON = "timeout"
+"""Reason that labels episodes ending as timeouts (``TerminationTermCfg.is_timeout``)."""
+
 
 class TerminationTermBase(ABC):
     """Base class for stateful termination terms."""
@@ -23,5 +26,5 @@ class TerminationTermBase(ABC):
         """Reset internal state for specified environments."""
 
     @abstractmethod
-    def __call__(self, env: Any, **kwargs: Any) -> torch.Tensor:
-        """Evaluate termination condition."""
+    def __call__(self, env: Any, **kwargs: Any) -> torch.Tensor | dict[str, torch.Tensor]:
+        """Evaluate termination condition: a bool mask, or a dict from reason to bool mask."""

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +16,8 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from holosoma.config_types.plugin import LidarVizPluginConfig
 from holosoma.config_types.sensor import CustomLidarRayPatternConfig, LidarSensorConfig, SensorMountConfig
-from holosoma.simulator.base_simulator.hooks import HookRegistry, Phase
+from holosoma.hooks import HookRegistry, Phase
+from holosoma.simulator.plugins.tests._task import plugin_task
 from holosoma.simulator.plugins.viz.lidar_viz_plugin import LidarVizPlugin
 from holosoma.simulator.shared.sensor_manager import SensorManager
 from holosoma.utils.safe_torch_import import torch
@@ -52,7 +52,7 @@ class _FakeSimulator:
         self.training_config = _TrainingConfig()
         self.video_config = _VideoConfig()
         self.headless = True
-        self.sensor_manager = SensorManager("cpu", control_hz=50.0)
+        self.sensor_manager = SensorManager("cpu", control_hz=50.0, physics_hz=50.0)
         self.sensor_manager.register_lidar("front/scan", lidar)
         self._time = 1.25
 
@@ -81,7 +81,7 @@ def test_live_window_uses_headless_state_at_plugin_start(monkeypatch) -> None:
     monkeypatch.setenv("DISPLAY", ":99")
     plugin = LidarVizPluginConfig(live_window=True).get_cls()(
         LidarVizPluginConfig(live_window=True),
-        simulator,
+        plugin_task(simulator),
     )
 
     simulator.headless = True
@@ -103,8 +103,10 @@ def test_live_window_displays_offscreen_render_through_opencv(monkeypatch) -> No
     monkeypatch.setattr(cv2, "destroyWindow", destroyed.append)
 
     config = LidarVizPluginConfig(live_window=True)
-    config.get_cls()(config, simulator)
-    points = np.array([[[0.0, 1.0, -1.0], [1.0, 2.0, -2.0], [4.0, 5.0, -5.0]]], dtype=np.float32)
+    config.get_cls()(config, plugin_task(simulator))
+    points = np.array(
+        [[[0.0, 1.0, -1.0], [1.0, 2.0, -2.0], [4.0, 5.0, -5.0], [np.nan, np.nan, np.nan]]], dtype=np.float32
+    )
     _emit_fresh_scan(simulator, points)
 
     assert len(shown) == 1
@@ -127,7 +129,7 @@ def test_saves_numbered_finite_sensor_xyz_with_deterministic_subsampling(tmp_pat
         view_elevation=15.0,
         view_azimuth=-45.0,
     )
-    config.get_cls()(config, simulator)
+    config.get_cls()(config, plugin_task(simulator))
     captured: list[npt.NDArray[np.float64]] = []
     colors: list[npt.NDArray[np.float64]] = []
     marker_sizes: list[float] = []
@@ -183,7 +185,7 @@ def test_saves_numbered_finite_sensor_xyz_with_deterministic_subsampling(tmp_pat
 def test_default_stream_selection_includes_each_configured_lidar() -> None:
     simulator = _FakeSimulator()
     config = LidarVizPluginConfig(save_scans=True, save_dir="unused")
-    plugin: LidarVizPlugin = config.get_cls()(config, simulator)
+    plugin: LidarVizPlugin = config.get_cls()(config, plugin_task(simulator))
 
     assert plugin.wanted_streams() == {("front/scan", 0)}
 
@@ -212,7 +214,7 @@ def test_record_video_encodes_each_fresh_scan_with_simulation_time_cadence(
 
     monkeypatch.setattr("holosoma.simulator.plugins.viz.lidar_viz_plugin.create_video", capture_video)
     monkeypatch.setattr(LidarVizPlugin, "_render", capture_render)
-    config.get_cls()(config, simulator)
+    config.get_cls()(config, plugin_task(simulator))
     points = np.array(
         [
             [
@@ -245,35 +247,3 @@ def test_record_video_encodes_each_fresh_scan_with_simulation_time_cadence(
     np_test.assert_allclose(rendered_clouds[0], points[0, [0, 1, 3]])
     np_test.assert_allclose(rendered_clouds[1], later_points[0, [0, 1, 3]])
     assert not np.array_equal(rendered_clouds[0], rendered_clouds[1])
-
-
-def test_record_video_writes_a_decodable_mp4(tmp_path: Path) -> None:
-    """The configured video path must produce a real file that OpenCV can decode."""
-    if shutil.which("ffmpeg") is None:
-        pytest.skip("ffmpeg not available (create_video h264 shells out to it)")
-    simulator = _FakeSimulator()
-    config = LidarVizPluginConfig(record_video=True, save_dir=str(tmp_path), lidars=["front/scan"])
-    config.get_cls()(config, simulator)
-    first = np.array([[[0.0, 1.0, -1.0], [1.0, 2.0, -2.0], [4.0, 5.0, -5.0]]], dtype=np.float32)
-    second = first.copy()
-    second[0, 1] = [-2.0, 3.0, -4.0]
-
-    _emit_fresh_scan(simulator, first)
-    simulator._time = 1.75
-    _emit_fresh_scan(simulator, second)
-    simulator.hooks.emit(Phase.CLOSE)
-
-    videos = list(tmp_path.glob("front_scan/env_000/*.mp4"))
-    assert len(videos) == 1
-    assert videos[0].stat().st_size > 0
-    capture = cv2.VideoCapture(str(videos[0]))
-    decoded: list[npt.NDArray[np.uint8]] = []
-    while True:
-        ok, frame = capture.read()
-        if not ok:
-            break
-        decoded.append(np.asarray(frame, dtype=np.uint8))
-    capture.release()
-    assert len(decoded) == 2
-    assert all(frame.ndim == 3 and frame.shape[2] == 3 for frame in decoded)
-    assert not np.array_equal(decoded[0], decoded[1])

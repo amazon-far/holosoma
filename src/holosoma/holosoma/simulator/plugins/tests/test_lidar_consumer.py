@@ -8,8 +8,9 @@ from typing import Any, cast
 import pytest
 
 from holosoma.config_types.sensor import GridLidarRayPatternConfig, LidarSensorConfig, SensorMountConfig
-from holosoma.simulator.base_simulator.hooks import HookRegistry, Phase
+from holosoma.hooks import HookRegistry, Phase
 from holosoma.simulator.plugins.lidar_consumer import LidarConsumerPlugin, LidarStreamKey, PointCloudPacket
+from holosoma.simulator.plugins.tests._task import plugin_task
 from holosoma.simulator.shared.sensor_manager import SensorManager
 from holosoma.utils.safe_torch_import import torch
 
@@ -32,7 +33,7 @@ class _FakeSimulator:
         self.sensor_render_hook = self.hooks.add(Phase.FRAME_END, lambda: None, name="sensors.render")
         self.sensor_config = {"lidar": lidar}
         self.training_config = _TrainingConfig(num_envs)
-        self.sensor_manager = SensorManager("cpu", control_hz=50.0)
+        self.sensor_manager = SensorManager("cpu", control_hz=50.0, physics_hz=50.0, num_envs=num_envs)
         self.sensor_manager.register_lidar("lidar", lidar)
         self._time = 1.25
 
@@ -63,7 +64,7 @@ class _Consumer(LidarConsumerPlugin):
         self.stopped = False
         self.stop_count = 0
         self.batches: list[dict[LidarStreamKey, PointCloudPacket]] = []
-        super().__init__(cast("Any", None), cast("Any", simulator))
+        super().__init__(cast("Any", None), plugin_task(simulator))
 
     def wanted_streams(self) -> set[LidarStreamKey]:
         return self._streams

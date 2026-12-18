@@ -34,6 +34,13 @@ target_link_libraries(holosoma_backend_tests PRIVATE holosoma_cpp_core GTest::gt
 target_compile_definitions(holosoma_backend_tests PRIVATE HOLOSOMA_LIVE_FIXTURE_DIR="${LIVE_FIXTURES}")
 set_target_properties(holosoma_backend_tests PROPERTIES BUILD_RPATH "${ONNXRuntime_LIBRARY_DIR}")
 gtest_discover_tests(holosoma_backend_tests DISCOVERY_TIMEOUT 60)
+if(HOLOSOMA_TENSORRT_ENABLED)
+  # NVIDIA_TF32_OVERRIDE is read at process start, so the shared-cache check needs separate processes.
+  add_test(NAME TrtCache.EachTf32SettingBuildsItsOwnEngine
+    COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/trt_cache_precision_check.py"
+            "$<TARGET_FILE:holosoma_backend_tests>" "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(TrtCache.EachTf32SettingBuildsItsOwnEngine PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
+endif()
 
 add_executable(holosoma_api_tests test_api.cpp)
 add_dependencies(holosoma_api_tests holosoma_live_fixtures)
@@ -42,6 +49,20 @@ target_compile_definitions(holosoma_api_tests PRIVATE
   HOLOSOMA_LIVE_FIXTURE_DIR="${LIVE_FIXTURES}"
   HOLOSOMA_TEST_PRESET_DIR="${HOLOSOMA_PRESET_DIR}")
 gtest_discover_tests(holosoma_api_tests DISCOVERY_TIMEOUT 60)
+
+# Holosoma tracker contracts: their stub models go next to the live fixtures they are compared with.
+add_custom_command(OUTPUT "${LIVE_FIXTURES}/tracker-stamp"
+  COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gen_tracker_stub_models.py" --output-dir "${LIVE_FIXTURES}"
+  COMMAND ${CMAKE_COMMAND} -E touch "${LIVE_FIXTURES}/tracker-stamp"
+  DEPENDS gen_tracker_stub_models.py gen_live_stub_models.py)
+add_custom_target(holosoma_tracker_fixtures DEPENDS "${LIVE_FIXTURES}/tracker-stamp")
+add_executable(holosoma_tracker_tests test_tracker_policy.cpp)
+add_dependencies(holosoma_tracker_tests holosoma_live_fixtures holosoma_tracker_fixtures)
+target_link_libraries(holosoma_tracker_tests PRIVATE holosoma_cpp_core ${HOLOSOMA_YAML_TARGET} GTest::gtest_main)
+target_compile_definitions(holosoma_tracker_tests PRIVATE
+  HOLOSOMA_LIVE_FIXTURE_DIR="${LIVE_FIXTURES}"
+  HOLOSOMA_TEST_PRESET_DIR="${HOLOSOMA_PRESET_DIR}")
+gtest_discover_tests(holosoma_tracker_tests DISCOVERY_TIMEOUT 60)
 
 set(CONTEXTUAL_FIXTURES "${CMAKE_CURRENT_BINARY_DIR}/contextual-fixtures")
 add_custom_command(OUTPUT "${CONTEXTUAL_FIXTURES}/stamp"

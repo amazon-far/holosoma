@@ -21,7 +21,6 @@ if sys.path and sys.path[0].endswith("tests/simulators"):
 
 from holosoma.config_values import experiment
 from holosoma.config_values.simulator import SIMULATOR_REGISTRY
-from holosoma.envs.wbt.wbt_manager import WholeBodyTrackingManager
 from holosoma.managers.command.terms.wbt import MotionCommand
 from holosoma.utils.safe_torch_import import torch
 from tests.simulators._sim_harness import run_and_hard_exit
@@ -43,14 +42,13 @@ def main() -> int:
     )
 
     failures: list[str] = []
-    with tyro_config.create_task() as task:
-        env = cast("WholeBodyTrackingManager", task)
+    with tyro_config.create_task() as env:
         motion = cast("MotionCommand", env.command_manager.get_state("motion_command"))
         env.reset_envs_idx()
         if not bool(motion.body_pos_relative_w.abs().amax() > 0.0):
             failures.append("the reset left the tracked-body targets at zero")
 
-        actions = torch.zeros(NUM_ENVS, tyro_config.robot.actions_dim, device=env.device)
+        actions = torch.zeros(NUM_ENVS, len(tyro_config.robot.dof_names), device=env.device)
         _, _, dones, _ = env.step({"actions": actions})
         ended = int(dones.sum())
         if ended:

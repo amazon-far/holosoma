@@ -4,9 +4,10 @@ import dataclasses
 import datetime
 import json
 from contextlib import AbstractContextManager
-from typing import TYPE_CHECKING, Annotated, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Protocol, cast, runtime_checkable
 
 import yaml
+from pydantic import model_validator
 from pydantic.dataclasses import dataclass
 
 import holosoma.config_values.action
@@ -25,7 +26,7 @@ import holosoma.config_values.simulator
 import holosoma.config_values.termination
 import holosoma.config_values.terrain
 from holosoma.config_types.action import ActionManagerCfg
-from holosoma.config_types.algo import AlgoConfig
+from holosoma.config_types.algo import AlgoConfig, JointSymmetryConfig
 from holosoma.config_types.command import CommandManagerCfg
 from holosoma.config_types.curriculum import CurriculumManagerCfg
 from holosoma.config_types.logger import LoggerConfig
@@ -44,9 +45,20 @@ from holosoma.utils.config_registry import UseRegistry
 if TYPE_CHECKING:
     from holosoma.envs.policy_task import PolicyTask
 
+CONFIG_CLASS_KEY = "__config_class__"
+"""Saved-config key holding the experiment config's class path, so reloading restores subclasses."""
+
 
 def now_timestamp() -> str:
     return datetime.datetime.now(tz=datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
+
+
+@runtime_checkable
+class SupportsJointSymmetry(Protocol):
+    """Algorithm configuration that declares joint symmetry."""
+
+    use_symmetry: bool
+    symmetry: JointSymmetryConfig
 
 
 @dataclass(frozen=True)
@@ -101,6 +113,10 @@ class TrainingConfig:
     export_onnx: bool = True
     """Export policy as ONNX model."""
 
+    dr_seed_per_rank: bool = False
+    """Key domain randomization on the process seed (``seed`` plus the global rank) instead of ``seed``, so ranks draw
+    different randomizations for the same environment index."""
+
 
 @dataclass(frozen=True)
 class EvalOverridesConfig:
@@ -118,7 +134,12 @@ class EvalOverridesConfig:
 class ExperimentConfig:
     """Top-level experiment configuration used by the Tyro CLI."""
 
-    env_class: str = "holosoma.envs.locomotion.locomotion_manager.LeggedRobotLocomotionManager"
+    env_class: str = "holosoma.envs.policy_task.PolicyTask"
+
+    # type[Any]: holosoma.config_types.env imports this module, so EnvConfig can't be named here.
+    env_config_class: ClassVar[type[Any] | None] = None
+    """EnvConfig subclass to build for the task, or None for EnvConfig. Fields it adds are filled from the
+    experiment fields of the same name."""
 
     device: str | None = None
     """Device for the task. None (the default) resolves from the simulator backend and process
@@ -144,7 +165,7 @@ class ExperimentConfig:
     )
     # Plugins, declared per-key as ``plugin.<key>:<variant>`` (resolved from PLUGIN_REGISTRY),
     # optionally with per-key field overrides. Includes the camera-frame egress sinks (ROS2 publish,
-    # viz window, video record) and any custom plugin. Installed after simulator setup.
+    # viz window, video record) and any custom plugin. Built by the task at the end of its setup.
     plugin: dict[str, Annotated[PluginConfig, UseRegistry(holosoma.config_values.plugin.PLUGIN_REGISTRY)]] = (
         dataclasses.field(default_factory=dict)
     )
@@ -178,6 +199,41 @@ class ExperimentConfig:
     nightly: NightlyConfig | None = None
 
     eval_overrides: EvalOverridesConfig = EvalOverridesConfig()
+
+    @model_validator(mode="after")
+    def _validate_robot_references(self) -> ExperimentConfig:
+        """Resolve action-controller gains and symmetry selections against the selected robot.
+
+        These checks run at config time so invalid joint names or tags fail before a simulator starts.
+        """
+        if self.action is not None:
+            for term_name, term in self.action.terms.items():
+                if term.controller is None:
+                    continue
+                try:
+                    term.controller.resolve_gains(self.robot)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"action term {term_name!r} controller does not resolve against the robot: {exc}"
+                    ) from exc
+
+        algo_config = self.algo.config
+        if not getattr(algo_config, "use_symmetry", False):
+            return self
+        if not isinstance(algo_config, SupportsJointSymmetry):
+            raise ValueError("algo.config.use_symmetry=True requires algo.config.symmetry.")
+        symmetry = algo_config.symmetry
+
+        robot_type = self.robot.asset.robot_type
+        hint = "Declare the joint tags on the robot, override algo.config.symmetry, or set use_symmetry=False."
+        try:
+            symmetry.resolve(self.robot.joint_tags, self.robot.dof_names, what="algo.config.symmetry")
+        except ValueError as exc:
+            raise ValueError(
+                f"algo.config.use_symmetry=True but algo.config.symmetry does not resolve against robot "
+                f"'{robot_type}': {exc}. {hint}"
+            ) from exc
+        return self
 
     def get_nightly_config(self) -> ExperimentConfig:
         if self.nightly is None:
@@ -246,4 +302,12 @@ class ExperimentConfig:
         """Return a JSON-friendly representation of the config."""
         # Directly using yaml.safe_dump does not handle string enums properly,
         # so round-trip through JSON to coerce typing objects into primitives.
-        return cast("dict[str, Any]", json.loads(json.dumps(dataclasses.asdict(self))))
+        data = {**dataclasses.asdict(self), CONFIG_CLASS_KEY: f"{type(self).__module__}.{type(self).__qualname__}"}
+        return cast("dict[str, Any]", json.loads(json.dumps(data, default=_serialize_set)))
+
+
+def _serialize_set(value: Any) -> list[Any]:
+    """Encode tag sets as sorted arrays while retaining strict errors for unsupported values."""
+    if isinstance(value, (set, frozenset)):
+        return sorted(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")

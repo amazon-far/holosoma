@@ -1,10 +1,10 @@
-"""Isaac Sim mounted camera and LiDAR sensor setup.
+"""Isaac Sim camera, LiDAR, and contact sensor setup.
 
 RTX cameras are ``TiledCamera`` sensors created before ``clone_environments`` as children of their
 mount bodies, so the USD transform hierarchy makes them follow those bodies across cloned envs.
 Ray-cast cameras register native scene mesh views and render through the bespoke Warp kernel.
 These module-level functions take the simulator (the ``fields.py`` / MuJoCo
-shared sensor setup convention) and drive that pipeline — prim-path resolution, the FOV->aperture
+shared sensor setup convention) and drive that pipeline — prim-path resolution, the intrinsics->aperture
 pinhole cfg, per-env creation, ``SensorManager`` registration, and the per-control-step render
 read-out. The per-camera ``TiledCamera`` map lives on the simulator as ``sim.tiled_cameras``,
 written before clone and read at render.
@@ -31,12 +31,14 @@ from isaaclab.utils.math import quat_apply
 from holosoma.config_types.frequency import resolve_decimation
 from holosoma.config_types.sensor import (
     CameraSensorConfig,
+    ContactSensorConfig,
     IsaacSimLidarConfig,
     LidarBodyFilterConfig,
     LidarSensorConfig,
     is_isaacsim_raycast_camera,
 )
 from holosoma.simulator.isaacsim.camera_projection import camera_spawn_cfg_for
+from holosoma.simulator.isaacsim.contact_setup import build_contacts, register_contacts
 from holosoma.simulator.isaacsim.raycast_targets import (
     TERRAIN_PRIM_PATH,
     RobotMeshPoses,
@@ -57,11 +59,11 @@ from holosoma.simulator.shared.raycast_depth_camera import RayCastDepthCamera, R
 if TYPE_CHECKING:
     from holosoma.config_types.sensor import LidarRayPatternConfig, SensorMountConfig
     from holosoma.simulator.isaacsim.isaacsim import IsaacSim
-    from holosoma.simulator.shared.sensor_manager import CameraRecord
+    from holosoma.simulator.shared.sensor_manager import CameraRecord, LidarRecord
 
 
 def build_cameras(sim: IsaacSim) -> None:
-    """Build an RTX camera or a native ray-cast geometry view before environment cloning.
+    """Build an RTX camera or a native ray-cast geometry view per local camera before environment cloning.
 
     The camera optical convention is OpenGL (-Z forward, +Y up), the same frame holosoma uses,
     so the mount offset passes through with ``convention="opengl"`` and no extra rotation.
@@ -70,6 +72,8 @@ def build_cameras(sim: IsaacSim) -> None:
     """
     sim.tiled_cameras = {}
     for cam_name, cam in sim.sensor_config.items():
+        if isinstance(cam, CameraSensorConfig) and cam.remote:
+            continue
         if is_isaacsim_raycast_camera(cam):
             from isaaclab.sensors import MultiMeshRayCasterCfg
 
@@ -132,10 +136,11 @@ def register_cameras(sim: IsaacSim, manager: SensorManager) -> None:
         if not isinstance(config, CameraSensorConfig):
             continue
         record = manager.register_camera(name, config)
+        if config.remote:
+            continue
         if is_isaacsim_raycast_camera(config):
             scene = cast(RaycastScene, sim.scene.sensors[name])
             sim.raycast_cameras[name] = RayCastDepthCamera(sim, config, scene)
-            record.rerender = partial(sim.raycast_cameras[name].render, record)
             record.write_mount_pose = sim.raycast_cameras[name].write_mount_pose
             continue
         record.write_mount_pose = partial(_write_camera_mount_pose, sim, name)
@@ -175,57 +180,67 @@ def sync_camera_fabric_transforms(
     wrist camera); which cameras are hit is not explained. The USD offset stays correct, so it is
     copied back into Fabric for every camera.
     """
+    if not sim.tiled_cameras:
+        return
+    cameras = sim.tiled_cameras.values() if camera_name is None else [sim.tiled_cameras[camera_name]]
+    prims: list[Any] = []
+    for camera in cameras:
+        # Use the initialized view's cached ordering, matching set_local_poses' env indices.
+        view_prims = camera._view._prims
+        prims += view_prims if env_ids is None else [view_prims[i] for i in env_ids.tolist()]
+    copy_local_transforms_to_fabric(sim, prims)
+
+
+def copy_local_transforms_to_fabric(sim: IsaacSim, prims: list[Any]) -> None:
+    """Copy each prim's authored USD local transform into Fabric and recompute Fabric world transforms."""
     import carb
     import usdrt
     from pxr import Usd, UsdGeom
     from usdrt import Rt
 
-    # Isaac Lab's views keep camera poses in USD without Fabric or on a CPU device; the USD offset is
-    # then what renders, and there is no Fabric transform to correct.
-    if (
-        not sim.tiled_cameras
-        or sim.sim_device == "cpu"
-        or not carb.settings.get_settings().get("/physics/fabricEnabled")
-    ):
+    # Isaac Lab keeps poses in USD without Fabric or on a CPU device; there is then no Fabric transform.
+    if sim.sim_device == "cpu" or not carb.settings.get_settings().get("/physics/fabricEnabled"):
         return
     fabric_stage = usdrt.Usd.Stage.Attach(sim_utils.get_current_stage_id())
-    cameras = sim.tiled_cameras.values() if camera_name is None else [sim.tiled_cameras[camera_name]]
-    for camera in cameras:
-        # Use the initialized view's cached ordering, matching set_local_poses' env indices.
-        prims = camera._view._prims
-        if env_ids is not None:
-            prims = [prims[i] for i in env_ids.tolist()]
-        for prim in prims:
-            local = UsdGeom.Xformable(prim).GetLocalTransformation(Usd.TimeCode.Default())
-            fabric_prim = Rt.Xformable(fabric_stage.GetPrimAtPath(str(prim.GetPath())))
-            fabric_prim.GetFabricHierarchyLocalMatrixAttr().Set(
-                usdrt.Gf.Matrix4d(*(local[row][col] for row in range(4) for col in range(4)))
-            )
+    for prim in prims:
+        local = UsdGeom.Xformable(prim).GetLocalTransformation(Usd.TimeCode.Default())
+        fabric_prim = Rt.Xformable(fabric_stage.GetPrimAtPath(str(prim.GetPath())))
+        fabric_prim.GetFabricHierarchyLocalMatrixAttr().Set(
+            usdrt.Gf.Matrix4d(*(local[row][col] for row in range(4) for col in range(4)))
+        )
     usdrt.hierarchy.IFabricHierarchy().get_fabric_hierarchy(
         fabric_stage.GetFabricId(), fabric_stage.GetStageIdAsStageId()
     ).update_world_xforms()
 
 
-def render_cameras(sim: IsaacSim, due: list[CameraRecord]) -> None:
+def render_cameras(sim: IsaacSim, due: list[CameraRecord], env_ids: torch.Tensor | None = None) -> None:
     """Cache each due camera's frame into its buffer: ray-cast cameras cast here, TiledCameras are read out.
 
     TiledCamera output comes from the render ``render_sensors`` just ran; drops alpha, and writes a
-    ``[N,H,W,3]`` uint8 (rgb) / ``[N,H,W,1]`` float32 (depth) frame."""
+    ``[N,H,W,3]`` uint8 (rgb) / ``[N,H,W,1]`` float32 (depth) frame, or only its ``env_ids`` rows."""
     for camera_record in due:
         if camera_record.name in sim.raycast_cameras:
-            sim.raycast_cameras[camera_record.name].render(camera_record)
+            sim.raycast_cameras[camera_record.name].render(camera_record, env_ids)
             continue
         out = sim.tiled_cameras[camera_record.name].data.output
         if "rgb" in camera_record.config.data_types:
-            rgb = out["rgb"][..., :3]  # [N,H,W,3], drop alpha
-            if rgb.dtype != torch.uint8:
-                rgb = rgb.clamp(0, 255).to(torch.uint8)
-            camera_record.set_buffer("rgb", rgb)
+            with camera_record.writing("rgb", env_ids) as rgb:  # [N,H,W,3], drop alpha
+                native = out["rgb"][..., :3]
+                frame = native if native.dtype == torch.uint8 else native.clamp(0, 255)
+                if env_ids is None:
+                    rgb.copy_(frame)
+                else:
+                    rgb[env_ids] = frame[env_ids].to(torch.uint8)
         if "depth" in camera_record.config.data_types:
-            # distance_to_image_plane is float32 meters, image-plane. Ensure a trailing channel
-            # dim; CameraRecord applies the configured cross-backend no-return convention.
-            depth = out["distance_to_image_plane"].to(torch.float32)
-            camera_record.set_buffer("depth", depth if depth.ndim == 4 else depth.unsqueeze(-1))
+            # distance_to_image_plane is float32 meters, image-plane; CameraRecord applies the configured
+            # cross-backend no-return convention in place.
+            with camera_record.writing("depth", env_ids) as depth:  # [N,H,W,1]
+                native = out["distance_to_image_plane"]
+                frame = native if native.ndim == 4 else native.unsqueeze(-1)
+                if env_ids is None:
+                    depth.copy_(frame)
+                else:
+                    depth[env_ids] = frame[env_ids].to(depth.dtype)
 
 
 def _pattern(
@@ -694,22 +709,29 @@ def _app_updates_without_physics() -> Iterator[None]:
         settings.set_bool("/app/player/playSimulations", previous)
 
 
-def render_lidars(sim: IsaacSim) -> None:
-    for lidar_record in sim.sensor_manager.collect_lidars_due():
+def render_lidars(sim: IsaacSim, due: list[LidarRecord], env_ids: torch.Tensor | None = None) -> None:
+    """Scan the ``due`` LiDARs, writing only the ``env_ids`` rows when given."""
+    for lidar_record in due:
         pattern = lidar_record.pattern_at(sim.time())
         sensor = sim.scene.sensors.get(lidar_record.name)
         if not isinstance(sensor, MutableMultiMeshRayCaster):
             raise TypeError(f"LiDAR '{lidar_record.name}' has no mutable MultiMeshRayCaster.")
         sensor.set_ray_directions(pattern.directions)
         with _app_updates_without_physics():
-            native = sensor.data
-        distances = torch.linalg.vector_norm(native.ray_hits_w - sensor.ray_starts_w, dim=-1)
-        finalize_lidar_returns(lidar_record, pattern.directions, distances)
+            if env_ids is None:
+                hits, starts = sensor.data.ray_hits_w, sensor.ray_starts_w
+            else:
+                ids = env_ids.to(sensor.ray_starts_w.device)
+                sensor._update_buffers_impl(ids)
+                hits, starts = sensor._data.ray_hits_w[ids], sensor.ray_starts_w[ids]
+        distances = torch.linalg.vector_norm(hits - starts, dim=-1)
+        finalize_lidar_returns(lidar_record, pattern.directions, distances, env_ids=env_ids)
 
 
 def build_sensors(sim: IsaacSim) -> None:
     """Build native sensors before environment cloning."""
     has_lidar = any(isinstance(config, LidarSensorConfig) for config in sim.sensor_config.values())
+    has_contact = any(isinstance(config, ContactSensorConfig) for config in sim.sensor_config.values())
     has_raycast_camera = any(is_isaacsim_raycast_camera(config) for config in sim.sensor_config.values())
     has_rtx_camera_on_robot = any(
         isinstance(config, CameraSensorConfig)
@@ -717,11 +739,12 @@ def build_sensors(sim: IsaacSim) -> None:
         and config.mount.target_kind == "robot_link"
         for config in sim.sensor_config.values()
     )
-    if has_lidar or has_raycast_camera or has_rtx_camera_on_robot:
+    if has_lidar or has_raycast_camera or has_rtx_camera_on_robot or has_contact:
         # IsaacLab cannot author children or resolve exact targets through instance proxies.
         set_instanceable(get_current_stage(), "/World/envs/env_0/Robot", False)
     build_cameras(sim)
     build_lidars(sim)
+    build_contacts(sim)
 
 
 def create_sensors(sim: IsaacSim) -> None:
@@ -737,13 +760,33 @@ def initialize_sensors(sim: IsaacSim) -> None:
     """Bind depth renderers once scene assets, body indices and native sensors are initialized."""
     for camera in sim.raycast_cameras.values():
         camera.initialize()
+    register_contacts(sim)
 
 
-def render_sensors(sim: IsaacSim) -> None:
-    """Render if a camera is due or video is recording, then capture the sensors due this control step."""
-    due = sim.sensor_manager.collect_due()
-    recording = sim.video_recorder is not None and sim.video_recorder.is_recording
-    if any(record.name in sim.tiled_cameras for record in due) or recording:
-        sim.render_for_sensors()
-    render_cameras(sim, due)
-    render_lidars(sim)
+def render_sensors(sim: IsaacSim, env_ids: torch.Tensor | None = None, num_renders: int | None = None) -> None:
+    """Render if a local camera is due or video is recording, then capture the sensors due this control step.
+
+    With ``num_renders``, every sensor is captured instead, RTX cameras after that many renders and
+    ray-cast cameras and LiDARs with one cast. Only the ``env_ids`` rows are written when given;
+    ``num_renders=0`` or an empty ``env_ids`` renders nothing. Remote cameras are filled by their renderer."""
+    if num_renders == 0 or (env_ids is not None and env_ids.numel() == 0):
+        return
+    manager = sim.sensor_manager
+    # A forced render takes every sensor; only the per-step render advances update cadence.
+    cameras = manager.cameras if num_renders is not None else manager.collect_due()
+    lidars = manager.lidars if num_renders is not None else manager.collect_lidars_due()
+    local = [record for record in cameras if not record.config.remote]
+    tiled = [record for record in local if record.name in sim.tiled_cameras]
+    if num_renders is None:
+        recording = sim.video_recorder is not None and sim.video_recorder.is_recording
+        if tiled or recording:
+            sim.render_for_sensors()
+    elif tiled:
+        # render_for_sensors would skip when the physics step has not advanced since its last render.
+        for _ in range(num_renders):
+            sim._render_frame()
+        for record in tiled:
+            outdated = sim.tiled_cameras[record.name]._is_outdated
+            outdated[slice(None) if env_ids is None else env_ids.to(outdated.device)] = True
+    render_cameras(sim, local, env_ids)
+    render_lidars(sim, lidars, env_ids)

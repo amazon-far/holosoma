@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import os
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -341,8 +342,7 @@ class EmpiricalNormalization(nn.Module):
 
 
 def cpu_state(sd: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-    # detach & move to host without locking the compute stream
-    return {k: v.detach().to("cpu", non_blocking=True) for k, v in sd.items()}
+    return {k: v.detach().to("cpu") for k, v in sd.items()}
 
 
 def save_params(
@@ -380,7 +380,9 @@ def save_params(
         "q_optimizer_state_dict": q_optimizer.state_dict(),
         "alpha_optimizer_state_dict": alpha_optimizer.state_dict(),
         "grad_scaler_state_dict": scaler.state_dict() if scaler is not None else None,
-        "args": vars(args),  # Save all arguments
+        # Primitives only: nested configs (e.g. ``symmetry``) must not be pickled as objects, or a
+        # ``torch.load(weights_only=True)`` reader (eval_utils on torch >= 2.6) rejects the checkpoint.
+        "args": dataclasses.asdict(args),
         "global_step": global_step,
     }
     if env_state:

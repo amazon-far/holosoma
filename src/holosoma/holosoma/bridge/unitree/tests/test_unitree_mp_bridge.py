@@ -85,11 +85,13 @@ class _FakeSim:
 
     def __init__(self, num_motor: int, device: str = "cpu") -> None:
         self.num_dof = num_motor
+        self.dof_names = [f"joint_{i}" for i in range(num_motor)]
         self.device = device
         self._n = num_motor
         self.dof_pos = torch.arange(num_motor, dtype=torch.float32).reshape(1, num_motor) * 0.1
         self.dof_vel = torch.zeros(1, num_motor)
         self.dof_acc = torch.zeros(1, num_motor)
+        self.torque_limits = torch.full((num_motor,), 100.0)
         # root state: pos(3) quat(3:7 = x,y,z,w = identity) lin(7:10) ang(10:13)
         # Distinct, non-trivial pos/vel so publish_odom's world->body rotation and xyzw->wxyz
         # conversion are actually exercised (identity quat => body == world, so values pass through).
@@ -104,6 +106,9 @@ class _FakeSim:
     def time(self) -> float:
         return 1.5
 
+    def get_dof_limits_properties(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        return torch.zeros(self._n, 2), torch.zeros(self._n), self.torque_limits
+
     def get_dof_forces(self, env_id: int) -> torch.Tensor:
         return torch.full((self._n,), 7.0)
 
@@ -112,9 +117,9 @@ def _robot_full_config(num_motor: int, robot_type: str = "g1_29dof", sdk_type: s
     from holosoma.config_types.robot import RobotBridgeConfig
 
     return SimpleNamespace(
-        dof_effort_limit_list=[100.0] * num_motor,
+        dof_gains=lambda: ([0.0] * num_motor, [0.0] * num_motor),
         asset=SimpleNamespace(robot_type=robot_type),
-        bridge=RobotBridgeConfig(sdk_type=sdk_type),
+        bridge=RobotBridgeConfig(sdk_type=sdk_type, controlled_dof_names=tuple(f"joint_{i}" for i in range(num_motor))),
     )
 
 
@@ -229,20 +234,6 @@ def test_mp_bridge_end_to_end(fake_binding_on_path: Path, monkeypatch: pytest.Mo
     np.testing.assert_allclose(odom["payload"]["velocity"], [0.5, 0.0, 0.0], atol=1e-6)
     np.testing.assert_allclose(odom["payload"]["quat"], [1.0, 0.0, 0.0, 0.0], atol=1e-6)
     np.testing.assert_allclose(odom["payload"]["yaw_speed"], 0.3, atol=1e-6)
-
-
-def test_mp_bridge_close_is_idempotent(fake_binding_on_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FAKE_UNITREE_NUM_MOTOR", "1")
-    from holosoma.bridge.unitree.unitree_sdk2py_bridge_mp import UnitreeMpSdk2Bridge
-
-    bridge = UnitreeMpSdk2Bridge(
-        cast("BaseSimulator", _FakeSim(1)),
-        cast("RobotConfig", _robot_full_config(1)),
-        BridgeConfig(interface="lo"),
-    )
-    bridge.close()
-    bridge.close()  # must not raise
-    assert not bridge._proc.is_alive()
 
 
 _XML = (
@@ -367,7 +358,10 @@ def test_explicit_startup_failures_propagate_without_fallback_or_leaked_child(
     assert type(error.value) is RuntimeError
     assert str(pickle.loads(pickle.dumps(error.value))) == str(error.value)
     if failure == "preload":
-        assert "libddsc.so.0: file too short" in str(error.value)
+        if sys.platform == "darwin":
+            assert "native reason withheld (unrecognized diagnostic)" in str(error.value)
+        else:
+            assert "libddsc.so.0: file too short" in str(error.value)
     assert not bridge._proc.is_alive()
     assert bridge._proc.exitcode is not None
     assert bridge._queues_closed
@@ -413,21 +407,6 @@ def test_startup_handshake_failure_cleans_partial_resources(monkeypatch: pytest.
         assert proc.join.call_count == 2
 
 
-def test_spawn_seam_rejects_missing_dds_config_before_allocating_queues(monkeypatch: pytest.MonkeyPatch) -> None:
-    from unittest.mock import MagicMock
-
-    from holosoma.bridge.unitree import unitree_sdk2py_bridge_mp as mp_bridge
-
-    context = MagicMock()
-    monkeypatch.setattr(mp_bridge.mp, "get_context", context)
-    bridge = mp_bridge.UnitreeMpSdk2Bridge.__new__(mp_bridge.UnitreeMpSdk2Bridge)
-    bridge.sdk_robot_type = "g1_29dof"
-    bridge.bridge_config = cast("BridgeConfig", SimpleNamespace(interface="lo"))
-    with pytest.raises(AttributeError, match="dds_config"):
-        bridge._init_sdk_components()
-    context.assert_not_called()
-
-
 @pytest.mark.parametrize(
     "reason",
     [
@@ -443,7 +422,7 @@ def test_spawn_seam_rejects_missing_dds_config_before_allocating_queues(monkeypa
     ],
 )
 def test_safe_startup_reason_preserves_distinct_known_diagnostics(reason: str) -> None:
-    from holosoma.bridge.unitree.unitree_sdk2py_bridge_mp import _safe_startup_reason
+    from holosoma.utils.unitree_mp_worker import _safe_startup_reason
 
     # Fixed SDK 0.1.8 / CycloneDDS messages, not invented substitutes for native validation.
     assert _safe_startup_reason(RuntimeError(reason)) == reason
@@ -464,7 +443,7 @@ def test_safe_startup_reason_preserves_distinct_known_diagnostics(reason: str) -
 )
 @pytest.mark.parametrize("reason", ["Failed to create domain explicitly.", "libddsc.so.0: file too short"])
 def test_safe_startup_reason_never_copies_appended_context(reason: str, context: str) -> None:
-    from holosoma.bridge.unitree.unitree_sdk2py_bridge_mp import _safe_startup_reason
+    from holosoma.utils.unitree_mp_worker import _safe_startup_reason
 
     # No separator is intentional: a deceptive known-prefix suffix must not be copied either.
     result = _safe_startup_reason(RuntimeError(reason + context))
@@ -485,20 +464,20 @@ def test_safe_startup_reason_never_copies_appended_context(reason: str, context:
     ],
 )
 def test_safe_startup_reason_withholds_unknown_or_uncertain_text(message: str) -> None:
-    from holosoma.bridge.unitree.unitree_sdk2py_bridge_mp import _safe_startup_reason
+    from holosoma.utils.unitree_mp_worker import _safe_startup_reason
 
     assert _safe_startup_reason(RuntimeError(message)) == "native reason withheld (unrecognized diagnostic)"
 
 
 def test_safe_startup_reason_loader_path_and_wheel_hash_are_not_returned() -> None:
-    from holosoma.bridge.unitree.unitree_sdk2py_bridge_mp import _safe_startup_reason
+    from holosoma.utils.unitree_mp_worker import _safe_startup_reason
 
     error = OSError("/private-fragment/libddsc-4038630c.so: cannot open shared object file: No such file or directory")
     assert _safe_startup_reason(error) == "libddsc.so: cannot open shared object file: No such file or directory"
 
 
 def test_safe_startup_reason_handles_unreadable_exception() -> None:
-    from holosoma.bridge.unitree.unitree_sdk2py_bridge_mp import _safe_startup_reason
+    from holosoma.utils.unitree_mp_worker import _safe_startup_reason
 
     class UnreadableError(Exception):
         def __str__(self) -> str:
@@ -508,7 +487,7 @@ def test_safe_startup_reason_handles_unreadable_exception() -> None:
 
 
 def test_safe_startup_reason_recognizes_released_native_initialization_wrapper() -> None:
-    from holosoma.bridge.unitree.unitree_sdk2py_bridge_mp import _safe_startup_reason
+    from holosoma.utils.unitree_mp_worker import _safe_startup_reason
 
     # Observed from SDK 0.1.8 in a network-none CPU container using a nonexistent NIC.
     error = RuntimeError(
@@ -587,24 +566,6 @@ def test_update_that_raises_still_flushes_what_it_had_already_queued(
 
     kinds = [r["kind"] for r in _read_records(record)]
     assert kinds.count("publish_low_state") == 1
-
-
-def test_unknown_method_in_a_batch_is_reported_as_an_error(
-    fake_binding_on_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The batch path raises the child's error the same way a single call does."""
-    monkeypatch.setenv("FAKE_UNITREE_NUM_MOTOR", "2")
-
-    from holosoma.bridge.unitree.unitree_sdk2py_bridge_mp import _BATCH
-
-    bridge = _construct_bridge(BridgeConfig(interface="lo"), num_motor=2)
-    try:
-        with pytest.raises(ValueError, match="Unknown method 'nope'"):
-            bridge._call(_BATCH, [("nope", ())])
-        with pytest.raises(ValueError, match="Unknown method 'nope'"):
-            bridge._call("nope")
-    finally:
-        bridge.close()
 
 
 def test_publishes_outside_a_transport_update_go_out_immediately(

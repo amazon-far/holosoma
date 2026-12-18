@@ -169,7 +169,17 @@ def main() -> int:
     # Save a movie of the run to this directory (records every episode, headless or headful).
     # Uses the backend's own video recorder, so it works on every backend.
     parser.add_argument("--record", default=None, metavar="DIR", help="save a video of the run to DIR")
+    parser.add_argument("--result-file", default=None, help="write OK here once every check passes")
     args = parser.parse_args()
+    code = _check(args, parser)
+    if code == 0 and args.result_file:
+        with open(args.result_file, "w") as fh:
+            fh.write("OK")
+    return code
+
+
+def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """Build the sim for ``args`` and run its checks; returns 0 when all pass."""
     headless = args.headless == "true"
 
     config = _build_run_sim_config(args.simulator, args.scene, args.robot, args.terrain, args.record)
@@ -405,7 +415,7 @@ def main() -> int:
         env_origins[:, 0] = torch.arange(n, device=device, dtype=torch.float32) * 5.0
     init = config.robot.init_state
     base_init = torch.tensor(
-        list(init.pos) + list(init.rot) + list(init.lin_vel) + list(init.ang_vel),
+        init.root_state_list(),
         device=device,
         dtype=torch.float32,
     )
@@ -428,14 +438,13 @@ def main() -> int:
     # this is skipped, so render() below must tolerate a None viewer.
     if not headless:
         sim.setup_viewer()
-    sim.install_plugins()
 
     # Start recording if --record was given. Each backend captures a frame inside its own
     # simulate_at_each_physics_step (gated on is_recording), so the existing step loop fills the
     # movie; on_episode_end (after the loop) encodes and writes the file.
     if sim.video_recorder is not None:
         sim.video_recorder.setup_recording()
-        sim.video_recorder.on_episode_start(env_id=sim.video_recorder.config.record_env_id)
+        sim.video_recorder.on_episode_start(torch.tensor([sim.video_recorder.config.record_env_id]))
 
     free_names = sim.object_registry.get_names_by_type(ObjectType.INDIVIDUAL)
     static_names = sim.object_registry.get_names_by_type(ObjectType.SCENE)
@@ -653,7 +662,7 @@ def main() -> int:
 
     # Finalize the movie (encode + write) BEFORE any hard-exit below, which would skip it.
     if sim.video_recorder is not None:
-        sim.video_recorder.on_episode_end(env_id=sim.video_recorder.config.record_env_id)
+        sim.video_recorder.on_episode_end(torch.tensor([sim.video_recorder.config.record_env_id]))
         print(f"VIDEO saved under {args.record}")
 
     return code

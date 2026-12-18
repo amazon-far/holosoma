@@ -78,9 +78,15 @@ struct TaskConfig {
   std::string velocity_input = "keyboard";
   std::string state_input = "keyboard";
   bool auto_walk_on_vel_cmd = false;
+  // "left", "right", or "" (off); see TaskConfig.gait_lead_foot in config_types/task.py.
+  std::string gait_lead_foot;
   bool use_sim_time = false;
   // WBT: "repeat_first_valid_obs" (default) or "zero_pad"; overrides checkpoint metadata.
   std::string wbt_history_initialization = "repeat_first_valid_obs";
+  // INIT ramp: control ticks to the target pose. Holosoma trackers (tracker_policy.hpp) also take its gains,
+  // "policy" (the model's) or "stiff" (robot.stiff_startup_kp/kd).
+  int init_ramp_steps = 500;
+  std::string init_ramp_gains = "policy";
   double desired_base_height = 0.75;
   bool print_observations = false;
   int motion_start_timestep = 0;

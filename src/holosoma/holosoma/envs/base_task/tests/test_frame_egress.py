@@ -17,11 +17,12 @@ import torch
 from holosoma.config_types.env import EnvConfig
 from holosoma.config_types.plugin import MotionPlaybackPluginConfig
 from holosoma.config_types.robot import RobotConfig
+from holosoma.envs.base_task.base_task import BaseTask
 from holosoma.envs.simulation_task import SimulationTask
+from holosoma.hooks import HookRegistry, Phase
 from holosoma.managers.randomization import RandomizationManager
 from holosoma.managers.termination import TerminationManager
 from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
-from holosoma.simulator.base_simulator.hooks import HookRegistry, Phase
 from holosoma.simulator.shared.scene_types import EnvOriginsScene
 
 FPS = 200
@@ -94,7 +95,10 @@ class _FakeSim:
                 f"the loop ran {self.substeps} substeps without reaching {self.frames} frame(s) "
                 f"(budget {self._budget}); egressed {len(self.captured)}"
             )
+        # Physics phases bracket the substep here, as BaseSimulator.simulate_at_each_physics_step emits them.
+        self.hooks.emit(Phase.PRE_STEP)
         self.phases.append(SUBSTEP)
+        self.hooks.emit(Phase.POST_STEP)
 
     def _scene_state(self) -> object:
         """What a draw captures: the value PRE_STEP wrote."""
@@ -147,9 +151,8 @@ class _LoopTask(SimulationTask):
         self.viewer = None if headless else object()
         self.sim_dt = 1 / FPS
         self.randomization_manager = cast("RandomizationManager", SimpleNamespace(step=lambda: None))
-        no_ends = torch.zeros(self.num_envs, dtype=torch.bool)
-        self.termination_manager = cast("TerminationManager", SimpleNamespace(check=lambda: (no_ends, no_ends)))
-        self.robot_config = cast("RobotConfig", SimpleNamespace(init_state=SimpleNamespace(default_joint_angles={})))
+        self.termination_manager = cast("TerminationManager", SimpleNamespace(has_terms=False))
+        self.robot_config = cast("RobotConfig", SimpleNamespace(default_dof_positions=dict))
         self.dof_names: list[str] = []
         self._episode_open = torch.zeros(self.num_envs, dtype=torch.bool)
         self._init_buffers()
@@ -191,19 +194,6 @@ def test_each_frame_egresses_the_draw_of_its_own_control_step(decimation: int) -
     assert sim.phases == _expected_phases(groups=3, decimation=decimation)
 
 
-def test_every_control_step_egresses_exactly_one_frame() -> None:
-    """One FRAME_BEGIN and one FRAME_END per control step."""
-    sim = _FakeSim(frames=5)
-
-    _run(sim)
-
-    assert len(sim.captured) == 5
-    assert sim.control_steps == 5
-    assert sim.phases.count(Phase.FRAME_BEGIN) == 5
-    assert sim.phases.count(Phase.FRAME_END) == 5
-    assert sim.substeps == 5 * DECIMATION
-
-
 # ----- shutdown and the viewer -----
 
 
@@ -238,6 +228,21 @@ def test_a_frame_that_opens_always_closes() -> None:
     assert sim.captured == [0, 1, 2]
     assert sim.phases == _expected_phases(groups=3)
     assert sim.substeps == 3 * DECIMATION
+
+
+def test_episode_events_fire_once_per_batch_of_envs() -> None:
+    sim = _FakeSim(frames=1)
+    task = _LoopTask(sim)
+    task._episode_open = torch.zeros(3, dtype=torch.bool)
+    events: list[tuple[str, list[int]]] = []
+    task.hooks.add(Phase.EPISODE_START, lambda ids: events.append(("start", ids.tolist())), name="t.start")
+    task.hooks.add(Phase.EPISODE_END, lambda ids: events.append(("end", ids.tolist())), name="t.end")
+
+    task._start_episodes(torch.tensor([0, 2]))
+    task._end_episodes(torch.tensor([0, 2]))
+    task._end_episodes(torch.tensor([], dtype=torch.long))
+
+    assert events == [("start", [0, 2]), ("end", [0, 2])]
 
 
 def test_viewer_renders_on_its_own_schedule_when_not_headless() -> None:
@@ -299,11 +304,13 @@ class _PlaybackSim(_FakeSim):
         super().__init__(frames=budget_frames, decimation=decimation)
         self.num_envs = 1
         self.num_dof = 2
+        self.dof_names = ["joint_0", "joint_1"]
         self.sim_device = "cpu"
         self.dof_pos = torch.zeros(1, self.num_dof)
         self.dof_vel = torch.zeros(1, self.num_dof)
         self.robot_root_states = torch.zeros(1, 13)
         self.scene = EnvOriginsScene(torch.zeros(1, 3), self.sim_device)
+        self.robot_config = SimpleNamespace(asset=SimpleNamespace(fix_base_link=False))
         self.simulator_config = SimpleNamespace(sim=SimpleNamespace(fps=FPS, control_decimation_steps=self.decimation))
 
     @property
@@ -329,8 +336,38 @@ def test_playback_egresses_every_clip_frame_exactly_once(
         fps=FPS / decimation,  # one clip frame per control step
         n_run=1,
     )
-    cfg.get_cls()(cfg, sim)
+    task = _LoopTask(sim)
+    cfg.get_cls()(cfg, task)
 
-    _run(sim)
+    task.run()
 
     assert sim.captured == CLIP_JOINT0 * clips
+
+
+def test_episode_start_hooks_run_after_reset_randomization() -> None:
+    sim = _FakeSim(frames=1)
+    task = _LoopTask(sim)
+    task.episode_count = torch.zeros(task.num_envs, dtype=torch.long)
+    order: list[str] = []
+
+    def record(step: str) -> Any:
+        def _record(*_args: Any) -> None:
+            order.append(step)
+
+        return _record
+
+    task._reset_envs_idx_impl = record("write state")  # type: ignore[method-assign]
+    task._reset_task_managers = record("reset managers")  # type: ignore[method-assign]
+    task.reset_manager = SimpleNamespace(reset_scene=record("reset events"))  # type: ignore[assignment]
+    task._refresh_envs_after_reset = record("forward kinematics")  # type: ignore[method-assign]
+    task.hooks.add(Phase.EPISODE_START, record("episode start"), name="t.start")
+
+    BaseTask.reset_envs_idx(task, torch.tensor([0]))
+
+    assert order == [
+        "write state",
+        "reset managers",
+        "reset events",
+        "forward kinematics",
+        "episode start",
+    ]

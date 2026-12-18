@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "holosoma_cpp/contextual_kernel.hpp"
+#include "joint_permutation.hpp"
 
 namespace holosoma::contextual::detail {
 using Json = nlohmann::json;
@@ -33,10 +34,7 @@ std::vector<double> Numbers(const Json &value);
 // Model joint names, as a JSON list or a comma-separated string.
 std::vector<std::string> JointNames(const Json &value);
 
-// Model-slot -> runtime index (real_to_model) and its inverse, from model joint
-// names that must name every runtime joint exactly once.
-void JointPermutation(const std::vector<std::string> &model_names, const std::vector<std::string> &runtime,
-                      std::vector<int> &real_to_model, std::vector<int> &model_to_real);
+using holosoma::detail::JointPermutation;  // joint_permutation.hpp
 
 using Chain = std::vector<std::pair<size_t, int>>;
 // Resolve (joint name, axis) pairs to (runtime joint index, quaternion component).

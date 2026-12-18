@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <filesystem>
@@ -350,6 +351,64 @@ TEST(ContextualVelocity, RefusesEachBrokenExportNamingWhatIsWrong) {
       const std::string what = e.what();
       EXPECT_NE(what.find(text.get<std::string>()), std::string::npos) << what;
       EXPECT_NE(what.find(model), std::string::npos) << "the refusal names the file: " << what;
+    }
+  }
+}
+
+// Proprio history and depth memory, as training's history_augmentation and
+// DepthHistory build them: after the
+// 98 terms, [base_ang_vel, projected_gravity, velocity_command] 90, 80, ..., 10
+// steps ago (oldest first, zero before the episode had that many steps); depth
+// = [current, memory x 9], memory seeded with the first frame and shifted every
+// 10 steps after emitting. Reset() starts a new episode.
+TEST(ContextualVelocity, StacksProprioHistoryAndDepthMemoryFromTheExportShapes) {
+  auto policy = Make("velocity_history_export.onnx", ExportSpec());
+  ASSERT_EQ(policy->depth_shape(), (std::vector<int64_t>{10, 58, 87}));
+  const size_t frame = 58 * 87;
+  std::vector<std::array<float, 9>> fed;
+  std::vector<float> frame_id;  // each frame is constant, value = its tick
+  int start = 0;
+  for (int t = 0; t < 130; ++t) {
+    if (t == 75) {
+      policy->Reset();
+      start = t;
+    }
+    contextual::State state;
+    state.q = ExportSpec().defaults;
+    state.dq.assign(29, 0);
+    state.omega = {.01 * t, -.02 * t, .5};
+    state.gravity = std::array<double, 3>{.001 * t, 0, -1};
+    const std::array<double, 3> cmd{.01 * (t % 50), -.1, .2};
+    policy->SetVelocity(cmd[0], cmd[1], cmd[2]);
+    std::array<float, 9> cur;
+    for (int i = 0; i < 3; ++i) {
+      cur[i] = static_cast<float>(state.omega[i]);
+      cur[3 + i] = static_cast<float>((*state.gravity)[i]);
+      cur[6 + i] = static_cast<float>(cmd[i]);
+    }
+    fed.push_back(cur);
+    policy->Target(state, std::vector<float>(frame, static_cast<float>(t)), .02 * t);
+    const auto& obs = policy->observation();
+    ASSERT_EQ(obs.size(), 179u);
+    for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(obs[95 + i], cur[6 + i]);
+    const int offsets[9] = {90, 80, 70, 60, 50, 40, 30, 20, 10};
+    for (int j = 0; j < 9; ++j)
+      for (int i = 0; i < 9; ++i) {
+        const int src = t - offsets[j];
+        const float want = src >= start ? fed[src][i] : 0.f;
+        ASSERT_EQ(obs[98 + 9 * j + i], want) << "t=" << t << " slot=" << j << " i=" << i;
+      }
+    const auto& depth = policy->depth();
+    ASSERT_EQ(depth.size(), 10 * frame);
+    const int age = t - start;
+    for (int s = 0; s < 10; ++s) {
+      int src_age = 0;
+      if (s == 0)
+        src_age = age;
+      else if (age >= 1)
+        src_age = std::max(0, 10 * ((age - 1) / 10) - 10 * (s - 1));
+      ASSERT_EQ(depth[s * frame], static_cast<float>(start + src_age)) << "t=" << t << " slot=" << s;
+      ASSERT_EQ(depth[s * frame + frame - 1], static_cast<float>(start + src_age));
     }
   }
 }

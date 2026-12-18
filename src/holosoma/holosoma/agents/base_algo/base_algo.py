@@ -13,6 +13,15 @@ if TYPE_CHECKING:
     from holosoma.config_types.experiment import ExperimentConfig
 
 
+def require_joint_aligned_actions(env: Any, algo_name: str) -> None:
+    """Raise if ``env``'s actions are not one value per DOF; the algorithms train and export per-DOF actions."""
+    action_manager = getattr(env, "action_manager", None)
+    if action_manager is not None and not action_manager.joint_aligned:
+        raise ValueError(
+            f"{algo_name} trains and exports one action per DOF, but this task's action terms are command terms."
+        )
+
+
 class BaseAlgo:
     def __init__(
         self,
@@ -21,6 +30,7 @@ class BaseAlgo:
         device: str,
         multi_gpu_cfg: dict[str, int] | None = None,
     ) -> None:
+        require_joint_aligned_actions(env, type(self).__name__)
         self.env = env
         self.config = config
         self.device = device
@@ -44,6 +54,11 @@ class BaseAlgo:
 
     def learn(self) -> type[NotImplementedError]:
         return NotImplementedError
+
+    def _require_independent_resets(self) -> None:
+        """Raise if the task holds ended episodes, whose held frames training would learn from."""
+        if self.env.all_envs_reset_together:
+            raise ValueError(f"{type(self).__name__} cannot train with simulator.config.sim.all_envs_reset_together")
 
     def load(self, path: str) -> type[NotImplementedError]:
         return NotImplementedError

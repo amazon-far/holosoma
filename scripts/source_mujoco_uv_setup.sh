@@ -1,6 +1,6 @@
 #!/bin/bash
 # Activation script for the uv-based MuJoCo environment
-# Usage: source scripts/source_mujoco_uv_setup.sh
+# Usage: source scripts/source_mujoco_uv_setup.sh [--legacy]
 
 # Detect script directory (works in both bash and zsh)
 if [ -n "${BASH_SOURCE[0]}" ]; then
@@ -10,11 +10,17 @@ elif [ -n "${ZSH_VERSION}" ]; then
 fi
 
 ROOT_DIR=$(dirname "$SCRIPT_DIR")
-VENV_DIR=$ROOT_DIR/.venv/hsmujoco
+ENV_NAME=hsmujoco
+PROFILE_ARGS=""
+if [[ "${1:-}" == "--legacy" ]]; then
+    ENV_NAME=hsmujoco_legacy
+    PROFILE_ARGS=" --legacy"
+fi
+VENV_DIR=$ROOT_DIR/.venv/$ENV_NAME
 
 if [[ ! -d "$VENV_DIR" ]]; then
     echo "Error: uv MuJoCo environment not found at $VENV_DIR"
-    echo "Run 'bash scripts/setup_mujoco_via_uv.sh' first."
+    echo "Run 'bash scripts/setup_mujoco_via_uv.sh$PROFILE_ARGS' first."
     return 1 2>/dev/null || exit 1
 fi
 
@@ -45,7 +51,7 @@ if python -c "import mujoco" 2>/dev/null; then
     fi
 
     if python -c "import mujoco_warp" 2>/dev/null; then
-        echo "MuJoCo Warp version: $(python -c 'import mujoco_warp; print(mujoco_warp.__version__)')"
+        echo "MuJoCo Warp version: $(python -c 'from importlib.metadata import version; print(version("mujoco-warp"))')"
     fi
     if [[ -n "${_ROS_DISTRO:-}" ]]; then
         if python -c "import rclpy" 2>/dev/null; then
@@ -56,6 +62,6 @@ if python -c "import mujoco" 2>/dev/null; then
     fi
 else
     echo "Warning: MuJoCo environment activation may have issues"
-    echo "Try running 'bash scripts/setup_mujoco_via_uv.sh' to reinstall"
+    echo "Try running 'bash scripts/setup_mujoco_via_uv.sh$PROFILE_ARGS' to reinstall"
 fi
 unset _ROS_DISTRO

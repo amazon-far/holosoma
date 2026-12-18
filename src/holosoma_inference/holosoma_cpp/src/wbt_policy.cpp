@@ -220,7 +220,7 @@ std::vector<double> WholeBodyTrackingPolicy::init_target(const RobotState& state
   if (get_ready_state_) {
     // Ramp from the current pose to the first frame of the clip.
     const std::vector<double>& target = motion_slot().motion_command_0;
-    const double alpha = static_cast<double>(init_count_) / 500.0;
+    const double alpha = static_cast<double>(init_count_) / static_cast<double>(config_.task.init_ramp_steps);
     for (size_t i = 0; i < q.size(); ++i) q[i] = state.dof_pos[i] + (target[i] - state.dof_pos[i]) * alpha;
     ++init_count_;
   }

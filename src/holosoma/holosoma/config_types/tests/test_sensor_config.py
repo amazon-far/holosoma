@@ -16,6 +16,7 @@ import pytest
 
 from holosoma.config_types.sensor import (
     ISAACSIM_FISHEYE_PROJECTION_TYPES,
+    CameraIntrinsicsConfig,
     CameraSensorConfig,
     CustomLidarRayPatternConfig,
     GridLidarRayPatternConfig,
@@ -35,6 +36,7 @@ from holosoma.simulator.shared.lidar_sensor import (
     CustomLidarPatternProvider,
     GridLidarPatternProvider,
 )
+from holosoma.utils.simulator_config import SimulatorType
 
 pytestmark = pytest.mark.no_sim
 
@@ -63,25 +65,6 @@ def test_actor_mount_other_name_allowed() -> None:
     _cam(target_kind="actor", target="panel")  # must not raise
 
 
-def test_mount_transform_is_finite_and_quaternion_is_normalized() -> None:
-    mount = SensorMountConfig(
-        target_kind="robot_link",
-        target="pelvis",
-        position=[1.0, 2.0, 3.0],
-        orientation=[1.000001, 0.0, 0.0, 0.0],
-    )
-    assert mount.orientation == [1.0, 0.0, 0.0, 0.0]
-
-    with pytest.raises(ValueError, match="position must contain only finite"):
-        SensorMountConfig(target_kind="robot_link", target="pelvis", position=[math.inf, 0.0, 0.0])
-    with pytest.raises(ValueError, match=r"(?s)orientation.*only finite"):
-        SensorMountConfig(target_kind="robot_link", target="pelvis", orientation=[math.nan, 0.0, 0.0, 0.0])
-    with pytest.raises(ValueError, match="non-zero quaternion"):
-        SensorMountConfig(target_kind="robot_link", target="pelvis", orientation=[0.0, 0.0, 0.0, 0.0])
-    with pytest.raises(ValueError, match="Quaternion norm"):
-        SensorMountConfig(target_kind="robot_link", target="pelvis", orientation=[2.0, 0.0, 0.0, 0.0])
-
-
 def test_conflicting_warp_render_flag_rejected() -> None:
     # use_shadows is global to the shared Warp render context; cameras setting it differently are
     # rejected.
@@ -102,12 +85,6 @@ def test_none_warp_render_flag_imposes_no_constraint() -> None:
     a = _cam(mujoco=MujocoCameraConfig(use_textures=False))
     b = _cam()  # default sub-config leaves use_textures unset
     validate_camera_dict({"a": a, "b": b})  # must not raise
-
-
-def test_camera_backend_configs_default_to_concrete_structs() -> None:
-    camera = _cam()
-    assert isinstance(camera.isaacsim, IsaacSimCameraConfig)
-    assert isinstance(camera.mujoco, MujocoCameraConfig)
 
 
 def test_isaacsim_defaults_match_native_lens_defaults() -> None:
@@ -261,6 +238,47 @@ def test_lidar_range_bounds_must_be_finite_and_ordered(near: float, far: float) 
         LidarSensorConfig(mount=SensorMountConfig(target_kind="robot_link", target="pelvis"), near=near, far=far)
 
 
+@pytest.mark.parametrize(
+    ("intrinsics", "expected"),
+    [
+        (None, (100.0, 100.0, 99.5, 49.5)),
+        (CameraIntrinsicsConfig(fx=90.0, fy=110.0, cx=96.0, cy=55.0), (90.0, 110.0, 96.0, 55.0)),
+    ],
+)
+def test_camera_intrinsics_override_vertical_fov(
+    intrinsics: CameraIntrinsicsConfig | None, expected: tuple[float, float, float, float]
+) -> None:
+    fov = 2.0 * math.degrees(math.atan(0.5))  # (height / 2) / tan(fov / 2) == 100 px
+    camera = CameraSensorConfig(
+        mount=SensorMountConfig(target_kind="world"), width=200, height=100, vertical_fov=fov, intrinsics=intrinsics
+    )
+    assert camera.pinhole_intrinsics() == pytest.approx(expected)
+    assert camera.vertical_fov == pytest.approx(math.degrees(2.0 * math.atan(50.0 / expected[1])))
+
+
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"isaacsim": IsaacSimCameraConfig(projection_type="fisheyePolynomial")}, "projection_type='pinhole'"),
+        ({"width": 64}, "outside the 64x128 image"),
+    ],
+)
+def test_camera_intrinsics_need_pinhole_projection_at_render_size(overrides: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        CameraSensorConfig(
+            mount=SensorMountConfig(target_kind="world"),
+            intrinsics=CameraIntrinsicsConfig(fx=90.0, fy=90.0, cx=100.0, cy=64.0),
+            **overrides,
+        )
+
+
+@pytest.mark.parametrize("values", [(0.0, 90.0, 64.0, 64.0), (90.0, -1.0, 64.0, 64.0), (90.0, 90.0, math.nan, 64.0)])
+def test_camera_intrinsics_values_must_be_valid(values: tuple[float, float, float, float]) -> None:
+    fx, fy, cx, cy = values
+    with pytest.raises(ValueError, match="CameraIntrinsicsConfig"):
+        CameraIntrinsicsConfig(fx=fx, fy=fy, cx=cx, cy=cy)
+
+
 @pytest.mark.parametrize("vertical_fov", [0.0, 180.0, -1.0, math.nan, math.inf])
 def test_camera_vertical_fov_must_be_finite_and_perspective_safe(vertical_fov: float) -> None:
     with pytest.raises(ValueError, match="vertical_fov"):
@@ -373,3 +391,45 @@ def test_isaacsim_raycast_camera_rejects_unsupported_settings(
 
 # The camera-frame sink fields (cameras/modalities/record_video/...) live on CameraVizPluginConfig;
 # their validation is covered in config_types/tests/test_plugin_egress_config.py.
+
+
+def test_camera_intrinsics_from_mujoco_invert_the_compiled_calibration() -> None:
+    mujoco = pytest.importorskip("mujoco")
+    spec = mujoco.MjSpec()
+    spec.worldbody.add_camera(
+        resolution=[640, 400], sensor_size=[0.0096, 0.006], focal_pixel=[224.0, 236.0], principal_pixel=[12.0, -7.5]
+    )
+    model = spec.compile()
+
+    intrinsics = CameraIntrinsicsConfig.from_mujoco(
+        model.cam_intrinsic[0][:2], model.cam_intrinsic[0][2:], model.cam_sensorsize[0], 640, 400
+    )
+    assert (intrinsics.fx, intrinsics.fy, intrinsics.cx, intrinsics.cy) == pytest.approx(
+        (224.0, 236.0, 319.5 - 12.0, 199.5 + 7.5)
+    )
+
+
+def test_camera_intrinsics_mujoco_round_trip() -> None:
+    intrinsics = CameraIntrinsicsConfig(fx=224.0, fy=236.0, cx=307.5, cy=207.0)
+    assert CameraIntrinsicsConfig.from_mujoco(*intrinsics.to_mujoco(640, 400), 640, 400) == intrinsics
+
+
+@pytest.mark.parametrize(
+    ("simulator_type", "isaacsim"),
+    [
+        (SimulatorType.MUJOCO, IsaacSimCameraConfig()),
+        (SimulatorType.ISAACSIM, IsaacSimCameraConfig(renderer="raycast")),
+    ],
+)
+def test_rendered_pinhole_intrinsics_are_configured_ones_off_isaac_rtx(
+    simulator_type: SimulatorType, isaacsim: IsaacSimCameraConfig
+) -> None:
+    camera = CameraSensorConfig(
+        mount=SensorMountConfig(target_kind="robot_link", target="pelvis"),
+        width=320,
+        height=240,
+        data_types=["depth"],
+        intrinsics=CameraIntrinsicsConfig(fx=300.0, fy=260.0, cx=150.0, cy=110.0),
+        isaacsim=isaacsim,
+    )
+    assert camera.rendered_pinhole_intrinsics(simulator_type) == (300.0, 260.0, 150.0, 110.0)

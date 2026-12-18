@@ -1,32 +1,34 @@
-"""Config types for simulator plugins.
+"""Config types for task plugins.
 
 A *plugin* is a bundle of behavior — a set of lifecycle hooks plus whatever state and
-side effects they need — that an extension attaches to a running simulator without
-subclassing a backend. Plugins are built on the lifecycle hook system (``simulator.hooks``,
-:class:`~holosoma.simulator.base_simulator.hooks.Phase`) and may depend on other simulator
+side effects they need — that an extension attaches to a running task without
+subclassing it. Plugins are built on the lifecycle hook system (``task.hooks``,
+:class:`~holosoma.hooks.Phase`) and may depend on other simulator
 contracts (the virtual gantry, the clock, etc.). Each plugin pairs:
 
 - a ``PluginConfig`` subclass (the CLI-visible, serializable knobs), registered under a
   name in ``holosoma.config_values.plugin.PLUGIN_REGISTRY``, and
 - a runtime plugin class, returned by the config's :meth:`PluginConfig.get_cls`. There is
-  no base class to inherit: any class constructed as ``cls(cfg, simulator)`` that
-  registers its hooks on ``simulator.hooks`` works (duck-typed).
+  no base class to inherit: any class constructed as ``cls(cfg, task)`` that
+  registers its hooks on ``task.hooks`` works (duck-typed).
 
 The config is resolved on the CLI as a dynamic-dict field (see ``RunSimConfig.plugin``);
-``BaseSimulator.install_plugins`` instantiates each ``get_cls()`` after backend setup.
+``BaseTask`` instantiates each ``get_cls()`` once the simulator is ready, before the managers are built.
 """
 
 from __future__ import annotations
 
 import abc
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Any, Literal
 
 from pydantic import ConfigDict, field_validator, model_validator
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 
+from holosoma.config_types.action import JointControllerCfg
 from holosoma.config_types.frequency import DecimationLike, validate_decimation_like
 from holosoma.config_types.value_types import UnitQuaternionWXYZ
 
@@ -36,7 +38,7 @@ _FORBID_EXTRA = ConfigDict(extra="forbid")
 
 @dataclass(frozen=True)
 class PluginConfig(abc.ABC):
-    """Base config for a simulator plugin.
+    """Base config for a task plugin.
 
     Subclass with the plugin's parameters as dataclass fields and implement
     :meth:`get_cls` to point at the runtime plugin class. Register an instance in
@@ -47,8 +49,8 @@ class PluginConfig(abc.ABC):
     def get_cls(self) -> Callable[..., Any]:
         """Return the runtime plugin class this config configures.
 
-        The class is constructed as ``cls(cfg, simulator)`` and is expected to register
-        its hooks on ``simulator.hooks`` in ``__init__`` — no base class required.
+        The class is constructed as ``cls(cfg, task)`` and is expected to register
+        its hooks on ``task.hooks`` in ``__init__`` — no base class required.
         Import it lazily inside this method so that registering the config preset does
         not pull the (possibly heavy) runtime module at import time.
         """
@@ -95,6 +97,32 @@ class ClockPublishPluginConfig(PluginConfig):
         from holosoma.simulator.shared.ros2_plugins import ClockPublishPlugin
 
         return ClockPublishPlugin
+
+
+@dataclass(frozen=True)
+class CosimPluginConfig(PluginConfig):
+    """Base config for a plugin that shares this simulator's state with a co-simulation peer."""
+
+    endpoint: str = ""
+    """ZeroMQ endpoint the peer listens on, e.g. ``ipc:///tmp/$USER/cosim.sock``; with ``peer``, chosen if empty."""
+
+    peer: str = ""
+    """YAML launch file the head starts the peer from: ``command``, a shell command line in which ``{endpoint}``
+    is replaced by the endpoint (see ``holosoma.cosim.launch``). Empty: start the peer yourself, first."""
+
+
+@dataclass(frozen=True)
+class CosimRenderPluginConfig(CosimPluginConfig):
+    """Publish this simulator's state to a co-simulation renderer, and take remote cameras' images from it.
+
+    Start the renderer first, ``python -m holosoma.cosim.render --endpoint <endpoint> <run_sim args>``, or name
+    a launch file running that command as ``peer``.
+    """
+
+    def get_cls(self) -> Callable[..., Any]:
+        from holosoma.cosim.render.plugin import CosimRenderPlugin
+
+        return CosimRenderPlugin
 
 
 @dataclass(frozen=True)
@@ -207,6 +235,55 @@ class ROS2OdometryPluginConfig(PluginConfig):
         from holosoma.simulator.shared.ros2_plugins import ROS2OdometryPlugin
 
         return ROS2OdometryPlugin
+
+
+@pydantic_dataclass(frozen=True, config=ConfigDict(extra="forbid"))
+class JointWaypoint:
+    """Joint positions reached at ``time`` seconds; omitted joints keep their preceding target."""
+
+    time: float
+    targets: dict[str, float] = field(default_factory=dict)
+    """Exact joint name or joint tag to position, in radians for hinges and metres for slides."""
+
+    @model_validator(mode="after")
+    def _validate_targets(self) -> JointWaypoint:
+        invalid = {name: target for name, target in self.targets.items() if not math.isfinite(target)}
+        if invalid:
+            raise ValueError(f"JointWaypoint targets must be finite: {invalid}")
+        return self
+
+
+def validate_waypoint_times(waypoints: Sequence[JointWaypoint]) -> None:
+    """Validate authored order, including runtime checks after a waypoint-list mutation."""
+    times = [waypoint.time for waypoint in waypoints]
+    if any(not math.isfinite(t) or t <= 0.0 for t in times) or any(b <= a for a, b in pairwise(times)):
+        raise ValueError(
+            f"JointTrajectoryPluginConfig waypoint times must be finite, > 0 and strictly increasing: {times}"
+        )
+
+
+@pydantic_dataclass(frozen=True, config=ConfigDict(extra="forbid"))
+class JointTrajectoryPluginConfig(PluginConfig):
+    """Track sparse joint waypoints with an explicitly configured position controller."""
+
+    waypoints: list[JointWaypoint] = field(default_factory=list)
+    loop: bool = False
+    joints: tuple[str, ...] = ("#all",)
+    """Joint names or tags in controller order. Waypoints may target only these joints."""
+
+    controller: JointControllerCfg = field(default_factory=JointControllerCfg)
+
+    @model_validator(mode="after")
+    def _validate_times(self) -> JointTrajectoryPluginConfig:
+        validate_waypoint_times(self.waypoints)
+        if self.controller.control_type != "P":
+            raise ValueError("JointTrajectoryPluginConfig requires a position ('P') controller.")
+        return self
+
+    def get_cls(self) -> Callable[..., Any]:
+        from holosoma.simulator.plugins.joint_trajectory import JointTrajectoryPlugin
+
+        return JointTrajectoryPlugin
 
 
 @dataclass(frozen=True)

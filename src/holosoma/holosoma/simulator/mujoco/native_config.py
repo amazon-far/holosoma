@@ -22,12 +22,14 @@ import numpy as np
 from holosoma.config_types.mujoco import MujocoConfig, MujocoGeomPhysicsConfig
 
 # MuJoCo exposes these properties as plain ints, without their enum type metadata.
-# Keep the four type relationships explicit; choices come from the installed enums.
+# Resolve by name because MuJoCo 3.10 lacks the contact-mixing enums.
 ENUMS = {
-    "integrator": mujoco.mjtIntegrator,
-    "cone": mujoco.mjtCone,
-    "solver": mujoco.mjtSolver,
-    "jacobian": mujoco.mjtJacobian,
+    "integrator": "mjtIntegrator",
+    "cone": "mjtCone",
+    "solver": "mjtSolver",
+    "jacobian": "mjtJacobian",
+    "fricmix": "mjtFricMix",
+    "solmix": "mjtSolMix",
 }
 MODEL_AUTHORING = {
     "id",
@@ -73,13 +75,14 @@ def requested(config: MujocoConfig | MujocoGeomPhysicsConfig) -> dict[str, Any]:
 def enum_value(enum: Any, value: Any, path: str) -> int:
     """Resolve a native enum name or integer, reporting invalid values at ``path``.
 
-    Names accept the upstream spelling or its suffix, case-insensitively. Flag
-    integers may combine defined bits; ordinary enums require an actual member.
+    Names are case-insensitive. An exact name takes precedence over a suffix match.
+    Flag integers can combine defined bits. Ordinary enums require a member value.
     """
     members = enum.__members__
     if isinstance(value, str):
-        matches = [
-            v for k, v in members.items() if k.lower() == value.lower() or k.lower().endswith("_" + value.lower())
+        name = value.lower()
+        matches = [v for k, v in members.items() if k.lower() == name] or [
+            v for k, v in members.items() if k.lower().endswith("_" + name)
         ]
         if len(matches) == 1:
             return int(matches[0])
@@ -102,7 +105,10 @@ def native_value(name: str, value: Any, path: str) -> Any:
     Other scalar/vector properties retain their value for native type validation.
     """
     if name in ENUMS:
-        return enum_value(ENUMS[name], value, path)
+        enum = getattr(mujoco, ENUMS[name], None)
+        if enum is None:
+            raise ValueError(f"{path}={value!r} requires MuJoCo 4.1 or later")
+        return enum_value(enum, value, path)
     if name in ("disableflags", "enableflags"):
         enum_name, prefix = ("mjtDisableBit", "mjDSBL_") if name == "disableflags" else ("mjtEnableBit", "mjENBL_")
         enum = getattr(mujoco, enum_name)
@@ -179,10 +185,7 @@ def effective_options(config: Any) -> dict[str, Any]:
     rejected duplicates and timestep overrides during configuration parsing.
     """
     cfg = config.sim.mujoco
-    selected = requested(cfg)
-    result = {
-        name: value for name, value in selected.items() if isinstance(getattr(mujoco.MjOption, name, None), property)
-    }
+    result = {name: value for name, value in requested(cfg).items() if name not in {"extra", "warp"}}
     for name, value in cfg.extra.items():
         if not isinstance(getattr(mujoco.MjOption, name, None), property):
             raise ValueError(
@@ -201,13 +204,11 @@ def apply_world_config(spec: mujoco.MjSpec, config: Any) -> None:
     """
     options = effective_options(config)
     for name, value in options.items():
-        path = (
-            f"simulator.config.sim.mujoco.{name}"
-            if name in MujocoConfig.__dataclass_fields__
-            else f"simulator.config.sim.mujoco.extra.{name}"
-        )
+        option = f"extra.{name}" if name in config.sim.mujoco.extra else name
+        path = f"simulator.config.sim.mujoco.{option}"
+        converted = native_value(name, value, path)
         target, key = resolve_public(spec.option, name, path)
-        setattr(target, key, validate_value(getattr(target, key), native_value(name, value, path), path))
+        setattr(target, key, validate_value(getattr(target, key), converted, path))
     spec.option.timestep = 1.0 / config.sim.fps
 
 
@@ -218,6 +219,8 @@ def apply_fields(target: Any, config: MujocoGeomPhysicsConfig, path: str) -> Non
     Mask overrides leave authored visual-only geoms inactive. Extra inputs cannot
     replace asset authoring or mass/density settings owned by shared PhysicsConfig.
     """
+    if config.solmix is not None and not hasattr(target, "solmix"):
+        raise ValueError(f"{path}.solmix: MuJoCo 4.1 removed per-geom solmix. Remove this setting.")
     visual_only = target.contype == 0 and target.conaffinity == 0
     for name, value in requested(config).items():
         if name == "extra":

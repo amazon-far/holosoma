@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import pytest
+from e2e_process import is_alive
 
 SPEC = importlib.util.spec_from_file_location("policy_e2e", Path(__file__).with_name("test_run_policy.py"))
 assert SPEC is not None and SPEC.loader is not None
@@ -33,7 +34,7 @@ def launcher(tmp_path, monkeypatch):
         f'pip() {{ command {executable} {shlex.quote(str(install))}; }}\npython() {{ command {executable} "$@"; }}\n'
     )
     monkeypatch.setattr(policy_e2e, "REPO_ROOT", tmp_path)
-    monkeypatch.setattr(policy_e2e, "_STOP_TIMEOUT", 1, raising=False)
+    monkeypatch.setattr(policy_e2e, "_STOP_TIMEOUT", 0.2)
     processes = []
     launches = []
     real_popen = subprocess.Popen
@@ -90,7 +91,7 @@ def launcher(tmp_path, monkeypatch):
             + ("time.sleep(60)\n" if exit_code is None else f"sys.exit({exit_code})\n")
         )
 
-    yield configure, launches, tmp_path
+    yield configure, launches
     for proc in processes:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -99,59 +100,20 @@ def launcher(tmp_path, monkeypatch):
         proc.communicate(timeout=5)
 
 
-@pytest.mark.parametrize(("ignore_term", "close_output"), [(False, False), (True, False), (True, True)])
-def test_live_policy_stops_its_child_and_preserves_output(launcher, ignore_term, close_output):
-    configure, _, root = launcher
-    configure(ignore_term=ignore_term, close_output=close_output)
-    policy_e2e.assert_run_policy_with_hsinference("synthetic", "model.onnx", timeout=0.1)
-    pid = int((root / "policy.ready").read_text().split()[0])
-    _wait_until_gone_or_zombie(pid)
-
-
-def _wait_until_gone_or_zombie(pid, timeout=5.0):
-    stat = Path(f"/proc/{pid}/stat")
-    # A killed orphan can remain a zombie until the host init reaps it.
-    deadline = time.monotonic() + timeout
-    while stat.exists():
-        try:
-            if stat.read_text().split()[2] == "Z":
-                return
-        # Reaped between open() and read(): the read fails with ESRCH, not ENOENT.
-        except (FileNotFoundError, ProcessLookupError):
-            return
-        assert time.monotonic() < deadline, "policy child survived launcher cleanup"
-        time.sleep(0.01)
-
-
-@pytest.mark.parametrize("error", [FileNotFoundError, ProcessLookupError])
-def test_wait_treats_a_process_reaped_mid_read_as_gone(monkeypatch, error):
-    def vanished(self, *args, **kwargs):
-        raise error(3, "No such process")
-
-    monkeypatch.setattr(Path, "exists", lambda _self: True)
-    monkeypatch.setattr(Path, "read_text", vanished)
-    _wait_until_gone_or_zombie(12345, timeout=0)
-
-
-def test_wait_fails_when_the_process_stays_alive():
-    with pytest.raises(AssertionError, match="survived launcher cleanup"):
-        _wait_until_gone_or_zombie(os.getpid(), timeout=0.05)
-
-
 def test_setup_and_policy_have_independent_deadlines(launcher):
-    configure, launches, _ = launcher
+    configure, launches = launcher
     configure()
     policy_e2e.assert_run_policy_with_hsinference("synthetic", "model.onnx", timeout=0.1)
     assert len(launches) == 2
     assert "pip install" in launches[0][0][-1]
     assert "run_policy.py" not in launches[0][0][-1]
     assert "pip install" not in launches[1][0][-1]
-    assert launches[0][1][0] == 300
+    assert launches[0][1][0] == policy_e2e._SETUP_TIMEOUT
     assert launches[1][1][0] == 0.1
 
 
 def test_missing_inference_output_fails_with_diagnostics(launcher):
-    configure, _, _ = launcher
+    configure, _ = launcher
     configure(
         output="startup diagnostic: no observations",
         install_code="print('RL FPS: setup output must not count', flush=True)\n",
@@ -161,14 +123,14 @@ def test_missing_inference_output_fails_with_diagnostics(launcher):
 
 
 def test_policy_crash_after_inference_output_is_not_success(launcher):
-    configure, _, _ = launcher
+    configure, _ = launcher
     configure(exit_code=7)
     with pytest.raises(AssertionError, match="Policy exited.*7"):
         policy_e2e.assert_run_policy_with_hsinference("synthetic", "model.onnx", timeout=0.1)
 
 
 def test_failed_setup_does_not_launch_policy(launcher):
-    configure, launches, _ = launcher
+    configure, launches = launcher
     configure(install_code="print('installation failed', flush=True)\nraise SystemExit(19)\n")
     with pytest.raises(AssertionError, match="installation failed"):
         policy_e2e.assert_run_policy_with_hsinference("synthetic", "model.onnx", timeout=0.1)
@@ -177,9 +139,23 @@ def test_failed_setup_does_not_launch_policy(launcher):
 
 
 def test_setup_timeout_is_bounded_and_preserves_diagnostics(launcher, monkeypatch):
-    configure, launches, _ = launcher
+    configure, launches = launcher
     configure(install_code="print('setup still running', flush=True)\ntime.sleep(60)\n")
-    monkeypatch.setattr(policy_e2e, "_SETUP_TIMEOUT", 0.1, raising=False)
+    monkeypatch.setattr(policy_e2e, "_SETUP_TIMEOUT", 0.1)
     with pytest.raises(AssertionError, match="(?s)Setup timed out.*setup still running"):
         policy_e2e.assert_run_policy_with_hsinference("synthetic", "model.onnx", timeout=0.1)
     assert len(launches) == 1
+
+
+@pytest.mark.parametrize("close_output", [False, True], ids=["holds-pipes", "closed-pipes"])
+def test_a_policy_that_ignores_sigterm_is_stopped(launcher, tmp_path, close_output):
+    configure, _ = launcher
+    configure(ignore_term=True, close_output=close_output)
+    started = time.monotonic()
+    policy_e2e.assert_run_policy_with_hsinference("synthetic", "model.onnx", timeout=0.1)
+    assert time.monotonic() - started < 10
+    policy_pid = int((tmp_path / "policy.ready").read_text().split()[0])
+    deadline = time.monotonic() + 5
+    while is_alive(policy_pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not is_alive(policy_pid), "the policy outlived the run"

@@ -1,26 +1,28 @@
 from __future__ import annotations
 
-import copy
 import dataclasses
 import logging
 import os
 import re
 import sys
+import typing
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
 import yaml
 from loguru import logger
 from omegaconf import DictConfig
+from pydantic import TypeAdapter
 from pydantic.dataclasses import dataclass
 from tqdm import tqdm
 
 # CONFIG_NAME is "holosoma_config.yaml" - the primary configuration file for Holosoma
 # This file contains all settings for training and evaluation of models
-from holosoma.config_types.experiment import ExperimentConfig
-from holosoma.config_values.simulator import SIMULATOR_REGISTRY
+from holosoma.config_types.experiment import CONFIG_CLASS_KEY, ExperimentConfig
+from holosoma.utils.config_migration import migrate_legacy_experiment_config
 from holosoma.utils.config_utils import CONFIG_NAME
 from holosoma.utils.file_cache import get_cached_file_path
+from holosoma.utils.helpers import get_class
 from holosoma.utils.logging import LoguruLoggingBridge
 from holosoma.utils.path import resolve_path
 from holosoma.utils.safe_torch_import import torch
@@ -107,9 +109,62 @@ def _load_config_from_checkpoint(checkpoint_path: Path) -> tuple[ExperimentConfi
     return _experiment_config_from_saved(config_data), checkpoint_contents.get("wandb_run_path")
 
 
+_LOCOMOTION_CLASS = "holosoma.envs.locomotion.locomotion_manager.LeggedRobotLocomotionManager"
+_WBT_CLASS = "holosoma.envs.wbt.wbt_manager.WholeBodyTrackingManager"
+_POLICY_TASK_CLASS = "holosoma.envs.policy_task.PolicyTask"
+
+
+def _fold_task_subclass(data: dict[str, Any]) -> dict[str, Any]:
+    """Move a config saved with the locomotion or WBT task class onto PolicyTask with the terms that replace it."""
+    env_class = data.get("env_class", _LOCOMOTION_CLASS)
+    if env_class not in (_LOCOMOTION_CLASS, _WBT_CLASS):
+        return data
+    data["env_class"] = _POLICY_TASK_CLASS
+    if env_class == _LOCOMOTION_CLASS:
+        randomization = data.get("randomization")
+        if isinstance(randomization, dict):
+            reset_terms = randomization.get("reset_terms") or {}
+            if "randomize_spawn" not in reset_terms:
+                spawn = {"func": "holosoma.managers.randomization.terms.locomotion:randomize_spawn", "params": {}}
+                randomization["reset_terms"] = {"randomize_spawn": spawn, **reset_terms}
+        for term in _terms_named(data.get("curriculum"), ":AverageEpisodeLengthTracker"):
+            term["params"] = {"base_num_envs": 4096, **(term.get("params") or {})}
+    return data
+
+
+def _terms_named(manager: Any, func_suffix: str) -> list[dict[str, Any]]:
+    """Saved term dicts in a manager config whose ``func`` ends with ``func_suffix``."""
+    if not isinstance(manager, dict):
+        return []
+    return [
+        term
+        for terms in manager.values()
+        if isinstance(terms, dict)
+        for term in terms.values()
+        if isinstance(term, dict) and str(term.get("func", "")).endswith(func_suffix)
+    ]
+
+
 def _experiment_config_from_saved(config_data: dict[str, Any]) -> ExperimentConfig:
     """Transition historical saved fields; CLI/YAML inputs keep the current schema."""
-    data = _drop_retired_isaacgym_fields(config_data)
+    config_data = dict(config_data)
+    class_path = config_data.pop(CONFIG_CLASS_KEY, None)
+    config_class: type[ExperimentConfig] = ExperimentConfig
+    if class_path is not None:
+        try:
+            config_class = get_class(class_path)
+        except (ImportError, AttributeError):
+            logger.warning(f"Saved config class {class_path} is not importable; loading it as ExperimentConfig.")
+    if not issubclass(config_class, ExperimentConfig):
+        raise TypeError(f"Saved config class {config_class.__name__} is not an ExperimentConfig subclass")
+    data = _fold_task_subclass(migrate_legacy_experiment_config(config_data))
+    # Stored metadata cannot define membership for the reserved canonical-name selection.
+    robot = data.get("robot")
+    if isinstance(robot, dict):
+        for field in ("body_tags", "joint_tags"):
+            tags = robot.get(field)
+            if isinstance(tags, dict):
+                tags.pop("#all", None)
     simulator = data.get("simulator", {}).get("config", {})
     if "mujoco_warp" in simulator:
         native = simulator["sim"].setdefault("mujoco", {})
@@ -126,61 +181,26 @@ def _experiment_config_from_saved(config_data: dict[str, Any]) -> ExperimentConf
         if "gravity" in extra and extra["gravity"] != gravity:
             raise ValueError("Saved config has conflicting sim.mujoco.gravity and sim.mujoco.extra.gravity")
         extra["gravity"] = gravity
-    return ExperimentConfig(**data)
+    return _trainer_algo_config(config_class(**data), data.get("algo", {}).get("config", {}))
 
 
-def replace_retired_simulator(eval_cfg: ExperimentConfig, args: list[str]) -> ExperimentConfig:
-    """Swap a saved Isaac Gym simulator for the one a ``simulator:<name>`` CLI token selects.
+def _trainer_algo_config(experiment: ExperimentConfig, saved_config: dict[str, Any]) -> ExperimentConfig:
+    """Reload the saved ``algo.config`` as the type the trainer's ``config`` attribute declares.
 
-    tyro attaches a default that matches no registered preset to the most similar one, so a saved
-    Isaac Gym simulator would take over the ``isaacsim`` slot and ``simulator:isaacsim`` would
-    silently keep Isaac Gym. Starting from the selected preset instead makes every override take
-    effect. Without a token the saved simulator is kept, and startup reports it as unsupported.
+    Raises ``ValueError`` if the saved config has fields that type does not define.
     """
-    if eval_cfg.simulator.config.name != "isaacgym":
-        return eval_cfg
-    selected = [arg.split(":", 1)[1] for arg in args if arg.startswith("simulator:")]
-    if not selected or selected[-1] not in SIMULATOR_REGISTRY:
-        return eval_cfg
-    return dataclasses.replace(eval_cfg, simulator=SIMULATOR_REGISTRY[selected[-1]])
-
-
-def _drop_retired_isaacgym_fields(config_data: dict[str, Any]) -> dict[str, Any]:
-    """Return a copy of a saved config without the Isaac Gym fields the schema no longer has.
-
-    ``to_serializable_dict()`` writes every backend's sub-config, active or not, so configs saved
-    before Isaac Gym was retired carry ``isaacgym`` blocks even when they ran on Isaac Sim or
-    MuJoCo. ``PhysicsConfig`` and ``CameraSensorConfig`` forbid extra fields, so those blocks would
-    otherwise reject the whole config. Only the known schema paths are touched; the selected
-    simulator and every other backend's settings are kept as saved.
-    """
-    data = copy.deepcopy(config_data)
-
-    def _drop(block: Any, key: str = "isaacgym") -> None:
-        if isinstance(block, dict):
-            block.pop(key, None)
-
-    robot = data.get("robot") or {}
-    _drop(robot, "apply_dof_armature_in_isaacgym")
-    _drop((robot.get("asset") or {}).get("link_physics"))
-
-    scene = data.get("scene") or {}
-    for rigid_object in (scene.get("rigid_objects") or {}).values():
-        _drop(rigid_object.get("physics"))
-    for scene_file in (scene.get("scene_files") or {}).values():
-        for pattern in (scene_file.get("object_configs") or {}).values():
-            _drop(pattern.get("physics"))
-
-    for sensor in (data.get("sensor") or {}).values():
-        _drop(sensor)
-
-    for terms in (data.get("randomization") or {}).values():
-        if isinstance(terms, dict):
-            for term in terms.values():
-                if isinstance(term, dict):
-                    _drop((term.get("params") or {}).get("material"))
-
-    return data
+    config: Any = experiment.algo.config
+    declared = typing.get_type_hints(get_class(experiment.algo._target_)).get("config")
+    if isinstance(declared, type) and declared is not type(config) and issubclass(declared, type(config)):
+        config = TypeAdapter(declared).validate_python(saved_config)
+    unknown = sorted(set(saved_config) - {f.name for f in dataclasses.fields(config)})
+    if unknown:
+        raise ValueError(
+            f"Saved algo.config has fields {type(config).__name__} does not define: {unknown}. "
+            "Install the package that defines this run's trainer."
+        )
+    algo: Any = experiment.algo
+    return dataclasses.replace(experiment, algo=dataclasses.replace(algo, config=config))
 
 
 class CheckpointMetadata(TypedDict):

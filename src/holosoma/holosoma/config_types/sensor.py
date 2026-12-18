@@ -1,18 +1,19 @@
 # Copyright 2026 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 
-"""Mounted camera and LiDAR configuration types.
+"""Camera, LiDAR, and contact sensor configuration types.
 
-A sensor is a read-only producer mounted onto an existing body (a robot link or a
+A mounted sensor is a read-only producer mounted onto an existing body (a robot link or a
 spawned scene actor) that it follows.
 
 Every mounted sensor uses the OpenGL/USD/MuJoCo optical frame: ``-Z`` forward and ``+Y`` up.
+Contact sensors select collision bodies and report forces in world coordinates.
 """
 
 from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import field
 from typing import TYPE_CHECKING, Literal, TypeGuard, cast, get_args
 
@@ -25,6 +26,7 @@ from holosoma.config_types.value_types import UnitQuaternionWXYZ
 
 if TYPE_CHECKING:
     from holosoma.simulator.shared.lidar_sensor import LidarPatternProvider
+    from holosoma.utils.simulator_config import SimulatorType
 
 # Reject unknown fields on every sensor config (a typo'd field fails at construction).
 _FORBID_EXTRA = ConfigDict(extra="forbid")
@@ -49,6 +51,8 @@ ISAACSIM_FISHEYE_PROJECTION_TYPES = cast(
 )
 # Isaac Sim camera renderers: the native RTX TiledCamera, or the shared Warp ray-cast depth camera.
 IsaacSimCameraRenderer = Literal["rtx", "raycast"]
+# The square-pixel focal length Isaac Sim RTX renders a non-square pinhole with, or "raise" to reject it.
+IsaacSimNonSquarePixels = Literal["raise", "fy", "fx", "mean"]
 
 _ISAACSIM_FISHEYE_POLYNOMIAL_FIELDS = (
     "polynomial_a",
@@ -213,17 +217,17 @@ class IsaacSimFisheyeConfig:
 class IsaacSimCameraConfig:
     """Isaac Sim camera renderer, projection, and lens settings.
 
-    With ``projection_type="pinhole"``, :attr:`CameraSensorConfig.vertical_fov` determines the
-    aperture. Native fisheye projections ignore ``CameraSensorConfig.vertical_fov`` and use
-    :attr:`fisheye` for their angular calibration.
+    With ``projection_type="pinhole"``, :meth:`CameraSensorConfig.rendered_pinhole_intrinsics` determines
+    the aperture and its offsets. Native fisheye projections ignore ``CameraSensorConfig.vertical_fov`` and
+    use :attr:`fisheye` for their angular calibration.
     """
 
     renderer: IsaacSimCameraRenderer = "rtx"
     """``"rtx"`` renders with an RTX ``TiledCamera``. ``"raycast"`` ray casts depth with Warp against
     loaded scene geometry selected by :attr:`mesh_prim_paths` at its current poses: depth only,
     pinhole only, mounted on a link in the robot config's ``body_names``, no RTX render pass, and
-    envs reset or teleported in a control step are re-rendered at their new state. Other backends
-    ignore it and render the camera natively. Defaults to ``"rtx"``."""
+    with ``sim.num_rerenders_on_reset`` above 0 only the reset or teleported envs are re-cast.
+    Other backends ignore it and render the camera natively. Defaults to ``"rtx"``."""
 
     mesh_prim_paths: list[str] | None = None
     """For ``renderer="raycast"``: USD prim paths or expressions to ray cast against, with the same
@@ -238,7 +242,8 @@ class IsaacSimCameraConfig:
 
     focal_length: float = 24.0
     """Lens focal length in Isaac Lab camera units (centimeters). For pinhole, the aperture pair is
-    derived from it to hit ``CameraSensorConfig.vertical_fov``. Defaults to Isaac Lab's 24.0."""
+    derived from it to hit :meth:`CameraSensorConfig.rendered_pinhole_intrinsics`. Defaults to Isaac Lab's
+    24.0."""
 
     f_stop: float = 0.0
     """Aperture f-stop. ``0.0`` disables depth of field; ``>0`` enables defocus blur."""
@@ -248,6 +253,13 @@ class IsaacSimCameraConfig:
 
     fisheye: IsaacSimFisheyeConfig = field(default_factory=IsaacSimFisheyeConfig)
     """F-theta calibration used by native fisheye projections and ignored for ``"pinhole"``."""
+
+    non_square_pixels: IsaacSimNonSquarePixels = "raise"
+    """The focal length RTX, which renders square pixels, uses for a pinhole whose ``fx`` and ``fy`` differ:
+    ``"fy"`` keeps the vertical field of view exact, ``"fx"`` the horizontal one, and ``"mean"`` uses
+    ``sqrt(fx * fy)``, splitting the scale error between them. ``"raise"`` renders at ``fy`` when ``fx`` is
+    within 0.1% of it and rejects the camera otherwise. The principal point is exact in every mode, and
+    ``CameraIntrinsics.pinhole`` reports the rendered focal length for both. Applies to RTX pinholes only."""
 
     @model_validator(mode="after")
     def validate_lens(self) -> IsaacSimCameraConfig:
@@ -287,6 +299,77 @@ class MujocoCameraConfig:
     use_precomputed_rays: bool | None = None
     """(Warp, global) Precompute camera rays; set ``False`` to allow per-step intrinsics
     domain-randomization. ``None`` keeps the renderer default (True). Ignored by classic."""
+
+
+@dataclass(frozen=True, config=_FORBID_EXTRA)
+class CameraIntrinsicsConfig:
+    """Calibrated pinhole intrinsics in pixels at the camera's ``width`` x ``height``.
+
+    Follows the OpenCV and ROS convention: pixel centres sit at integer coordinates, ``u`` right and
+    ``v`` down, so a centred camera has ``cx = (width - 1) / 2`` and ``cy = (height - 1) / 2``. Give
+    them at the render size; to scale a calibration by ``s``, use ``f * s`` and ``(c + 0.5) * s - 0.5``.
+
+    Isaac Sim RTX renders square pixels, at the focal length ``isaacsim.non_square_pixels`` selects; by
+    default it accepts ``fx`` within 0.1% of ``fy`` and renders both as ``fy``. Isaac Lab may log that
+    aperture offsets are unsupported, but RTX applies them. Isaac Lab's
+    ``TiledCamera.data.intrinsic_matrices`` keeps a centred principal point, so read the rendered
+    projection from :meth:`CameraSensorConfig.rendered_pinhole_intrinsics` or ``CameraIntrinsics.pinhole``."""
+
+    fx: float
+    """Horizontal focal length in pixels."""
+
+    fy: float
+    """Vertical focal length in pixels."""
+
+    cx: float
+    """Principal point column in pixels."""
+
+    cy: float
+    """Principal point row in pixels."""
+
+    @model_validator(mode="after")
+    def validate_intrinsics(self) -> CameraIntrinsicsConfig:
+        """Require finite, positive focal lengths and a finite principal point."""
+        if not all(math.isfinite(v) for v in (self.fx, self.fy, self.cx, self.cy)):
+            raise ValueError(f"CameraIntrinsicsConfig values must be finite, got {self}.")
+        if self.fx <= 0.0 or self.fy <= 0.0:
+            raise ValueError(f"CameraIntrinsicsConfig focal lengths must be positive, got fx={self.fx}, fy={self.fy}.")
+        return self
+
+    @classmethod
+    def from_mujoco(
+        cls,
+        focal: Sequence[float],
+        principal: Sequence[float],
+        sensor_size: Sequence[float],
+        width: int,
+        height: int,
+    ) -> CameraIntrinsicsConfig:
+        """The intrinsics of a MuJoCo camera's ``focal``, ``principal`` and ``sensorsize`` at ``width`` x ``height``.
+
+        The three take any one length unit, as in MuJoCo; ``principal`` is MuJoCo's offset of the principal
+        point from the sensor centre. The inverse of :meth:`to_mujoco`.
+        """
+        scale_x, scale_y = width / sensor_size[0], height / sensor_size[1]
+        return cls(
+            fx=focal[0] * scale_x,
+            fy=focal[1] * scale_y,
+            cx=(width - 1) / 2.0 - principal[0] * scale_x,
+            cy=(height - 1) / 2.0 - principal[1] * scale_y,
+        )
+
+    def to_mujoco(
+        self, width: int, height: int
+    ) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]]:
+        """MuJoCo ``(focal, principal, sensor_size)`` in pixel units at ``width`` x ``height``.
+
+        The inverse of :meth:`from_mujoco`.
+        """
+        return (
+            (self.fx, self.fy),
+            ((width - 1) / 2.0 - self.cx, (height - 1) / 2.0 - self.cy),
+            (float(width), float(height)),
+        )
 
 
 @dataclass(frozen=True, config=_FORBID_EXTRA)
@@ -545,7 +628,7 @@ class IsaacSimLidarConfig:
 class CameraSensorConfig:
     """One mounted camera. The core fields mean the same thing on every backend.
 
-    ``width``/``height``/``vertical_fov``/``near``/``far``/``data_types`` and the ``mount``
+    ``width``/``height``/``vertical_fov``/``intrinsics``/``near``/``far``/``data_types`` and the ``mount``
     are backend-agnostic. The ``isaacsim``/``mujoco`` sub-configs expose additional
     engine-specific controls. All backends use a pinhole projection unless the Isaac Sim config
     selects one of its native fisheye models.
@@ -565,7 +648,12 @@ class CameraSensorConfig:
 
     vertical_fov: float = 45.0
     """Pinhole vertical field of view in degrees. Defaults to 45. Used on every backend except
-    when Isaac Sim selects a native fisheye projection."""
+    when Isaac Sim selects a native fisheye projection. Derived from ``intrinsics.fy`` when
+    ``intrinsics`` is set."""
+
+    intrinsics: CameraIntrinsicsConfig | None = None
+    """Calibrated pinhole intrinsics. Overrides ``vertical_fov``'s square, centred pinhole when set.
+    ``None`` (default) keeps the ``vertical_fov`` projection."""
 
     near: float = 0.01
     """Near clipping plane in meters. Defaults to 0.01.
@@ -604,11 +692,26 @@ class CameraSensorConfig:
     mujoco: MujocoCameraConfig = field(default_factory=MujocoCameraConfig)
     """MuJoCo camera settings. Unset fields retain native defaults."""
 
+    remote: str | None = None
+    """Plugin slot (the ``<key>`` in ``plugin.<key>:<preset>``) that supplies this camera's images instead of
+    rendering it locally, such as a ``cosim-render`` plugin. The backend creates no renderer for a remote camera,
+    and it has no runtime mount-pose writer."""
+
     @model_validator(mode="after")
     def validate_camera(self) -> CameraSensorConfig:
         """Validate resolution, clipping range, modalities, cadence, and mount target."""
         if self.width <= 0 or self.height <= 0:
             raise ValueError(f"CameraSensorConfig needs positive width/height, got {self.width}x{self.height}.")
+        if self.intrinsics is not None:
+            k = self.intrinsics
+            if self.isaacsim.projection_type != "pinhole":
+                raise ValueError("CameraSensorConfig.intrinsics needs isaacsim.projection_type='pinhole'.")
+            if not (0.0 <= k.cx <= self.width - 1 and 0.0 <= k.cy <= self.height - 1):
+                raise ValueError(
+                    f"CameraSensorConfig.intrinsics principal point ({k.cx}, {k.cy}) is outside the "
+                    f"{self.width}x{self.height} image; give the intrinsics at the render size."
+                )
+            object.__setattr__(self, "vertical_fov", math.degrees(2.0 * math.atan(self.height / (2.0 * k.fy))))
         if not math.isfinite(self.vertical_fov) or not 0.0 < self.vertical_fov < 180.0:
             raise ValueError(
                 f"CameraSensorConfig.vertical_fov must be finite and in (0, 180), got {self.vertical_fov}."
@@ -638,6 +741,40 @@ class CameraSensorConfig:
                 "(name the robot link, e.g. 'pelvis') for the robot."
             )
         return self
+
+    def pinhole_intrinsics(self) -> tuple[float, float, float, float]:
+        """``(fx, fy, cx, cy)`` in pixels, in :class:`CameraIntrinsicsConfig`'s convention.
+
+        ``intrinsics`` if set, else the square, centred ``vertical_fov`` pinhole."""
+        if self.intrinsics is not None:
+            k = self.intrinsics
+            return k.fx, k.fy, k.cx, k.cy
+        focal = (self.height / 2.0) / math.tan(math.radians(self.vertical_fov) / 2.0)
+        return focal, focal, (self.width - 1) / 2.0, (self.height - 1) / 2.0
+
+    def rendered_pinhole_intrinsics(self, simulator_type: SimulatorType) -> tuple[float, float, float, float]:
+        """``(fx, fy, cx, cy)`` that ``simulator_type`` renders, as :meth:`pinhole_intrinsics`.
+
+        An Isaac Sim RTX pinhole renders square pixels at the focal length ``isaacsim.non_square_pixels``
+        selects; every other camera renders :meth:`pinhole_intrinsics`."""
+        from holosoma.utils.simulator_config import SimulatorType
+
+        fx, fy, cx, cy = self.pinhole_intrinsics()
+        isaacsim = self.isaacsim
+        if (
+            simulator_type != SimulatorType.ISAACSIM
+            or isaacsim.renderer != "rtx"
+            or isaacsim.projection_type != "pinhole"
+        ):
+            return fx, fy, cx, cy
+        mode = isaacsim.non_square_pixels
+        if mode == "raise" and not math.isclose(fx, fy, rel_tol=1e-3):
+            raise ValueError(
+                f"Isaac Sim pinhole cameras render square pixels and need fx within 0.1% of fy, got fx={fx}, fy={fy}; "
+                "pass the same value for both, or choose a focal length with isaacsim.non_square_pixels."
+            )
+        focal = {"raise": fy, "fy": fy, "fx": fx, "mean": math.sqrt(fx * fy)}[mode]
+        return focal, focal, cx, cy
 
 
 @dataclass(frozen=True, config=_FORBID_EXTRA_WITH_PATTERN)
@@ -701,7 +838,93 @@ class LidarSensorConfig:
         return self
 
 
-SensorConfig = CameraSensorConfig | LidarSensorConfig
+@dataclass(frozen=True, config=_FORBID_EXTRA)
+class ContactTargetConfig:
+    """Select a group of collision bodies through the Holosoma namespace.
+
+    ``robot`` selects the whole robot. ``robot_link`` selects one link's native rigid body.
+    Fixed links follow their owning rigid body after import or compilation.
+    ``actor`` selects a registered scene actor and its descendants.
+    ``terrain`` selects the terrain collider and is valid only as a counterpart.
+    """
+
+    target_kind: Literal["robot", "robot_link", "actor", "terrain"] = "robot"
+    target: str = ""
+    """Unprefixed link name or registered actor name. Empty for ``robot`` and ``terrain``."""
+
+    @property
+    def label(self) -> str:
+        return f"{self.target_kind}:{self.target}" if self.target else self.target_kind
+
+    @model_validator(mode="after")
+    def validate_target(self) -> ContactTargetConfig:
+        if self.target_kind in ("robot", "terrain"):
+            if self.target:
+                raise ValueError(f"ContactTargetConfig.target must be empty for target_kind='{self.target_kind}'.")
+        elif not self.target or self.target != self.target.strip():
+            raise ValueError("Contact targets need a non-empty name without surrounding whitespace.")
+        if self.target_kind == "actor" and self.target == "robot":
+            raise ValueError("Select the robot with target_kind='robot' or 'robot_link'.")
+        return self
+
+
+@dataclass(frozen=True, config=_FORBID_EXTRA)
+class IsaacSimContactConfig:
+    """Native Isaac Sim contact storage."""
+
+    max_contact_data_count_per_prim: int = 64
+    """Capacity per source body and environment for native contact data."""
+
+    @model_validator(mode="after")
+    def validate_capacity(self) -> IsaacSimContactConfig:
+        if self.max_contact_data_count_per_prim < 1:
+            raise ValueError("IsaacSimContactConfig.max_contact_data_count_per_prim must be positive.")
+        return self
+
+
+@dataclass(frozen=True, config=_FORBID_EXTRA)
+class ContactSensorConfig:
+    """One named contact sensor with backend-independent body selection.
+
+    Each source selector produces one output row. Forces on all bodies in that selector are summed.
+    Each explicit counterpart selector produces one force column. Counterpart groups must be disjoint.
+    An empty counterpart list selects all contacts, including robot self-contact.
+    Forces act ON the sources and use world coordinates, Newtons, and float32.
+    """
+
+    sources: list[ContactTargetConfig] = field(default_factory=lambda: [ContactTargetConfig()])
+    """Ordered source groups. Use individual ``robot_link`` entries for per-link measurements."""
+
+    counterparts: list[ContactTargetConfig] = field(default_factory=list)
+    """Ordered groups of other bodies. Empty selects all contacts in one column."""
+
+    force_mode: Literal["normal", "total"] = "normal"
+    """``normal`` excludes friction. ``total`` adds tangential friction and requires explicit counterparts.
+    Neither mode includes contact torque, joint forces, or externally applied forces."""
+
+    update_decimation: DecimationLike = 1
+    """Update after every N completed physics steps, or at a frequency such as ``"100Hz"``.
+    The first update occurs after one full interval. Frequency strings use the physics rate."""
+
+    isaacsim: IsaacSimContactConfig = field(default_factory=IsaacSimContactConfig)
+
+    @model_validator(mode="after")
+    def validate_contact(self) -> ContactSensorConfig:
+        if not self.sources:
+            raise ValueError("ContactSensorConfig.sources must not be empty.")
+        if any(source.target_kind == "terrain" for source in self.sources):
+            raise ValueError("Terrain is a contact counterpart. Select the body receiving its force as the source.")
+        for name, groups in (("sources", self.sources), ("counterparts", self.counterparts)):
+            labels = [group.label for group in groups]
+            if len(set(labels)) != len(labels):
+                raise ValueError(f"ContactSensorConfig.{name} must not contain duplicate selectors.")
+        if self.force_mode == "total" and not self.counterparts:
+            raise ValueError("ContactSensorConfig.force_mode='total' requires explicit counterparts on every backend.")
+        validate_decimation_like(self.update_decimation, field="ContactSensorConfig update_decimation")
+        return self
+
+
+SensorConfig = CameraSensorConfig | LidarSensorConfig | ContactSensorConfig
 
 
 def is_isaacsim_raycast_camera(config: object) -> TypeGuard[CameraSensorConfig]:
