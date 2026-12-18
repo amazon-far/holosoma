@@ -14,6 +14,13 @@ Build the extension with a C++17 compiler and CMake:
 uv pip install ./src/holosoma_inference
 ```
 
+Wheel builds use the pinned native dependencies, including ONNX Runtime, rather
+than linking to the build machine's Homebrew or system libraries. Standalone
+CMake builds still prefer system dependencies; pass
+`-DHOLOSOMA_USE_SYSTEM_DEPENDENCIES=OFF` to use the same pinned downloads.
+The device-free API builds on Apple Silicon; Linux input-device support (`evdev`)
+is installed only on Linux.
+
 Dependencies are resolved by CMake from installed packages or pinned downloads.
 Set `ONNXRUNTIME_ROOT` for an existing SDK, including a CUDA-enabled SDK. The
 default source build uses CPU inference. Robot SDKs are optional extras for the
