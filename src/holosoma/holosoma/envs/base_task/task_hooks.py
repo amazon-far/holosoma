@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from enum import Enum, auto
 
-TASK_SLOT = "task"
-"""Slot the task publishes its step hooks under; order against one with ``HookRef(TASK_SLOT, TaskHook.X)``."""
+TASK_SLOT = "far/holosoma/task"
+"""Slot the task publishes its step hooks under; order against one with ``HookRef(TASK_SLOT, TaskHook.X)``.
+
+Namespaced ``<org>/<package>/<slot>`` so it cannot collide with a plugin's slot key.
+"""
 
 
 class TaskHook(Enum):

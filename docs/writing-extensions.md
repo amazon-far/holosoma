@@ -302,7 +302,7 @@ task.hooks.add(                                         # a separately construct
 )
 ```
 
-Take the slot through your own config, as sensor routes do; slot keys belong to whoever launches the run.
+Take the slot through your own config, as sensor routes do; slot keys belong to whoever launches the run. A slot your package fixes in code, as the task fixes `TASK_SLOT`, is namespaced `<org>/<package>/<slot>` so it cannot collide with another package's.
 
 `after` / `before` each take one dependency or a list of them. **Targets are required**, so wrap the ones a run may lack in `if_present(...)`. A disabled target satisfies the reference but contributes no edge, so ordering reflects only the hooks that fire.
 
@@ -312,7 +312,7 @@ Take the slot through your own config, as sensor routes do; slot keys belong to 
 
 ### Ordering against the task's steps
 
-The task runs its own work as hooks published under the reserved slot `"task"` (`TASK_SLOT`), keyed by `TaskHook`: applying actions first on `PRE_STEP`; on `FRAME_END`, after the phase's other hooks, termination, reward, the reset, the manager steps, metrics and observations; and on `RESET` the state writes, each manager's reset, the kinematics refresh, then the contact reset, sensor re-render and observation reset. `TaskHook` lists them in run order, and `task.hooks.names(phase)` shows the resolved order of a running task.
+The task runs its own work as hooks published under the reserved slot `"far/holosoma/task"` (`TASK_SLOT`), keyed by `TaskHook`: applying actions first on `PRE_STEP`; on `FRAME_END`, after the phase's other hooks, termination, reward, the reset, the manager steps, metrics and observations; and on `RESET` the state writes, each manager's reset, the kinematics refresh, then the contact reset, sensor re-render and observation reset. `TaskHook` lists them in run order, and `task.hooks.names(phase)` shows the resolved order of a running task.
 
 Order against a step with a `HookRef`. One edge only places your hook somewhere after (or before) the step; among hooks that are free to run, the earliest registered goes first. Plugins register before the task's steps, so a plugin hook that declares only `after=` a step runs right after it, and one that declares only `before=` a step runs as early as the phase allows — on `RESET`, before the task writes state. A hook added once the task is built registers after the task's steps, so with only `after=` it runs after the rest of them. Name both neighbours to fix the position either way:
 
