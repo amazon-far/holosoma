@@ -1,41 +1,57 @@
 """Depth-image preprocessing and augmentation settings for depth observation terms.
 
 :class:`DepthProcessingConfig` is the deterministic transform from a metric depth frame to the
-network input; deployment must apply exactly the same transform to the real camera. The
-:class:`DepthAugmentationConfig` effects simulate real depth-sensor artifacts during training and
-are off by default.
+network input. It is the transform ``holosoma_inference.depth.preprocess`` applies at deployment,
+plus a border crop. The :class:`DepthAugmentationConfig` effects simulate real depth-sensor
+artifacts during training and are off by default.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import field
+from typing import Any, Literal
 
 from pydantic import ConfigDict, model_validator
 from pydantic.dataclasses import dataclass
+
+# Imported at runtime so pydantic can resolve the forward reference inside the DistributionLike union.
+from holosoma.config_types.distribution import DistributionLike, DistributionSpec  # noqa: F401
 
 _FORBID_EXTRA = ConfigDict(extra="forbid")
 
 
 @dataclass(frozen=True, config=_FORBID_EXTRA)
 class DepthProcessingConfig:
-    """Clamp, crop, resize, and normalize a metric depth frame.
+    """Fill, clamp, crop, resize, and normalize a metric depth frame.
 
-    Applied in this order: clamp to ``[near, far]`` (non-finite values become ``far``), crop the
-    border, bicubic resize with antialiasing, clamp to ``far`` again (bicubic overshoots at depth
-    edges), replace values below ``empty_threshold`` with ``far``, then normalize to
-    ``(depth - near) / (far - near) - 0.5``. Bicubic undershoot below ``near`` is kept, so the
-    output range is approximately, not strictly, ``[-0.5, 0.5]``.
+    Applied in this order, matching ``holosoma_inference.depth.preprocess``:
+
+    1. Pixels with no reading (NaN, or zero or negative depth) take the ``invalid_fill`` plane;
+       ``-inf`` reads as ``near`` and ``+inf`` as ``far``.
+    2. Clamp to ``[near, far]``, so out-of-range values cannot bleed through the resize kernel.
+    3. Crop the border (deployment crops nothing; see ``crop_*``).
+    4. Bicubic resize with antialiasing (``torch`` ``interpolate``, which the deployment resize reproduces).
+    5. Clamp to ``[near, far]`` again, removing bicubic over- and undershoot at depth edges.
+    6. Normalize to ``(depth - near) / (far - near) - 0.5``, so the output lies in ``[-0.5, 0.5]``.
     """
 
     near: float = 0.3
     """Closest valid depth in meters; closer values are clamped to it."""
 
     far: float = 3.0
-    """Farthest valid depth in meters; farther values and no-returns are clamped to it."""
+    """Farthest valid depth in meters; farther values are clamped to it."""
+
+    invalid_fill: Literal["far", "near"] = "far"
+    """The plane a pixel with no reading (NaN, or depth <= 0) takes, as at deployment."""
 
     crop_top: int = 0
-    """Rows removed from the top of the frame before resizing."""
+    """Rows removed from the top of the frame before resizing.
+
+    Cropping removes the invalid and noisy border a real D435i produces. The deployment export
+    contract currently requires every crop to be zero, so a model trained with a crop needs a
+    depth source that crops the same way.
+    """
 
     crop_bottom: int = 0
     """Rows removed from the bottom of the frame before resizing."""
@@ -48,9 +64,6 @@ class DepthProcessingConfig:
 
     resize: list[int] | None = None
     """Output ``[height, width]`` after cropping, or ``None`` to keep the cropped size."""
-
-    empty_threshold: float = 0.15
-    """Depths below this (bicubic undershoot or invalid pixels) are reported as ``far``."""
 
     @model_validator(mode="after")
     def validate_processing(self) -> DepthProcessingConfig:
@@ -108,26 +121,43 @@ class DepthHolesConfig:
 
 @dataclass(frozen=True, config=_FORBID_EXTRA)
 class DepthGaussianNoiseConfig:
-    """Independent per-pixel Gaussian noise on every frame."""
+    """Independent per-pixel Gaussian noise, the depth term's sensor noise.
+
+    Added by the term's ``generate_noise``, so like every observation noise it applies only when
+    the group sets ``enable_noise`` and is drawn from the observation manager's generator. It is
+    added to the frame the policy is served, after the latency delay.
+    """
 
     enabled: bool = False
     std: float = 0.03
     """Standard deviation in meters."""
 
 
+def _default_offset_distribution() -> dict[str, Any]:
+    return {"kind": "gaussian", "mean": 0.0, "std": 0.03}
+
+
 @dataclass(frozen=True, config=_FORBID_EXTRA)
 class DepthOffsetConfig:
-    """A constant per-env depth offset, like a camera calibration bias, drawn once."""
+    """A constant per-env depth offset, like a camera calibration bias, drawn once at startup.
+
+    Drawn through a :class:`~holosoma.utils.sampler.TermSampler`, so it is keyed by the run's
+    randomization seed like the other startup randomizations.
+    """
 
     enabled: bool = False
-    std: float = 0.03
-    """Standard deviation of the offset in meters."""
+    distribution: DistributionLike = field(default_factory=_default_offset_distribution)
+    """Offset in meters: a ``[low, high]`` pair (uniform) or a distribution dict."""
 
 
 @dataclass(frozen=True, config=_FORBID_EXTRA)
 class DepthAugmentationConfig:
-    """Training-time depth artifacts, applied after resizing and before normalization in this
-    order: edge noise, holes, Gaussian noise, per-env offset. Each is off unless enabled."""
+    """Training-time depth artifacts. Each is off unless enabled.
+
+    Edge noise, holes and the per-env offset are applied to the resized metric frame, in that
+    order, before it enters the latency history. Gaussian noise is the term's sensor noise and is
+    added to the served frame (see :class:`DepthGaussianNoiseConfig`).
+    """
 
     edge_noise: DepthEdgeNoiseConfig = field(default_factory=DepthEdgeNoiseConfig)
     holes: DepthHolesConfig = field(default_factory=DepthHolesConfig)

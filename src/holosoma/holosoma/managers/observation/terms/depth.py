@@ -6,6 +6,11 @@ artifacts), and serves each env a frame from a short history to model camera lat
 that are reset (including teleports, which reset observations) have their history replaced by
 the current frame, so they never see frames from before the reset.
 
+The latency is resampled on every full read, so between two steps an env may be served a frame
+older than the one before. This is deliberate: it is how the depth-distillation (PHP) policies
+were trained, and it models a camera pipeline whose delay jitters frame to frame rather than one
+fixed for an episode, unlike the action delay.
+
 Example term config (in a ``concatenate=False`` group)::
 
     ObsTermCfg(
@@ -19,6 +24,8 @@ Example term config (in a ``concatenate=False`` group)::
             "augmentation": {"gaussian_noise": {"enabled": True}},
         },
     )
+
+Gaussian noise is the term's sensor noise and needs ``enable_noise`` on the group.
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ from holosoma.config_types.depth import DepthAugmentationConfig, DepthProcessing
 from holosoma.managers.observation.base import ObservationTermBase
 from holosoma.utils.depth_processing import DepthAugmenter, normalize_depth, processed_shape, resize_depth
 from holosoma.utils.safe_torch_import import torch
+from holosoma.utils.sampler import STAGE_SETUP, TermSampler
 
 
 class DelayedDepthImageObsTerm(ObservationTermBase):
@@ -39,14 +47,16 @@ class DelayedDepthImageObsTerm(ObservationTermBase):
     sensor : str
         Name of a mounted camera that produces ``"depth"``.
     latency_frames : int | list[int]
-        Fixed delay in control steps, or an inclusive ``[min, max]`` range sampled per env and
-        step. Must be smaller than ``buffer_len``.
+        Fixed delay in control steps, or an inclusive ``[min, max]`` range sampled per env on
+        every step (see the module docstring). Must be smaller than ``buffer_len``.
     buffer_len : int
         Number of past frames kept per env.
     processing : dict
         :class:`DepthProcessingConfig` fields.
     augmentation : dict, optional
-        :class:`DepthAugmentationConfig` fields; every effect is off unless enabled.
+        :class:`DepthAugmentationConfig` fields; every effect is off unless enabled. The per-env
+        offset is drawn at startup from the env's randomization seed (``env.dr_base_seed``), and
+        Gaussian noise is applied by :meth:`generate_noise`.
     """
 
     def __init__(self, cfg: Any, env: Any) -> None:
@@ -57,6 +67,7 @@ class DelayedDepthImageObsTerm(ObservationTermBase):
         self.sensor: str = params["sensor"]
         self.processing = DepthProcessingConfig(**params["processing"])
         augmentation = DepthAugmentationConfig(**params.get("augmentation", {}))
+        self.gaussian_noise = augmentation.gaussian_noise
 
         latency = params["latency_frames"]
         self.latency_range = (int(latency[0]), int(latency[1])) if isinstance(latency, (list, tuple)) else None
@@ -73,7 +84,23 @@ class DelayedDepthImageObsTerm(ObservationTermBase):
         self.latency = torch.full((self.num_envs,), min_latency, dtype=torch.long, device=self.device)
         # Envs whose history must be replaced by the next frame; all of them before the first read.
         self.pending_refill = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
-        self.augmenter = DepthAugmenter(augmentation, self.num_envs, self.processing.far, self.device)
+        offset = None
+        if augmentation.per_env_offset.enabled:
+            sampler = TermSampler.bind(env.dr_base_seed, f"depth_offset:{self.sensor}", STAGE_SETUP)
+            offset = sampler.draw(
+                augmentation.per_env_offset.distribution,
+                env_ids=torch.arange(self.num_envs),
+                device=self.device,
+            ).to(torch.float32)
+        self.augmenter = DepthAugmenter(augmentation, self.num_envs, self.processing.far, self.device, offset)
+
+    def generate_noise(self, obs: torch.Tensor, generator: torch.Generator | None) -> torch.Tensor:
+        """Add per-pixel Gaussian depth noise (meters, rescaled to the normalized range), then ``cfg.noise``."""
+        obs = super().generate_noise(obs, generator)
+        if not self.gaussian_noise.enabled:
+            return obs
+        std = self.gaussian_noise.std / (self.processing.far - self.processing.near)
+        return obs + torch.randn(obs.shape, generator=generator, device=obs.device, dtype=obs.dtype) * std
 
     # ----------------------------------------------------------- lifecycle
 
