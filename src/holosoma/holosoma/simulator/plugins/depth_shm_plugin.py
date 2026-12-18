@@ -30,13 +30,17 @@ import numpy as np
 import numpy.typing as npt
 from loguru import logger
 
+from holosoma.hooks import Phase
 from holosoma.simulator.plugins.camera_consumer import CameraConsumerPlugin, FramePacket, StreamKey
 from holosoma.utils.depth_processing import preprocess_depth
 
 if TYPE_CHECKING:
     from multiprocessing.shared_memory import SharedMemory
 
+    import torch
+
     from holosoma.config_types.plugin import DepthShmPluginConfig
+    from holosoma.envs.base_task.base_task import BaseTask
     from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
     from holosoma.simulator.mujoco.mujoco import MuJoCo
 
@@ -100,12 +104,12 @@ class DepthShmPlugin(CameraConsumerPlugin):
 
     cfg: DepthShmPluginConfig
 
-    def __init__(self, config: DepthShmPluginConfig, simulator: BaseSimulator) -> None:
-        _require_classic_backend(simulator, allow_uninitialized=True)
+    def __init__(self, config: DepthShmPluginConfig, task: BaseTask) -> None:
+        _require_classic_backend(task.simulator, allow_uninitialized=True)
         # Read by wanted_streams(), which the base calls during __init__.
         self._camera = config.camera
         self._env_id = config.env_id
-        super().__init__(config, simulator)
+        super().__init__(config, task)
 
         assert config.processing.resize is not None  # validated by DepthShmPluginConfig
         self._shape = (1, 1, int(config.processing.resize[0]), int(config.processing.resize[1]))
@@ -124,11 +128,9 @@ class DepthShmPlugin(CameraConsumerPlugin):
         # physics loop. Constructing a GL context there costs ~150-450 ms and holds the GIL, which
         # shows up as a large stall in the first FPS window. EPISODE_START fires once after setup
         # and before the loop begins, so start there instead and take the cost off the clock.
-        from holosoma.simulator.base_simulator.hooks import Phase
+        task.hooks.add(Phase.EPISODE_START, self._on_episode_start, name=f"{self._label()}.start")
 
-        simulator.hooks.add(Phase.EPISODE_START, self._on_episode_start, name=f"{self._label()}.start")
-
-    def _on_episode_start(self, env_id: int = 0) -> None:
+    def _on_episode_start(self, env_ids: torch.Tensor | None = None) -> None:
         """Start the render thread before the sim loop, so its GL setup is not timed as a stall."""
         if self._started:
             return

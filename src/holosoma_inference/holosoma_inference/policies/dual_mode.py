@@ -8,6 +8,7 @@ from loguru import logger
 from termcolor import colored
 
 from holosoma_inference.config.config_types.inference import InferenceConfig
+from holosoma_inference.config.config_types.tracker import TrackerTaskConfig
 from holosoma_inference.policies.native_runner import NativeContextualRunner
 
 
@@ -16,7 +17,8 @@ def _select_policy_class(config: InferenceConfig):
 
     Resolution order:
 
-    0. ``config.contextual`` selects the depth-conditioned policy, mirroring ``make_policy`` in C++.
+    0. ``config.contextual`` selects the depth-conditioned policy, mirroring ``make_policy`` in C++,
+       and a ``TrackerTaskConfig`` task the Holosoma tracker runner.
     1. ``config.task.policy_type`` (when set) against the ``holosoma.policies.by_type``
        entry-point group. This lets extensions register custom policy classes keyed by an
        explicit type string -- the same mechanism the standalone ``run_policy`` path uses --
@@ -35,6 +37,10 @@ def _select_policy_class(config: InferenceConfig):
     # 0. A contextual section selects the depth-conditioned policy, as make_policy does in C++.
     if getattr(config, "contextual", None) is not None:
         return NativeContextualRunner
+    if isinstance(config.task, TrackerTaskConfig):
+        from holosoma_inference.policies.tracker import NativeTrackerRunner
+
+        return NativeTrackerRunner
 
     # 1. Explicit policy_type -> by_type entry-point group.
     policy_type = getattr(config.task, "policy_type", None)

@@ -40,8 +40,10 @@ def test_warmup_uses_absolute_iteration(
         save_interval=100,
     )
     algo._train_mode = lambda: None
-    algo.policy = SimpleNamespace(require_loaded_teachers=lambda: None)
-    algo.env = SimpleNamespace(reset_envs_idx=lambda: None, compute_reset_observations=dict)
+    algo.policy = SimpleNamespace(require_loaded_teachers=lambda: None, check_action_std=lambda: None)
+    algo.env = SimpleNamespace(
+        reset_envs_idx=lambda: None, compute_reset_observations=dict, all_envs_reset_together=False
+    )
     algo.logging_helper = SimpleNamespace(
         record_collection_time=nullcontext,
         record_learn_time=nullcontext,
@@ -71,7 +73,7 @@ def _stub_learn_loop(algo_cls: type[Distillation | DistillationPPO], events: lis
     algo.current_learning_iteration = 0
     algo.config = SimpleNamespace(num_learning_iterations=2, distillation_warmup_steps=0, save_interval=1)
     algo._train_mode = lambda: None
-    algo.policy = SimpleNamespace(require_loaded_teachers=lambda: None)
+    algo.policy = SimpleNamespace(require_loaded_teachers=lambda: None, check_action_std=lambda: None)
     algo.logging_helper = SimpleNamespace(record_collection_time=nullcontext, record_learn_time=nullcontext)
 
     def rollout(obs: dict[str, Any]) -> dict[str, Any]:
@@ -103,6 +105,7 @@ def test_learn_synchronizes_curriculum_every_iteration_on_multi_gpu(
         compute_reset_observations=dict,
         use_reward_penalty_curriculum=True,
         synchronize_curriculum_state=synchronize_curriculum_state,
+        all_envs_reset_together=False,
     )
     algo.device = "cpu"
     algo.is_multi_gpu = True
@@ -118,7 +121,9 @@ def test_learn_synchronizes_curriculum_every_iteration_on_multi_gpu(
 def test_learn_leaves_export_ownership_to_application_save_hook(algo_cls: type[Distillation | DistillationPPO]) -> None:
     events: list[tuple[Any, ...]] = []
     algo = _stub_learn_loop(algo_cls, events)
-    algo.env = SimpleNamespace(reset_envs_idx=lambda: None, compute_reset_observations=dict)
+    algo.env = SimpleNamespace(
+        reset_envs_idx=lambda: None, compute_reset_observations=dict, all_envs_reset_together=False
+    )
     algo.is_multi_gpu = False
     algo.is_main_process = True
     algo._post_epoch_logging = lambda _it, _losses: None
@@ -368,13 +373,11 @@ def _export_ready_algo(
     urdf.write_text("<robot name='g1'/>")
     algo.env = SimpleNamespace(
         command_manager=None,
+        p_gains=torch.tensor([100.0, 100.0, 200.0]),
+        d_gains=torch.tensor([2.0, 2.0, 5.0]),
+        action_scales=torch.full((3,), 0.25),
         robot_config=SimpleNamespace(
             dof_names=["left_hip_pitch_joint", "right_hip_pitch_joint", "waist_yaw_joint"],
-            control=SimpleNamespace(
-                stiffness={"hip_pitch": 100.0, "waist_yaw": 200.0},
-                damping={"hip_pitch": 2.0, "waist_yaw": 5.0},
-                action_scale=0.25,
-            ),
             asset=SimpleNamespace(urdf_file=urdf.name, asset_root=str(tmp_path)),
         ),
     )
@@ -411,7 +414,7 @@ def test_export_writes_a_depth_backbone_and_student_pair(
     metadata = student.get_modelmeta().custom_metadata_map
     assert json.loads(metadata["joint_names"]) == algo.env.robot_config.dof_names
     assert json.loads(metadata["kp"]) == [100.0, 100.0, 200.0]
-    assert json.loads(metadata["action_scale"]) == 0.25
+    assert json.loads(metadata["action_scale"]) == [0.25] * 3
 
     # The composed pair reproduces the student's deterministic action.
     depth = torch.rand(1, 58, 87) - 0.5
@@ -466,10 +469,12 @@ class _FakeEnv:
     """Random-walk env exposing whatever observation groups it is given."""
 
     num_envs = 4
+    all_envs_reset_together = False
 
     def __init__(self, depth_group: tuple[str, str] | None = None) -> None:
         self.depth_group = depth_group
-        self.robot_config = SimpleNamespace(actions_dim=2)
+        self.robot_config = SimpleNamespace(dof_names=["joint_a", "joint_b"])
+        self.dim_actions = len(self.robot_config.dof_names)
         self.command_manager = SimpleNamespace(get_state=lambda _name: None)
         self.observation_manager = _FakeObservationManager(self._obs())
 
@@ -587,7 +592,9 @@ def test_learning_in_chunks_continues_after_the_completed_iteration(
 ) -> None:
     algo = _stub_learn_loop(algo_cls, [])
     algo.config.distillation_warmup_steps = 1
-    algo.env = SimpleNamespace(reset_envs_idx=lambda: None, compute_reset_observations=dict)
+    algo.env = SimpleNamespace(
+        reset_envs_idx=lambda: None, compute_reset_observations=dict, all_envs_reset_together=False
+    )
     algo.is_multi_gpu = False
     algo.is_main_process = True
     algo._post_epoch_logging = lambda _it, _losses: None

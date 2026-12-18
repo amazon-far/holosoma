@@ -26,10 +26,9 @@ if python -c "import mujoco" 2>/dev/null; then
     echo "MuJoCo version: $(python -c 'import mujoco; print(mujoco.__version__)')"
     echo "PyTorch version: $(python -c 'import torch; print(torch.__version__)')"
 
-    # Print mujoco-warp commit if installed
+    # Print the published MuJoCo Warp version if installed
     if python -c "import mujoco_warp" 2>/dev/null; then
-        MUJOCO_WARP_COMMIT=$(git -C ${WORKSPACE_DIR}/mujoco_warp rev-parse --short HEAD 2>/dev/null || echo "unknown")
-        echo "MuJoCo Warp commit: ${MUJOCO_WARP_COMMIT}"
+        echo "MuJoCo Warp version: $(python -c 'from importlib.metadata import version; print(version("mujoco-warp"))')"
     fi
 else
     echo "Warning: MuJoCo environment activation may have issues"

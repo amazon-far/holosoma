@@ -10,6 +10,7 @@
 #include "holosoma_cpp/general_wbt_policy.hpp"
 #include "holosoma_cpp/locomotion_policy.hpp"
 #include "holosoma_cpp/logging.hpp"
+#include "holosoma_cpp/tracker_policy.hpp"
 #include "holosoma_cpp/wbt_policy.hpp"
 
 namespace holosoma {
@@ -28,6 +29,8 @@ std::unique_ptr<BasePolicy> make_policy(const InferenceConfig& config, PolicyCon
       std::any_of(groups.begin(), groups.end(), [](const auto& group) { return group.first == "actor_targets"; });
   if (own.contextual) {
     policy = std::make_unique<ContextualPolicy>(std::move(own), context);
+  } else if (live && HolosomaTrackerPolicy::accepts(own)) {
+    policy = std::make_unique<HolosomaTrackerPolicy>(std::move(own), context);
   } else if (live) {
     policy = std::make_unique<GeneralWBTPolicy>(std::move(own), context);
   } else if (own.is_wbt()) {

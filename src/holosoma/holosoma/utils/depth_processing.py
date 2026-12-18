@@ -1,7 +1,9 @@
 """The single implementation of depth-frame preprocessing and training-time depth augmentation.
 
 Training observation terms and deployment-side depth producers must apply the same transform,
-or the policy sees inputs it was never trained on. Keep every producer on these functions.
+or the policy sees inputs it was never trained on. Keep every producer on these functions. The
+preprocessing matches ``holosoma_inference.depth.preprocess`` (the NumPy deployment path), which
+``test_delayed_depth`` checks frame by frame.
 """
 
 from __future__ import annotations
@@ -37,7 +39,11 @@ def resize_depth(depth: torch.Tensor, cfg: DepthProcessingConfig) -> torch.Tenso
     Everything in :class:`DepthProcessingConfig` except the final normalization.
     """
     near, far = cfg.near, cfg.far
-    depth = torch.nan_to_num(depth, nan=far, posinf=far, neginf=near).clamp(near, far)
+    fill = far if cfg.invalid_fill == "far" else near
+    # A pixel with no reading is NaN, or zero or negative depth; clamping it would read as an
+    # obstacle at the near plane, so it takes the fill instead.
+    depth = torch.nan_to_num(depth, nan=fill, posinf=far, neginf=near)
+    depth = torch.where(depth <= 0.0, torch.full_like(depth, fill), depth).clamp(near, far)
     height, width = depth.shape[-2:]
     processed_shape(height, width, cfg)  # validates the crop
     depth = depth[
@@ -53,8 +59,7 @@ def resize_depth(depth: torch.Tensor, cfg: DepthProcessingConfig) -> torch.Tenso
             align_corners=False,
             antialias=True,
         ).squeeze(1)
-    depth = depth.clamp(max=far)
-    return torch.where(depth < cfg.empty_threshold, torch.full_like(depth, far), depth)
+    return depth.clamp(near, far)
 
 
 def normalize_depth(depth: torch.Tensor, cfg: DepthProcessingConfig) -> torch.Tensor:
@@ -68,10 +73,11 @@ def preprocess_depth(depth: torch.Tensor, cfg: DepthProcessingConfig) -> torch.T
 
 
 class DepthAugmenter:
-    """Applies :class:`DepthAugmentationConfig` artifacts to resized metric depth frames.
+    """Applies the frame artifacts of :class:`DepthAugmentationConfig` to resized metric depth.
 
-    Holds the state some effects need across frames: the per-env offset (drawn at creation from
-    the global RNG) and the Perlin hole sequence. Every call advances that state.
+    These are edge noise, Perlin holes and the per-env offset. Gaussian noise is not applied
+    here: it is the depth term's sensor noise (``generate_noise``). The augmenter holds the Perlin
+    hole sequence, which every call advances, and the per-env offset, which the caller draws.
     """
 
     def __init__(
@@ -80,7 +86,9 @@ class DepthAugmenter:
         num_envs: int,
         far: float,
         device: torch.device | str,
+        offset: torch.Tensor | None = None,
     ) -> None:
+        """``offset`` is the per-env depth offset in meters, ``[num_envs]``; required when enabled."""
         self.cfg = cfg
         self.far = far
         self.device = torch.device(device)
@@ -95,9 +103,9 @@ class DepthAugmenter:
                 batch_size=num_envs,
                 seed=cfg.holes.seed,
             )
-        self._offset = (
-            torch.randn(num_envs, device=self.device) * cfg.per_env_offset.std if cfg.per_env_offset.enabled else None
-        )
+        if cfg.per_env_offset.enabled and (offset is None or tuple(offset.shape) != (num_envs,)):
+            raise ValueError(f"An enabled per-env depth offset needs a [{num_envs}] offset tensor.")
+        self._offset = offset.to(self.device) if cfg.per_env_offset.enabled and offset is not None else None
 
     def __call__(self, depth: torch.Tensor) -> torch.Tensor:
         """Augment resized metric depth ``[N, H, W]`` (one frame per env)."""
@@ -106,8 +114,6 @@ class DepthAugmenter:
             depth = self._edge_noise(depth)
         if self._holes is not None:
             depth = self._apply_holes(depth)
-        if self.cfg.gaussian_noise.enabled:
-            depth += torch.randn_like(depth) * self.cfg.gaussian_noise.std
         if self._offset is not None:
             depth += self._offset[:, None, None]
         return depth

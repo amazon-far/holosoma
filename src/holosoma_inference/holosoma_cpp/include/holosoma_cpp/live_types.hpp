@@ -28,11 +28,18 @@ struct RobotObservation {
   // Gravity in the base frame when the host supplies a corrected one; otherwise
   // it is derived from root_quat_wxyz.
   std::optional<std::array<float, 3>> projected_gravity;
+  // A live world root pose (motion capture, a simulator's ground truth): the root position and
+  // linear velocity in the world frame. Absent without one; a global tracker then reads its root
+  // translation residual, root linear velocity and pose validity as zero.
+  std::optional<std::array<float, 3>> base_pos_w;
+  std::optional<std::array<float, 3>> base_lin_vel_w;
 };
 struct WbtReferenceFrame {
   std::array<float, kActionDim> dof_pos{};
   std::array<float, kActionDim> dof_vel{};
   std::array<float, 4> root_quat_wxyz{{1, 0, 0, 0}};
+  // World position of the reference anchor; read only by a global tracker's root translation.
+  std::array<float, 3> root_pos_w{};
 };
 struct WbtReferenceSequence {
   WbtReferenceFrame current;

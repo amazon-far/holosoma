@@ -268,9 +268,13 @@ BROKEN = {
         "actor_observation_scales must be a JSON object",
     ),
     "history_two": (edit("actor_observation_history_length", lambda _: 2), "history_length must be 1"),
-    "actor_observation_dim_wrong": (edit("actor_observation_dim", lambda _: 97), "actor_observation_dim does not"),
+    "actor_observation_dim_wrong": (edit("actor_observation_dim", lambda _: 97), "actor_observation_dim is less than"),
+    "actor_observation_dim_not_history": (
+        edit("actor_observation_dim", lambda _: 99),
+        "not the proprio history layout",
+    ),
     "input_dim_wrong": (edit("actor_policy_input_dim", lambda _: 5143), "actor_policy_input_dim does not"),
-    "depth_dim_wrong": (edit("depth_observation_dim", lambda _: 5045), "depth_observation_dim does not"),
+    "depth_dim_wrong": (edit("depth_observation_dim", lambda _: 5045), "depth_observation_dim is not a whole number"),
     "depth_shape_wrong": (edit("depth_policy_shape_hw", lambda _: [87, 58]), "depth_policy_shape_hw does not"),
     "input_groups_reversed": (edit("actor_policy_input_groups", lambda v: v[::-1]), "actor_policy_input_groups must"),
     "command_frame_world": (edit("velocity_command_frame", lambda _: "world"), "velocity_command_frame must be"),
@@ -364,7 +368,28 @@ def main():
         expected[f"velocity_broken_{name}.onnx"] = message
     width = EXPORT["inputs"][0]["shape"][1]
     export_stub(out / "velocity_broken_input_width.onnx", EXPORT["metadata_props"], width=width + 1)
-    expected["velocity_broken_input_width.onnx"] = "observation terms + depth are 5144"
+    expected["velocity_broken_input_width.onnx"] = "observation terms + history + depth are 5144"
+    # Proprio history + depth memory (a history-augmented export layout): 98 terms + 81 history, 10 depth frames.
+    history = copy.deepcopy(EXPORT["metadata_props"])
+    frame = 58 * 87
+    history.update(
+        actor_observation_dim="179", depth_observation_dim=str(10 * frame), actor_policy_input_dim=str(179 + 10 * frame)
+    )
+    export_stub(out / "velocity_history_export.onnx", history, width=179 + 10 * frame)
+    for name, change, message in (
+        ("history_term_unknown", {"source_terms": ["base_lin_vel"], "sample_offsets": [10]}, "is not an observation"),
+        (
+            "history_offsets_rising",
+            {"source_terms": ["base_ang_vel"], "sample_offsets": [10, 20]},
+            "strictly decreasing",
+        ),
+    ):
+        broken = dict(history, actor_observation_history=json.dumps(change))
+        export_stub(out / f"velocity_broken_{name}.onnx", broken, width=179 + 10 * frame)
+        expected[f"velocity_broken_{name}.onnx"] = message
+    broken = dict(history, depth_history_stride_steps="0")
+    export_stub(out / "velocity_broken_depth_stride_zero.onnx", broken, width=179 + 10 * frame)
+    expected["velocity_broken_depth_stride_zero.onnx"] = "depth_history_stride_steps must be a positive"
     export_stub(out / "velocity_broken_action_width.onnx", EXPORT["metadata_props"], actions=28)
     expected["velocity_broken_action_width.onnx"] = "must be [1, 29], one action per joint"
     (out / "velocity_broken.json").write_text(json.dumps(expected, indent=1))

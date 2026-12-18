@@ -65,6 +65,7 @@ def main() -> int:
     parser.add_argument("--robot", default="g1-29dof")
     parser.add_argument("--terrain", default="terrain_locomotion_plane")
     parser.add_argument("--num-envs", type=int, default=1)
+    parser.add_argument("--origin-offset", type=float, default=0.0, help="shift every env origin along +Y (m)")
     parser.add_argument("--headless", choices=["true", "false"], default="true")
     parser.add_argument("--result-file", default=None, help="write OK/FAIL here before teardown")
     args = parser.parse_args()
@@ -97,21 +98,19 @@ def main() -> int:
     env_origins = torch.zeros(n, 3, device=device)
     if n > 1:
         env_origins[:, 0] = torch.arange(n, device=device, dtype=torch.float32) * 10.0
+    env_origins[:, 1] += args.origin_offset
     init = config.robot.init_state
-    base_init = torch.tensor(
-        list(init.pos) + list(init.rot) + list(init.lin_vel) + list(init.ang_vel), device=device, dtype=torch.float32
-    )
+    base_init = torch.tensor(init.root_state_list(), device=device, dtype=torch.float32)
     sim.create_envs(n, env_origins, base_init)
     sim.prepare_sim()
-    sim.install_plugins()
 
-    if not sim.get_sensor_names():
+    if not sim.sensor_manager.camera_names:
         print(f"[{args.simulator}] FAIL: no sensors created")
         return 1
 
     move = 0.3  # meters to advance the robot toward the panel (+X base frame)
     yaw = math.radians(40.0)  # body yaw
-    base_rot = list(init.rot)  # (x, y, z, w) actor-state quaternion order
+    base_rot = list(init.orientation_xyzw)  # [x, y, z, w] actor-state quaternion order
 
     def _quat_mul_yaw(q_xyzw, yaw_rad):
         """Compose a world-Z yaw onto the base orientation (xyzw)."""
@@ -138,7 +137,7 @@ def main() -> int:
     def _place(x_offset: float, rot_xyzw) -> None:
         all_ids = torch.arange(n, device=device)
         states = sim.get_actor_states(["robot"], all_ids).clone()
-        states[:, :3] = env_origins + torch.tensor(list(init.pos), device=device)
+        states[:, :3] = env_origins + torch.tensor(list(init.position), device=device)
         states[:, 0] += x_offset
         states[:, 1] += robot_y_offset
         states[:, 3:7] = torch.tensor(rot_xyzw, device=device)

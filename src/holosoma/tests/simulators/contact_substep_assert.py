@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import os
 import pathlib
 import sys
 
@@ -45,7 +44,7 @@ import sys
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator
+from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit
 
 SETTLE_CONTROL_STEPS = 60
 ROBOT = "g1-29dof"
@@ -72,9 +71,7 @@ def _build(simulator: str, num_envs: int, device: str | None = None):
     if num_envs > 1:
         origins[:, 0] = torch.arange(num_envs, device=device, dtype=torch.float32) * 8.0
     init_state = config.robot.init_state
-    base_init = torch.tensor(
-        list(init_state.pos) + list(init_state.rot) + list(init_state.lin_vel) + list(init_state.ang_vel), device=device
-    )
+    base_init = torch.tensor(init_state.root_state_list(), device=device)
     sim.create_envs(num_envs, origins, base_init)
     sim.prepare_sim()
     return sim
@@ -84,18 +81,16 @@ def _check(sim, num_envs: int) -> tuple[list[str], list[str]]:
     """Run the checks. Returns (failures, report lines)."""
     import torch
 
-    from holosoma.simulator.base_simulator.hooks import Phase
+    from holosoma.hooks import Phase
 
     decimation = sim.simulator_config.sim.control_decimation_steps
     recorder = sim.contact_recorder
     buffer = recorder.buffer  # never reallocated, so one binding stays valid
     failures = []
 
-    # The recorder records on POST_STEP, which the real loops (base_task, run_sim) emit right after
-    # the physics step; this harness drives the simulator directly, so it emits the phase itself.
+    # The recorder records on POST_STEP, which simulate_at_each_physics_step emits after the step.
     def physics_step():
         sim.simulate_at_each_physics_step()
-        sim.hooks.emit(Phase.POST_STEP)
 
     def control_step():
         sim.hooks.emit(Phase.FRAME_BEGIN)
@@ -179,7 +174,7 @@ def _check(sim, num_envs: int) -> tuple[list[str], list[str]]:
     return failures, report
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
     parser.add_argument("--num-envs", type=int, default=1)
@@ -197,14 +192,10 @@ def main() -> None:
     print("\n".join(lines), flush=True)
     if args.result_file and not failures:
         pathlib.Path(args.result_file).write_text("OK")
-
-    # Hard-exit past teardown: IsaacLab's stop handler re-enters render() and wedges there, so a
-    # normal return (or SimulationApp.close()) never reaches process exit and the runner would
-    # time out on a passing run.
-    sys.stdout.flush()
-    sys.stderr.flush()
-    os._exit(1 if failures else 0)
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":
-    main()
+    # Hard-exit past teardown: IsaacLab's stop handler re-enters render() and wedges there, so a
+    # normal return (or SimulationApp.close()) never reaches process exit.
+    run_and_hard_exit(main)

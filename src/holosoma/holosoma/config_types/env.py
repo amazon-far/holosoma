@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import dataclasses
+
 from pydantic.dataclasses import dataclass
 
 from holosoma.config_types.action import ActionManagerCfg
@@ -42,8 +44,8 @@ class EnvConfig:
     training: TrainingConfig
     logger: LoggerConfig
     plugin: dict[str, PluginConfig]
-    """Plugins to install on the simulator (key -> resolved PluginConfig), including the
-    ROS2/viz/video egress sinks. Installed after the concrete simulator backend is ready."""
+    """Plugins the task builds as ``cls(cfg, task)`` (key -> resolved PluginConfig), including the
+    ROS2/viz/video egress sinks. Built once the simulator is ready, before the managers."""
 
     device: str | None = None
     """Requested device. ``None`` resolves from the simulator backend and process rank."""
@@ -54,6 +56,9 @@ class EnvConfig:
     viewer_update_decimation: DecimationLike = "<60Hz"
     """Viewer render rate: a physics-step decimation, or a frequency string resolved against the
     physics rate."""
+
+
+_ENV_CONFIG_FIELDS = frozenset(field.name for field in dataclasses.fields(EnvConfig))
 
 
 def _validate_cameras(sensors: dict[str, SensorConfig]) -> None:
@@ -71,10 +76,19 @@ def get_tyro_env_config(tyro_config: ExperimentConfig) -> EnvConfig:
     Returns
     -------
     EnvConfig
-        Environment configuration with extracted fields.
+        Environment configuration with extracted fields, of ``tyro_config.env_config_class`` when set.
     """
     _validate_cameras(tyro_config.sensor)
-    return EnvConfig(
+    config_class = tyro_config.env_config_class or EnvConfig
+    names = [field.name for field in dataclasses.fields(config_class) if field.name not in _ENV_CONFIG_FIELDS]
+    missing = [name for name in names if not hasattr(tyro_config, name)]
+    if missing:
+        raise ValueError(
+            f"{config_class.__name__} adds fields {missing} that {type(tyro_config).__name__} does not define; "
+            "declare them on the experiment config too"
+        )
+    extra = {name: getattr(tyro_config, name) for name in names}
+    return config_class(
         env_class=tyro_config.env_class,
         training=tyro_config.training,
         simulator=tyro_config.simulator,
@@ -93,6 +107,7 @@ def get_tyro_env_config(tyro_config: ExperimentConfig) -> EnvConfig:
         robot=tyro_config.robot,
         logger=tyro_config.logger,
         device=tyro_config.device,
+        **extra,
     )
 
 

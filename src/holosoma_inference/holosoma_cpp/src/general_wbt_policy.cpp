@@ -5,6 +5,8 @@
 #include <numeric>
 #include <stdexcept>
 
+#include "joint_permutation.hpp"
+
 namespace holosoma {
 namespace {
 template <size_t N, class Values>
@@ -14,6 +16,14 @@ void copy_finite(const Values& values, std::array<float, N>& out) {
     out[i] = static_cast<float>(values[i]);
     if (!std::isfinite(out[i])) throw std::invalid_argument("Reference/state must be finite");
   }
+}
+
+// Robot-order values into the checkpoint order: out[index[j]] = values[j].
+template <class Values>
+void copy_permuted(const Values& values, const std::vector<size_t>& index, std::array<float, live::kActionDim>& out) {
+  std::array<float, live::kActionDim> robot{};
+  copy_finite(values, robot);
+  for (size_t j = 0; j < index.size(); ++j) out[index[j]] = robot[j];
 }
 
 void copy_quat(const std::array<double, 4>& values, std::array<float, 4>& out) {
@@ -53,10 +63,27 @@ void GeneralWBTPolicy::setup_policy(ModelSlot& slot) {
                       "' is not repeat_first_valid_obs or zero_pad");
   core->SetHistoryInitialization(history);
   if (!core->Initialize(slot.model)) throw ConfigError(slot.path + ": invalid live WBT checkpoint");
-  if (config_.robot.dof_names != core->JointNames())
-    throw ConfigError("Live WBT robot.dof_names must match checkpoint metadata order");
+  std::vector<size_t> index(config_.robot.dof_names.size());
+  std::iota(index.begin(), index.end(), 0);
+  if (config_.robot.dof_names != core->JointNames()) {
+    // Only a tracker contract names its joints for matching; other checkpoints must use the robot order.
+    if (!core->HasTrackerContract()) throw ConfigError("Live WBT robot.dof_names must match checkpoint metadata order");
+    std::vector<int> real_to_model, model_to_real;
+    try {
+      detail::JointPermutation(core->JointNames(), config_.robot.dof_names, real_to_model, model_to_real);
+    } catch (const std::runtime_error&) {
+      throw ConfigError(slot.path + ": checkpoint dof_names must name every robot.dof_names joint exactly once");
+    }
+    for (size_t j = 0; j < index.size(); ++j) index[j] = static_cast<size_t>(model_to_real[j]);
+  }
+  check_core(*core, slot);
   core->SetControlInterval(1.0 / config_.task.rl_rate);
   cores_.push_back(std::move(core));
+  checkpoint_index_.push_back(std::move(index));
+}
+
+const std::vector<size_t>& GeneralWBTPolicy::checkpoint_index() const {
+  return checkpoint_index_.at(static_cast<size_t>(active_index_));
 }
 
 std::set<std::string> GeneralWBTPolicy::available_terms() const {
@@ -83,11 +110,23 @@ std::vector<double> GeneralWBTPolicy::rl_inference(const RobotState& state) {
   if (reference_->q.size() != slots * live::kActionDim || reference_->dq.size() != reference_->q.size() ||
       reference_->quat.size() != slots)
     throw std::invalid_argument("Reference window must match the checkpoint's lookahead slots and joint count");
+  if (!reference_->pos.empty() &&
+      (reference_->pos.size() != slots || (reference_->current && !reference_->current->pos)))
+    throw std::invalid_argument("Reference window positions must cover every lookahead slot and the current frame");
+  if (root_pose_valid_ && core().UsesRootPosition() && reference_->pos.empty())
+    throw std::invalid_argument("This checkpoint tracks the root translation: the reference window needs pos");
+  const std::vector<size_t>& index = checkpoint_index();
   live::RobotObservation observation;
-  copy_finite(state.dof_pos, observation.dof_pos_mj);
-  copy_finite(state.dof_vel, observation.dof_vel_mj);
+  copy_permuted(state.dof_pos, index, observation.dof_pos_mj);
+  copy_permuted(state.dof_vel, index, observation.dof_vel_mj);
   copy_finite(state.base_quat_wxyz, observation.root_quat_wxyz);
   copy_finite(state.base_ang_vel, observation.base_ang_vel);
+  if (root_pose_valid_) {
+    observation.base_pos_w.emplace();
+    observation.base_lin_vel_w.emplace();
+    copy_finite(state.base_pos, *observation.base_pos_w);
+    copy_finite(state.base_lin_vel, *observation.base_lin_vel_w);
+  }
   // Same debug overrides and corrected gravity as BasePolicy::compute_terms.
   const DebugConfig& debug = config_.task.debug;
   if (debug.force_zero_angular_velocity) observation.base_ang_vel.fill(0.0f);
@@ -102,18 +141,21 @@ std::vector<double> GeneralWBTPolicy::rl_inference(const RobotState& state) {
   for (size_t slot = 0; slot < slots; ++slot) {
     live::WbtReferenceFrame frame;
     const size_t start = slot * live::kActionDim;
-    copy_finite(std::vector<double>(reference_->q.begin() + start, reference_->q.begin() + start + live::kActionDim),
-                frame.dof_pos);
-    copy_finite(std::vector<double>(reference_->dq.begin() + start, reference_->dq.begin() + start + live::kActionDim),
-                frame.dof_vel);
+    copy_permuted(std::vector<double>(reference_->q.begin() + start, reference_->q.begin() + start + live::kActionDim),
+                  index, frame.dof_pos);
+    copy_permuted(
+        std::vector<double>(reference_->dq.begin() + start, reference_->dq.begin() + start + live::kActionDim), index,
+        frame.dof_vel);
     copy_quat(reference_->quat[slot], frame.root_quat_wxyz);
+    if (!reference_->pos.empty()) copy_finite(reference_->pos[slot], frame.root_pos_w);
     reference.lookahead.push_back(frame);
   }
   reference.current = reference.lookahead.front();
   if (reference_->current) {
-    copy_finite(reference_->current->q, reference.current.dof_pos);
-    copy_finite(reference_->current->dq, reference.current.dof_vel);
+    copy_permuted(reference_->current->q, index, reference.current.dof_pos);
+    copy_permuted(reference_->current->dq, index, reference.current.dof_vel);
     copy_quat(reference_->current->quat, reference.current.root_quat_wxyz);
+    if (!reference_->pos.empty()) copy_finite(*reference_->current->pos, reference.current.root_pos_w);
   }
   std::array<float, live::kActionDim> offsets{};
   if (!core().ComputeAction(observation, reference, offsets.data()))
@@ -123,7 +165,7 @@ std::vector<double> GeneralWBTPolicy::rl_inference(const RobotState& state) {
   if (config_.task.print_observations) print_observations(last_obs_);
   std::vector<double> result(live::kActionDim);
   for (size_t i = 0; i < result.size(); ++i)
-    result[i] = static_cast<double>(offsets[i]) + core().DefaultDofPos()[i] - default_dof_angles_[i];
+    result[i] = static_cast<double>(offsets[index[i]]) + core().DefaultDofPos()[index[i]] - default_dof_angles_[i];
   return result;
 }
 }  // namespace holosoma

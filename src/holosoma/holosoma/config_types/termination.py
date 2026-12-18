@@ -19,7 +19,7 @@ class TerminationTermCfg:
     """Additional parameters forwarded to the hook."""
 
     is_timeout: bool = False
-    """Whether this term should be treated as a timeout condition."""
+    """Whether the episodes this term ends are timeouts: they get the ``TIMEOUT_REASON`` reason."""
 
 
 @dataclass(frozen=True)

@@ -28,14 +28,14 @@ import pytest
 from holosoma.config_types.depth import DepthProcessingConfig
 from holosoma.config_types.plugin import DepthShmPluginConfig
 from holosoma.config_types.sensor import CameraSensorConfig, SensorMountConfig
-from holosoma.simulator.base_simulator.hooks import HookRegistry, Phase
+from holosoma.hooks import HookRegistry, Phase
 from holosoma.simulator.plugins import depth_shm_plugin
 from holosoma.simulator.plugins.depth_shm_plugin import DepthShmPlugin
+from holosoma.simulator.plugins.tests._task import plugin_task
 from holosoma.simulator.shared.sensor_manager import SensorManager
 from holosoma.utils.safe_torch_import import torch
 
 if TYPE_CHECKING:
-    from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
     from holosoma.simulator.shared.sensor_manager import CameraRecord
 
 pytestmark = pytest.mark.no_sim
@@ -108,7 +108,7 @@ class _FakeSimulator:
     def __init__(self) -> None:
         self.hooks = HookRegistry()
         self.sensor_render_hook = self.hooks.add(Phase.FRAME_END, lambda: None, name="sensors.render")
-        self.sensor_manager = SensorManager("cpu", control_hz=125.0)
+        self.sensor_manager = SensorManager("cpu", control_hz=125.0, physics_hz=500.0)
         self.sensor_manager.register_camera(CAM, _camera_config())
         self.backend = _FakeBackend()
         self.sensor_config = {CAM: _camera_config()}
@@ -151,7 +151,7 @@ def accept_fake_backend(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def plugin(accept_fake_backend: None) -> Iterator[tuple[DepthShmPlugin, _FakeSimulator]]:
     sim = _FakeSimulator()
-    p = DepthShmPlugin(_config(), cast("BaseSimulator", sim))
+    p = DepthShmPlugin(_config(), plugin_task(sim))
     yield p, sim
     p.stop()  # idempotent; releases shm even if a test already stopped it
 
@@ -159,7 +159,7 @@ def plugin(accept_fake_backend: None) -> Iterator[tuple[DepthShmPlugin, _FakeSim
 def test_camera_is_removed_from_the_control_loop_schedule(plugin: tuple[DepthShmPlugin, _FakeSimulator]) -> None:
     """The whole point: ``collect_due`` must never return a camera this plugin renders itself."""
     _, sim = plugin
-    sim.hooks.emit(Phase.EPISODE_START, 0)
+    sim.hooks.emit(Phase.EPISODE_START, torch.tensor([0]))
 
     # Many control steps' worth of scheduling; the claimed camera must never come due.
     assert all(sim.sensor_manager.collect_due() == [] for _ in range(50))
@@ -168,7 +168,7 @@ def test_camera_is_removed_from_the_control_loop_schedule(plugin: tuple[DepthShm
 def test_publish_is_a_noop_so_frame_end_costs_nothing(plugin: tuple[DepthShmPlugin, _FakeSimulator]) -> None:
     """``FRAME_END`` must not render or write: that would be back on the physics thread."""
     p, sim = plugin
-    sim.hooks.emit(Phase.EPISODE_START, 0)
+    sim.hooks.emit(Phase.EPISODE_START, torch.tensor([0]))
     p._stop.set()  # freeze the render thread so only the hook can act
     if p._thread is not None:
         p._thread.join(timeout=2.0)
@@ -181,7 +181,7 @@ def test_publish_is_a_noop_so_frame_end_costs_nothing(plugin: tuple[DepthShmPlug
 def test_render_thread_publishes_frames_off_the_main_thread(plugin: tuple[DepthShmPlugin, _FakeSimulator]) -> None:
     """Frames must be produced, and produced by the plugin's thread rather than the caller's."""
     p, sim = plugin
-    sim.hooks.emit(Phase.EPISODE_START, 0)
+    sim.hooks.emit(Phase.EPISODE_START, torch.tensor([0]))
 
     deadline = time.monotonic() + 5.0
     while sim.backend.calls < 3 and time.monotonic() < deadline:
@@ -199,7 +199,7 @@ def test_start_blocks_until_the_first_frame_is_published(plugin: tuple[DepthShmP
     p, sim = plugin
     assert sim.backend.calls == 0
 
-    sim.hooks.emit(Phase.EPISODE_START, 0)
+    sim.hooks.emit(Phase.EPISODE_START, torch.tensor([0]))
 
     # start() returned, so a frame already exists — no polling needed.
     assert sim.backend.calls >= 1
@@ -209,7 +209,7 @@ def test_start_blocks_until_the_first_frame_is_published(plugin: tuple[DepthShmP
 def test_stop_joins_the_thread_before_releasing_shared_memory(plugin: tuple[DepthShmPlugin, _FakeSimulator]) -> None:
     """Dropping the shm mapping under a live render would fault on the buffer it writes into."""
     p, sim = plugin
-    sim.hooks.emit(Phase.EPISODE_START, 0)
+    sim.hooks.emit(Phase.EPISODE_START, torch.tensor([0]))
     thread = p._thread
     assert thread is not None and thread.is_alive()
 
@@ -223,7 +223,7 @@ def test_stop_joins_the_thread_before_releasing_shared_memory(plugin: tuple[Dept
 def test_render_thread_survives_a_render_error(plugin: tuple[DepthShmPlugin, _FakeSimulator]) -> None:
     """A transient backend failure must not kill the thread and silently freeze the depth stream."""
     _, sim = plugin
-    sim.hooks.emit(Phase.EPISODE_START, 0)
+    sim.hooks.emit(Phase.EPISODE_START, torch.tensor([0]))
 
     calls = {"n": 0}
     original = sim.backend.render_cameras
@@ -254,7 +254,7 @@ def test_producer_rejects_existing_block_with_different_shape(accept_fake_backen
     name = f"depth_img_shm_test_{uuid4().hex}"
     expected_bytes = 58 * 87 * np.dtype(np.float32).itemsize
     stale = shared_memory.SharedMemory(name=name, create=True, size=expected_bytes + 4)
-    plugin = DepthShmPlugin(_config(shm_name=name), cast("BaseSimulator", _FakeSimulator()))
+    plugin = DepthShmPlugin(_config(shm_name=name), plugin_task(_FakeSimulator()))
 
     try:
         with pytest.raises(ValueError, match=f"is {expected_bytes + 4} bytes"):
@@ -271,7 +271,7 @@ def test_simulator_without_a_backend_is_rejected_at_install() -> None:
     del sim.backend
 
     with pytest.raises(ValueError, match="only safe on the MuJoCo ClassicBackend.*with no backend"):
-        DepthShmPlugin(_config(), cast("BaseSimulator", sim))
+        DepthShmPlugin(_config(), plugin_task(sim))
 
 
 def test_non_classic_backend_is_rejected_at_install() -> None:
@@ -279,7 +279,7 @@ def test_non_classic_backend_is_rejected_at_install() -> None:
     sim = _FakeSimulator()
 
     with pytest.raises(ValueError, match="only safe on the MuJoCo ClassicBackend.*with _FakeBackend"):
-        DepthShmPlugin(_config(), cast("BaseSimulator", sim))
+        DepthShmPlugin(_config(), plugin_task(sim))
 
 
 def test_classic_backend_is_accepted() -> None:
@@ -289,7 +289,7 @@ def test_classic_backend_is_accepted() -> None:
     sim = _FakeSimulator()
     cast("Any", sim).backend = object.__new__(ClassicBackend)  # only the type is checked at install
 
-    DepthShmPlugin(_config(), cast("BaseSimulator", sim)).stop()
+    DepthShmPlugin(_config(), plugin_task(sim)).stop()
 
 
 @pytest.mark.parametrize("backend_name", ["classic", "warp"])
@@ -305,10 +305,10 @@ def test_backend_validation_during_mujoco_construction(backend_name: str) -> Non
 
     if backend_name == "warp":
         with pytest.raises(ValueError, match="only safe on the MuJoCo ClassicBackend"):
-            DepthShmPlugin(_config(), sim)
+            DepthShmPlugin(_config(), plugin_task(sim))
         return
 
-    plugin = DepthShmPlugin(_config(), sim)
+    plugin = DepthShmPlugin(_config(), plugin_task(sim))
     try:
         # A valid configuration permits installation, but cannot start rendering by itself.
         with pytest.raises(ValueError, match="with no backend"):
@@ -354,7 +354,7 @@ def heartbeat_plugin(accept_fake_backend: None) -> Iterator[tuple[DepthShmPlugin
     endpoint = f"ipc:///tmp/hb-test-{uuid4().hex[:12]}"
     subscriber = _subscribe(endpoint)  # subscribe first: PUB drops messages sent before a subscriber joins
     sim = _FakeSimulator()
-    p = DepthShmPlugin(_config(heartbeat_endpoint=endpoint), cast("BaseSimulator", sim))
+    p = DepthShmPlugin(_config(heartbeat_endpoint=endpoint), plugin_task(sim))
     yield p, sim, subscriber
     p.stop()
     subscriber.close()
@@ -368,7 +368,7 @@ def test_heartbeat_seq_advances_with_each_frame_write(
     heartbeat_plugin: tuple[DepthShmPlugin, _FakeSimulator, Any],
 ) -> None:
     _, sim, subscriber = heartbeat_plugin
-    sim.hooks.emit(Phase.EPISODE_START, 0)
+    sim.hooks.emit(Phase.EPISODE_START, torch.tensor([0]))
 
     beats = _ok_beats(_collect_beats(subscriber, lambda b: len(_ok_beats(b)) >= 4))
     assert len(beats) >= 4, "no steady OK heartbeat while frames are being written"
@@ -382,7 +382,7 @@ def test_heartbeat_reports_reconnecting_without_advancing_on_render_error(
 ) -> None:
     """A failing camera keeps the last frame and says RECONNECTING, so the consumer sees seq stall."""
     _, sim, subscriber = heartbeat_plugin
-    sim.hooks.emit(Phase.EPISODE_START, 0)
+    sim.hooks.emit(Phase.EPISODE_START, torch.tensor([0]))
     _collect_beats(subscriber, lambda b: len(_ok_beats(b)) >= 2)
 
     def broken(cameras: list[CameraRecord]) -> None:
@@ -401,7 +401,7 @@ def test_heartbeat_reports_failed_when_the_producer_stops(
     heartbeat_plugin: tuple[DepthShmPlugin, _FakeSimulator, Any],
 ) -> None:
     p, sim, subscriber = heartbeat_plugin
-    sim.hooks.emit(Phase.EPISODE_START, 0)
+    sim.hooks.emit(Phase.EPISODE_START, torch.tensor([0]))
     _collect_beats(subscriber, lambda b: len(_ok_beats(b)) >= 1)
 
     p.stop()
@@ -411,7 +411,7 @@ def test_heartbeat_reports_failed_when_the_producer_stops(
 
 def test_heartbeat_can_be_disabled(accept_fake_backend: None) -> None:
     sim = _FakeSimulator()
-    p = DepthShmPlugin(_config(heartbeat=False), cast("BaseSimulator", sim))
+    p = DepthShmPlugin(_config(heartbeat=False), plugin_task(sim))
     assert p._open_heartbeat() is None
     p.stop()
 
@@ -439,7 +439,7 @@ def test_inference_monitor_tracks_the_sim_producer(
     p, sim, _ = heartbeat_plugin
     monitor = heartbeat.DepthHeartbeatMonitor(p.cfg.heartbeat_endpoint)
     try:
-        sim.hooks.emit(Phase.EPISODE_START, 0)
+        sim.hooks.emit(Phase.EPISODE_START, torch.tensor([0]))
 
         def poll_until(predicate: Any) -> Any:
             deadline = time.monotonic() + 5.0

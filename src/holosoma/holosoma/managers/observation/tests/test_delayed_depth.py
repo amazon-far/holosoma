@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from typing import Any
+import importlib.util
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Any, Literal
 
+import numpy as np
 import pytest
 
 from holosoma.config_types.depth import (
@@ -25,6 +29,8 @@ pytestmark = pytest.mark.no_sim
 
 NUM_ENVS = 2
 HEIGHT, WIDTH = 6, 8
+SEED = 1234
+Fill = Literal["far", "near"]
 
 
 class _Camera:
@@ -47,7 +53,7 @@ class _Camera:
 
 def _term(**params: Any) -> tuple[DelayedDepthImageObsTerm, Any]:
     camera = _Camera()
-    env = SimpleNamespace(num_envs=NUM_ENVS, device="cpu", simulator=camera)
+    env = SimpleNamespace(num_envs=NUM_ENVS, device="cpu", simulator=camera, dr_base_seed=SEED)
     params = {
         "sensor": "depth",
         "latency_frames": 2,
@@ -72,26 +78,62 @@ def _served(term: DelayedDepthImageObsTerm, env: Any) -> list[float]:
 
 
 def test_preprocessing_clamps_crops_resizes_and_normalizes() -> None:
-    cfg = DepthProcessingConfig(near=0.3, far=3.0, crop_top=1, crop_left=2, resize=[4, 5], empty_threshold=0.15)
+    cfg = DepthProcessingConfig(near=0.3, far=3.0, crop_top=1, crop_left=2, resize=[4, 5])
     depth = torch.full((1, HEIGHT, WIDTH), 1.5)
     depth[0, 0, 0] = float("inf")  # cropped away
-    depth[0, -1, -1] = float("nan")  # no return -> far
+    depth[0, -1, -1] = float("nan")  # no reading -> far
     depth[0, 2, 3] = 0.1  # closer than near -> near
+    depth[0, 3, 4] = 2.95  # a sharp edge, so bicubic over- and undershoots before the final clamp
 
     out = preprocess_depth(depth, cfg)
 
     assert out.shape == (1, 4, 5)
-    assert out.max().item() <= 0.5 + 1e-6
     metric = resize_depth(depth, cfg)
-    assert torch.all(metric >= cfg.empty_threshold) and torch.all(metric <= cfg.far)
-    assert torch.isfinite(out).all()
+    assert torch.all(metric >= cfg.near) and torch.all(metric <= cfg.far)
+    assert torch.all(out >= -0.5) and torch.all(out <= 0.5)
 
 
-def test_values_below_the_empty_threshold_report_far() -> None:
-    cfg = DepthProcessingConfig(near=0.0, far=3.0, empty_threshold=0.15)
-    depth = torch.tensor([[[0.05, 1.0]]])
+@pytest.mark.parametrize(("fill", "plane"), [("far", 3.0), ("near", 0.3)])
+def test_pixels_with_no_reading_take_the_invalid_fill(fill: Fill, plane: float) -> None:
+    cfg = DepthProcessingConfig(near=0.3, far=3.0, invalid_fill=fill)
+    depth = torch.tensor([[[float("nan"), 0.0, -1.0, float("-inf"), float("inf"), 0.1, 1.0]]])
 
-    assert resize_depth(depth, cfg).tolist() == [[[3.0, 1.0]]]
+    expected = torch.tensor([[[plane, plane, plane, 0.3, 3.0, 0.3, 1.0]]])
+    torch.testing.assert_close(resize_depth(depth, cfg), expected)
+
+
+def _deployment_depth() -> ModuleType:
+    """``holosoma_inference.depth``, loaded from this checkout without its package's dependencies."""
+    path = Path(__file__).parents[5] / "holosoma_inference" / "holosoma_inference" / "depth.py"
+    if not path.exists():
+        pytest.skip("holosoma_inference is not in this checkout")
+    for dependency in ("loguru", "scipy"):
+        pytest.importorskip(dependency)
+    spec = importlib.util.spec_from_file_location("_deployment_depth", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # its dataclasses look their module up while being defined
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("fill", ["far", "near"])
+def test_preprocessing_matches_the_deployment_preprocessor(fill: Fill) -> None:
+    # Training and deployment must feed the policy the same frame: a G1 D435i frame with every
+    # kind of invalid pixel and sharp depth edges, through both pipelines.
+    deploy = _deployment_depth()
+    rng = np.random.default_rng(0)
+    frame = rng.uniform(0.0, 4.0, (60, 106)).astype(np.float32)
+    frame[10:30, 20:50] = 0.4  # a near box with sharp edges against the far background
+    for value in (np.nan, 0.0, -0.5, np.inf, -np.inf):
+        rows, cols = rng.integers(0, 60, 40), rng.integers(0, 106, 40)
+        frame[rows, cols] = value
+    cfg = DepthProcessingConfig(near=0.3, far=3.0, invalid_fill=fill, resize=[deploy.HEIGHT, deploy.WIDTH])
+
+    expected = deploy.preprocess(frame, cfg.near, cfg.far, fill, resize=deploy.BICUBIC_ANTIALIAS)
+    actual = preprocess_depth(torch.from_numpy(frame).unsqueeze(0), cfg)[0].numpy()
+
+    np.testing.assert_allclose(actual, expected, atol=1e-5)
 
 
 # ------------------------------------------------------------------- history
@@ -142,7 +184,7 @@ def test_ranged_latency_is_sampled_per_env_within_bounds() -> None:
 def test_a_row_subset_read_matches_a_full_read_and_advances_only_those_rows() -> None:
     def warmed_up() -> tuple[DelayedDepthImageObsTerm, Any]:
         torch.manual_seed(0)
-        term, env = _term(augmentation={"gaussian_noise": {"enabled": True}})
+        term, env = _term(augmentation={"edge_noise": {"enabled": True}})
         for _ in range(3):
             _served(term, env)
         return term, env
@@ -161,7 +203,7 @@ def test_a_row_subset_read_matches_a_full_read_and_advances_only_those_rows() ->
 
 
 def test_a_subset_read_appends_the_unaugmented_current_frame_for_its_rows() -> None:
-    term, env = _term(latency_frames=0, augmentation={"gaussian_noise": {"enabled": True}})
+    term, env = _term(latency_frames=0, augmentation={"per_env_offset": {"enabled": True}})
     _served(term, env)
 
     subset = term.read(env, torch.tensor([1]))
@@ -179,7 +221,7 @@ def test_shape_is_the_processed_frame_shape_and_reads_no_camera() -> None:
 
 def test_the_observation_manager_sizes_steps_and_refills_the_term() -> None:
     camera = _Camera()
-    env = SimpleNamespace(num_envs=NUM_ENVS, device="cpu", simulator=camera)
+    env = SimpleNamespace(num_envs=NUM_ENVS, device="cpu", simulator=camera, dr_base_seed=SEED)
     term = ObsTermCfg(
         func="holosoma.managers.observation.terms.depth:DelayedDepthImageObsTerm",
         params={"sensor": "depth", "latency_frames": 2, "buffer_len": 4, "processing": {"near": 0.0, "far": 2.0}},
@@ -231,17 +273,17 @@ def test_disabled_augmentation_is_the_identity() -> None:
     assert torch.equal(torch.get_rng_state(), rng)
 
 
-@pytest.mark.parametrize("effect", ["edge_noise", "holes", "gaussian_noise", "per_env_offset"])
+@pytest.mark.parametrize("effect", ["edge_noise", "holes", "per_env_offset"])
 def test_each_effect_can_be_enabled_on_its_own(effect: str) -> None:
     torch.manual_seed(0)
     enabled = {
         "edge_noise": DepthEdgeNoiseConfig(enabled=True),
         "holes": DepthHolesConfig(enabled=True),
-        "gaussian_noise": DepthGaussianNoiseConfig(enabled=True),
         "per_env_offset": DepthOffsetConfig(enabled=True),
     }
     cfg = DepthAugmentationConfig(**{effect: enabled[effect]})  # type: ignore[arg-type]
-    augmenter = DepthAugmenter(cfg, NUM_ENVS, far=3.0, device="cpu")
+    offset = torch.tensor([0.02, -0.03]) if effect == "per_env_offset" else None
+    augmenter = DepthAugmenter(cfg, NUM_ENVS, far=3.0, device="cpu", offset=offset)
     # Holes only open at mid-range depths, so give them a scene where every pixel qualifies.
     depth = torch.full((NUM_ENVS, 24, 32), 1.0) if effect == "holes" else _scene()
 
@@ -267,3 +309,69 @@ def test_hole_seed_changes_the_hole_pattern() -> None:
 
     assert torch.equal(holes(None), holes(None))
     assert not torch.equal(holes(None), holes(7))
+
+
+def test_the_augmenter_does_not_add_gaussian_noise() -> None:
+    # Gaussian noise is the term's sensor noise (generate_noise), not a frame artifact.
+    cfg = DepthAugmentationConfig(gaussian_noise=DepthGaussianNoiseConfig(enabled=True))
+    depth = _scene()
+
+    assert torch.equal(DepthAugmenter(cfg, NUM_ENVS, far=3.0, device="cpu")(depth), depth)
+
+
+def test_an_enabled_offset_needs_one_value_per_env() -> None:
+    cfg = DepthAugmentationConfig(per_env_offset=DepthOffsetConfig(enabled=True))
+    with pytest.raises(ValueError, match="offset"):
+        DepthAugmenter(cfg, NUM_ENVS, far=3.0, device="cpu")
+
+
+def test_the_per_env_offset_is_drawn_from_the_randomization_seed() -> None:
+    def offsets(dr_seed: int, global_seed: int) -> torch.Tensor:
+        torch.manual_seed(global_seed)  # the global RNG must not matter
+        env = SimpleNamespace(num_envs=NUM_ENVS, device="cpu", simulator=_Camera(), dr_base_seed=dr_seed)
+        params = {
+            "sensor": "depth",
+            "latency_frames": 0,
+            "buffer_len": 2,
+            "processing": {"near": 0.0, "far": 2.0},
+            "augmentation": {"per_env_offset": {"enabled": True, "distribution": [-0.05, 0.05]}},
+        }
+        term = DelayedDepthImageObsTerm(SimpleNamespace(params=params, func="depth"), env)
+        assert term.augmenter._offset is not None
+        return term.augmenter._offset
+
+    first = offsets(SEED, 0)
+    torch.testing.assert_close(first, offsets(SEED, 1))
+    assert not torch.equal(first, offsets(SEED + 1, 0))
+    assert first[0] != first[1]
+    assert torch.all(first.abs() <= 0.05)
+
+
+def test_gaussian_noise_is_sensor_noise_gated_by_enable_noise() -> None:
+    def served(enable_noise: bool) -> torch.Tensor:
+        camera = _Camera()
+        env = SimpleNamespace(num_envs=NUM_ENVS, device="cpu", simulator=camera, dr_base_seed=SEED)
+        term = ObsTermCfg(
+            func="holosoma.managers.observation.terms.depth:DelayedDepthImageObsTerm",
+            params={
+                "sensor": "depth",
+                "latency_frames": 0,
+                "buffer_len": 2,
+                "processing": {"near": 0.0, "far": 2.0},
+                "augmentation": {"gaussian_noise": {"enabled": True, "std": 0.2}},
+            },
+            global_clip=False,
+        )
+        group = ObsGroupCfg(terms={"image": term}, concatenate=False, enable_noise=enable_noise)
+        manager = ObservationManager(ObservationManagerCfg(groups={"depth": group}), env, device="cpu")
+        manager.new_frame()
+        rng = torch.get_rng_state()
+        out = manager.step()["depth"]["image"]
+        assert torch.equal(torch.get_rng_state(), rng)  # drawn from the manager's generator
+        return out
+
+    clean, noisy = served(False), served(True)
+    assert torch.allclose(clean, torch.full_like(clean, _normalized(0.5)))
+    noise = noisy - clean
+    # 0.2 m on a 2 m range is a std of 0.1 in normalized units.
+    assert 0.07 < noise.std().item() < 0.13

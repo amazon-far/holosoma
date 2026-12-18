@@ -17,7 +17,7 @@ pytestmark = pytest.mark.no_sim
 
 @pytest.mark.parametrize("device", ["cpu", "cuda:0"])
 def test_empty_manager_is_usable_before_native_device_initialization(device: str) -> None:
-    manager = SensorManager(device, 50.0, num_envs=3)
+    manager = SensorManager(device, 50.0, physics_hz=50.0, num_envs=3)
     assert manager.names == []
     assert manager.collect_due() == []
     assert manager.collect_lidars_due() == []
@@ -30,7 +30,7 @@ def manager(request: pytest.FixtureRequest) -> SensorManager:
     mount = SensorMountConfig(
         target_kind="actor", target="fixture", position=[0.1, 0.2, 0.3], orientation=[0.0, 1.0, 0.0, 0.0]
     )
-    manager = SensorManager("cpu", 50.0, num_envs=3)
+    manager = SensorManager("cpu", 50.0, physics_hz=50.0, num_envs=3)
     record: SensorRecord
     if request.param == "camera":
         record = manager.register_camera("sensor", CameraSensorConfig(mount=mount, update_decimation=3))
@@ -61,6 +61,7 @@ def test_subset_order_broadcast_and_config_independence(manager: SensorManager) 
     written_ids, written_poses = writer.call_args.args
     torch.testing.assert_close(written_ids, ids)
     torch.testing.assert_close(written_poses, updates)
+    assert isinstance(record.config, (CameraSensorConfig, LidarSensorConfig))
     assert record.config.mount.position == [0.1, 0.2, 0.3]
     assert record.config.mount.orientation == [0.0, 1.0, 0.0, 0.0]
     updates.zero_()
@@ -74,11 +75,12 @@ def test_subset_order_broadcast_and_config_independence(manager: SensorManager) 
 
 def test_pose_update_preserves_last_frame_and_cadence(manager: SensorManager) -> None:
     record = manager.get_sensor("sensor")
-    frame = torch.ones(3, 1, 1)
-    record.set_buffer("output", frame)
+    record.allocate("output", (3, 1, 1), torch.float32, "cpu")
+    record.set_buffer("output", torch.ones(3, 1, 1))
+    frame = record.buffers["output"]
     record.step_counter = 7
     manager.set_mount_pose("sensor", torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.00005]))
-    assert record.buffers["output"] is frame
+    assert record.buffers["output"] is frame and torch.equal(frame, torch.ones(3, 1, 1))
     assert record.step_counter == 7
     assert record.effective_decimation == 3
     torch.testing.assert_close(manager.get_mount_pose("sensor")[:, 6], torch.ones(3))

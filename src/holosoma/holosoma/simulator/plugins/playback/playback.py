@@ -19,6 +19,11 @@ A ``.npz`` with a ``qpos`` key uses ``qpos [T, 7+nj]`` (root pose wxyz + joints)
 block, and ``object_motion_pos [T, 3]`` +
 ``object_motion_rot_wxyz [T, 4]`` (when present) form one object block appended after it.
 
+A holosoma motion ``.npz`` (``joint_names`` and ``joint_pos [T, 7+nj]`` with the root DOFs first,
+as whole-body tracking reads) is played as recorded: its joints are reordered into the sim's DOF
+order by name, ``object_pos_w``/``object_quat_w`` (when present) form the object block, and its
+``fps`` replaces the configured one.
+
 Playlist entries may be single files or a glob pattern, local (``motions/*.npz``) or remote
 (``s3://bucket/motions/*.npz``), so a 100-clip run does not have to spell out 100 paths.
 
@@ -43,14 +48,14 @@ import numpy.typing as npt
 import torch
 from loguru import logger
 
-from holosoma.simulator.base_simulator.hooks import Phase
+from holosoma.hooks import Phase
 from holosoma.utils.file_cache import cached_open
 from holosoma.utils.path import resolve_data_file_path, resolve_paths
 from holosoma.utils.rotations import quat_slerp
 
 if TYPE_CHECKING:
     from holosoma.config_types.plugin import MotionPlaybackPluginConfig
-    from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
+    from holosoma.envs.base_task.base_task import BaseTask
 
 _QUAT = 7  # width of an [x, y, z, quat(4)] pose block
 _ROOT = 7  # width of a floating-base root pose block
@@ -67,8 +72,27 @@ def _qpos_matrix(data: np.lib.npyio.NpzFile) -> npt.NDArray[np.float32]:
     return np.concatenate(blocks, axis=1, dtype=np.float32)
 
 
-def _load_matrix(motion_file: str) -> npt.NDArray[np.float32]:
-    """Load a 2D ``[frames, columns]`` float32 matrix from a .npy/.npz/.csv/.txt file."""
+def _motion_matrix(data: np.lib.npyio.NpzFile, dof_names: list[str], motion_file: str) -> npt.NDArray[np.float32]:
+    """Assemble the standard matrix layout from a holosoma motion file, joints in ``dof_names`` order."""
+    names = [str(name) for name in data["joint_names"]]
+    missing = sorted(set(dof_names) - set(names))
+    if missing:
+        raise ValueError(f"Motion file '{motion_file}' has no joints {missing} for the sim's DOFs.")
+    joint_pos = np.asarray(data["joint_pos"], dtype=np.float32)
+    joints = joint_pos[:, _ROOT:][:, [names.index(name) for name in dof_names]]
+    blocks = [joint_pos[:, :_ROOT], joints]
+    if "object_pos_w" in data.files:
+        blocks += [np.asarray(data["object_pos_w"], dtype=np.float32), np.asarray(data["object_quat_w"], np.float32)]
+    return np.concatenate(blocks, axis=1, dtype=np.float32)
+
+
+def _load_matrix(motion_file: str, dof_names: list[str] | None = None) -> tuple[npt.NDArray[np.float32], float | None]:
+    """Load a 2D ``[frames, columns]`` float32 matrix from a .npy/.npz/.csv/.txt file.
+
+    Also returns the frame rate a holosoma motion file records, else None. ``dof_names`` is the
+    sim's DOF order, which a holosoma motion file's joints are reordered into.
+    """
+    fps: float | None = None
     path = resolve_data_file_path(motion_file)
     logger.info(f"MotionPlaybackPlugin loading clip: {path}")
     ext = Path(path).suffix.lower()
@@ -77,7 +101,10 @@ def _load_matrix(motion_file: str) -> npt.NDArray[np.float32]:
             arr = np.load(f)
         elif ext == ".npz":
             with np.load(f) as data:
-                if "qpos" in data.files:
+                if "joint_names" in data.files and "joint_pos" in data.files and dof_names is not None:
+                    arr = _motion_matrix(data, dof_names, motion_file)
+                    fps = float(np.asarray(data["fps"]).reshape(-1)[0]) if "fps" in data.files else None
+                elif "qpos" in data.files:
                     arr = _qpos_matrix(data)
                 elif len(data.files) == 1:
                     arr = data[data.files[0]]
@@ -99,7 +126,7 @@ def _load_matrix(motion_file: str) -> npt.NDArray[np.float32]:
     if not np.isfinite(arr).all():
         bad = int((~np.isfinite(arr)).sum())
         raise ValueError(f"Motion file '{motion_file}' contains {bad} non-finite value(s) (NaN/inf).")
-    return arr
+    return arr, fps
 
 
 class PlaybackClip:
@@ -108,9 +135,18 @@ class PlaybackClip:
     Tensors are float32 on ``device``; quaternions are stored xyzw (sim convention).
     """
 
-    def __init__(self, motion_file: str, num_dof: int, num_objects: int, fps: float, quat_order: str, device: str):
-        mat = _load_matrix(motion_file)
-        self.fps = fps
+    def __init__(
+        self,
+        motion_file: str,
+        num_dof: int,
+        num_objects: int,
+        fps: float,
+        quat_order: str,
+        device: str,
+        dof_names: list[str] | None = None,
+    ):
+        mat, file_fps = _load_matrix(motion_file, dof_names)
+        self.fps = file_fps or fps
         self.num_frames = mat.shape[0]
 
         # Robot block is root(7)+joints or just joints; infer from the column count once the
@@ -204,7 +240,7 @@ class MotionPlaybackPlugin:
     Each episode is one full clip playthrough (its final frame is always rendered before the
     boundary). Between episodes the plugin rewinds to the next clip's first frame (a hard reset —
     the ``PRE_STEP`` write re-pins robot+objects to frame 0 with zero velocity) and emits
-    ``EPISODE_END`` then ``EPISODE_START`` per env, so downstream plugins re-roll per-episode
+    ``EPISODE_END`` then ``EPISODE_START`` for all envs, so downstream plugins re-roll per-episode
     settings. The playlist repeats ``n_run`` times in order; after ``len(playlist) * n_run``
     episodes the run shuts down, or forever when ``n_run == 0``. Shutdown is requested from the last
     episode's final ``FRAME_END``, so that frame is egressed exactly once and no tick repeats it; a
@@ -220,9 +256,10 @@ class MotionPlaybackPlugin:
 
     cfg: MotionPlaybackPluginConfig
 
-    def __init__(self, cfg: MotionPlaybackPluginConfig, simulator: BaseSimulator) -> None:
+    def __init__(self, cfg: MotionPlaybackPluginConfig, task: BaseTask) -> None:
         self.cfg = cfg
-        self.simulator = simulator
+        self.task = task
+        self.simulator = task.simulator
         if not cfg.motion_files:
             raise ValueError(
                 "MotionPlaybackPluginConfig requires a clip: set motion_files (--plugin.<key>.motion_files)."
@@ -234,7 +271,7 @@ class MotionPlaybackPlugin:
         self.playlist: list[str] = []
         self._playlist_sources: list[str] = []
         self._clips: list[PlaybackClip | None] = []
-        sim_cfg = simulator.simulator_config.sim
+        sim_cfg = task.simulator.simulator_config.sim
         self._control_dt = sim_cfg.control_decimation_steps / sim_cfg.fps
         self._t = cfg.start_time
         self._state: dict[str, torch.Tensor] | None = None
@@ -245,10 +282,11 @@ class MotionPlaybackPlugin:
         self._final_frame_rendered = False
         self._final_episode = False
         self._lookahead_error: Exception | None = None
+        self._fixed_base_root_warned = False
 
-        simulator.hooks.add(Phase.FRAME_BEGIN, self.advance, name="motion_playback.advance")
-        simulator.hooks.add(Phase.PRE_STEP, self.write_state, name="motion_playback.write_state")
-        simulator.hooks.add(Phase.FRAME_END, self.finish_when_egressed, name="motion_playback.finish")
+        task.hooks.add(Phase.FRAME_BEGIN, self.advance, name="motion_playback.advance")
+        task.hooks.add(Phase.PRE_STEP, self.write_state, name="motion_playback.write_state")
+        task.hooks.add(Phase.FRAME_END, self.finish_when_egressed, name="motion_playback.finish")
 
     def _is_playlist_clip(self, path: str) -> bool:
         """Whether a glob result is a clip supported by this playback plugin."""
@@ -327,6 +365,7 @@ class MotionPlaybackPlugin:
                 cfg.fps,
                 cfg.quat_order,
                 self.simulator.sim_device,
+                dof_names=list(self.simulator.dof_names),
             )
             self._clips[index] = clip
         return clip
@@ -424,13 +463,12 @@ class MotionPlaybackPlugin:
 
     def _begin_episode(self) -> None:
         """Close the previous episode and open the next: emit boundaries, rewind clock, arm settle."""
-        sim = self.simulator
-        for env_id in range(sim.num_envs):
-            sim.hooks.emit(Phase.EPISODE_END, env_id)
+        task = self.task
+        env_ids = torch.arange(task.num_envs, device=self.simulator.sim_device)
+        task.hooks.emit(Phase.EPISODE_END, env_ids)
         self._t = self.cfg.start_time
         self._settle_left = self.cfg.settle_frames
-        for env_id in range(sim.num_envs):
-            sim.hooks.emit(Phase.EPISODE_START, env_id)
+        task.hooks.emit(Phase.EPISODE_START, env_ids)
         playlist_index = self._playlist_index(self._episode_idx)
         assert playlist_index is not None
         local_path = self.playlist[playlist_index]
@@ -462,7 +500,12 @@ class MotionPlaybackPlugin:
 
         sim.dof_pos[:] = state["joint_pos"]
         sim.dof_vel[:] = 0.0
-        if self.clip.has_root:
+        if self.clip.has_root and sim.robot_config.asset.fix_base_link:
+            # A welded root cannot follow the clip; the joints are still written below.
+            if not self._fixed_base_root_warned:
+                logger.warning("MotionPlaybackPlugin: fixed-base robot: clip root ignored")
+                self._fixed_base_root_warned = True
+        elif self.clip.has_root:
             rs = sim.robot_root_states
             rs[:, :3] = state["root_pos"] + env_origins
             rs[:, 3:7] = state["root_quat"]

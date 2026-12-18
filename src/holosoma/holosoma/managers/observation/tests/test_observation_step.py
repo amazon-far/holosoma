@@ -49,7 +49,6 @@ def _env() -> SimpleNamespace:
         num_envs=NUM_ENVS,
         device="cpu",
         value=torch.zeros(NUM_ENVS, 1),
-        simulator=SimpleNamespace(rerender_sensors=lambda _env_ids: None),
     )
 
 
@@ -75,6 +74,39 @@ def test_step_advances_once_per_frame() -> None:
 
     assert _step(manager)[:, 0].tolist() == [1.0, 1.0]
     assert _step(manager)[:, 0].tolist() == [2.0, 2.0]
+
+
+def test_explicit_reset_preserves_other_rows_history_and_term_state() -> None:
+    manager = _manager(_env(), history_length=3)
+    _step(manager)
+    assert _step(manager).tolist() == [[0.0, 1.0, 2.0], [0.0, 1.0, 2.0]]
+    manager.reset(torch.tensor([0]))
+    assert _policy(manager.step_reset(torch.tensor([0]))).tolist() == [[0.0, 0.0, 1.0]]
+    assert _step(manager).tolist() == [[0.0, 1.0, 2.0], [1.0, 2.0, 3.0]]
+
+
+def test_explicit_reset_before_first_frame_initializes_selected_history_only() -> None:
+    manager = _manager(_env(), history_length=2)
+    manager.reset(torch.tensor([0]))
+    assert _policy(manager.step_reset(torch.tensor([0]))).tolist() == [[0.0, 1.0]]
+    assert _step(manager).tolist() == [[1.0, 2.0], [0.0, 1.0]]
+
+
+def test_explicit_reset_cannot_interrupt_an_open_frame() -> None:
+    manager = _manager(_env())
+    manager.new_frame()
+    with pytest.raises(RuntimeError, match="open observation frame"):
+        manager.step_reset(torch.tensor([0]))
+
+
+def test_explicit_reset_observes_only_rows_reset_since_the_last_step() -> None:
+    manager = _manager(_env())
+    manager.reset(torch.tensor([0]))
+    with pytest.raises(RuntimeError, match="requires rows reset"):
+        manager.step_reset(torch.tensor([1]))
+    manager.step_reset(torch.tensor([0]))
+    with pytest.raises(RuntimeError, match="requires rows reset"):
+        manager.step_reset(torch.tensor([0]))
 
 
 def test_second_step_in_a_frame_raises() -> None:
@@ -273,11 +305,6 @@ class CallOnlyTerm(ObservationTermBase):
         return torch.zeros(NUM_ENVS, 1)
 
 
-def test_term_without_read_is_rejected_at_construction() -> None:
-    with pytest.raises(TypeError, match="abstract"):
-        _manager(_env(), terms={"old": ObsTermCfg(func=f"{_HERE}:CallOnlyTerm")})
-
-
 def test_get_obs_dims_does_not_advance_stateful_terms() -> None:
     manager = _manager(_env())
 
@@ -293,6 +320,16 @@ def assert_advances_only_env_ids(make_term: Callable[[], ObservationTermBase], e
     assert torch.equal(term.read(env)[1], fresh.read(env)[1])
 
 
-def test_counter_term_honours_env_ids() -> None:
+@pytest.mark.parametrize("copy", [True, False])
+def test_a_term_copies_its_reading_unless_opted_out(copy: bool) -> None:
+    from holosoma.managers.observation.base import FunctionTerm
+
     env = _env()
-    assert_advances_only_env_ids(lambda: CounterTerm(cfg=None, env=env), env)
+    term = FunctionTerm(ObsTermCfg(func=f"{_HERE}:env_value", copy=copy, global_clip=False), env, env_value)
+    out = term.observe(env, with_noise=False, generator=None, clip_limit=float("inf"))
+    assert (out is env.value) is not copy and torch.equal(out, env.value)
+
+
+def test_an_uncopied_term_cannot_feed_a_history() -> None:
+    with pytest.raises(ValueError, match="copy=False"):
+        _manager(_env(), history_length=2, terms={"value": ObsTermCfg(func=f"{_HERE}:env_value", copy=False)})

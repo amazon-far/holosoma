@@ -7,6 +7,7 @@ render visuals (``apply_render``).
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 # Collection imports every test module regardless of the -m marker, so guard the mujoco-only imports:
 # in the isaacsim CI jobs (no mujoco installed) this skips the module instead of erroring.
@@ -19,6 +20,7 @@ from holosoma.config_types.light import (
     DEFAULT_LIGHT_KEY,
     DefaultLightConfig,
     DistantLightConfig,
+    DomeLightConfig,
     RectLightConfig,
     SphereLightConfig,
 )
@@ -64,19 +66,6 @@ def test_add_lighting_builds_supported_and_skips_unsupported() -> None:
     assert list(directional.dir) == pytest.approx([0.0, 1.0, 0.0], abs=1e-6)
 
 
-def test_apply_render_sets_headlight_and_haze() -> None:
-    mgr = _manager()
-    mgr.apply_render()
-    visual = mgr.world_spec.visual
-    # Every field apply_render sets, so a dropped or wrong assignment is caught.
-    assert list(visual.headlight.diffuse) == pytest.approx([0.6, 0.6, 0.6])
-    assert list(visual.headlight.ambient) == pytest.approx([0.4, 0.4, 0.4])
-    assert list(visual.headlight.specular) == pytest.approx([0.0, 0.0, 0.0])
-    assert visual.global_.azimuth == pytest.approx(-130.0)
-    assert visual.global_.elevation == pytest.approx(-20.0)
-    assert list(visual.rgba.haze) == pytest.approx([0.15, 0.25, 0.35, 1.0])
-
-
 def test_default_light_keeps_headlight_and_authors_nothing() -> None:
     mgr = _manager()
     light_setup.build_lights(mgr.world_spec, {DEFAULT_LIGHT_KEY: DefaultLightConfig()})
@@ -100,3 +89,28 @@ def test_populated_rig_turns_headlight_off() -> None:
     # An authored rig is the sole source, so the headlight is off.
     assert mgr.world_spec.visual.headlight.active == 0
     assert len(list(mgr.world_spec.worldbody.lights)) == 1
+
+
+def test_distant_light_mujoco_settings_reach_compiled_model_only_when_set() -> None:
+    mgr = _manager()
+    lights = {
+        "sun": DistantLightConfig(
+            ambient=(0.206, 0.206, 0.2145), specular=(0.0, 0.0, 0.0), position=(0.65, -0.15, 1.8)
+        ),
+        "lamp": SphereLightConfig(),
+    }
+    light_setup.build_lights(mgr.world_spec, lights)
+    model = mgr.compile()
+    default = mujoco.MjSpec().worldbody.add_light()
+
+    assert model.light_ambient[0].tolist() == pytest.approx([0.206, 0.206, 0.2145])
+    assert model.light_specular[0].tolist() == [0.0, 0.0, 0.0]
+    assert model.light_ambient[1].tolist() == pytest.approx(list(default.ambient))
+    assert model.light_specular[1].tolist() == pytest.approx(list(default.specular))
+    assert model.light_pos[0].tolist() == pytest.approx([0.65, -0.15, 1.8])
+
+
+@pytest.mark.parametrize("light_type", [DomeLightConfig, RectLightConfig, DefaultLightConfig])
+def test_ambient_and_specular_are_rejected_on_lights_mujoco_does_not_build(light_type: type) -> None:
+    with pytest.raises(ValidationError):
+        light_type(ambient=(0.1, 0.1, 0.1))

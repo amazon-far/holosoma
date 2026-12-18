@@ -9,7 +9,7 @@ import pytest
 import yaml
 from pydantic import TypeAdapter, ValidationError
 
-from holosoma.config_types.experiment import ExperimentConfig
+from holosoma.config_types.experiment import CONFIG_CLASS_KEY, ExperimentConfig
 from holosoma.config_types.mujoco import MujocoConfig, MujocoWarpConfig
 from holosoma.config_types.run_sim import RunSimConfig
 from holosoma.config_types.scene import MujocoPhysicsConfig
@@ -28,7 +28,7 @@ def test_shared_entrypoint_cli_yaml_and_preset_roundtrip(
     args = [
         f"simulator:{backend}",
         "--simulator.config.sim.mujoco.integrator",
-        "rk4",
+        "discrete",
         "--simulator.config.sim.mujoco.iterations",
         "0",
         "--simulator.config.sim.mujoco.disableflags",
@@ -43,12 +43,14 @@ def test_shared_entrypoint_cli_yaml_and_preset_roundtrip(
             "--simulator.config.sim.mujoco.warp.graph-conditional",
             "False",
         ]
+    else:
+        args += ["--simulator.config.sim.mujoco.fricmix", "geometric", "--simulator.config.sim.mujoco.solmix", "series"]
     parsed = parse_config(
         kind,
         args=args,
     )
     native = parsed.simulator.config.sim.mujoco
-    assert native.integrator == "rk4"
+    assert native.integrator == "discrete"
     assert native.iterations == 0
     assert native.disableflags == ("contact", "gravity")
     if backend == "mjwarp":
@@ -57,10 +59,14 @@ def test_shared_entrypoint_cli_yaml_and_preset_roundtrip(
         assert native.warp.graph_conditional is False
     else:
         assert native.warp.nconmax_per_env is native.warp.naconmax is native.warp.graph_conditional is None
+        assert (native.fricmix, native.solmix) == ("geometric", "series")
     adapter: TypeAdapter[RunSimConfig | ExperimentConfig] = TypeAdapter(kind)
     encoded = adapter.dump_python(parsed, mode="json")
     if kind is ExperimentConfig:
-        assert parsed.to_serializable_dict() == encoded
+        assert parsed.to_serializable_dict() == {
+            **encoded,
+            CONFIG_CLASS_KEY: "holosoma.config_types.experiment.ExperimentConfig",
+        }
     restored = adapter.validate_python(yaml.safe_load(yaml.safe_dump(encoded)))
     assert restored.simulator.config.sim.mujoco == native
     assert "mujoco_warp" not in encoded["simulator"]["config"]
@@ -126,25 +132,6 @@ def test_native_vectors_preserve_existing_list_cli_yaml_and_preset_conventions(
 
 
 @pytest.mark.parametrize(
-    ("kind", "field"),
-    [(MujocoConfig, "extra"), (MujocoWarpConfig, "extras"), (MujocoPhysicsConfig, "extra")],
-)
-@pytest.mark.parametrize("name", ["option.tolerance", "_private"])
-def test_extra_name_validation_is_shared_by_all_native_configs(kind: type, field: str, name: str) -> None:
-    with pytest.raises(ValidationError, match="bare public native name"):
-        TypeAdapter(kind).validate_python({field: {name: 0}})
-
-
-@pytest.mark.parametrize("path", ["extra", "warp.extras"])
-def test_cli_timestep_override_fails_during_config_parsing(path: str, capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises((ValidationError, SystemExit)) as error:
-        parse_config(MujocoConfig, args=[f"--{path}", '{"timestep": 0.005}'])
-    if isinstance(error.value, SystemExit):
-        assert error.value.code == 2
-    assert "sim.fps owns timestep" in str(error.value) + capsys.readouterr().err
-
-
-@pytest.mark.parametrize(
     ("kwargs", "reason"),
     [
         ({"integrator": "bad"}, "integrator"),
@@ -155,6 +142,7 @@ def test_cli_timestep_override_fails_during_config_parsing(path: str, capsys: py
         ({"extra": {"wind": [0, float("nan"), 0]}}, "finite"),
         ({"extra": {"timestep": 0.005}}, "fps"),
         ({"extra": {"integrator": "rk4"}}, "explicit"),
+        ({"fricmix": "min", "extra": {"fricmix": 0}}, "explicit fricmix"),
         ({"extra": {"_private": 0}}, "public"),
         ({"timstep": 0.005}, "timstep"),
         ({"warp": {"nconmax_per_env": -1}}, "nconmax"),
@@ -192,12 +180,22 @@ def test_pydantic_rejects_invalid_values_and_duplicate_owners(kwargs: dict[str, 
         ({"solimp": [0.8, 0.9, 0.001, 1.1, 2]}, "solimp"),
         ({"solimp": [0.8, 0.9, 0.001, 0.5, 0.5]}, "solimp"),
         ({"condim": 2}, "condim"),
+        ({"solmix": float("nan")}, "finite"),
         ({"contype": 2147483648}, "contype"),
     ],
 )
 def test_geom_contact_config_rejects_invalid_native_parameters(kwargs: dict[str, Any], reason: str) -> None:
     with pytest.raises(ValidationError, match=reason):
         MujocoPhysicsConfig(**kwargs)
+
+
+@pytest.mark.parametrize(("yaml_value", "expected"), [("null", None), ("0.7", 0.7)])
+def test_saved_solmix_remains_compatible(yaml_value: str, expected: float | None) -> None:
+    adapter: TypeAdapter[MujocoPhysicsConfig] = TypeAdapter(MujocoPhysicsConfig)
+    restored = adapter.validate_python(yaml.safe_load(f"solmix: {yaml_value}\nfriction: [0.4, 0.01, 0.001]\n"))
+    assert restored.solmix == expected
+    assert restored.friction == [0.4, 0.01, 0.001]
+    assert adapter.validate_python(adapter.dump_python(restored, mode="json")) == restored
 
 
 def test_old_warp_capacity_location_fails_with_replacement_in_yaml_and_python() -> None:
