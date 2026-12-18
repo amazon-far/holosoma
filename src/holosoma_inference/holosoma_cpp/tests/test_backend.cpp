@@ -1,8 +1,9 @@
-// The TensorRT backend must agree with ONNX Runtime, tensor for tensor, on the same graph.
+// The TensorRT and ExecuTorch backends must agree with ONNX Runtime, tensor for tensor, on the same policy.
 
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <filesystem>
 #include <string>
 
 #include "holosoma_cpp/onnx_model.hpp"
@@ -76,6 +77,83 @@ TEST(Backend, TensorRtReusesACachedEngine) {
     EXPECT_EQ(first.output(info.name), second.output(info.name)) << info.name;
   }
 }
+
+#ifdef HOLOSOMA_EXECUTORCH_FIXTURE_DIR
+std::string executorch_model(const char* name) { return std::string(HOLOSOMA_EXECUTORCH_FIXTURE_DIR) + "/" + name; }
+
+// policy_*.pte hold the same weights as policy.onnx. The .pte brings its own names and metadata,
+// so they are compared too: a policy reads its gains and joint order from there. The .pte is opened
+// with a backend this build may lack: `backend` only applies to .onnx models.
+void expect_matches_onnx_runtime(const std::string& program, float tolerance) {
+  OnnxModel ort(executorch_model("policy.onnx"), Backend::kCpu);
+  OnnxModel et(program, Backend::kTensorRt);
+  ASSERT_EQ(ort.inputs().size(), et.inputs().size());
+  for (size_t i = 0; i < ort.inputs().size(); ++i) {
+    EXPECT_EQ(ort.inputs()[i].name, et.inputs()[i].name);
+    EXPECT_EQ(ort.inputs()[i].shape, et.inputs()[i].shape);
+  }
+  ASSERT_EQ(ort.outputs().size(), et.outputs().size());
+  for (size_t i = 0; i < ort.outputs().size(); ++i) EXPECT_EQ(ort.outputs()[i].shape, et.outputs()[i].shape);
+  EXPECT_EQ(ort.metadata(), et.metadata());
+
+  fill(ort, ort.inputs());
+  fill(et, et.inputs());
+  ort.run();
+  et.run();
+  for (const auto& info : ort.outputs()) {
+    const auto& expected = ort.output(info.name);
+    const auto& actual = et.output(info.name);
+    ASSERT_EQ(expected.size(), actual.size()) << info.name;
+    for (size_t i = 0; i < expected.size(); ++i) {
+      EXPECT_NEAR(expected[i], actual[i], tolerance) << info.name << "[" << i << "]";
+    }
+  }
+}
+
+TEST(Backend, ExecuTorchXnnpackMatchesOnnxRuntime) {
+  expect_matches_onnx_runtime(executorch_model("policy_xnnpack.pte"), 1e-5f);
+}
+
+TEST(Backend, ExecuTorchTensorRtMatchesOnnxRuntime) {
+#ifndef HOLOSOMA_EXECUTORCH_TENSORRT
+  GTEST_SKIP() << "built without ExecuTorch's TensorRT delegate";
+#endif
+  const std::string program = executorch_model("policy_tensorrt.pte");
+  if (!std::filesystem::exists(program)) GTEST_SKIP() << "no GPU when the fixtures were exported";
+  EXPECT_NE(std::string(OnnxModel(program).provider()).find("TensorRTBackend"), std::string::npos);
+  expect_matches_onnx_runtime(program, 1e-4f);
+}
+
+// The message is checked, not just the throw: any load failure would also throw.
+void expect_refused(const std::string& path, const std::string& reason) {
+  try {
+    OnnxModel accepted(path);
+    ADD_FAILURE() << path << " was accepted";
+  } catch (const std::runtime_error& e) {
+    EXPECT_NE(std::string(e.what()).find(reason), std::string::npos) << e.what();
+  }
+}
+
+TEST(Backend, ExecuTorchRefusesAProgramWithoutASignature) {
+  expect_refused(executorch_model("no_signature.pte"), "has no 'signature' method");
+}
+
+TEST(Backend, ExecuTorchRefusesASignatureThatRepeatsAName) {
+  expect_refused(executorch_model("repeated_name.pte"), "names an input or an output twice");
+}
+
+// ExecuTorch's CUDA backend keeps its weights in a .ptd beside the program; this one does it on the CPU.
+TEST(Backend, ExecuTorchLoadsTheDataFileBesideTheProgram) {
+  expect_matches_onnx_runtime(executorch_model("policy_external.pte"), 1e-5f);
+}
+#else
+// Even a .pte whose bytes ONNX Runtime could parse must be refused here, not run on the CPU.
+TEST(Backend, LoadingAPteWithoutExecuTorchFailsLoudly) {
+  const auto program = std::filesystem::path(testing::TempDir()) / "pelvis.pte";
+  std::filesystem::copy_file(model("pelvis.onnx"), program, std::filesystem::copy_options::overwrite_existing);
+  EXPECT_THROW(OnnxModel(program.string()), std::runtime_error);
+}
+#endif
 
 }  // namespace
 }  // namespace holosoma

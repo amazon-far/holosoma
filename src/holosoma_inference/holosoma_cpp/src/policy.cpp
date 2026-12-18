@@ -76,6 +76,7 @@ void BasePolicy::initialize() {
     slot->path = path;
     slot->model = std::make_unique<OnnxModel>(path, config_.runtime.backend, config_.runtime.intra_op_threads,
                                               config_.runtime.profile_prefix);
+    log::info(log::cat("Inference provider for ", path, ": ", slot->model->provider()));
     setup_policy(*slot);
     resolve_gains(*slot);
     slots_.push_back(std::move(slot));
