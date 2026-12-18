@@ -135,7 +135,8 @@ def test_runner_plays_the_clip_through_the_stiff_hold_init_start_stop_and_restar
     np.testing.assert_array_equal(kp[0], stiff_kp)
     for step in range(7):  # ticks 1..7: the stiff ramp to the clip's first pose
         alpha = min(step / 5, 1.0)
-        np.testing.assert_array_equal(q[1 + step], hold + (first_pose - hold) * alpha)
+        # Native C++ may fuse the multiply/add on Apple Silicon; allow double roundoff.
+        np.testing.assert_allclose(q[1 + step], hold + (first_pose - hold) * alpha, rtol=0, atol=4e-16)
         np.testing.assert_array_equal(kp[1 + step], stiff_kp)
     np.testing.assert_array_equal(kp[9], policy_kp)
     assert frames[9:13] == [START, START + 1, START + 2, START]

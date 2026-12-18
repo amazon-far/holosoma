@@ -50,6 +50,8 @@ PYBIND11_MODULE(_native, m) {
       .def_readwrite("base_ang_vel", &RobotState::base_ang_vel)
       .def_readwrite("dof_vel", &RobotState::dof_vel)
       .def_readwrite("projected_gravity", &RobotState::projected_gravity)
+      .def_readwrite("keypoint_pos_w", &RobotState::keypoint_pos_w)
+      .def_readwrite("keypoint_quat_wxyz", &RobotState::keypoint_quat_wxyz)
       .def_readwrite("tick_ms", &RobotState::tick_ms);
   py::class_<JointCommand>(m, "JointCommand")
       .def_readonly("q", &JointCommand::q)
@@ -69,7 +71,10 @@ PYBIND11_MODULE(_native, m) {
       .def_readwrite("dq", &ReferenceWindow::dq)
       .def_readwrite("quat", &ReferenceWindow::quat)
       .def_readwrite("current", &ReferenceWindow::current)
-      .def_readwrite("pos", &ReferenceWindow::pos);
+      .def_readwrite("pos", &ReferenceWindow::pos)
+      .def_readwrite("tracking_mode", &ReferenceWindow::tracking_mode)
+      .def_readwrite("keypoint_pos_w", &ReferenceWindow::keypoint_pos_w)
+      .def_readwrite("keypoint_quat_wxyz", &ReferenceWindow::keypoint_quat_wxyz);
   // Keep the former engine name source-compatible while exposing the public front door.
   using InferenceEngine = Policy;
   py::class_<Policy>(m, "Policy", py::dynamic_attr())
@@ -112,6 +117,11 @@ PYBIND11_MODULE(_native, m) {
                              [](const Policy& policy) {
                                const auto* tracker = dynamic_cast<const GeneralWBTPolicy*>(&policy.policy());
                                return tracker ? tracker->core().TrainedLookaheadOffsets() : std::vector<int>{};
+                             })
+      .def_property_readonly("sparse_modes",
+                             [](const Policy& policy) {
+                               const auto* tracker = dynamic_cast<const GeneralWBTPolicy*>(&policy.policy());
+                               return tracker ? tracker->core().SparseModes() : std::vector<std::string>{};
                              })
       // Holosoma trackers (tracker_policy.hpp): the checkpoint's joint order, the active model's metadata
       // (empty for other policies), whether it reads a world root pose, and whether stepped states carry one.

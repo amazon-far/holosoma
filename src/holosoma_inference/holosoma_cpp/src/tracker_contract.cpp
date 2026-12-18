@@ -88,6 +88,20 @@ Eigen::Vector3d Vec3(const std::array<float, 3> &v) { return {v[0], v[1], v[2]};
 // Rounds each component to float, as a float32 cast of a float64 intermediate does.
 Eigen::Vector3d Float32(const Eigen::Vector3d &v) { return v.cast<float>().cast<double>(); }
 
+std::array<float, kKeypointCount> KeypointMask(const std::string &mode) {
+  if (mode == "two_point") return {0, 0, 0, 0, 1, 1};
+  if (mode == "three_point") return {0, 1, 0, 0, 1, 1};
+  if (mode == "five_point") return {0, 1, 1, 1, 1, 1};
+  return {};
+}
+
+bool ValidKeypoint(const KeypointPose &pose) {
+  if (!IsFinite(pose.pos.data(), pose.pos.size()) || !IsFinite(pose.quat.data(), pose.quat.size())) return false;
+  double norm = 0;
+  for (const float v : pose.quat) norm += static_cast<double>(v) * v;
+  return std::abs(norm - 1.0) <= 1e-3;
+}
+
 }  // namespace
 
 bool WbtPolicy::IsTrackerContractFile(const std::string &model_path) {
@@ -104,6 +118,7 @@ void WbtPolicy::ClearTrackerContract() {
   has_tracker_contract_ = false;
   control_rate_hz_ = 0.0;
   tracker_kind_.clear();
+  sparse_modes_.clear();
   uses_root_position_ = false;
 }
 
@@ -153,13 +168,13 @@ bool WbtPolicy::ParseTrackerContract(std::string &error) {
     return false;
   }
   const std::string kind = Trimmed(metadata.at("holosoma_tracker_kind"));
+  std::vector<std::string> declared_modes;
   if (kind == "local") {
     if (metadata.count("holosoma_tracker_tracking_modes") != 0) {
       error = "a local tracker does not declare tracking modes";
       return false;
     }
   } else if (kind == "global") {
-    // The live core runs a global tracker in its full-body mode.
     static const std::set<std::string> known_modes{"full_body", "five_point", "three_point", "two_point"};
     const auto modes_entry = metadata.find("holosoma_tracker_tracking_modes");
     std::vector<std::string> modes;
@@ -176,6 +191,7 @@ bool WbtPolicy::ParseTrackerContract(std::string &error) {
       error = "global tracker tracking modes must be unique known modes including full_body";
       return false;
     }
+    declared_modes = std::move(modes);
   } else {
     error = "tracker kind \"" + kind + "\" is not supported by the live WBT core";
     return false;
@@ -273,10 +289,9 @@ bool WbtPolicy::ParseTrackerContract(std::string &error) {
       {"base_lin_vel", {TermKind::kBaseLinVel, 3}},
       {"ref_joint_pos_vel", {TermKind::kJointPosVelFuture, 2 * kActionDim}},
       {"ref_anchor_pos_delta", {TermKind::kAnchorPosDelta, 3}},
-      // Keypoint targets (6 bodies) are inactive in the full-body mode; the encoder selects it.
-      {"keypoint_poses", {TermKind::kZeroBlock, 54}},
-      {"keypoint_masks", {TermKind::kZeroBlock, 6}},
-      {"encoder_select", {TermKind::kConstant, 2}},
+      {"keypoint_poses", {TermKind::kKeypointPoses, 54}},
+      {"keypoint_masks", {TermKind::kKeypointMasks, 6}},
+      {"encoder_select", {TermKind::kTrackingMode, 2}},
       {"pose_validity", {TermKind::kPoseValidity, 1}}};
   // Reference kinds read the clip at the listed frames; global kinds need a global tracker.
   static const std::set<std::string> reference_kinds{"ref_joint_pos",     "ref_joint_vel",        "ref_joint_pos_vel",
@@ -417,6 +432,44 @@ bool WbtPolicy::ParseTrackerContract(std::string &error) {
     error = "tracker observation layout has no reference term";
     return false;
   }
+  // The v1 Global release stamped its sparse inputs as zero/constant blocks, even though
+  // the graph and tracking_modes include the sparse encoder. Recognize only that exact
+  // three-term layout. Dense mode still writes the original zeros and [1, 0]. No model
+  // metadata or weights are rewritten, and arbitrary reserved blocks stay untouched.
+  if (kind == "global") {
+    Term *poses = nullptr, *masks = nullptr, *selector = nullptr;
+    for (auto &term : terms_) {
+      if (term.name == "obs1_sparse_poses" && term.kind == TermKind::kZeroBlock && term.dim == LookaheadSlots() * 54 &&
+          term.history_length == 1)
+        poses = &term;
+      if (term.name == "obs2_sparse_masks" && term.kind == TermKind::kZeroBlock && term.dim == LookaheadSlots() * 6 &&
+          term.history_length == 1)
+        masks = &term;
+      if (term.name == "obs3_encoder_select" && term.kind == TermKind::kConstant && term.dim == 2 &&
+          term.history_length == 1 && term.value == std::vector<float>{1.0f, 0.0f})
+        selector = &term;
+    }
+    if (poses && masks && selector) {
+      poses->kind = TermKind::kKeypointPoses;
+      masks->kind = TermKind::kKeypointMasks;
+      selector->kind = TermKind::kTrackingMode;
+    }
+    int pose_count = 0, mask_count = 0, selector_count = 0;
+    for (const auto &term : terms_) {
+      pose_count += term.kind == TermKind::kKeypointPoses;
+      mask_count += term.kind == TermKind::kKeypointMasks;
+      selector_count += term.kind == TermKind::kTrackingMode;
+    }
+    if (pose_count || mask_count || selector_count) {
+      if (pose_count != 1 || mask_count != 1 || selector_count != 1) {
+        error = "sparse tracking needs exactly one poses, masks and encoder selector term";
+        return false;
+      }
+      for (const auto &mode : declared_modes) {
+        if (mode != "full_body") sparse_modes_.push_back(mode);
+      }
+    }
+  }
   // The declared history initialization is part of the trained observation; never override it.
   if (*declared_history_ != history_initialization_) {
     error = std::string("the tracker contract declares ") + ToString(*declared_history_) +
@@ -434,6 +487,34 @@ bool WbtPolicy::ParseTrackerContract(std::string &error) {
 bool WbtPolicy::BuildTrackerTermValue(const Term &term, const RobotObservation &obs,
                                       const WbtReferenceSequence &reference, std::vector<float> &value) const {
   switch (term.kind) {
+    case TermKind::kKeypointPoses: {
+      if (reference.tracking_mode == "full_body") break;
+      const auto mask = KeypointMask(reference.tracking_mode);
+      for (std::size_t i = 0; i < reference.keypoints.size(); ++i) {
+        const auto body = i % kKeypointCount;
+        if (mask[body] == 0) continue;
+        const auto &robot = obs.keypoints[body];
+        const auto &target = reference.keypoints[i];
+        const Eigen::Quaterniond robot_q(robot.quat[0], robot.quat[1], robot.quat[2], robot.quat[3]);
+        const Eigen::Quaterniond target_q(target.quat[0], target.quat[1], target.quat[2], target.quat[3]);
+        const Eigen::Vector3d local = RotateInverse(robot.quat, Float32(Vec3(target.pos) - Vec3(robot.pos)));
+        const Eigen::Matrix3d rotation = (robot_q.conjugate() * target_q).toRotationMatrix();
+        for (int axis = 0; axis < 3; ++axis) value[i * 9 + axis] = static_cast<float>(local[axis]);
+        for (int row = 0; row < 3; ++row) {
+          for (int col = 0; col < 2; ++col) value[i * 9 + 3 + row * 2 + col] = static_cast<float>(rotation(row, col));
+        }
+      }
+      break;
+    }
+    case TermKind::kKeypointMasks: {
+      const auto mask = KeypointMask(reference.tracking_mode);
+      for (std::size_t i = 0; i < value.size(); ++i) value[i] = mask[i % kKeypointCount];
+      break;
+    }
+    case TermKind::kTrackingMode:
+      value[0] = 1.0f;
+      value[1] = reference.tracking_mode == "full_body" ? 0.0f : 1.0f;
+      break;
     case TermKind::kJointPosVelFuture: {
       if (static_cast<int>(reference.lookahead.size()) != LookaheadSlots()) return false;
       std::size_t offset = 0;
@@ -475,6 +556,16 @@ bool WbtPolicy::BuildTrackerTermValue(const Term &term, const RobotObservation &
       return false;
   }
   return true;
+}
+
+bool WbtPolicy::TrackerSparseInputValid(const RobotObservation &obs, const WbtReferenceSequence &reference) const {
+  if (reference.tracking_mode == "full_body") return true;
+  if (std::find(sparse_modes_.begin(), sparse_modes_.end(), reference.tracking_mode) == sparse_modes_.end() ||
+      obs.keypoints.size() != kKeypointCount ||
+      reference.keypoints.size() != static_cast<std::size_t>(LookaheadSlots()) * kKeypointCount)
+    return false;
+  return std::all_of(obs.keypoints.begin(), obs.keypoints.end(), ValidKeypoint) &&
+         std::all_of(reference.keypoints.begin(), reference.keypoints.end(), ValidKeypoint);
 }
 
 bool WbtPolicy::TrackerRootPoseFinite(const RobotObservation &obs, const WbtReferenceSequence &reference) const {

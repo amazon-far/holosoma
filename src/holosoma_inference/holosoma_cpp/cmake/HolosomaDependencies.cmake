@@ -5,6 +5,7 @@
 # HOLOSOMA_FETCH_DEPENDENCIES is OFF.
 
 include(FetchContent)
+option(HOLOSOMA_USE_SYSTEM_DEPENDENCIES "Prefer installed dependencies over pinned downloads" ON)
 
 if(POLICY CMP0135)
   cmake_policy(SET CMP0135 NEW)
@@ -26,7 +27,9 @@ function(_holosoma_require_fetch name)
   message(STATUS "holosoma: downloading ${name}")
 endfunction()
 
-find_package(Eigen3 3.3 QUIET NO_MODULE)
+if(HOLOSOMA_USE_SYSTEM_DEPENDENCIES)
+  find_package(Eigen3 3.3 QUIET NO_MODULE)
+endif()
 if(NOT Eigen3_FOUND)
   _holosoma_require_fetch(Eigen3)
   set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
@@ -38,7 +41,9 @@ if(NOT Eigen3_FOUND)
 endif()
 
 # --- yaml-cpp ----------------------------------------------------------------
-find_package(yaml-cpp 0.6 CONFIG QUIET)
+if(HOLOSOMA_USE_SYSTEM_DEPENDENCIES)
+  find_package(yaml-cpp 0.6 CONFIG QUIET)
+endif()
 if(NOT yaml-cpp_FOUND)
   _holosoma_require_fetch(yaml-cpp)
   set(YAML_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -57,7 +62,9 @@ else()
 endif()
 
 # --- nlohmann_json -------------------------------------------------------------
-find_package(nlohmann_json 3.2 CONFIG QUIET)
+if(HOLOSOMA_USE_SYSTEM_DEPENDENCIES)
+  find_package(nlohmann_json 3.2 CONFIG QUIET)
+endif()
 if(NOT nlohmann_json_FOUND)
   _holosoma_require_fetch(nlohmann_json)
   FetchContent_Declare(nlohmann_json
@@ -67,7 +74,9 @@ if(NOT nlohmann_json_FOUND)
 endif()
 
 # --- tinyxml2 ------------------------------------------------------------------
-find_package(tinyxml2 CONFIG QUIET)
+if(HOLOSOMA_USE_SYSTEM_DEPENDENCIES)
+  find_package(tinyxml2 CONFIG QUIET)
+endif()
 if(NOT tinyxml2_FOUND)
   _holosoma_require_fetch(tinyxml2)
   set(tinyxml2_BUILD_TESTING OFF CACHE BOOL "" FORCE)
@@ -86,7 +95,9 @@ endif()
 # GitHub's release assets have returned 404 since 2026-11-17; CI sets
 # ONNXRUNTIME_ROOT from scripts/fetch_onnxruntime.sh, which pins the same version.
 set(HOLOSOMA_ONNXRUNTIME_VERSION "1.30.0" CACHE STRING "ONNX Runtime release downloaded when none is found")
-find_package(ONNXRuntime QUIET)
+if(HOLOSOMA_USE_SYSTEM_DEPENDENCIES)
+  find_package(ONNXRuntime QUIET)
+endif()
 if(NOT ONNXRuntime_FOUND)
   _holosoma_require_fetch("ONNX Runtime ${HOLOSOMA_ONNXRUNTIME_VERSION}")
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")

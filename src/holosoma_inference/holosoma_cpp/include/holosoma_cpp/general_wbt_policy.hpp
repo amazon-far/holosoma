@@ -26,6 +26,11 @@ struct ReferenceWindow {
   std::vector<std::array<double, 4>> quat;
   std::optional<ReferenceFrame> current;
   std::vector<std::array<double, 3>> pos;  // per slot, as ReferenceFrame::pos (empty: not supplied)
+  // Sparse targets are already aligned in the robot state's world frame; no implicit recentering.
+  // Offset-major then body-major, using RobotState's six-keypoint order. Dense fields remain valid.
+  std::string tracking_mode = "full_body";
+  std::vector<std::array<double, 3>> keypoint_pos_w;
+  std::vector<std::array<double, 4>> keypoint_quat_wxyz;
 };
 
 // The public policy adapter uses the same metadata-driven implementation as live inference.
