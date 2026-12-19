@@ -87,49 +87,66 @@ class PolicyTask(BaseTask):
     # Reset hooks
 
     def _frame_end_steps(self) -> list[tuple[TaskHook, Callable[[], None]]]:
-        base = dict(super()._frame_end_steps())
-        reset_completed_envs = base[TaskHook.RESET]
+        steps = super()._frame_end_steps()
+        index = [key for key, _ in steps].index(TaskHook.RESET)
+        reset_completed_envs = steps[index][1]
 
         def reset() -> None:
             self._episode_extras_written = False
             reset_completed_envs()
 
-        return [
-            (TaskHook.COUNT_FRAME, base[TaskHook.COUNT_FRAME]),
-            (TaskHook.TERMINATION, base[TaskHook.TERMINATION]),
-            (TaskHook.OBSERVATION_FRAME, lambda: self.observation_manager.new_frame()),
-            (TaskHook.PRE_COMPUTE_OBSERVATIONS, lambda: self._pre_compute_observations_callback()),
-            (TaskHook.REWARD, lambda: self._compute_reward()),
-            (TaskHook.UPDATE_LOG_DICT, lambda: self._update_log_dict()),
-            (TaskHook.TERMINAL_OBSERVATIONS, lambda: self._capture_timeout_observations()),
-            (TaskHook.RESET, reset),
-            (TaskHook.EPISODE_EXTRAS, lambda: self._publish_episode_extras()),
-            # After resets, so WBT termination checks see the tracking error before the command
-            # manager advances the motion clip.
-            (TaskHook.COMMAND_STEP, lambda: self.command_manager.step()),
-            (TaskHook.RANDOMIZATION_STEP, base[TaskHook.RANDOMIZATION_STEP]),
+        steps[index] = (TaskHook.RESET, reset)
+        self._insert_steps(
+            steps,
+            [
+                (TaskHook.OBSERVATION_FRAME, lambda: self.observation_manager.new_frame()),
+                (TaskHook.PRE_COMPUTE_OBSERVATIONS, lambda: self._pre_compute_observations_callback()),
+                (TaskHook.REWARD, lambda: self._compute_reward()),
+                (TaskHook.UPDATE_LOG_DICT, lambda: self._update_log_dict()),
+                (TaskHook.TERMINAL_OBSERVATIONS, lambda: self._capture_timeout_observations()),
+            ],
+            before=TaskHook.RESET,
+        )
+        self._insert_steps(
+            steps,
+            [
+                (TaskHook.EPISODE_EXTRAS, lambda: self._publish_episode_extras()),
+                # After resets, so WBT termination checks see the tracking error before the command
+                # manager advances the motion clip.
+                (TaskHook.COMMAND_STEP, lambda: self.command_manager.step()),
+            ],
+            after=TaskHook.RESET,
+        )
+        steps += [
             (TaskHook.METRICS, lambda: self._collect_metrics()),
             (TaskHook.OBSERVATIONS, lambda: self._compute_observations()),
         ]
+        return steps
 
     def _reset_steps(self) -> list[tuple[TaskHook, Callable[[torch.Tensor], None]]]:
-        base = dict(super()._reset_steps())
-        return [
-            (TaskHook.WRITE_STATE, base[TaskHook.WRITE_STATE]),
-            (TaskHook.COUNT_EPISODE, base[TaskHook.COUNT_EPISODE]),
-            (TaskHook.REWARD_RESET, lambda env_ids: self._set_episode_extras(self.reward_manager.reset(env_ids))),
-            (TaskHook.RANDOMIZATION_RESET, base[TaskHook.RANDOMIZATION_RESET]),
-            (TaskHook.ACTION_RESET, lambda env_ids: self.action_manager.reset(env_ids)),
-            (TaskHook.COMMAND_RESET, lambda env_ids: self.command_manager.reset(env_ids)),
-            # After the command reset: command terms read the ended episodes' termination flags.
-            (TaskHook.TERMINATION_RESET, base[TaskHook.TERMINATION_RESET]),
-            (TaskHook.REFRESH, base[TaskHook.REFRESH]),
-            (TaskHook.RESET_PRE_COMPUTE_OBSERVATIONS, lambda _env_ids: self._pre_compute_observations_callback()),
-            (TaskHook.RESET_CONTACTS, base[TaskHook.RESET_CONTACTS]),
-            (TaskHook.SENSOR_RERENDER, base[TaskHook.SENSOR_RERENDER]),
-            # Last, so stateful terms reset against the written state and re-rendered sensors.
-            (TaskHook.OBSERVATION_RESET, lambda env_ids: self.observation_manager.reset(env_ids)),
-        ]
+        steps = super()._reset_steps()
+        self._insert_steps(
+            steps,
+            [(TaskHook.REWARD_RESET, lambda env_ids: self._set_episode_extras(self.reward_manager.reset(env_ids)))],
+            after=TaskHook.COUNT_EPISODE,
+        )
+        # Before the termination reset: command terms read the ended episodes' termination flags.
+        self._insert_steps(
+            steps,
+            [
+                (TaskHook.ACTION_RESET, lambda env_ids: self.action_manager.reset(env_ids)),
+                (TaskHook.COMMAND_RESET, lambda env_ids: self.command_manager.reset(env_ids)),
+            ],
+            before=TaskHook.TERMINATION_RESET,
+        )
+        self._insert_steps(
+            steps,
+            [(TaskHook.RESET_PRE_COMPUTE_OBSERVATIONS, lambda _env_ids: self._pre_compute_observations_callback())],
+            after=TaskHook.REFRESH,
+        )
+        # Last, so stateful terms reset against the written state and re-rendered sensors.
+        steps.append((TaskHook.OBSERVATION_RESET, lambda env_ids: self.observation_manager.reset(env_ids)))
+        return steps
 
     def _publish_episode_extras(self) -> None:
         # The logger reads extras every frame; a frame without resets reports no finished episodes.

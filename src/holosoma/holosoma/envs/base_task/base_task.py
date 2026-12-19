@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Callable
-from typing import Any
+from typing import Any, TypeVar
 
 import numpy as np
 from loguru import logger
@@ -35,6 +35,8 @@ def _dr_base_seed(config: EnvConfig) -> int:
 
 
 # Methods BaseTask does not call; a subclass defining one raises. Delete the check after this date.
+_Step = TypeVar("_Step")
+
 _REMOVED_OVERRIDES_CHECK_REMOVAL_DATE = datetime.date(2027, 3, 1)
 _REMOVED_OVERRIDES = {
     "_prepare_reset": "add a step to _reset_steps() before TaskHook.WRITE_STATE, or hook Phase.EPISODE_END",
@@ -252,6 +254,27 @@ class BaseTask:
                 ),
             ),
         ]
+
+    @staticmethod
+    def _insert_steps(
+        steps: list[tuple[TaskHook, _Step]],
+        new: list[tuple[TaskHook, _Step]],
+        *,
+        after: TaskHook | None = None,
+        before: TaskHook | None = None,
+    ) -> None:
+        """Insert ``new`` into ``steps`` right after the step keyed ``after``, or right before ``before``.
+
+        Raises ``ValueError`` if that step is not in ``steps``.
+        """
+        keys = [key for key, _ in steps]
+        if after is not None and before is None:
+            index = keys.index(after) + 1
+        elif before is not None and after is None:
+            index = keys.index(before)
+        else:
+            raise TypeError("Pass exactly one of after= and before=.")
+        steps[index:index] = new
 
     def _install_plugins(self) -> None:
         """Construct each configured plugin as ``cls(cfg, task)`` once the task is fully built."""
