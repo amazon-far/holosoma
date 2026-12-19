@@ -177,8 +177,9 @@ class IsaacSim(BaseSimulator):
             sensor_setup.sync_camera_fabric_transforms(self)
 
         self.default_coms = self._robot.root_physx_view.get_coms().clone()
-        # Each body's COM in its link frame; write COMs through set_body_coms to keep it current.
+        # Each body's COM in its link frame.
         self.body_com_pos_b = self.default_coms[..., :3].to(self.sim_device, copy=True)
+        self._follow_com_writes()
         self.base_com_bias = torch.zeros((self.training_config.num_envs, 3), dtype=torch.float, device="cpu")
 
         self.events_cfg = EventCfg()
@@ -756,14 +757,27 @@ class IsaacSim(BaseSimulator):
     def _body_link_lin_vel_w(self) -> torch.Tensor:
         """Linear velocity of each link origin, from the COM velocity and the cached COM offsets."""
         # Isaac Lab's body_link_lin_vel_w reads the COM offsets back from PhysX on every step.
+        if self._robot.root_physx_view is not self._com_view:
+            raise RuntimeError("Isaac Lab rebuilt root_physx_view, so body_com_pos_b no longer follows set_coms.")
         data = self._robot.data
         com_offset_w = math_utils.quat_apply(data.body_link_quat_w, self.body_com_pos_b)
         return data.body_com_lin_vel_w - torch.linalg.cross(data.body_com_ang_vel_w, com_offset_w, dim=-1)
 
-    def set_body_coms(self, coms: torch.Tensor, env_ids: torch.Tensor) -> None:
-        """Write the robot's body COMs for ``env_ids``; ``coms`` is the full ``get_coms()`` tensor."""
-        self._robot.root_physx_view.set_coms(coms, env_ids)
-        self.body_com_pos_b[env_ids] = coms[env_ids, :, :3].to(self.body_com_pos_b.device)
+    def _follow_com_writes(self) -> None:
+        """Wrap the robot view's ``set_coms`` so every COM write also lands in ``body_com_pos_b``."""
+        view = self._robot.root_physx_view
+        write_coms = view.set_coms
+
+        def set_coms(data: torch.Tensor, indices: torch.Tensor) -> None:
+            if not isinstance(data, torch.Tensor) or not isinstance(indices, torch.Tensor):
+                raise TypeError("set_coms on the robot takes torch tensors; body_com_pos_b is updated from them.")
+            with self.state.mutation("rigid_body_lin_vel_w"):
+                write_coms(data, indices)
+                rows = indices.to(data.device)
+                self.body_com_pos_b[rows] = data[rows, :, :3].to(self.body_com_pos_b.device)
+
+        view.set_coms = set_coms
+        self._com_view = view
 
     def _robot_contact_forces(self) -> torch.Tensor:
         """Return legacy contact forces in canonical robot body order."""
