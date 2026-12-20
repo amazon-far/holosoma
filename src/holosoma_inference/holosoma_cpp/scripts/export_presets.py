@@ -78,8 +78,11 @@ def _relativize_model_paths(task: dict) -> None:
 def _preset_document(config) -> dict:
     document = _to_plain(config)
     _relativize_model_paths(document["task"])
+    # The C++ runtime reads the damping gain process-wide, from the primary's runtime section.
+    document["runtime"] = {"damping_kd": document["task"].pop("damping_kd")}
     if document.get("secondary") is not None:
         _relativize_model_paths(document["secondary"]["task"])
+        del document["secondary"]["task"]["damping_kd"]
     return document
 
 
