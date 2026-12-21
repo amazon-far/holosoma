@@ -34,9 +34,9 @@ def _root(sim: IsaacSim, target: ContactTargetConfig) -> str:
         return resolve_robot_link_rigid_body_prim_expression(target.target).replace(_ENV_EXPRESSION, _ENV_PATH)
     if target.target_kind == "terrain":
         return "/World/ground"
-    if target.target not in sim.scene.rigid_objects:
+    if target.target not in sim.object_handles:
         raise ValueError(
-            f"Contact actor '{target.target}' is not registered. Known actors: {list(sim.scene.rigid_objects)}."
+            f"Contact actor '{target.target}' is not registered. Known actors: {list(sim.object_handles)}."
         )
     return f"{_ENV_PATH}/{target.target}"
 

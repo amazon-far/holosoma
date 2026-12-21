@@ -5,10 +5,13 @@ spring-loaded lid, joints listed in the reverse of the asset's order), then chec
 
   1. LAYOUT — ``object_dof_names`` and the ``object_dof_pos/<name>`` fields follow each config's ``dof_names``,
      starting at the configured defaults.
-  2. LIMIT — the chest lid, released open, closes under gravity and stops at its lower limit.
-  3. SPRING — the crate lid settles where its spring balances gravity, and its free root lands on the ground.
+  2. LIMIT — the chest lid, released open, closes under gravity and stops at its lower limit; the welded root stays.
+  3. SPRING — the crate lid settles where its spring balances gravity, and its free root lands, its contact sensor
+     reading its weight.
   4. WRITE — joint positions written through ``object_dof_pos`` read back after a step.
-  5. RESET — after the task's object reset and a step, moving joints are back at their defaults and near rest.
+  5. ASSET DAMPING — the chest drawer, with no configured damping, slows at the rate its asset authors.
+  6. SENSE — a ray cast hits the chest lid when it is open and misses it when closed.
+  7. RESET — after the task's object reset and a step, moving joints are back at their defaults and near rest.
 
 Exits 0 on success, non-zero with a message on failure. Other arguments set simulator options
 (e.g. ``--simulator.config.isaacsim.kit-args=...``).
@@ -32,6 +35,14 @@ if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
 from holosoma.config_types.scene import ArticulatedObjectConfig, SceneConfig
+from holosoma.config_types.sensor import (
+    CameraSensorConfig,
+    ContactSensorConfig,
+    ContactTargetConfig,
+    CustomLidarRayPatternConfig,
+    LidarSensorConfig,
+    SensorMountConfig,
+)
 from tests.simulators._sim_harness import (
     build_run_sim_config,
     launch_simulator,
@@ -48,6 +59,9 @@ SETTLE_SECONDS = 2.0
 
 # Lid: 0.1 kg, centre of mass 0.15 m from the hinge along the lid and 0.005 m above it.
 _LID_MASS, _LID_COM, _LID_LIFT, _GRAVITY = 0.1, 0.15, 0.005, 9.81
+# Drawer: 0.05 kg on a slide whose damping is authored in the asset (N s/m).
+_DRAWER_MASS, DRAWER_DAMPING = 0.05, 0.05
+DRAWER_SPEED, DRAWER_SECONDS = 0.1, 0.2
 
 SCENE = SceneConfig(
     articulated_objects={
@@ -72,6 +86,19 @@ SCENE = SceneConfig(
 )
 
 
+SENSORS: dict[str, CameraSensorConfig | LidarSensorConfig | ContactSensorConfig] = {
+    # A horizontal ray along +y through the chest's hinge line, above its base: it hits the lid only when it is open.
+    "hinge_ray": LidarSensorConfig(
+        mount=SensorMountConfig(target_kind="world", position=[-0.14, 0.5, 0.5]),
+        pattern=CustomLidarRayPatternConfig(ray_directions=[[0.0, 1.0, 0.0]]),
+        far=5.0,
+    ),
+    "crate_contact": ContactSensorConfig(sources=[ContactTargetConfig(target_kind="actor", target="crate")]),
+}
+HINGE_RAY_RANGE = 0.9  # m, from the sensor to the open lid's near face
+_CRATE_MASS = 1.15  # kg, base + lid + drawer
+
+
 def _spring_equilibrium() -> float:
     """Lid angle where the spring torque balances the gravity torque about the hinge (bisection)."""
 
@@ -91,6 +118,7 @@ def _build(simulator: str, num_envs: int, extra: list[str]):
     config = dataclasses.replace(
         config,
         scene=SCENE,
+        sensor=SENSORS,
         device=("cpu" if simulator == "mujoco" else "cuda:0"),
         training=dataclasses.replace(config.training, num_envs=num_envs),
     )
@@ -137,7 +165,8 @@ def main() -> int:
             failures.append(f"{name} joints start at {pos.tolist()}, expected {default.tolist()}")
 
     # 2. LIMIT and 3. SPRING
-    crate = sim.object_state_names.index("crate")
+    chest, crate = sim.object_state_names.index("chest"), sim.object_state_names.index("crate")
+    chest_root = sim.object_root_states[:, chest, :7].clone()
     spawn_z = sim.object_root_states[:, crate, 2].clone()
     step(sim, steps_for_seconds(sim, SETTLE_SECONDS))
     chest_lid = sim.object_dof_pos("chest")[:, 0]
@@ -146,12 +175,20 @@ def main() -> int:
     equilibrium = _spring_equilibrium()
     print(f"  LIMIT chest lid {chest_lid.tolist()}; SPRING crate lid {crate_lid.tolist()} (expected {equilibrium:.4f})")
     print(f"  SPRING crate root z {spawn_z.tolist()} -> {crate_z.tolist()}")
+    chest_drift = (sim.object_root_states[:, chest, :7] - chest_root).abs().max().item()
+    if chest_drift > 1e-4:
+        failures.append(f"welded chest root moved by {chest_drift}")
     if not bool((chest_lid.abs() < 0.02).all()):
         failures.append(f"chest lid did not close onto its limit: {chest_lid.tolist()}")
     if not bool(((crate_lid - equilibrium).abs() < 0.02).all()):
         failures.append(f"crate lid settled at {crate_lid.tolist()}, spring equilibrium is {equilibrium:.4f}")
     if not bool(((crate_z - 0.05).abs() < 0.01).all()):
         failures.append(f"crate root did not land on the ground: z {crate_z.tolist()}")
+
+    crate_force = sim.get_contact_data("crate_contact").reshape(num_envs, 3)
+    print(f"  SPRING crate contact force {crate_force.tolist()}")
+    if not bool(((crate_force[:, 2] - _CRATE_MASS * _GRAVITY).abs() < 0.2).all()):
+        failures.append(f"crate contact force {crate_force.tolist()}, its weight is {_CRATE_MASS * _GRAVITY:.2f} N")
 
     # 4. WRITE
     written = torch.tensor([0.5, 0.05], device=sim.sim_device)
@@ -163,7 +200,29 @@ def main() -> int:
     if not torch.allclose(read, written.expand_as(read), atol=5e-3):
         failures.append(f"chest joints read {read.tolist()} after writing {written.tolist()}")
 
-    # 5. RESET: from moving joints away from their defaults, the reset must reach the physics.
+    # 5. ASSET DAMPING: the chest's drawer has no configured damping, so it keeps the asset's.
+    sim.object_dof_pos("chest")[:, 1] = 0.02
+    sim.object_dof_vel("chest")[:] = 0.0
+    sim.object_dof_vel("chest")[:, 1] = DRAWER_SPEED
+    step(sim, steps_for_seconds(sim, DRAWER_SECONDS))
+    drawer_vel = sim.object_dof_vel("chest")[:, 1]
+    expected_vel = DRAWER_SPEED * math.exp(-DRAWER_DAMPING / _DRAWER_MASS * DRAWER_SECONDS)
+    print(f"  ASSET DAMPING chest drawer {drawer_vel.tolist()} m/s (expected {expected_vel:.4f})")
+    if not bool(((drawer_vel - expected_vel).abs() < 0.004).all()):
+        failures.append(f"chest drawer slowed to {drawer_vel.tolist()} m/s, asset damping predicts {expected_vel:.4f}")
+
+    # 6. SENSE: a ray cast follows the lid link.
+    for angle, expected_range in ((1.5, HINGE_RAY_RANGE), (0.0, math.inf)):
+        sim.object_dof_pos("chest")[:, 0] = angle
+        sim.object_dof_vel("chest")[:] = 0.0
+        step(sim, 1)
+        sim.render_sensors()
+        ray = sim.get_lidar_data("hinge_ray", "ranges").flatten()
+        print(f"  SENSE chest lid {angle} rad: ray range {ray.tolist()}")
+        if not bool(torch.isclose(ray, torch.full_like(ray, expected_range), atol=0.01).all()):
+            failures.append(f"ray to the chest lid at {angle} rad read {ray.tolist()}, expected {expected_range}")
+
+    # 7. RESET: from moving joints away from their defaults, the reset must reach the physics.
     for name in defaults:
         sim.object_dof_vel(name)[:] = 2.0
     task = BaseTask.__new__(BaseTask)

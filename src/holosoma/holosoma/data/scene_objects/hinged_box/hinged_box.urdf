@@ -42,5 +42,6 @@
     <origin xyz="0.15 0 -0.03"/>
     <axis xyz="1 0 0"/>
     <limit lower="0" upper="0.1" effort="0" velocity="100"/>
+    <dynamics damping="0.05"/>
   </joint>
 </robot>

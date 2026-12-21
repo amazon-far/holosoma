@@ -358,6 +358,7 @@ class ArticulatedObjectConfig(SceneObjectConfig):
     """An object made of links joined by passive hinge/slide joints in a tree (a lid, flap or drawer).
 
     ``fixed`` welds the root link; the joints still move. ``physics`` applies to every link and cannot carry mass.
+    Links collide with each other except across a joint.
     Keyed in :attr:`SceneConfig.articulated_objects` by its actor name. The root pose is a column of
     ``object_root_states``; joint state is served as ``object_dof_pos/<name>`` and ``object_dof_vel/<name>``
     in ``dof_names`` order. Joints carry no actuators; per-DOF tables follow :class:`RobotConfig`'s and

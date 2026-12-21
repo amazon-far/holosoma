@@ -426,7 +426,8 @@ class MujocoSceneManager:
 
         An articulated object keeps the joints below its root: each must be a named hinge or slide, no
         actuators are added, its physics applies to every link, and its element inventory is recorded in
-        :attr:`articulated_object_meta` for joint addressing after compile.
+        :attr:`articulated_object_meta` for joint addressing after compile. Its links collide with each
+        other except across a joint.
 
         Parameters
         ----------
@@ -467,6 +468,12 @@ class MujocoSceneManager:
             for body in obj_spec.bodies:
                 if body.name and body.name != worldbody_name:
                     self._apply_physics_to_body(body, obj_config.physics, f"{name}/{body.name}", apply_mass=False)
+            if obj_config.fixed:
+                # MuJoCo filters parent-child contacts except against bodies welded to the world, as a
+                # welded root is; exclude them so jointed links never collide, as in PhysX.
+                for child in root.bodies:
+                    exclude = obj_spec.add_exclude()
+                    exclude.bodyname1, exclude.bodyname2 = root.name, child.name
         else:
             self._apply_physics_to_body(root, obj_config.physics, name)
         if not obj_config.fixed:

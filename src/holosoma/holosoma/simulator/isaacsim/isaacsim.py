@@ -34,7 +34,7 @@ from isaacsim.core.simulation_manager import SimulationManager
 from loguru import logger
 from omegaconf import DictConfig
 
-from holosoma.config_types.scene import SceneConfig
+from holosoma.config_types.scene import PhysicsConfig, SceneConfig
 from holosoma.config_types.simulator import SimulatorInitConfig
 from holosoma.managers.terrain import TerrainManager
 from holosoma.simulator.shared.root_states import robot_rows
@@ -66,7 +66,7 @@ from holosoma.simulator.shared.object_registry import ObjectType
 from holosoma.simulator.shared.raycast_depth_camera import RayCastDepthCamera
 from holosoma.simulator.isaacsim.render_capture import RenderCapture
 from holosoma.simulator.isaacsim.state_adapter import IsaacSimStateAdapter
-from holosoma.simulator.isaacsim.prim_utils import log_robot_properties, print_prim_tree
+from holosoma.simulator.isaacsim.prim_utils import log_robot_properties, print_prim_tree, set_instanceable
 from holosoma.simulator.isaacsim.video_recorder import IsaacSimVideoRecorder
 from holosoma.simulator.shared.virtual_gantry import (
     VirtualGantry,
@@ -254,11 +254,15 @@ class IsaacSim(BaseSimulator):
         logger.info("Completed setting up the environment...")
 
     def _bind_robot_link_material(self) -> None:
-        """Bind the robot's ``link_physics.isaacsim`` as a ``RigidBodyMaterialCfg`` on every link.
+        """Bind the robot's ``link_physics.isaacsim`` on every link; see :meth:`_bind_link_material`."""
+        self._bind_link_material("/World/envs/env_0/Robot", self.robot_config.asset.link_physics, "robot")
+
+    def _bind_link_material(self, prim_path: str, physics: PhysicsConfig | None, label: str) -> None:
+        """Bind ``physics.isaacsim`` as a ``RigidBodyMaterialCfg`` on every link of the articulation at ``prim_path``.
 
         Same mechanism as a scene object's material bind (``object_spawner.physics_material_cfg``
-        with ``bind_physics_material``), applied to the robot articulation: spawn one material prim
-        under the env_0 robot and bind it to the robot prim. ``bind_physics_material`` is
+        with ``bind_physics_material``), applied to an articulation: spawn one material prim
+        under its env_0 prim and bind it there. ``bind_physics_material`` is
         ``@apply_nested``, so the single bind reaches every link's collider. Run before
         ``clone_environments`` (the clone copies the authored env_0 prim, material binding included),
         so all envs inherit it.
@@ -266,33 +270,31 @@ class IsaacSim(BaseSimulator):
         A material prim is used rather than the per-shape ``root_physx_view.set_material_properties``
         tensor because the friction/restitution combine modes live on the PhysX material prim
         (``physxMaterial:frictionCombineMode``), which the per-shape float table cannot carry. Binding
-        the material authors the combine modes too, so the robot honors ``friction_combine_mode`` and
-        ``restitution_combine_mode`` as an object does. No-op when ``link_physics.isaacsim`` is unset
+        the material authors the combine modes too, so the links honor ``friction_combine_mode`` and
+        ``restitution_combine_mode`` as a rigid object does. No-op when ``physics.isaacsim`` is unset
         (the links keep the asset's authored or global-default material).
         """
-        link_physics = self.robot_config.asset.link_physics
-        mat_cfg = physics_material_cfg(link_physics) if link_physics is not None else None
+        mat_cfg = physics_material_cfg(physics) if physics is not None else None
         if mat_cfg is None:
             return
-        robot_prim_path = "/World/envs/env_0/Robot"
-        material_path = f"{robot_prim_path}/linkPhysicsMaterial"
+        material_path = f"{prim_path}/linkPhysicsMaterial"
 
-        # The URDF-converted robot authors its colliders as instanceable prims; bind_physics_material
+        # A URDF-converted articulation authors its colliders as instanceable prims; bind_physics_material
         # (and its @apply_nested walk) no-ops on instance proxies, so the material never reaches the
         # real collider and PhysX keeps the default per-shape material (the failure objects avoid via
-        # CustomUsdFileCfg.disable_instanceable). Clear instanceable across the robot subtree first so
+        # CustomUsdFileCfg.disable_instanceable). Clear instanceable across the subtree first so
         # the bind reaches the actual collider prims.
         stage = stage_utils.get_current_stage()
-        for prim in Usd.PrimRange(stage.GetPrimAtPath(robot_prim_path)):
+        for prim in Usd.PrimRange(stage.GetPrimAtPath(prim_path)):
             if prim.IsInstanceable():
                 prim.SetInstanceable(False)
 
         mat_cfg.func(
             material_path, mat_cfg
         )  # spawn_rigid_body_material: authors friction/restitution and combine modes
-        bind_physics_material(robot_prim_path, material_path)  # @apply_nested over every link collider
+        bind_physics_material(prim_path, material_path)  # @apply_nested over every link collider
         logger.info(
-            f"Bound robot link material: static_friction={mat_cfg.static_friction} "
+            f"Bound {label} link material: static_friction={mat_cfg.static_friction} "
             f"dynamic_friction={mat_cfg.dynamic_friction} restitution={mat_cfg.restitution} "
             f"friction_combine={mat_cfg.friction_combine_mode} restitution_combine={mat_cfg.restitution_combine_mode}"
         )
@@ -463,6 +465,11 @@ class IsaacSim(BaseSimulator):
         for name, obj in scene_config.articulated_objects.items():
             cfg = build_object_articulation_cfg(name, obj, self.get_supported_scene_formats(), scene_config.asset_root)
             self.articulated_objects[name] = self.scene.articulations[name] = Articulation(cfg)
+            # A converted URDF authors instanceable geometry, whose instance proxies physics edits and ray-cast
+            # mesh discovery cannot address; rigid objects spawn with instancing disabled for the same reason.
+            # Before clone, so every environment inherits the change and the material binding.
+            set_instanceable(stage_utils.get_current_stage(), f"/World/envs/env_0/{name}", False)
+            self._bind_link_material(f"/World/envs/env_0/{name}", obj.physics, name)
 
     @property
     def object_handles(self) -> dict[str, RigidObject | Articulation]:
@@ -568,9 +575,9 @@ class IsaacSim(BaseSimulator):
     def _collect_spawned_actors(
         self,
     ) -> tuple[torch.Tensor, list[tuple[str, bool, torch.Tensor, torch.Tensor | None]]]:
-        """IsaacSim describes WORLD poses (env_origins added). Every spawned body lives under its
-        own name in ``scene.rigid_objects``: both standalone objects AND multi-body scene-file
-        bodies (1->N, named ``{file}_{body}``). A body is static if its standalone ``fixed`` flag
+        """IsaacSim describes WORLD poses (env_origins added). Every spawned actor has its own
+        handle in :attr:`object_handles`: standalone rigid and articulated objects AND multi-body
+        scene-file bodies (1->N, named ``{file}_{body}``). An actor is static if its standalone ``fixed`` flag
         is set or it is in ``scene_file_static_names`` (the file marked it kinematic); otherwise
         free.
         """

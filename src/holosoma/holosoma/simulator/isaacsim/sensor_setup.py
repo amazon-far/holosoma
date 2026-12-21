@@ -599,17 +599,17 @@ def _default_mesh_prim_paths(sim: IsaacSim, body_filter: LidarBodyFilterConfig, 
     excluded_target = _body_filter_target(body_filter, mount)
     if excluded_target is not None and excluded_target[0] == "actor":
         actor_name = excluded_target[1]
-        if actor_name not in sim.scene.rigid_objects:
+        if actor_name not in sim.object_handles:
             raise ValueError(
                 f"Ray-cast body filter target 'actor:{actor_name}' is not registered. Known actors: "
-                f"{list(sim.scene.rigid_objects)}."
+                f"{list(sim.object_handles)}."
             )
     return assemble_default_mesh_prim_paths(
         excluded_target=excluded_target,
         robot_mesh_prim_paths=_robot_mesh_prim_paths,
-        # InteractiveScene.rigid_objects includes standalone objects and every static or dynamic
+        # Every non-robot actor: standalone rigid and articulated objects and every static or dynamic
         # body expanded from scene files, so this covers all Holosoma scene-object meshes.
-        actor_names=sim.scene.rigid_objects,
+        actor_names=sim.object_handles,
         discover_mesh_prim_paths=_visual_mesh_prim_paths,
     )
 

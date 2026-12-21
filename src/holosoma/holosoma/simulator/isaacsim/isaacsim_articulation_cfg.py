@@ -190,10 +190,16 @@ def _articulation_spawn_cfg(
     replace_cylinders_with_capsules: bool,
     drive_target_type: str,
     activate_contact_sensors: bool,
+    urdf_damping: bool = False,
+    conversion_subdir: str | None = None,
 ) -> sim_utils.UrdfFileCfg | sim_utils.UsdFileCfg:
     """Spawn cfg for the articulation at ``asset_path``: a ``"urdf"`` converted to USD at spawn, or a ``"usd"``.
 
     ``physics`` reaches every link through the converters scene objects use; it must not carry ``mass``.
+    A converted URDF's joint drives have zero stiffness (URDF has no joint springs) and, with ``urdf_damping``,
+    the URDF's ``<dynamics damping>``, else zero damping. It is
+    written below ``converted_rank<N>`` next to the URDF, in ``conversion_subdir`` when given: each conversion
+    bakes in ``fix_base``, so articulations configured differently from one URDF need their own.
     """
     # The articulation is never a kinematic body, so fixed=False; a welded base is fix_root_link below.
     rigid_props = physics_to_rigid_body_props(physics, fixed=False)
@@ -217,7 +223,9 @@ def _articulation_spawn_cfg(
     if fmt == "urdf":
         # Get local rank to avoid race conditions in multi-GPU setups
         local_rank = int(os.environ.get("LOCAL_RANK", "0"))
-        usd_conversion_dir = os.path.join(os.path.dirname(asset_path), f"converted_rank{local_rank}")
+        usd_conversion_dir = os.path.join(
+            os.path.dirname(asset_path), f"converted_rank{local_rank}", conversion_subdir or ""
+        )
         return sim_utils.UrdfFileCfg(
             # IsaacLab's URDF spawn plus the URDF visual colours on the converted meshes (the importer leaves
             # STL visuals white); wrapped with ``clone`` like the stock spawner so env cloning still works.
@@ -229,7 +237,10 @@ def _articulation_spawn_cfg(
             replace_cylinders_with_capsules=replace_cylinders_with_capsules,
             force_usd_conversion=True,
             joint_drive=sim_utils.UrdfConverterCfg.JointDriveCfg(
-                gains=sim_utils.UrdfConverterCfg.JointDriveCfg.PDGainsCfg(stiffness=0, damping=0),
+                # damping=None takes it from the URDF.
+                gains=sim_utils.UrdfConverterCfg.JointDriveCfg.PDGainsCfg(
+                    stiffness=0, damping=None if urdf_damping else 0
+                ),
                 target_type=drive_target_type,
             ),
             activate_contact_sensors=activate_contact_sensors,
@@ -305,11 +316,14 @@ def build_object_articulation_cfg(
         resolve_asset_path(asset_rel, obj.asset_root or scene_asset_root),
         physics=obj.physics,
         fix_base=obj.fixed,
-        self_collisions=False,
+        # PhysX skips contacts between links joined by a joint; other links collide, as in MuJoCo.
+        self_collisions=True,
         merge_fixed_joints=False,
         replace_cylinders_with_capsules=False,
         drive_target_type="position",
-        activate_contact_sensors=False,
+        activate_contact_sensors=True,
+        urdf_damping=True,
+        conversion_subdir=name,
     )
     overrides = resolve_dof_properties(
         obj, label=f"articulated_objects[{name!r}]", defaults_field="default_joint_positions"
