@@ -56,6 +56,7 @@ from holosoma.simulator.shared.virtual_gantry import create_virtual_gantry
 from holosoma.simulator.types import ActorIndices, ActorNames, ActorPoses, ActorStates, EnvIds
 from holosoma.utils.adapters import mujoco_draw_adapter
 from holosoma.utils.robot_names import configure_robot_names
+from holosoma.utils.robot_properties import check_defaults_within_limits
 from holosoma.utils.rotations import quat_rotate, quat_rotate_inverse
 
 
@@ -523,8 +524,23 @@ class MuJoCo(BaseSimulator):
                 label=f"articulated_objects[{name!r}]",
                 defaults_field="default_joint_positions",
             )
+            defaults = obj.default_dof_positions()
+            joint_ids = [
+                mujoco.mj_name2id(self.root_model, mujoco.mjtObj.mjOBJ_JOINT, f"{meta.prefix}{dof}")
+                for dof in obj.dof_names
+            ]
+            check_defaults_within_limits(
+                defaults,
+                {
+                    dof: (float(self.root_model.jnt_range[j, 0]), float(self.root_model.jnt_range[j, 1]))
+                    for dof, j in zip(obj.dof_names, joint_ids, strict=True)
+                    if self.root_model.jnt_limited[j]
+                },
+                label=f"articulated_objects[{name!r}]",
+                defaults_field="default_joint_positions",
+            )
             # Every joint's spring, configured or authored, rests at the default position, as Isaac Sim's drives do.
-            self.root_model.qpos_spring[qpos_addrs] = list(obj.default_dof_positions().values())
+            self.root_model.qpos_spring[qpos_addrs] = list(defaults.values())
             self.object_dof_addrs[name] = (qpos_addrs, qvel_addrs)
 
     def _collect_spawned_actors(

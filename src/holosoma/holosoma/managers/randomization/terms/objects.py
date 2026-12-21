@@ -540,7 +540,9 @@ def _isaacsim_randomize_body_damping(
 
     for name_off, name in enumerate(names):
         for env_off, e in enumerate(env_id_list):
-            prefix = f"/World/envs/env_{e}/{name}"
+            # An articulated object's free motion is its root link's; its other links move on joints.
+            root_link = simulator.object_root_links.get(name)
+            prefix = f"/World/envs/env_{e}/{name}" + ("" if root_link is None else f"/{root_link}")
             value = float(damping[env_off, name_off])
             for path_str, prim in rigid_prims:
                 # Boundary-anchored match: the prim is this body or a child of it. A bare

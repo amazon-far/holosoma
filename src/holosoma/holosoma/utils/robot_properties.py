@@ -175,3 +175,19 @@ def resolve_dof_properties(
                 )
         scalar_maps.append(values)
     return DofPropertyOverrides(positions, *scalar_maps)
+
+
+def check_defaults_within_limits(
+    defaults: dict[str, float], limits: dict[str, tuple[float, float]], *, label: str, defaults_field: str
+) -> None:
+    """Raise ``ValueError`` naming every DOF whose default lies outside its effective ``(lower, upper)`` limits.
+
+    ``limits`` are the limits the simulation uses, asset or configured; DOFs without limits are omitted.
+    """
+    outside = [
+        f"{name} {defaults[name]:g} not in [{lower:g}, {upper:g}]"
+        for name, (lower, upper) in limits.items()
+        if not lower - 1e-6 <= defaults[name] <= upper + 1e-6
+    ]
+    if outside:
+        raise ValueError(f"{label}.{defaults_field}: defaults outside the joint position limits: {', '.join(outside)}.")

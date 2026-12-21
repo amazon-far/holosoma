@@ -80,14 +80,14 @@ def build_cameras(sim: IsaacSim) -> None:
             # The native sensor participates in the scene's initialization/reset lifecycle, sharing
             # USD extraction, mesh caching and transform tracking with LiDAR. It never casts rays.
             cfg = MultiMeshRayCasterCfg(
-                prim_path=_camera_mount_prim_path(cam.mount),
+                prim_path=_camera_mount_prim_path(sim, cam.mount),
                 pattern_cfg=patterns.PatternBaseCfg(func=_mesh_view_pattern),
                 mesh_prim_paths=[],
                 debug_vis=False,
             )
             sim.scene.sensors[cam_name] = SceneMeshRayCaster(cfg, partial(_camera_mesh_prim_paths, sim, cam), sim=sim)
         elif isinstance(cam, CameraSensorConfig):
-            parent = _camera_mount_prim_path(cam.mount)
+            parent = _camera_mount_prim_path(sim, cam.mount)
             # Map holosoma data_types -> IsaacLab annotators.
             annotators = [{"rgb": "rgb", "depth": "distance_to_image_plane"}[d] for d in cam.data_types]
             cam_cfg = TiledCameraCfg(
@@ -108,18 +108,24 @@ def build_cameras(sim: IsaacSim) -> None:
             sim.scene.sensors[cam_name] = sim.tiled_cameras[cam_name]
 
 
-def _camera_mount_prim_path(mount: SensorMountConfig) -> str:
+def _actor_mount_path(sim: IsaacSim, namespace: str, actor: str) -> str:
+    """The prim an ``actor`` mount follows: a rigid object's body, or an articulated object's root link."""
+    root_link = sim.object_root_links.get(actor)
+    return f"{namespace}/{actor}" if root_link is None else f"{namespace}/{actor}/{root_link}"
+
+
+def _camera_mount_prim_path(sim: IsaacSim, mount: SensorMountConfig) -> str:
     """Resolve a sensor mount to a per-env camera prim path (parent = the mount body prim).
 
     ``robot_link`` -> a robot link prim (name the root link to mount on the base);
-    ``actor`` -> a spawned scene-object prim. The camera prim is created as a child of this
+    ``actor`` -> a spawned scene object's body (an articulated object's root link). The camera prim is created as a child of this
     path so the USD transform hierarchy makes it follow the body natively.
     """
     ns = "/World/envs/env_.*"
     if mount.target_kind == "robot_link":
         return resolve_robot_link_prim_expression(mount.target)
     if mount.target_kind == "actor":
-        return f"{ns}/{mount.target}"
+        return _actor_mount_path(sim, ns, mount.target)
     if mount.target_kind == "world":
         # Free-floating: child of the env prim itself, so the mount offset is the pose in the
         # per-env frame (each cloned env carries its own copy at the same relative pose).
@@ -500,12 +506,12 @@ class SceneMeshRayCaster(MutableMultiMeshRayCaster):
         pass
 
 
-def _mount_parent_path(mount: SensorMountConfig) -> str:
+def _mount_parent_path(sim: IsaacSim, mount: SensorMountConfig) -> str:
     namespace = "/World/envs/env_.*"
     if mount.target_kind == "robot_link":
         return resolve_robot_link_prim_expression(mount.target)
     if mount.target_kind == "actor":
-        return f"{namespace}/{mount.target}"
+        return _actor_mount_path(sim, namespace, mount.target)
     if mount.target_kind == "world":
         return namespace
     raise ValueError(f"Unknown LiDAR mount target_kind '{mount.target_kind}'.")
@@ -631,7 +637,7 @@ def build_lidars(sim: IsaacSim) -> None:
     for name, lidar in lidars:
         from isaaclab.sensors import MultiMeshRayCasterCfg
 
-        parent = _mount_parent_path(lidar.mount)
+        parent = _mount_parent_path(sim, lidar.mount)
         if lidar.mount.target_kind == "world":
             mount_path = f"{parent}/holosoma_lidar_{name}"
             source_path = mount_path.replace("env_.*", "env_0")

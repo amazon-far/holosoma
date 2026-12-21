@@ -464,16 +464,22 @@ class MujocoSceneManager:
         articulated = isinstance(obj_config, ArticulatedObjectConfig)
         if articulated:
             validate_dof_joint_types(obj_spec, name)
-            worldbody_name = obj_spec.worldbody.name
-            for body in obj_spec.bodies:
-                if body.name and body.name != worldbody_name:
-                    self._apply_physics_to_body(body, obj_config.physics, f"{name}/{body.name}", apply_mass=False)
+            for index, body in enumerate(obj_spec.worldbody.find_all(mujoco.mjtObj.mjOBJ_BODY)):
+                if not body.name:
+                    body.name = f"link_{index}"  # contact excludes name their bodies
+                self._apply_physics_to_body(body, obj_config.physics, f"{name}/{body.name}", apply_mass=False)
             if obj_config.fixed:
-                # MuJoCo filters parent-child contacts except against bodies welded to the world, as a
-                # welded root is; exclude them so jointed links never collide, as in PhysX.
-                for child in root.bodies:
-                    exclude = obj_spec.add_exclude()
-                    exclude.bodyname1, exclude.bodyname2 = root.name, child.name
+                # MuJoCo filters parent-child contacts except where the parent is welded to the world: the
+                # root and its jointless descendants. Exclude those pairs so connected links never collide,
+                # as in PhysX.
+                welded = [root]
+                while welded:
+                    parent = welded.pop()
+                    for child in parent.bodies:
+                        exclude = obj_spec.add_exclude()
+                        exclude.bodyname1, exclude.bodyname2 = parent.name, child.name
+                        if not child.joints:
+                            welded.append(child)
         else:
             self._apply_physics_to_body(root, obj_config.physics, name)
         if not obj_config.fixed:

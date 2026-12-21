@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 import builtins
 import copy
 import dataclasses
@@ -11,14 +13,14 @@ import pathlib
 import trimesh
 
 from holosoma.utils.robot_names import configure_robot_names, validate_asset_names
-from holosoma.utils.robot_properties import resolve_dof_properties
+from holosoma.utils.robot_properties import check_defaults_within_limits, resolve_dof_properties
 from holosoma.config_types.full_sim import FullSimConfig
 import isaaclab.sim as sim_utils
 import isaaclab.terrains as terrain_gen
 import isaacsim.core.utils.stage as stage_utils
 import omni.log
 import torch
-from pxr import Usd
+from pxr import Usd, UsdPhysics
 from isaaclab.assets import Articulation, RigidObject
 from isaaclab.envs import ViewerCfg, mdp
 from isaaclab.managers import EventManager, SceneEntityCfg
@@ -34,7 +36,7 @@ from isaacsim.core.simulation_manager import SimulationManager
 from loguru import logger
 from omegaconf import DictConfig
 
-from holosoma.config_types.scene import PhysicsConfig, SceneConfig
+from holosoma.config_types.scene import ArticulatedObjectConfig, PhysicsConfig, SceneConfig
 from holosoma.config_types.simulator import SimulatorInitConfig
 from holosoma.managers.terrain import TerrainManager
 from holosoma.simulator.shared.root_states import robot_rows
@@ -99,6 +101,57 @@ def _write_position_limits(
     return pos_limits
 
 
+def _articulation_root_link(prim_path: str) -> str:
+    """The root link of the articulation spawned at ``prim_path``, relative to it: its one rigid body that no joint
+    from another link moves. A joint anchored to the world (a welded base) has no first body and does not count."""
+    prims = list(Usd.PrimRange(stage_utils.get_current_stage().GetPrimAtPath(prim_path)))
+    joints = [UsdPhysics.Joint(prim) for prim in prims if prim.IsA(UsdPhysics.Joint)]
+    jointed = {
+        str(target)
+        for joint in joints
+        if joint.GetBody0Rel().GetTargets()
+        for target in joint.GetBody1Rel().GetTargets()
+    }
+    roots = [
+        str(prim.GetPath())
+        for prim in prims
+        if prim.HasAPI(UsdPhysics.RigidBodyAPI) and str(prim.GetPath()) not in jointed
+    ]
+    if len(roots) != 1:
+        raise ValueError(f"Articulation at '{prim_path}' needs exactly one root link, found {roots}.")
+    return roots[0][len(prim_path) + 1 :]
+
+
+def _author_joint_limits(prim_path: str, obj: ArticulatedObjectConfig, *, label: str) -> None:
+    """Author ``obj``'s configured position limits on its joint prims and check its defaults against the result.
+
+    Revolute limits are authored in degrees, as USD stores them.
+    """
+    overrides = resolve_dof_properties(obj, label=label, defaults_field="default_joint_positions")
+    joints = {
+        prim.GetName(): prim
+        for prim in Usd.PrimRange(stage_utils.get_current_stage().GetPrimAtPath(prim_path))
+        if prim.IsA(UsdPhysics.RevoluteJoint) or prim.IsA(UsdPhysics.PrismaticJoint)
+    }
+    limits: dict[str, tuple[float, float]] = {}
+    for dof in obj.dof_names:
+        if dof not in joints:
+            continue  # load_assets reports joints the asset lacks
+        revolute = joints[dof].IsA(UsdPhysics.RevoluteJoint)
+        joint = UsdPhysics.RevoluteJoint(joints[dof]) if revolute else UsdPhysics.PrismaticJoint(joints[dof])
+        scale = math.degrees(1.0) if revolute else 1.0
+        if dof in overrides.position:
+            lower, upper = overrides.position[dof]
+            joint.CreateLowerLimitAttr().Set(lower * scale)
+            joint.CreateUpperLimitAttr().Set(upper * scale)
+        authored: tuple[float | None, float | None] = (joint.GetLowerLimitAttr().Get(), joint.GetUpperLimitAttr().Get())
+        if authored[0] is not None and authored[1] is not None:
+            limits[dof] = (authored[0] / scale, authored[1] / scale)
+    check_defaults_within_limits(
+        obj.default_dof_positions(), limits, label=label, defaults_field="default_joint_positions"
+    )
+
+
 class IsaacSim(BaseSimulator):
     def __init__(self, tyro_config: FullSimConfig, terrain_manager: TerrainManager, device: str, hooks: HookRegistry):
         super().__init__(tyro_config, terrain_manager, device, hooks)
@@ -112,8 +165,10 @@ class IsaacSim(BaseSimulator):
         # Names (prefixed {file}_{body}) of scene-file bodies spawned static (kinematic),
         # populated by _load_scene_files; read in _collect_spawned_actors to classify.
         self.scene_file_static_names: set[str] = set()
-        # Articulated objects by actor name, populated by _load_articulated_objects.
+        # Articulated objects by actor name, and each one's root-link prim relative to its actor prim,
+        # populated by _load_articulated_objects.
         self.articulated_objects: dict[str, Articulation] = {}
+        self.object_root_links: dict[str, str] = {}
         self.contact_readers: dict[str, IsaacContactReader] = {}
         self.contact_views: dict[str, ContactSensor] = {}
 
@@ -468,8 +523,13 @@ class IsaacSim(BaseSimulator):
             # A converted URDF authors instanceable geometry, whose instance proxies physics edits and ray-cast
             # mesh discovery cannot address; rigid objects spawn with instancing disabled for the same reason.
             # Before clone, so every environment inherits the change and the material binding.
-            set_instanceable(stage_utils.get_current_stage(), f"/World/envs/env_0/{name}", False)
-            self._bind_link_material(f"/World/envs/env_0/{name}", obj.physics, name)
+            prim_path = f"/World/envs/env_0/{name}"
+            set_instanceable(stage_utils.get_current_stage(), prim_path, False)
+            self._bind_link_material(prim_path, obj.physics, name)
+            self.object_root_links[name] = _articulation_root_link(prim_path)
+            # Isaac Lab checks default joint positions against the authored limits when it initializes the
+            # articulation, so configured limits are authored first.
+            _author_joint_limits(prim_path, obj, label=f"articulated_objects[{name!r}]")
 
     @property
     def object_handles(self) -> dict[str, RigidObject | Articulation]:
@@ -490,7 +550,8 @@ class IsaacSim(BaseSimulator):
         for name, obj in self.scene_config.articulated_objects.items():
             articulation = self.articulated_objects[name]
             validate_asset_names(obj.dof_names, list(articulation.joint_names), kind="joint", require_all=True)
-            self._object_joint_ids[name] = articulation.find_joints(obj.dof_names, preserve_order=True)[0]
+            joint_names = list(articulation.joint_names)
+            self._object_joint_ids[name] = [joint_names.index(dof) for dof in obj.dof_names]
 
         self._contact_to_robot_body_ids = torch.tensor(
             [self.contact_sensor.body_names.index(self.body_name_map[body_name]) for body_name in self.body_names],
@@ -555,14 +616,9 @@ class IsaacSim(BaseSimulator):
         self._dof_limit_properties = self.dof_pos_limits, self.dof_vel_limits, self.torque_limits
 
     def _initialize_object_joints(self) -> None:
-        """Write each articulated object's configured position limits, and start its joints and drive targets at the
-        defaults."""
+        """Start each articulated object's joints and drive targets at the defaults."""
         for name, obj in self.scene_config.articulated_objects.items():
             articulation, joint_ids = self.articulated_objects[name], self._object_joint_ids[name]
-            overrides = resolve_dof_properties(
-                obj, label=f"articulated_objects[{name!r}]", defaults_field="default_joint_positions"
-            )
-            _write_position_limits(articulation, joint_ids, obj.dof_names, overrides.position, self.num_envs)
             defaults = torch.tensor(list(obj.default_dof_positions().values()), device=self.sim_device)
             defaults = defaults.expand(self.num_envs, -1)
             articulation.write_joint_state_to_sim(defaults, torch.zeros_like(defaults), joint_ids=joint_ids)
