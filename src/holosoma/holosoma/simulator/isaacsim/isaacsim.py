@@ -636,8 +636,7 @@ class IsaacSim(BaseSimulator):
     def _register_state(self) -> None:
         """Register the robot and object state tensors as lazy reads of the Isaac Lab buffers.
 
-        Isaac Lab replaces these buffers on update. Body quantities are separate reads because reading
-        body link velocity makes PhysX copy body COMs to the host.
+        Isaac Lab replaces these buffers on update.
         """
         data = self._robot.data
         static_names = set(self.object_registry.static_names())
