@@ -507,8 +507,11 @@ class MuJoCo(BaseSimulator):
             self._object_root_body_ids[name] = obj_body_id
 
     def _set_articulated_object_joints(self) -> None:
-        """Resolve each articulated object's joint qpos/qvel addresses, apply its configured joint properties and rest
-        its springs at the default positions."""
+        """Address and configure each articulated object's joints.
+
+        Resolves their qpos/qvel addresses, applies the configured joint properties, checks the default positions
+        against the joint limits and rests every spring at the default position.
+        """
         assert self.root_model
         self.object_dof_addrs: dict[str, tuple[list[int], list[int]]] = {}
         for name, obj in self.scene_config.articulated_objects.items():
@@ -615,8 +618,10 @@ class MuJoCo(BaseSimulator):
         return vel.unsqueeze(0).expand(self.num_envs, 6)
 
     def _set_object_initial_states(self) -> None:
-        """Write each free standalone object's initial root pose into its freejoint qpos, and each articulated
-        object's default joint positions into its joint qpos.
+        """Write each standalone object's initial state into qpos.
+
+        A free object's root pose goes into its freejoint qpos, and an articulated object's default joint
+        positions into its joint qpos.
 
         Mirrors _set_robot_initial_state: the freejoint qpos is the absolute world pose,
         written here after compile + addressing. Initial velocities are applied in prepare_sim.
@@ -875,7 +880,13 @@ class MuJoCo(BaseSimulator):
 
             return write
 
-        for name, source, ids in (("dof_pos", qpos, self.dof_qpos_addrs), ("dof_vel", qvel, self.dof_qvel_addrs)):
+        joint_fields = [("dof_pos", qpos, self.dof_qpos_addrs), ("dof_vel", qvel, self.dof_qvel_addrs)]
+        for obj_name, (obj_qpos_addrs, obj_qvel_addrs) in self.object_dof_addrs.items():
+            joint_fields += [
+                (f"object_dof_pos/{obj_name}", qpos, obj_qpos_addrs),
+                (f"object_dof_vel/{obj_name}", qvel, obj_qvel_addrs),
+            ]
+        for name, source, ids in joint_fields:
             state.register(
                 name,
                 Columns(source, ids),
@@ -884,18 +895,6 @@ class MuJoCo(BaseSimulator):
                 stales=(DERIVED,),
             )
         state.register("dof_acc", Columns(qacc, self.dof_qvel_addrs), stale_with=(DERIVED,), stales=())
-        for obj_name, (obj_qpos_addrs, obj_qvel_addrs) in self.object_dof_addrs.items():
-            for name, source, ids in (
-                (f"object_dof_pos/{obj_name}", qpos, obj_qpos_addrs),
-                (f"object_dof_vel/{obj_name}", qvel, obj_qvel_addrs),
-            ):
-                state.register(
-                    name,
-                    Columns(source, ids),
-                    write=write_columns(source, ids),
-                    stale_with=(STATE,),
-                    stales=(DERIVED,),
-                )
 
         if self.robot_config.asset.fix_base_link:
             state.register(

@@ -642,7 +642,7 @@ damped_fall_twin = SceneConfig(
 # restitution-twin: drop from rest with high restitution; robot link and object rebound to a
 # matched apex. Both the twin and the robot use restitution_combine_mode="max" (so the box's 0.9
 # wins against the ground); the robot carries the same max-combine material via the spawn material
-# bind (_bind_robot_link_material authors the combine mode on the bound material prim, which a
+# bind (_bind_link_material authors the combine mode on the bound material prim, which a
 # per-shape value write cannot), so robot and twin rebound identically. The harness widens the
 # terrain restitution for this scenario so the Isaac ground is bouncy.
 restitution_twin = SceneConfig(

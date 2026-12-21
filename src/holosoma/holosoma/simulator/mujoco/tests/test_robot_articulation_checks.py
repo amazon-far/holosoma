@@ -70,7 +70,7 @@ def _check_actuators(actuators: str, extra: str = "") -> list[int]:
     return validate_dof_actuators(model, meta, meta.dof_joint_names, clean_to_prefixed)
 
 
-# --- validate_dof_joint_types ---------------------------------------------------------------------
+# --- validate_dof_joint_types -----------------------------------------------------------------------
 
 
 def test_joint_types_reject_ball_joint() -> None:

@@ -369,18 +369,10 @@ def apply_dof_properties_from_config(
         model.jnt_actfrclimited[j] = 1
         return authored
 
-    def _set_dof_array(array: Any) -> Callable[[int, float], float]:
+    def _set_array(array: Any, ids: list[int]) -> Callable[[int, float], float]:
         def write(i: int, value: float) -> float:
-            authored = float(array[dof_addrs[i]])
-            array[dof_addrs[i]] = value
-            return authored
-
-        return write
-
-    def _set_joint_array(array: Any) -> Callable[[int, float], float]:
-        def write(i: int, value: float) -> float:
-            authored = float(array[joint_ids[i]])
-            array[joint_ids[i]] = value
+            authored = float(array[ids[i]])
+            array[ids[i]] = value
             return authored
 
         return write
@@ -389,10 +381,10 @@ def apply_dof_properties_from_config(
         ("jnt_range lower", {n: v[0] for n, v in overrides.position.items()}, _set_range(0, -1.0)),
         ("jnt_range upper", {n: v[1] for n, v in overrides.position.items()}, _set_range(1, 1.0)),
         ("actuator_ctrlrange (effort)", overrides.effort, _set_effort),
-        ("dof_armature", overrides.armature, _set_dof_array(model.dof_armature)),
-        ("dof_frictionloss", overrides.friction, _set_dof_array(model.dof_frictionloss)),
-        ("dof_damping", overrides.damping, _set_dof_array(model.dof_damping)),
-        ("jnt_stiffness", overrides.stiffness, _set_joint_array(model.jnt_stiffness)),
+        ("dof_armature", overrides.armature, _set_array(model.dof_armature, dof_addrs)),
+        ("dof_frictionloss", overrides.friction, _set_array(model.dof_frictionloss, dof_addrs)),
+        ("dof_damping", overrides.damping, _set_array(model.dof_damping, dof_addrs)),
+        ("jnt_stiffness", overrides.stiffness, _set_array(model.jnt_stiffness, joint_ids)),
     )
     for attr, values, write in writes:
         changed = []

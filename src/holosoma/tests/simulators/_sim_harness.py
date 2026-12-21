@@ -14,7 +14,7 @@ import math
 import os
 import sys
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, NoReturn
 
@@ -122,6 +122,26 @@ def launch_simulator(config: RunSimConfig, device: str | None = None) -> tuple[A
     return simulator, device, simulation_app
 
 
+def build_simulator(config: RunSimConfig, num_envs: int, *, env_spacing: float = 4.0) -> tuple[Any, Any]:
+    """Launch ``config``'s simulator headless and run its setup lifecycle for ``num_envs`` environments.
+
+    Environments sit ``env_spacing`` metres apart along x; the robot starts at its configured initial state.
+    Returns ``(simulator, env_origins)``.
+    """
+    import torch
+
+    sim, device, _ = launch_simulator(config, device=config.device)
+    sim.set_headless(True)
+    sim.setup()
+    sim.setup_terrain()
+    sim.load_assets()
+    origins = torch.zeros(num_envs, 3, device=device)
+    origins[:, 0] = torch.arange(num_envs, device=device, dtype=torch.float32) * env_spacing
+    sim.create_envs(num_envs, origins, torch.tensor(config.robot.init_state.root_state_list(), device=device))
+    sim.prepare_sim()
+    return sim, origins
+
+
 def build_run_sim_config(
     simulator: str,
     scene: str,
@@ -132,7 +152,6 @@ def build_run_sim_config(
     record_dir: str | None = None,
     video_camera: Any = None,
     show_command_overlay: bool = True,
-    extra_args: Sequence[str] = (),
 ) -> RunSimConfig:
     """Parse a ``RunSimConfig`` as the CLI would, with the bridge + virtual gantry disabled.
 
@@ -145,12 +164,11 @@ def build_run_sim_config(
     per-key ``--sensor`` CLI (a multi-camera rig can't be named by one token). When ``record_dir`` is
     set, enable video recording every episode to that dir (mp4, no wandb). ``video_camera`` overrides
     the camera config (e.g. an object-framing camera); ``show_command_overlay`` toggles the
-    robot-command text overlay (off for object scenarios where it is irrelevant). ``extra_args`` are
-    simulator options (e.g. ``--simulator.config.isaacsim.kit-args=...``), parsed after the simulator subcommand.
+    robot-command text overlay (off for object scenarios where it is irrelevant).
     """
     from holosoma.config_types.simulator import BridgeConfig, VirtualGantryCfg
 
-    argv = [f"simulator:{simulator}", *extra_args, f"robot:{robot}", f"terrain:{terrain}", f"scene:{scene}"]
+    argv = [f"simulator:{simulator}", f"robot:{robot}", f"terrain:{terrain}", f"scene:{scene}"]
     config = tyro.cli(RunSimConfig, args=argv)
     if sensors is not None:
         config = dataclasses.replace(config, sensor=dict(sensors))

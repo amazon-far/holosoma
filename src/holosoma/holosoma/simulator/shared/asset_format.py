@@ -1,7 +1,7 @@
-"""Backend-agnostic asset-format selection for scene rigid objects.
+"""Backend-agnostic asset-format selection for scene objects.
 
 Each backend loads a different subset of the tri-format sibling fields on
-``RigidObjectConfig`` (``usd_file`` / ``urdf_file`` / ``xml_file``):
+``SceneObjectConfig`` (``usd_file`` / ``urdf_file`` / ``xml_file``):
 
     backend     supported formats (in preference order)
     --------    ----------------------------------------
@@ -32,9 +32,9 @@ def select_asset_format(obj: SceneObjectConfig | SceneFileConfig, supported_form
 
     Parameters
     ----------
-    obj : RigidObjectConfig | SceneFileConfig
+    obj : SceneObjectConfig | SceneFileConfig
         The object whose per-format asset fields are inspected. Works for both the
-        ``{fmt}_file`` fields on RigidObjectConfig and the ``{fmt}_path`` fields on
+        ``{fmt}_file`` fields on SceneObjectConfig and the ``{fmt}_path`` fields on
         SceneFileConfig — whichever sibling set the object exposes.
     supported_formats : list[str]
         Formats this backend can load, in preference order (e.g. ``["xml", "urdf"]``

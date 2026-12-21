@@ -1186,7 +1186,7 @@ def assert_robot_combine_mode(ctx):
     """The robot link honors ``friction_combine_mode`` end-to-end (IsaacSim).
 
     The robot's ``link_physics.isaacsim`` is bound as a material prim at spawn
-    (``_bind_robot_link_material``), so the combine mode reaches PhysX, unlike a per-shape value
+    (``_bind_link_material``), so the combine mode reaches PhysX, unlike a per-shape value
     write, which carries friction/restitution values but not the mode.
 
     The robot link carries a "min"-combine material and the object ``twin`` a "max"-combine material,

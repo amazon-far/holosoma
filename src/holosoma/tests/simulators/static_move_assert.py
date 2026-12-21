@@ -49,7 +49,7 @@ from holosoma.config_types.scene import RigidObjectConfig, SceneConfig
 from holosoma.simulator.shared.object_registry import ObjectType
 
 # steps_for_seconds re-exported (subset_write_assert imports it from here).
-from tests.simulators._sim_harness import launch_simulator, run_and_hard_exit, step, steps_for_seconds
+from tests.simulators._sim_harness import build_simulator, run_and_hard_exit, step, steps_for_seconds
 
 SMALL_BOX = "holosoma/data/scene_objects/boxes/small_box.urdf"
 BOX_HALF = 0.05  # small_box is a 0.1 m cube.
@@ -94,20 +94,7 @@ def _build(simulator: str, num_envs: int):
         device=("cpu" if simulator == "mujoco" else "cuda:0"),
         training=dataclasses.replace(config.training, num_envs=num_envs),
     )
-    import torch
-
-    s, device, _ = launch_simulator(config, device=config.device)
-    s.set_headless(True)
-    s.setup()
-    s.setup_terrain()
-    s.load_assets()
-    origins = torch.zeros(num_envs, 3, device=device)
-    if num_envs > 1:
-        origins[:, 0] = torch.arange(num_envs, device=device, dtype=torch.float32) * 8.0
-    init = config.robot.init_state
-    base_init = torch.tensor(init.root_state_list(), device=device)
-    s.create_envs(num_envs, origins, base_init)
-    s.prepare_sim()
+    s, origins = build_simulator(config, num_envs, env_spacing=8.0)
     return s, origins
 
 

@@ -197,9 +197,11 @@ def _articulation_spawn_cfg(
 
     ``physics`` reaches every link through the converters scene objects use; it must not carry ``mass``.
     A converted URDF's joint drives have zero stiffness (URDF has no joint springs) and, with ``urdf_damping``,
-    the URDF's ``<dynamics damping>``, else zero damping. It is
-    written below ``converted_rank<N>`` next to the URDF, in ``conversion_subdir`` when given: each conversion
-    bakes in ``fix_base``, so articulations configured differently from one URDF need their own.
+    the URDF's ``<dynamics damping>``, else zero damping.
+
+    The conversion is written to ``converted_rank<N>`` next to the URDF, or to its ``conversion_subdir`` when
+    given. Each conversion bakes in ``fix_base``, so articulations configured differently from one URDF need
+    their own subdirectory.
     """
     # The articulation is never a kinematic body, so fixed=False; a welded base is fix_root_link below.
     rigid_props = physics_to_rigid_body_props(physics, fixed=False)

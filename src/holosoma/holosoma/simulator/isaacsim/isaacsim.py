@@ -308,10 +308,6 @@ class IsaacSim(BaseSimulator):
 
         logger.info("Completed setting up the environment...")
 
-    def _bind_robot_link_material(self) -> None:
-        """Bind the robot's ``link_physics.isaacsim`` on every link; see :meth:`_bind_link_material`."""
-        self._bind_link_material("/World/envs/env_0/Robot", self.robot_config.asset.link_physics, "robot")
-
     def _bind_link_material(self, prim_path: str, physics: PhysicsConfig | None, label: str) -> None:
         """Bind ``physics.isaacsim`` as a ``RigidBodyMaterialCfg`` on every link of the articulation at ``prim_path``.
 
@@ -339,10 +335,7 @@ class IsaacSim(BaseSimulator):
         # real collider and PhysX keeps the default per-shape material (the failure objects avoid via
         # CustomUsdFileCfg.disable_instanceable). Clear instanceable across the subtree first so
         # the bind reaches the actual collider prims.
-        stage = stage_utils.get_current_stage()
-        for prim in Usd.PrimRange(stage.GetPrimAtPath(prim_path)):
-            if prim.IsInstanceable():
-                prim.SetInstanceable(False)
+        set_instanceable(stage_utils.get_current_stage(), prim_path, False)
 
         mat_cfg.func(
             material_path, mat_cfg
@@ -369,10 +362,8 @@ class IsaacSim(BaseSimulator):
             self.scene,
         )
 
-        # Bind the robot's link_physics friction/restitution material to every link, before clone so
-        # all envs inherit it (the clone copies env_0's authored prim). Authors the combine modes too
-        # (see _bind_robot_link_material). No-op unless link_physics.isaacsim is set.
-        self._bind_robot_link_material()
+        # Before clone, so every environment inherits the binding.
+        self._bind_link_material("/World/envs/env_0/Robot", self.robot_config.asset.link_physics, "robot")
 
         print_prim_tree("/World/envs/env_0/Robot")
         log_robot_properties("/World/envs/env_0/Robot", "*")

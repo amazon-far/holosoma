@@ -13,8 +13,7 @@ spring-loaded lid, joints listed in the reverse of the asset's order), then chec
   6. SENSE — a ray cast hits the chest lid when it is open and misses it when closed.
   7. RESET — after the task's object reset and a step, moving joints are back at their defaults and near rest.
 
-Exits 0 on success, non-zero with a message on failure. Other arguments set simulator options
-(e.g. ``--simulator.config.isaacsim.kit-args=...``).
+Exits 0 on success, non-zero with a message on failure.
 
 Usage:
   python articulated_object_assert.py --simulator mujoco     # ClassicBackend, 1 env, cpu
@@ -45,7 +44,7 @@ from holosoma.config_types.sensor import (
 )
 from tests.simulators._sim_harness import (
     build_run_sim_config,
-    launch_simulator,
+    build_simulator,
     run_and_hard_exit,
     step,
     steps_for_seconds,
@@ -113,8 +112,8 @@ def _spring_equilibrium() -> float:
     return 0.5 * (low + high)
 
 
-def _build(simulator: str, num_envs: int, extra: list[str]):
-    config = build_run_sim_config(simulator, "empty", "g1-29dof", "terrain_locomotion_plane", extra_args=extra)
+def _build(simulator: str, num_envs: int):
+    config = build_run_sim_config(simulator, "empty", "g1-29dof", "terrain_locomotion_plane")
     config = dataclasses.replace(
         config,
         scene=SCENE,
@@ -122,31 +121,20 @@ def _build(simulator: str, num_envs: int, extra: list[str]):
         device=("cpu" if simulator == "mujoco" else "cuda:0"),
         training=dataclasses.replace(config.training, num_envs=num_envs),
     )
-    import torch
-
-    s, device, _ = launch_simulator(config, device=config.device)
-    s.set_headless(True)
-    s.setup()
-    s.setup_terrain()
-    s.load_assets()
-    origins = torch.zeros(num_envs, 3, device=device)
-    origins[:, 0] = torch.arange(num_envs, device=device, dtype=torch.float32) * 4.0
-    s.create_envs(num_envs, origins, torch.tensor(config.robot.init_state.root_state_list(), device=device))
-    s.prepare_sim()
-    return s
+    return build_simulator(config, num_envs)[0]
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Cross-backend articulated-object assertion harness.")
     parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
-    args, extra = parser.parse_known_args()
+    args = parser.parse_args()
     num_envs = 1 if args.simulator == "mujoco" else 2
 
     import torch
 
     from holosoma.envs.base_task.base_task import BaseTask
 
-    sim = _build(args.simulator, num_envs, extra)
+    sim = _build(args.simulator, num_envs)
     failures: list[str] = []
 
     # 1. LAYOUT
