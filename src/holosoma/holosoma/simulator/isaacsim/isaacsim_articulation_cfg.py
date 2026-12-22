@@ -148,8 +148,9 @@ def build_actuator_cfgs(
 ) -> dict[str, IdealPDActuatorCfg | ImplicitActuatorCfg]:
     """Actuator groups covering every DOF, each with the configured properties of its DOFs.
 
-    Without ``joint_drive`` they are ``IdealPDActuatorCfg`` with zero gains (the action term computes the PD torque);
-    with it, ``ImplicitActuatorCfg`` carrying its stiffness and damping.
+    Without ``joint_drive`` they are ``IdealPDActuatorCfg`` with zero stiffness (the action term computes the PD
+    torque); with it, ``ImplicitActuatorCfg`` carrying its stiffness and damping. Configured ``dof_damping`` is added
+    to the actuator damping: the velocity target stays zero, so it opposes joint velocity.
     """
     overrides = resolve_dof_properties(robot_config)
     groups = _group_dof_parameters(
@@ -167,14 +168,21 @@ def build_actuator_cfgs(
         key = "all_dofs" if len(groups) == 1 else f"dofs_{index}"
         if joint_drive is None:
             parameters["velocity_limit_sim"] = parameters["velocity_limit"]
-            actuators[key] = IdealPDActuatorCfg(joint_names_expr=expressions, stiffness=0.0, damping=0.0, **parameters)
+            actuators[key] = IdealPDActuatorCfg(
+                joint_names_expr=expressions,
+                stiffness=0.0,
+                damping={re.escape(name): overrides.damping.get(name, 0.0) for name in names},
+                **parameters,
+            )
         else:
             parameters["effort_limit_sim"] = parameters.pop("effort_limit")
             parameters["velocity_limit_sim"] = parameters.pop("velocity_limit")
             actuators[key] = ImplicitActuatorCfg(
                 joint_names_expr=expressions,
                 stiffness={re.escape(name): joint_drive.stiffness[name] for name in names},
-                damping={re.escape(name): joint_drive.damping[name] for name in names},
+                damping={
+                    re.escape(name): joint_drive.damping[name] + overrides.damping.get(name, 0.0) for name in names
+                },
                 **parameters,
             )
     return actuators

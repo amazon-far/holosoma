@@ -178,6 +178,9 @@ class RobotConfig:
     dof_joint_friction: dict[str, float] | None = None
     """Name/tag -> joint friction. Unspecified joints keep asset values. MuJoCo uses friction loss
     (N m for hinges, N for slides); PhysX uses a dimensionless coefficient."""
+    dof_damping: dict[str, float] | None = None
+    """Name/tag -> passive joint damping (N m s/rad for hinges, N s/m for slides), a torque opposing joint velocity
+    on top of the drive's. Unspecified joints keep asset values on MuJoCo; on Isaac Sim they add nothing."""
 
     bridge: RobotBridgeConfig = field(default_factory=RobotBridgeConfig)
     """Bridge SDK configuration for this robot."""
@@ -195,11 +198,6 @@ class RobotConfig:
     ``#all`` always selects every current DOF and cannot be declared. Used by action/controller parameters,
     ``default_joint_positions`` keys, or
     algorithm configurations such as symmetry augmentation's two-joint ``#mirror_*`` tags."""
-
-    @property
-    def dof_damping(self) -> dict[str, float] | None:
-        """Robots take no passive joint damping; their joints are driven."""
-        return None
 
     @property
     def dof_stiffness(self) -> dict[str, float] | None:

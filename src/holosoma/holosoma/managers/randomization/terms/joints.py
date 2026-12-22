@@ -26,7 +26,7 @@ _PROPERTIES = {
     "dof_armature": ("write_joint_armature_to_sim", False),
     "jnt_stiffness": ("write_joint_stiffness_to_sim", True),
 }
-# The robot's joints are driven; passive damping and springs are object-only, as their configs are.
+# Isaac Sim holds a robot's damping in its actuator model, not the joint, and robots take no springs.
 _OBJECT_ONLY = {"dof_damping", "jnt_stiffness"}
 
 
@@ -42,7 +42,7 @@ def _randomize_joint_property(
 ) -> None:
     """Draw ``field`` for ``target``'s ``joints`` (all by default) in environments ``env_ids`` and write it."""
     if target == "robot" and field in _OBJECT_ONLY:
-        raise ValueError(f"Randomizing {field} targets articulated objects; the robot's joints are driven.")
+        raise ValueError(f"Randomizing {field} targets articulated objects, not the robot.")
     idx = _ensure_env_ids_tensor(env, env_ids)
     if idx.numel() == 0:
         return
