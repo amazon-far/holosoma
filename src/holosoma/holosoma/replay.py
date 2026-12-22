@@ -21,7 +21,7 @@ def replay_config(experiment: ExperimentConfig) -> RunSimConfig:
     if motion is None or not (motion.motion_file or motion.motion_dir):
         raise SystemExit("Replay needs an experiment whose motion command tracks a motion file, e.g. exp:g1-29dof-wbt.")
     files = [f"{motion.motion_dir.rstrip('/')}/*.npz"] if motion.motion_dir else [motion.motion_file]
-    playback = MotionPlaybackPluginConfig(motion_files=files, objects=list(experiment.scene.standalone_objects)[:1])
+    playback = MotionPlaybackPluginConfig(motion_files=files, objects=list(experiment.scene.objects)[:1])
     simulator = experiment.simulator
     sim = replace(simulator.config.sim, kinematic_playback=True)
     return RunSimConfig(

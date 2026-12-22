@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import fnmatch
 import warnings
+from collections.abc import Mapping
 from dataclasses import field
-from typing import Annotated, ClassVar
+from typing import Annotated, Any, ClassVar
 
 import tyro
 from pydantic import ConfigDict, field_serializer, model_validator
 from pydantic.dataclasses import dataclass
+from pydantic_core import ArgsKwargs
 
 import holosoma.config_values.light
 from holosoma.config_types.light import DEFAULT_LIGHT_KEY, DefaultLightConfig, LightConfig
@@ -450,6 +452,17 @@ RigidObjectConfig = ObjectConfig
 """Deprecated name of :class:`ObjectConfig`."""
 
 
+_RIGID_OBJECTS_DEPRECATED = "SceneConfig.rigid_objects is deprecated and will be removed: use SceneConfig.objects."
+
+
+def _merge_rigid_objects(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    merged = dict(arguments)
+    if rigid_objects := merged.pop("rigid_objects"):  # saved configs carry an empty one
+        warnings.warn(_RIGID_OBJECTS_DEPRECATED, FutureWarning, stacklevel=4)
+        merged["objects"] = {**(merged.get("objects") or {}), **rigid_objects}
+    return merged
+
+
 def object_label(name: str) -> str:
     """How error messages name standalone object ``name``."""
     return f"objects[{name!r}]"
@@ -473,9 +486,6 @@ class SceneConfig:
     objects: dict[str, ObjectConfig] = field(default_factory=dict)
     """Standalone objects, rigid or with joints, keyed by actor name (the ObjectRegistry key)."""
 
-    rigid_objects: dict[str, ObjectConfig] = field(default_factory=dict)
-    """Deprecated: objects listed here join :attr:`objects`."""
-
     env_spacing: float = 20.0
     """Distance between parallel environments in the grid layout."""
 
@@ -490,44 +500,50 @@ class SceneConfig:
     )
 
     @property
-    def standalone_objects(self) -> dict[str, ObjectConfig]:
-        """Every standalone object by actor name, including the deprecated :attr:`rigid_objects`."""
-        return {**self.rigid_objects, **self.objects}
+    def rigid_objects(self) -> dict[str, ObjectConfig]:
+        """Deprecated synonym of :attr:`objects`."""
+        warnings.warn(_RIGID_OBJECTS_DEPRECATED, FutureWarning, stacklevel=2)
+        return self.objects
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_rigid_objects(cls, data: Any) -> Any:
+        """Merge a deprecated ``rigid_objects`` argument or saved-config key into ``objects``; its entries win."""
+        if isinstance(data, ArgsKwargs):
+            if data.kwargs is None or "rigid_objects" not in data.kwargs:
+                return data
+            return ArgsKwargs(data.args, _merge_rigid_objects(data.kwargs))
+        if isinstance(data, dict) and "rigid_objects" in data:
+            return _merge_rigid_objects(data)
+        return data
 
     @property
     def articulated_objects(self) -> dict[str, ObjectConfig]:
         """The standalone objects with joints."""
-        return {name: obj for name, obj in self.standalone_objects.items() if obj.dof_names}
+        return {name: obj for name, obj in self.objects.items() if obj.dof_names}
 
     @property
     def single_body_objects(self) -> dict[str, ObjectConfig]:
         """The standalone objects without joints, each one rigid body."""
-        return {name: obj for name, obj in self.standalone_objects.items() if not obj.dof_names}
+        return {name: obj for name, obj in self.objects.items() if not obj.dof_names}
 
     def static_object_names(self, scene_file_static_names: set[str]) -> set[str]:
         """Names of every static actor: fixed standalone objects plus the given static scene-file bodies."""
-        return {name for name, obj in self.standalone_objects.items() if obj.fixed} | scene_file_static_names
+        return {name for name, obj in self.objects.items() if obj.fixed} | scene_file_static_names
 
     @model_validator(mode="after")
     def validate_unique_names(self) -> SceneConfig:
         """Names are ObjectRegistry keys and must be unique across the whole scene.
 
         Keys are unique within each dict by construction; the remaining hazard is a key
-        shared between ``objects``, ``rigid_objects`` and ``scene_files`` (their namespaces are one
-        space), which would let a file body (``{file}_{body}``) silently shadow a standalone object,
-        so reject overlaps up front (the registry is the final backstop).
+        shared between ``objects`` and ``scene_files`` (their namespaces are one space), which
+        would let a file body (``{file}_{body}``) silently shadow a standalone object, so reject
+        overlaps up front (the registry is the final backstop).
         """
-        names = [set(self.objects), set(self.rigid_objects), set(self.scene_files)]
-        dupes = {name for i, group in enumerate(names) for other in names[i + 1 :] for name in group & other}
+        dupes = set(self.objects) & set(self.scene_files)
         if dupes:
             raise ValueError(
-                f"Duplicate names across scene objects/rigid_objects/scene_files: {sorted(dupes)}. "
-                f"Each objects, rigid_objects and scene_files name must be unique."
-            )
-        if self.rigid_objects:
-            warnings.warn(
-                "SceneConfig.rigid_objects is deprecated and will be removed: list the objects in SceneConfig.objects.",
-                FutureWarning,
-                stacklevel=2,
+                f"Duplicate names across scene objects/scene_files: {sorted(dupes)}. "
+                f"Each objects and scene_files name must be unique."
             )
         return self

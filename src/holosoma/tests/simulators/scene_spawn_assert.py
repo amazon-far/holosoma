@@ -468,7 +468,7 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     # world pos = env_origin + the object's configured local position), so the objects are
     # NOT all stacked at one world point. Checked on x/y (the spread axes); z is left to the
     # fall check. At num_envs=1 origins are zero and this reduces to the original placement.
-    free_cfg = {name: o for name, o in config.scene.standalone_objects.items() if not o.fixed}
+    free_cfg = {name: o for name, o in config.scene.objects.items() if not o.fixed}
     if n > 1:
         unique_origins = torch.unique(actual_env_origins, dim=0)
         if unique_origins.shape[0] != n:
@@ -497,7 +497,7 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     # matches the config directly on every backend (MuJoCo returns body-local velocity).
     vel_cfg = {
         name: (list(o.linear_velocity), list(o.angular_velocity))
-        for name, o in config.scene.standalone_objects.items()
+        for name, o in config.scene.objects.items()
         if not o.fixed
     }
     moving = {nm: v for nm, v in vel_cfg.items() if (any(v[0]) or any(v[1])) and nm in free_names}

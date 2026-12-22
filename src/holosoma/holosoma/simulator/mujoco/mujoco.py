@@ -382,7 +382,7 @@ class MuJoCo(BaseSimulator):
 
         # Add standalone rigid and articulated objects from the scene config.
         supported_formats = self.get_supported_scene_formats()
-        for name, obj in self.scene_config.standalone_objects.items():
+        for name, obj in self.scene_config.objects.items():
             self.scene_manager.add_object(
                 name,
                 obj,
@@ -583,7 +583,7 @@ class MuJoCo(BaseSimulator):
                 self._object_pose(obj.position, obj.orientation, add_origins=True, wxyz=True),
                 self._object_velocity(obj.linear_velocity, obj.angular_velocity),
             )
-            for name, obj in self.scene_config.standalone_objects.items()
+            for name, obj in self.scene_config.objects.items()
         ]
         for actor_name, (_root, is_static) in self.scene_manager.scene_file_bodies.items():
             pos, quat_wxyz = self._scene_file_body_world_pose(actor_name, is_static)
@@ -645,7 +645,7 @@ class MuJoCo(BaseSimulator):
         _set_articulated_object_joints).
         """
         assert self.root_data
-        for name, obj in self.scene_config.standalone_objects.items():
+        for name, obj in self.scene_config.objects.items():
             if obj.fixed:
                 continue  # static body: no freejoint qpos slice; pose fixed at spawn frame
             qpos_addr = self.object_addrs[name]["qpos_addr"]

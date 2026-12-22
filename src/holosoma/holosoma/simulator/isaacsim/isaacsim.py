@@ -670,7 +670,7 @@ class IsaacSim(BaseSimulator):
         # The handles also hold scene-file (1->N) bodies, which have no standalone config. Map name ->
         # config so each spawned body can look up its configured velocity (None for scene-file bodies;
         # zero for fixed bodies, enforced by ObjectConfig).
-        cfg_by_name = self.scene_config.standalone_objects
+        cfg_by_name = self.scene_config.objects
         names = list(self.object_handles)
         items = []
         if names:

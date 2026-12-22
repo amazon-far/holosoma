@@ -116,7 +116,7 @@ def _focus_camera_on_objects(sim, scene_config):
     if recorder is None:
         return
     env_id = recorder.config.record_env_id
-    names = list(scene_config.standalone_objects)
+    names = list(scene_config.objects)
     if not names:
         return  # no objects -> keep the default robot-tracking behavior
 
@@ -154,7 +154,7 @@ class _Ctx:
         return self.sim.get_actor_states([name], self.env_ids)  # [num_envs, 13]
 
     def free_cfg(self):
-        return {name: o for name, o in self.config.scene.standalone_objects.items() if not o.fixed}
+        return {name: o for name, o in self.config.scene.objects.items() if not o.fixed}
 
 
 def _all(t):
