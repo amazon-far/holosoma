@@ -21,9 +21,9 @@ pytestmark = pytest.mark.mujoco_classic
 
 from holosoma.config_types.scene import (  # noqa: E402
     MujocoPhysicsConfig,
+    ObjectConfig,
     ObjectPatternConfig,
     PhysicsConfig,
-    RigidObjectConfig,
     SceneConfig,
     SceneFileConfig,
 )
@@ -36,9 +36,9 @@ MULTIBODY_XML = "holosoma/data/scene_objects/multibody/multibody.xml"
 STEPS = 40
 
 
-def _build(rigid_objects):
+def _build(objects):
     """Build a sim with the given standalone rigid objects."""
-    return build_classic_sim(SceneConfig(rigid_objects=rigid_objects))
+    return build_classic_sim(SceneConfig(objects=objects))
 
 
 def _z(sim, name):
@@ -47,7 +47,7 @@ def _z(sim, name):
 
 @pytest.mark.parametrize("n_free", [1, 3, 5])
 def test_arbitrary_free_bodies_spawn_and_fall(n_free):
-    objs = {f"free{i}": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.1 * i, 0.6]) for i in range(n_free)}
+    objs = {f"free{i}": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.1 * i, 0.6]) for i in range(n_free)}
     sim = _build(objs)
 
     names = sim.object_registry.get_names_by_type(ObjectType.INDIVIDUAL)
@@ -61,7 +61,7 @@ def test_arbitrary_free_bodies_spawn_and_fall(n_free):
 
 
 def test_static_body_holds_pose():
-    sim = _build({"pillar": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.6, 0.0, 0.3], fixed=True)})
+    sim = _build({"pillar": ObjectConfig(urdf_file=SMALL_BOX, position=[0.6, 0.0, 0.3], fixed=True)})
 
     assert sim.object_registry.get_names_by_type(ObjectType.SCENE) == ["pillar"]
     assert sim.object_registry.get_names_by_type(ObjectType.INDIVIDUAL) == []
@@ -76,7 +76,7 @@ def test_static_body_holds_pose():
 
 def test_xml_format_object_spawns_and_falls():
     """MuJoCo loads MJCF (xml_file) for rigid objects, not just urdf_file."""
-    sim = _build({"xbox": RigidObjectConfig(xml_file=SMALL_BOX_XML, position=[0.4, 0.0, 0.6])})
+    sim = _build({"xbox": ObjectConfig(xml_file=SMALL_BOX_XML, position=[0.4, 0.0, 0.6])})
 
     assert sim.object_registry.get_names_by_type(ObjectType.INDIVIDUAL) == ["xbox"]
     z0 = _z(sim, "xbox")
@@ -95,8 +95,8 @@ def test_configured_poses_precede_first_forward(monkeypatch):
         return forward(model, data)
 
     monkeypatch.setattr(mujoco, "mj_forward", observe)
-    obj = RigidObjectConfig(xml_file=SMALL_BOX_XML, position=[1, 2, 3], orientation=[0, 1, 0, 0])
-    config = classic_run_sim_config(SceneConfig(rigid_objects={"box": obj}))
+    obj = ObjectConfig(xml_file=SMALL_BOX_XML, position=[1, 2, 3], orientation=[0, 1, 0, 0])
+    config = classic_run_sim_config(SceneConfig(objects={"box": obj}))
     with config.create_task() as task:
         for name, expected in (
             ("robot", [*config.robot.init_state.position, *config.robot.init_state.orientation]),
@@ -108,7 +108,7 @@ def test_configured_poses_precede_first_forward(monkeypatch):
 
 def test_xml_static_body_holds_pose():
     """A static (fixed=True) object loaded from MJCF (xml_file) holds its pose."""
-    sim = _build({"xpillar": RigidObjectConfig(xml_file=SMALL_BOX_XML, position=[0.6, 0.0, 0.3], fixed=True)})
+    sim = _build({"xpillar": ObjectConfig(xml_file=SMALL_BOX_XML, position=[0.6, 0.0, 0.3], fixed=True)})
 
     assert sim.object_registry.get_names_by_type(ObjectType.SCENE) == ["xpillar"]
     assert "xpillar" not in sim.object_addrs  # static: no freejoint qpos slice
@@ -121,15 +121,15 @@ def test_xml_static_body_holds_pose():
 def test_usd_only_object_errors_clearly():
     """MuJoCo cannot load USD — a usd_file-only object must fail loud, not silently drop."""
     with pytest.raises(ValueError, match="(?i)usd"):
-        _build({"usd_obj": RigidObjectConfig(usd_file="some/object.usd", position=[0.4, 0.0, 0.5])})
+        _build({"usd_obj": ObjectConfig(usd_file="some/object.usd", position=[0.4, 0.0, 0.5])})
 
 
 def test_free_and_static_mix():
     sim = _build(
         {
-            "free0": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6]),
-            "free1": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.3, 0.6]),
-            "pillar": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.7, 0.0, 0.3], fixed=True),
+            "free0": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6]),
+            "free1": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.3, 0.6]),
+            "pillar": ObjectConfig(urdf_file=SMALL_BOX, position=[0.7, 0.0, 0.3], fixed=True),
         }
     )
 
@@ -162,11 +162,7 @@ def test_initial_velocity_takes_effect():
     MuJoCo's body-local qvel read-back directly."""
     lin, ang = [1.0, 0.5, 0.0], [0.0, 0.0, 3.0]
     sim = _build(
-        {
-            "vbox": RigidObjectConfig(
-                urdf_file=SMALL_BOX, position=[0.0, 0.0, 0.6], linear_velocity=lin, angular_velocity=ang
-            )
-        }
+        {"vbox": ObjectConfig(urdf_file=SMALL_BOX, position=[0.0, 0.0, 0.6], linear_velocity=lin, angular_velocity=ang)}
     )
 
     assert sim.object_registry.get_names_by_type(ObjectType.INDIVIDUAL) == ["vbox"]
@@ -222,7 +218,7 @@ def test_physics_override_reaches_spawned_body():
     backends, run here on the ClassicBackend (the only backend without that coverage)."""
     sim = _build(
         {
-            "pbox": RigidObjectConfig(
+            "pbox": ObjectConfig(
                 urdf_file=SMALL_BOX,
                 position=[0.0, 0.0, 0.6],
                 physics=PhysicsConfig(mass=3.0, mujoco=MujocoPhysicsConfig(friction=[0.4, 0.01, 0.001])),

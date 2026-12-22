@@ -33,7 +33,7 @@ def config(num_envs: int, loopback: bool = False, *, peer: Path | None = None, b
     """The scene both sides run on ``backend``; with ``peer``, the head's, starting the peer from that file."""
     from holosoma.config_types.plugin import CosimRenderPluginConfig, PluginConfig
     from holosoma.config_types.run_sim import RunSimConfig
-    from holosoma.config_types.scene import ArticulatedObjectConfig, SceneConfig
+    from holosoma.config_types.scene import ObjectConfig, SceneConfig
     from holosoma.config_values import sensor, simulator
     from holosoma.utils.simulator_config import set_simulator_type
 
@@ -54,7 +54,7 @@ def config(num_envs: int, loopback: bool = False, *, peer: Path | None = None, b
         cameras = {"overview": camera, "loopback": remote, "still": camera}
     plugins: dict[str, PluginConfig] = {} if peer is None else {"cosim": CosimRenderPluginConfig(peer=str(peer))}
     asset = "holosoma/data/scene_objects/hinged_box/hinged_box"
-    chest = ArticulatedObjectConfig(
+    chest = ObjectConfig(
         dof_names=["lid_hinge", "drawer_slide"],
         xml_file=f"{asset}.xml",
         urdf_file=f"{asset}.urdf",
@@ -67,7 +67,7 @@ def config(num_envs: int, loopback: bool = False, *, peer: Path | None = None, b
         training=replace(run.training, num_envs=num_envs, headless=True),
         sensor=cameras,
         plugin=plugins,
-        scene=SceneConfig(articulated_objects={"chest": chest}),
+        scene=SceneConfig(objects={"chest": chest}),
     )
     set_simulator_type(run.simulator)
     return run

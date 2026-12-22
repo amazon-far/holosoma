@@ -43,7 +43,7 @@ from isaaclab.assets import RigidObject, RigidObjectCfg
 from loguru import logger
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
-from holosoma.config_types.scene import PhysicsConfig, RigidObjectConfig, SceneFileConfig
+from holosoma.config_types.scene import PhysicsConfig, ObjectConfig, SceneFileConfig
 from holosoma.simulator.isaacsim.converters import (
     physics_to_collision_props,
     physics_to_mass_props,
@@ -70,7 +70,7 @@ def _shared_spawn_kwargs(physics_cfg: PhysicsConfig, fixed: bool) -> dict[str, A
     mass alone" — so a URDF without an override still uses its ``<inertial>``, a USD its
     authored mass, but an explicit ``physics.mass`` now lands on EITHER format. ``fixed`` is
     threaded into ``rigid_props.kinematic_enabled`` (the static realization), kept off
-    ``PhysicsConfig`` so ``RigidObjectConfig.fixed`` stays the single source of truth.
+    ``PhysicsConfig`` so ``ObjectConfig.fixed`` stays the single source of truth.
     """
     return dict(
         rigid_props=physics_to_rigid_body_props(physics_cfg, fixed),
@@ -331,7 +331,7 @@ def _discover_scene_body_prim_paths(
 
 
 def resolve_asset_root(usd_path: str, obj_name: str) -> str | None:
-    """Pick the prim path a 1->1 USD ``RigidObjectConfig`` references: the asset enclosure root.
+    """Pick the prim path a 1->1 USD ``ObjectConfig`` references: the asset enclosure root.
 
     A USD reference composes only the subtree rooted at the chosen prim, re-rooted onto the spawned
     prim: sibling prims and ancestor opinions are not pulled in, and any relationship (notably
@@ -391,9 +391,9 @@ def build_rigid_object(
 
 
 def build_standalone_rigid_object(
-    name: str, obj: RigidObjectConfig, supported_formats: list[str], scene_asset_root: str | None
+    name: str, obj: ObjectConfig, supported_formats: list[str], scene_asset_root: str | None
 ) -> RigidObject:
-    """Spawn one standalone ``RigidObjectConfig`` (1->1), USD or URDF, via the shared tail.
+    """Spawn one standalone ``ObjectConfig`` (1->1), USD or URDF, via the shared tail.
 
     For USD, the referenced prim is the asset enclosure root chosen by :func:`resolve_asset_root`
     (defaultPrim or unique top-level prim). Referencing the enclosure rather than an interior

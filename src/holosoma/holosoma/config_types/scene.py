@@ -7,6 +7,7 @@ objects, scene files (USD/URDF), and their physics.
 from __future__ import annotations
 
 import fnmatch
+import warnings
 from dataclasses import field
 from typing import Annotated
 
@@ -293,8 +294,16 @@ class SceneFileConfig:
 
 
 @dataclass(frozen=True)
-class SceneObjectConfig:
-    """Asset, placement and physics of a standalone scene object, keyed by its actor name (the ObjectRegistry key)."""
+class ObjectConfig:
+    """A standalone scene object, keyed in :attr:`SceneConfig.objects` by its actor name (the ObjectRegistry key).
+
+    An object without ``dof_names`` is one rigid body. With them it is links joined by hinge/slide joints in a tree
+    (a lid, flap or drawer): ``fixed`` welds the root link while the joints still move, ``physics`` applies to
+    every link and cannot carry mass, and links collide with each other except across a joint. Joint state is
+    served as ``object_dof_pos/<name>`` and ``object_dof_vel/<name>`` in ``dof_names`` order; joints are passive
+    except for springs, damping and the torques applied with ``BaseSimulator.apply_object_torques``. Per-DOF tables
+    follow :class:`RobotConfig`'s and override the asset only for the joints they name.
+    """
 
     # --- asset format (tri-format sibling fields) ---
     # what format is used depends on the simulator preference
@@ -330,45 +339,10 @@ class SceneObjectConfig:
     physics: PhysicsConfig | None = None
     """Physics configuration for the object. Defaults to None."""
 
-    @model_validator(mode="after")
-    def validate_velocity_requires_free(self) -> SceneObjectConfig:
-        """A static (``fixed=True``) object is welded to the world and cannot move, so an
-        initial velocity on it can never take effect."""
-        if self.fixed and (any(self.linear_velocity) or any(self.angular_velocity)):
-            raise ValueError(
-                f"A fixed=True (static) {type(self).__name__} sets a non-zero "
-                f"initial velocity (linear_velocity={self.linear_velocity}, "
-                f"angular_velocity={self.angular_velocity}). A static object is welded to the "
-                f"world and cannot move; set fixed=False for a moving body, or leave the "
-                f"velocities at zero."
-            )
-        return self
-
-
-@dataclass(frozen=True)
-class RigidObjectConfig(SceneObjectConfig):
-    """Configuration for an individual rigid object (a free body / manipuland).
-
-    Keyed in :attr:`SceneConfig.rigid_objects` by its actor name (the ObjectRegistry key).
-    """
-
-
-@dataclass(frozen=True)
-class ArticulatedObjectConfig(SceneObjectConfig):
-    """An object made of links joined by hinge/slide joints in a tree (a lid, flap or drawer).
-
-    ``fixed`` welds the root link; the joints still move. ``physics`` applies to every link and cannot carry mass.
-    Links collide with each other except across a joint.
-    Keyed in :attr:`SceneConfig.articulated_objects` by its actor name. The root pose is a column of
-    ``object_root_states``; joint state is served as ``object_dof_pos/<name>`` and ``object_dof_vel/<name>``
-    in ``dof_names`` order. Joints are passive except for springs, damping and the torques applied with
-    ``BaseSimulator.apply_object_torques``. Per-DOF tables follow :class:`RobotConfig`'s and override the asset
-    only for the joints they name.
-    """
-
+    # --- joints (an object without them is one rigid body) ---
     dof_names: list[str] = field(default_factory=list)
     """Every non-fixed joint of the asset, each a named hinge/revolute or slide/prismatic joint. This order
-    is the column order of the joint state on every backend. Required."""
+    is the column order of the joint state on every backend. Empty for a rigid object."""
 
     body_names: list[str] = field(default_factory=list)
     """Links whose world poses and velocities are served as ``rigid_body_*_w/<name>``, in this order, as
@@ -411,26 +385,55 @@ class ArticulatedObjectConfig(SceneObjectConfig):
             self.default_joint_positions,
             {},
             self.dof_names,
-            what="ArticulatedObjectConfig.default_joint_positions",
+            what="ObjectConfig.default_joint_positions",
             required=False,
         )
         return {name: supplied.get(name, 0.0) for name in self.dof_names}
 
     @model_validator(mode="after")
-    def _validate_dofs(self) -> ArticulatedObjectConfig:
+    def validate_velocity_requires_free(self) -> ObjectConfig:
+        """A static (``fixed=True``) object is welded to the world and cannot move, so an
+        initial velocity on it can never take effect."""
+        if self.fixed and (any(self.linear_velocity) or any(self.angular_velocity)):
+            raise ValueError(
+                f"A fixed=True (static) ObjectConfig sets a non-zero "
+                f"initial velocity (linear_velocity={self.linear_velocity}, "
+                f"angular_velocity={self.angular_velocity}). A static object is welded to the "
+                f"world and cannot move; set fixed=False for a moving body, or leave the "
+                f"velocities at zero."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_dofs(self) -> ObjectConfig:
+        joint_fields = {
+            "body_names": self.body_names,
+            "default_joint_positions": self.default_joint_positions,
+            "dof_pos_limits": self.dof_pos_limits,
+            "dof_armature": self.dof_armature,
+            "dof_joint_friction": self.dof_joint_friction,
+            "dof_damping": self.dof_damping,
+            "dof_stiffness": self.dof_stiffness,
+        }
         if not self.dof_names:
-            raise ValueError("ArticulatedObjectConfig.dof_names must not be empty; use a RigidObjectConfig.")
+            if set_fields := sorted(name for name, value in joint_fields.items() if value):
+                raise ValueError(f"ObjectConfig sets {set_fields} without dof_names; a rigid object has no joints.")
+            return self
         if len(set(self.dof_names)) != len(self.dof_names):
-            raise ValueError(f"ArticulatedObjectConfig.dof_names has duplicate entries: {self.dof_names}")
+            raise ValueError(f"ObjectConfig.dof_names has duplicate entries: {self.dof_names}")
         if len(set(self.body_names)) != len(self.body_names):
-            raise ValueError(f"ArticulatedObjectConfig.body_names has duplicate entries: {self.body_names}")
+            raise ValueError(f"ObjectConfig.body_names has duplicate entries: {self.body_names}")
         if self.physics is not None and self.physics.mass is not None:
             raise ValueError(
-                "ArticulatedObjectConfig.physics applies to every link and cannot carry mass; set link masses in "
-                "the asset or use density."
+                "ObjectConfig.physics applies to every link of an object with joints and cannot carry mass; set link "
+                "masses in the asset or use density."
             )
-        resolve_dof_properties(self, label="ArticulatedObjectConfig", defaults_field="default_joint_positions")
+        resolve_dof_properties(self, label="ObjectConfig", defaults_field="default_joint_positions")
         return self
+
+
+RigidObjectConfig = ObjectConfig
+"""Deprecated name of :class:`ObjectConfig`."""
 
 
 @dataclass(frozen=True)
@@ -446,13 +449,13 @@ class SceneConfig:
 
     scene_files: dict[str, SceneFileConfig] = field(default_factory=dict)
     """Scene files (USD/URDF) to load, keyed by file-scope namespace; registered bodies
-    are ``{key}_{body}``. The key must not collide with any rigid_objects key."""
+    are ``{key}_{body}``. The key must not collide with any object key."""
 
-    rigid_objects: dict[str, RigidObjectConfig] = field(default_factory=dict)
-    """Standalone rigid objects to instantiate, keyed by actor name (the ObjectRegistry key)."""
+    objects: dict[str, ObjectConfig] = field(default_factory=dict)
+    """Standalone objects, rigid or with joints, keyed by actor name (the ObjectRegistry key)."""
 
-    articulated_objects: dict[str, ArticulatedObjectConfig] = field(default_factory=dict)
-    """Objects with joints, keyed by actor name (the ObjectRegistry key)."""
+    rigid_objects: dict[str, ObjectConfig] = field(default_factory=dict)
+    """Deprecated: objects listed here join :attr:`objects`."""
 
     env_spacing: float = 20.0
     """Distance between parallel environments in the grid layout."""
@@ -468,9 +471,19 @@ class SceneConfig:
     )
 
     @property
-    def standalone_objects(self) -> dict[str, SceneObjectConfig]:
-        """Rigid and articulated objects by actor name."""
-        return {**self.rigid_objects, **self.articulated_objects}
+    def standalone_objects(self) -> dict[str, ObjectConfig]:
+        """Every standalone object by actor name, including the deprecated :attr:`rigid_objects`."""
+        return {**self.rigid_objects, **self.objects}
+
+    @property
+    def articulated_objects(self) -> dict[str, ObjectConfig]:
+        """The standalone objects with joints."""
+        return {name: obj for name, obj in self.standalone_objects.items() if obj.dof_names}
+
+    @property
+    def single_body_objects(self) -> dict[str, ObjectConfig]:
+        """The standalone objects without joints, each one rigid body."""
+        return {name: obj for name, obj in self.standalone_objects.items() if not obj.dof_names}
 
     def static_object_names(self, scene_file_static_names: set[str]) -> set[str]:
         """Names of every static actor: fixed standalone objects plus the given static scene-file bodies."""
@@ -481,15 +494,21 @@ class SceneConfig:
         """Names are ObjectRegistry keys and must be unique across the whole scene.
 
         Keys are unique within each dict by construction; the remaining hazard is a key
-        shared between ``rigid_objects``, ``scene_files`` and ``articulated_objects`` (their
-        namespaces are one space), which would let a file body (``{file}_{body}``) silently shadow a
-        standalone object, so reject overlaps up front (the registry is the final backstop).
+        shared between ``objects``, ``rigid_objects`` and ``scene_files`` (their namespaces are one
+        space), which would let a file body (``{file}_{body}``) silently shadow a standalone object,
+        so reject overlaps up front (the registry is the final backstop).
         """
-        names = [set(self.rigid_objects), set(self.scene_files), set(self.articulated_objects)]
+        names = [set(self.objects), set(self.rigid_objects), set(self.scene_files)]
         dupes = {name for i, group in enumerate(names) for other in names[i + 1 :] for name in group & other}
         if dupes:
             raise ValueError(
-                f"Duplicate names across scene rigid_objects/scene_files/articulated_objects: {sorted(dupes)}. "
-                f"Each rigid_objects, scene_files and articulated_objects name must be unique."
+                f"Duplicate names across scene objects/rigid_objects/scene_files: {sorted(dupes)}. "
+                f"Each objects, rigid_objects and scene_files name must be unique."
+            )
+        if self.rigid_objects:
+            warnings.warn(
+                "SceneConfig.rigid_objects is deprecated and will be removed: list the objects in SceneConfig.objects.",
+                FutureWarning,
+                stacklevel=2,
             )
         return self

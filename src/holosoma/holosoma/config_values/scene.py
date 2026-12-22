@@ -1,7 +1,7 @@
 """Named scene presets, selectable via the ``scene:`` subcommand.
 
 Each preset hard-defines which assets are spawned; can override fields of a preset's assets
-at the CLI (e.g. ``scene:object-managers-demo --scene.rigid-objects.free-box.position 0.9 0 0.7``),
+at the CLI (e.g. ``scene:object-managers-demo --scene.objects.free-box.position 0.9 0 0.7``),
 but cannot add/remove assets (the preset fixes the set of keys).
 
 This module holds ONLY production scenes — the ones a shipped experiment, the run-sim CLI, or the
@@ -13,7 +13,7 @@ imports from ``tests/``). ``SCENE_REGISTRY`` is a dict, so tests append to it vi
 """
 
 from holosoma.config_types.scene import (
-    RigidObjectConfig,
+    ObjectConfig,
     SceneConfig,
     SceneFileConfig,
 )
@@ -38,18 +38,16 @@ empty = SceneConfig()
 # same preset runs under all four backends. Names are the ObjectRegistry keys the managers
 # address: free bodies = {free_box, moving_box, scene_free_box}, static = {pillar, scene_static_post}.
 object_managers_demo = SceneConfig(
-    rigid_objects={
-        "free_box": RigidObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[0.4, 0.0, 0.6]),
-        "moving_box": RigidObjectConfig(
+    objects={
+        "free_box": ObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[0.4, 0.0, 0.6]),
+        "moving_box": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[0.4, 0.4, 0.6],
             linear_velocity=[0.5, 0.0, 0.0],
             angular_velocity=[0.0, 0.0, 1.0],
         ),
-        "pillar": RigidObjectConfig(
-            urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[0.8, 0.0, 0.3], fixed=True
-        ),
+        "pillar": ObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[0.8, 0.0, 0.3], fixed=True),
     },
     scene_files={
         "scene": SceneFileConfig(

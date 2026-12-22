@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from holosoma.config_types.scene import PhysicsConfig, RigidObjectConfig, SceneConfig
+from holosoma.config_types.scene import ObjectConfig, PhysicsConfig, SceneConfig
 from holosoma.config_types.sensor import (
     CameraSensorConfig,
     IsaacSimCameraConfig,
@@ -38,8 +38,8 @@ _LOOK_FORWARD_WXYZ = [_C, 0.0, _S, 0.0]  # (w, x, y, z)
 # forward-looking camera. urdf and usd for the respective backends.
 _BASE_Z = 0.79  # g1 base/pelvis spawn height (init_state.position z); camera mounts here.
 camera_target = SceneConfig(
-    rigid_objects={
-        "target": RigidObjectConfig(
+    objects={
+        "target": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             xml_file=_LIDAR_GROUP_ONE_BOX_XML,
@@ -49,7 +49,7 @@ camera_target = SceneConfig(
         ),
         # LiDAR harnesses reposition this isolated cube onto known scanner rays. It starts far
         # outside every camera fixture so camera assertions still observe only ``target``.
-        "scan_target": RigidObjectConfig(
+        "scan_target": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             xml_file=_SMALL_BOX_XML,
@@ -187,8 +187,8 @@ _PANEL_HALF_SIZE = 0.2  # meters (half of the 0.4 m panel height/width)
 _PANEL_DISTANCE = 1.0  # meters from the robot base (camera mounts ~0.1 m forward of base)
 
 panel_target = SceneConfig(
-    rigid_objects={
-        "panel": RigidObjectConfig(
+    objects={
+        "panel": ObjectConfig(
             urdf_file=_PANEL,
             xml_file=_PANEL_XML,
             usd_file=_PANEL_USD,
@@ -246,8 +246,8 @@ projection_pair = {
 _PANEL_OFFSET_Y = 0.20  # meters to the robot's left (+Y body)
 _PANEL_OFFSET_Z = 0.20  # meters up (+Z body)
 panel_offaxis = SceneConfig(
-    rigid_objects={
-        "panel": RigidObjectConfig(
+    objects={
+        "panel": ObjectConfig(
             urdf_file=_PANEL,
             xml_file=_PANEL_XML,
             usd_file=_PANEL_USD,

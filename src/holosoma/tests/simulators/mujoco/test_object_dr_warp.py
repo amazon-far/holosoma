@@ -24,7 +24,7 @@ pytestmark = pytest.mark.mujoco_warp
 if not torch.cuda.is_available():
     pytest.skip("WarpBackend multi-env tests require a CUDA device", allow_module_level=True)
 
-from holosoma.config_types.scene import RigidObjectConfig, SceneConfig  # noqa: E402
+from holosoma.config_types.scene import ObjectConfig, SceneConfig  # noqa: E402
 from holosoma.managers.randomization.terms.objects import (  # noqa: E402
     _mujoco_object_geom_ids,
     randomize_object_rigid_body_mass_startup,
@@ -39,7 +39,7 @@ NUM_ENVS = 4
 
 def test_object_mass_randomized_warp():
     sim = build_warp_sim(
-        SceneConfig(rigid_objects={"box": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6])}),
+        SceneConfig(objects={"box": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6])}),
         seed=7,
     )
     # Expand the field the term needs (manager path does this via prepare_manager_fields).
@@ -64,7 +64,7 @@ def test_object_mass_randomized_warp():
 
 def test_object_friction_randomized_warp():
     sim = build_warp_sim(
-        SceneConfig(rigid_objects={"box": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6])}),
+        SceneConfig(objects={"box": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6])}),
         seed=7,
     )
     sim.prepare_randomization_fields(["geom_friction"])
@@ -94,9 +94,9 @@ def test_object_mass_dr_multi_object_isolation_warp():
     """Randomizing one object's mass must not touch the other object's mass."""
     sim = build_warp_sim(
         SceneConfig(
-            rigid_objects={
-                "box_a": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6]),
-                "box_b": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.3, 0.6]),
+            objects={
+                "box_a": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6]),
+                "box_b": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.3, 0.6]),
             }
         ),
         seed=7,

@@ -12,7 +12,7 @@ import numpy.typing as npt
 from loguru import logger
 
 from holosoma.config_types.robot import RobotConfig
-from holosoma.config_types.scene import ArticulatedObjectConfig, PhysicsConfig, SceneFileConfig, SceneObjectConfig
+from holosoma.config_types.scene import ObjectConfig, PhysicsConfig, SceneFileConfig
 from holosoma.config_types.sensor import CameraSensorConfig, LidarSensorConfig
 from holosoma.config_types.simulator import MujocoXMLFilterCfg, SimulatorInitConfig
 from holosoma.managers.terrain.base import TerrainTermBase
@@ -411,7 +411,7 @@ class MujocoSceneManager:
     def add_object(
         self,
         name: str,
-        obj_config: SceneObjectConfig,
+        obj_config: ObjectConfig,
         supported_formats: list[str],
         xml_filter: MujocoXMLFilterCfg | None = None,
         scene_asset_root: str | None = None,
@@ -433,7 +433,7 @@ class MujocoSceneManager:
         ----------
         name : str
             Actor name (the ObjectRegistry key); used as the attach prefix.
-        obj_config : SceneObjectConfig
+        obj_config : ObjectConfig
             Object configuration: asset file(s), pose, and ``fixed`` flag.
         supported_formats : list[str]
             Asset formats this backend loads, in preference order (the simulator's
@@ -461,7 +461,7 @@ class MujocoSceneManager:
         # Apply the per-object physics override (shared PhysicsConfig) before attach, while the spec
         # still holds only this object's elements.
         root = obj_spec.worldbody.bodies[0]
-        articulated = isinstance(obj_config, ArticulatedObjectConfig)
+        articulated = bool(obj_config.dof_names)
         if articulated:
             validate_dof_joint_types(obj_spec, name)
             add_missing_dof_motors(obj_spec, name)

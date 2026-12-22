@@ -323,7 +323,7 @@ def main() -> int:
         )
         config = dataclasses.replace(config, terrain=dataclasses.replace(config.terrain, terrain_term=terrain))
     if args.check == "dynamic-scene":
-        objects = dict(config.scene.rigid_objects)
+        objects = dict(config.scene.standalone_objects)
         objects["target"] = dataclasses.replace(objects["target"], fixed=False)
         config = dataclasses.replace(config, scene=dataclasses.replace(config.scene, rigid_objects=objects))
     config = dataclasses.replace(

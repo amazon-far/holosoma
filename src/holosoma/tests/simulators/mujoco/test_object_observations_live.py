@@ -21,7 +21,7 @@ pytest.importorskip("mujoco")
 pytestmark = pytest.mark.mujoco_classic
 
 from holosoma.config_types.observation import ObservationManagerCfg, ObsGroupCfg, ObsTermCfg  # noqa: E402
-from holosoma.config_types.scene import RigidObjectConfig, SceneConfig  # noqa: E402
+from holosoma.config_types.scene import ObjectConfig, SceneConfig  # noqa: E402
 from holosoma.managers.observation.manager import ObservationManager  # noqa: E402
 from holosoma.simulator.shared.object_registry import ObjectType  # noqa: E402
 from tests.simulators.mujoco._build import build_classic_sim  # noqa: E402
@@ -60,9 +60,9 @@ def _obs_cfg():
 def test_object_obs_dim_measured_for_two_objects():
     """Two free bodies -> manager measures dim = 3+4+3+3 per object = 13*2 = 26, no validator."""
     scene = SceneConfig(
-        rigid_objects={
-            "free0": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6]),
-            "free1": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.3, 0.6]),
+        objects={
+            "free0": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6]),
+            "free1": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.3, 0.6]),
         }
     )
     sim = build_classic_sim(scene)
@@ -122,9 +122,7 @@ _YAW90_Z = (0.0, 0.0, 0.70710678, 0.70710678)  # +90 deg about Z, xyzw
 
 
 def _single_box_sim(pos=(1.0, 2.0, 0.5)):
-    return build_classic_sim(
-        SceneConfig(rigid_objects={"box": RigidObjectConfig(urdf_file=SMALL_BOX, position=list(pos))})
-    )
+    return build_classic_sim(SceneConfig(objects={"box": ObjectConfig(urdf_file=SMALL_BOX, position=list(pos))}))
 
 
 def test_object_pos_b_identity_robot_is_world():
@@ -263,9 +261,9 @@ def test_object_pos_b_multi_object_not_scrambled():
 
     sim = build_classic_sim(
         SceneConfig(
-            rigid_objects={
-                "free0": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6]),
-                "free1": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.3, 0.6]),
+            objects={
+                "free0": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6]),
+                "free1": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.3, 0.6]),
             }
         )
     )

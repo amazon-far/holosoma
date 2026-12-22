@@ -723,7 +723,7 @@ def jitter_object_pose_on_reset(
 
     The random yaw is COMPOSED onto the initial orientation (which may be non-identity).
     Only the pose is jittered; each body keeps its configured initial velocity
-    (``RigidObjectConfig.linear_velocity``/``angular_velocity``, zero by default), matching
+    (``ObjectConfig.linear_velocity``/``angular_velocity``, zero by default), matching
     the baseline reset (``BaseTask._reset_objects_callback``) this term overwrites. Static
     (SCENE) bodies are never jittered. No-ops on a robot-only scene or when both ranges are
     zero.

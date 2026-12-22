@@ -23,10 +23,10 @@ from __future__ import annotations
 from holosoma.config_types.scene import (
     IsaacSimPhysicsConfig,
     MujocoPhysicsConfig,
+    ObjectConfig,
     ObjectPatternConfig,
     PhysicsConfig,
     PhysXPhysicsConfig,
-    RigidObjectConfig,
     SceneConfig,
     SceneFileConfig,
 )
@@ -42,8 +42,8 @@ _SMALL_BOX_USD = "holosoma/data/scene_objects/boxes/small_box.usda"
 # directly beneath it is nudged UP by the falling limbs so its per-env min-z never dips below
 # spawn (the multi-env fall check then fails in that one env). Offsetting isolates the free-fall.
 g1_largebox = SceneConfig(
-    rigid_objects={
-        "box": RigidObjectConfig(
+    objects={
+        "box": ObjectConfig(
             urdf_file=_LARGE_BOX,
             position=[0.0, 1.5, 0.5],
         )
@@ -51,28 +51,26 @@ g1_largebox = SceneConfig(
 )
 
 # One static box — holds its pose, does not fall. (urdf form)
-static_box = SceneConfig(
-    rigid_objects={"pillar": RigidObjectConfig(urdf_file=_SMALL_BOX, position=[0.6, 0.0, 0.3], fixed=True)}
-)
+static_box = SceneConfig(objects={"pillar": ObjectConfig(urdf_file=_SMALL_BOX, position=[0.6, 0.0, 0.3], fixed=True)})
 
 # One static box from a USD asset — exercises the static (kinematic) USD path on IsaacSim.
 static_box_usd = SceneConfig(
-    rigid_objects={"pillar": RigidObjectConfig(usd_file=_SMALL_BOX_USD, position=[0.6, 0.0, 0.3], fixed=True)}
+    objects={"pillar": ObjectConfig(usd_file=_SMALL_BOX_USD, position=[0.6, 0.0, 0.3], fixed=True)}
 )
 
 # An arbitrary mix of free + static bodies, to exercise both paths together. Free bodies sit at
 # y=1.5/1.8 to clear the un-actuated robot at the origin (see g1_largebox): a free box beneath the
 # collapsing robot is nudged up, failing the multi-env fall check. The static pillar holds its pose.
 free_and_static = SceneConfig(
-    rigid_objects={
-        "free0": RigidObjectConfig(urdf_file=_SMALL_BOX, position=[0.0, 1.5, 0.6]),
-        "free1": RigidObjectConfig(urdf_file=_SMALL_BOX, position=[0.0, 1.8, 0.6]),
-        "pillar": RigidObjectConfig(urdf_file=_SMALL_BOX, position=[0.7, 0.0, 0.3], fixed=True),
+    objects={
+        "free0": ObjectConfig(urdf_file=_SMALL_BOX, position=[0.0, 1.5, 0.6]),
+        "free1": ObjectConfig(urdf_file=_SMALL_BOX, position=[0.0, 1.8, 0.6]),
+        "pillar": ObjectConfig(urdf_file=_SMALL_BOX, position=[0.7, 0.0, 0.3], fixed=True),
     }
 )
 
 # A single free-body box from a USD asset — exercises the USD format path (IsaacSim).
-usd_box = SceneConfig(rigid_objects={"box": RigidObjectConfig(usd_file=_SMALL_BOX_USD, position=[0.4, 0.0, 0.6])})
+usd_box = SceneConfig(objects={"box": ObjectConfig(usd_file=_SMALL_BOX_USD, position=[0.4, 0.0, 0.6])})
 
 # A single free box given a known non-zero initial linear + angular velocity. Drives the
 # velocity wiring on every backend: the box should read its configured velocity back
@@ -87,8 +85,8 @@ usd_box = SceneConfig(rigid_objects={"box": RigidObjectConfig(usd_file=_SMALL_BO
 # and per-run-chaotic displacement (observed 0.02-0.6 m spread). Offsetting the box isolates the
 # free-body motion this scene is meant to verify, making the displacement deterministic.
 velocity_box = SceneConfig(
-    rigid_objects={
-        "vbox": RigidObjectConfig(
+    objects={
+        "vbox": ObjectConfig(
             urdf_file=_LARGE_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[0.0, 1.5, 0.6],
@@ -101,8 +99,8 @@ velocity_box = SceneConfig(
 # A free box carrying an explicit per-object physics override: a known mass (cross-backend
 # core) plus each backend's own friction sub-config.
 physics_box = SceneConfig(
-    rigid_objects={
-        "pbox": RigidObjectConfig(
+    objects={
+        "pbox": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[0.0, 1.5, 0.6],  # y=1.5 clears the origin robot's collapse footprint (see g1_largebox)
@@ -116,14 +114,14 @@ physics_box = SceneConfig(
 )
 
 
-def _friction_box(y: float, friction: float) -> RigidObjectConfig:
+def _friction_box(y: float, friction: float) -> ObjectConfig:
     """A free box at ``[0, y, 0.07]`` with a +x push and a per-backend friction override.
 
     The friction value is set on every backend's sub-config so the same box behaves the same
     regardless of which backend loads it. The two ``friction_slide`` boxes differ ONLY in this
     value, so their relative slide distance isolates the contact-friction effect.
     """
-    return RigidObjectConfig(
+    return ObjectConfig(
         urdf_file=_SMALL_BOX,
         usd_file=_SMALL_BOX_USD,
         position=[0.0, y, 0.07],
@@ -141,7 +139,7 @@ def _friction_box(y: float, friction: float) -> RigidObjectConfig:
 # The values straddle a typical ground friction so the low<high slide ordering holds under any
 # friction-combine mode. Boxes sit off to either side in y, clear of the robot at the origin.
 friction_slide = SceneConfig(
-    rigid_objects={
+    objects={
         # Wide spread (near-frictionless vs very grippy) so the slide-distance gap is large and
         # unambiguous within the harness window — the low box keeps gliding while the high box
         # arrests almost immediately. The behavioral probe needs a clear separation, not just >.
@@ -197,7 +195,7 @@ _HUGE_RUBBER_DUCK_XML = "holosoma/data/scene_objects/rubber_duck/huge_rubber_duc
 
 def _falling_duck(
     urdf: str, xml: str, spawn_height: float, impact_time: float, impact_height: float, spin: float = 0.3
-) -> RigidObjectConfig:
+) -> ObjectConfig:
     """A duck tossed straight up from (0, 0, spawn_height) that falls back to impact_height at
     the origin after impact_time seconds. The upward throw buys the wait without an absurd spawn
     height (a 5 s delay needs vz ~25 m/s, not a 30 m drop). vz from z0 + vz*t - g*t^2/2 = z_hit.
@@ -205,7 +203,7 @@ def _falling_duck(
     _GRAVITY = 9.81  # m/s^2; matches the simulators' default downward acceleration.
 
     vz = (impact_height - spawn_height) / impact_time + 0.5 * _GRAVITY * impact_time
-    return RigidObjectConfig(
+    return ObjectConfig(
         urdf_file=urdf,
         xml_file=xml,
         position=[0.0, 0.0, spawn_height],
@@ -226,7 +224,7 @@ def _falling_duck(
 def _ducknado_scene() -> SceneConfig:
     robot_height = 1.5
     column_z = 3.0  # running spawn height, bumped per duck so nothing overlaps at t=0
-    ducks: dict[str, RigidObjectConfig] = {}
+    ducks: dict[str, ObjectConfig] = {}
 
     # Cluster: 8 regular ducks, impacts 5.2 -> 7.0 s, heights swept feet -> head.
     num_ducks, ring_t0, ring_t1 = 8, 5.2, 7.0
@@ -256,14 +254,14 @@ def _ducknado_scene() -> SceneConfig:
     )
 
     # Static set-piece duck standing guard (no velocity allowed on fixed bodies).
-    large_static_duck = RigidObjectConfig(
+    large_static_duck = ObjectConfig(
         urdf_file=_LARGE_RUBBER_DUCK,
         xml_file=_LARGE_RUBBER_DUCK_XML,
         position=[1.0, 1.0, 0.0],
         fixed=True,
     )
 
-    return SceneConfig(rigid_objects={"large_static_duck": large_static_duck, **ducks})
+    return SceneConfig(objects={"large_static_duck": large_static_duck, **ducks})
 
 
 ducknado = _ducknado_scene()
@@ -282,8 +280,8 @@ ducknado = _ducknado_scene()
 # #1 collide-into-fixed: a low-friction box slides +x into a static wall; it must advance, come
 # to rest (stopped, not tunneled through), and the wall must not move.
 collide_into_fixed = SceneConfig(
-    rigid_objects={
-        "hammer": RigidObjectConfig(
+    objects={
+        "hammer": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[1.4, 0.0, 0.05],
@@ -293,7 +291,7 @@ collide_into_fixed = SceneConfig(
                 mujoco=MujocoPhysicsConfig(friction=[0.05, 0.005, 0.001]),
             ),
         ),
-        "wall": RigidObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[1.7, 0.0, 0.05], fixed=True),
+        "wall": ObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[1.7, 0.0, 0.05], fixed=True),
     }
 )
 
@@ -301,8 +299,8 @@ collide_into_fixed = SceneConfig(
 # set in motion +x and the striker must not pass through it. Qualitative transfer (cubes, not
 # spheres — no exact velocity swap asserted).
 momentum_transfer = SceneConfig(
-    rigid_objects={
-        "striker": RigidObjectConfig(
+    objects={
+        "striker": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[1.4, 0.0, 0.05],
@@ -312,7 +310,7 @@ momentum_transfer = SceneConfig(
                 mujoco=MujocoPhysicsConfig(friction=[0.05, 0.005, 0.001]),
             ),
         ),
-        "target": RigidObjectConfig(
+        "target": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[1.55, 0.0, 0.05],
@@ -327,9 +325,9 @@ momentum_transfer = SceneConfig(
 # #3 static-support: a box dropped onto a static post must come to rest ON the post (z ~= 0.40,
 # post top 0.35), clearly above the floor, and the post must not move.
 static_support = SceneConfig(
-    rigid_objects={
-        "restbox": RigidObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[1.5, 0.0, 0.45]),
-        "post": RigidObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[1.5, 0.0, 0.30], fixed=True),
+    objects={
+        "restbox": ObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[1.5, 0.0, 0.45]),
+        "post": ObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[1.5, 0.0, 0.30], fixed=True),
     }
 )
 
@@ -337,14 +335,14 @@ static_support = SceneConfig(
 # sets low/high friction at runtime, and the low-friction box must slide farther. Proves the DR
 # chokepoint governs contact dynamics, not just the model field.
 dr_friction_pair = SceneConfig(
-    rigid_objects={
-        "dr_lo": RigidObjectConfig(
+    objects={
+        "dr_lo": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[0.0, 2.0, 0.07],
             linear_velocity=[2.0, 0.0, 0.0],
         ),
-        "dr_hi": RigidObjectConfig(
+        "dr_hi": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[0.0, -2.0, 0.07],
@@ -359,14 +357,14 @@ dr_friction_pair = SceneConfig(
 # dof_damping DR governs the dynamics. Isaac SDKs have no runtime body-damping setter, so this
 # scenario is MuJoCo-only. Spawn high so they free-fly through the window without hitting the floor.
 dr_damping_pair = SceneConfig(
-    rigid_objects={
-        "damped": RigidObjectConfig(
+    objects={
+        "damped": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[0.0, 1.0, 5.0],
             linear_velocity=[3.0, 0.0, 0.0],
         ),
-        "control": RigidObjectConfig(
+        "control": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[0.0, -1.0, 5.0],
@@ -386,14 +384,14 @@ def _no_damping():
 # identically (z independent of mass) and track z0 - 0.5*g*t^2. Spawn high (z=5) so neither
 # nears the floor in the 0.3 s window. Damping zeroed so the fall is pure.
 galileo_freefall = SceneConfig(
-    rigid_objects={
-        "light": RigidObjectConfig(
+    objects={
+        "light": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[1.5, 0.5, 5.0],
             physics=PhysicsConfig(mass=0.1, physx=PhysXPhysicsConfig(linear_damping=0.0, angular_damping=0.0)),
         ),
-        "heavy": RigidObjectConfig(
+        "heavy": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[1.5, -0.5, 5.0],
@@ -409,14 +407,14 @@ galileo_freefall = SceneConfig(
 # separate so torque decoupling reads on a body that never received a force. y clears the origin
 # robot's collapse footprint (see g1_largebox).
 external_force_box = SceneConfig(
-    rigid_objects={
-        "fbox": RigidObjectConfig(
+    objects={
+        "fbox": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[0.0, 1.5, 5.0],
             physics=PhysicsConfig(mass=2.0, physx=PhysXPhysicsConfig(linear_damping=0.0, angular_damping=0.0)),
         ),
-        "tbox": RigidObjectConfig(
+        "tbox": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             # z=20 (well above fbox): the torque checks run late in the scenario, so tbox must stay
@@ -438,7 +436,7 @@ def _damping_box(physx_damp):
     """A box launched +x at z=5.5, staying airborne the whole window so only drag (not floor
     friction) can slow it. PhysX (Isaac) takes ``physx_damp``. The harness asserts the damped box
     loses more +x speed than the undamped control, which holds for any positive damping."""
-    return RigidObjectConfig(
+    return ObjectConfig(
         urdf_file=_SMALL_BOX,
         usd_file=_SMALL_BOX_USD,
         position=[1.5, 0.0, 5.5],
@@ -453,7 +451,7 @@ def _damping_box(physx_damp):
 # lose clearly more horizontal speed than the control — isolating DRAG from floor friction (both
 # stay airborne through the window, so only damping can slow them).
 damping_decay = SceneConfig(
-    rigid_objects={
+    objects={
         "dbox": _damping_box(physx_damp=5.0),
         "dctrl": _damping_box(physx_damp=0.0),  # undamped control
     }
@@ -464,8 +462,8 @@ damping_decay = SceneConfig(
 # (+ max combine so the floor's 0 restitution doesn't null it); MuJoCo uses a negative-form
 # solref for a springy contact (cluster-confirmed values).
 restitution_bounce = SceneConfig(
-    rigid_objects={
-        "ball": RigidObjectConfig(
+    objects={
+        "ball": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[1.5, 0.0, 0.5],
@@ -483,8 +481,8 @@ restitution_bounce = SceneConfig(
 # rotate about z by ~omega*t with the spin axis preserved. Spawn high so it free-spins without
 # floor contact; damping zeroed so the spin doesn't decay (Isaac default would bleed it).
 angular_spin = SceneConfig(
-    rigid_objects={
-        "spinner": RigidObjectConfig(
+    objects={
+        "spinner": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[1.5, 0.0, 3.0],
@@ -498,8 +496,8 @@ angular_spin = SceneConfig(
 # being reset to its initial state, must be MOVING again (translating + spinning) — the restored
 # velocity is live, not merely stored.
 velocity_restore = SceneConfig(
-    rigid_objects={
-        "rbox": RigidObjectConfig(
+    objects={
+        "rbox": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[1.5, 0.0, 0.6],
@@ -513,8 +511,8 @@ velocity_restore = SceneConfig(
 # sets a per-env-distinct robot root pose and asserts the base-frame object obs equal the
 # hand-computed world->base transform in EVERY env (catches per-env indexing bugs).
 obs_under_pose = SceneConfig(
-    rigid_objects={
-        "obox": RigidObjectConfig(
+    objects={
+        "obox": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[1.5, 0.0, 0.6],
@@ -524,7 +522,7 @@ obs_under_pose = SceneConfig(
         # A SECOND free body at a distinct pose/velocity so the [N, num_envs, 13] object-major
         # reshape in the obs terms is actually exercised (with N=1 it's the identity for any
         # ordering, hiding an object/env transposition).
-        "obox2": RigidObjectConfig(
+        "obox2": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[1.5, 0.6, 0.6],
@@ -537,8 +535,8 @@ obs_under_pose = SceneConfig(
 # #12 pose-jitter-settle (multi-env): a box resting on the floor; the jitter reset term perturbs
 # its XY/yaw per-env, and each env must settle near ITS OWN jittered pose (per-env independence).
 jitter_settle = SceneConfig(
-    rigid_objects={
-        "jbox": RigidObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[1.5, 0.0, 0.06]),
+    objects={
+        "jbox": ObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[1.5, 0.0, 0.06]),
     }
 )
 
@@ -546,8 +544,8 @@ jitter_settle = SceneConfig(
 # 1->N scene-file body — both must track 0.5*g*t^2, proving the loader path doesn't perturb
 # physics. Spawn high so the fall is clean.
 loader_invariance_freefall = SceneConfig(
-    rigid_objects={
-        "lbox": RigidObjectConfig(
+    objects={
+        "lbox": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[1.5, 0.0, 5.0],
@@ -585,12 +583,10 @@ loader_invariance_multibody = SceneConfig(
 # contact through any mid-sim kinematic pose-write, so "keep resting through a relocation" is not
 # cross-backend; relocating OUT is the direction static_move_assert validates on every backend.)
 per_env_relocation = SceneConfig(
-    rigid_objects={
+    objects={
         # Pillar spawns UNDER the box (x=2.0, top at 0.35) so the box rests on it from the start.
-        "freebox": RigidObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[2.0, 0.0, 0.45]),
-        "pillar": RigidObjectConfig(
-            urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[2.0, 0.0, 0.30], fixed=True
-        ),
+        "freebox": ObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[2.0, 0.0, 0.45]),
+        "pillar": ObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=[2.0, 0.0, 0.30], fixed=True),
     }
 )
 
@@ -610,8 +606,8 @@ per_env_relocation = SceneConfig(
 # (z0 - 1/2 g t^2). No init velocity needed (robot init-velocity is dropped on Isaac), so this is
 # the all-backend case.
 galileo_twin = SceneConfig(
-    rigid_objects={
-        "twin": RigidObjectConfig(
+    objects={
+        "twin": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[0.0, 2.0, 0.6],  # same z as the robot's init_state; clear in y
@@ -629,8 +625,8 @@ galileo_twin = SceneConfig(
 # matching link_physics is set in behavior_assert._twin_robot_link_physics.
 _DAMPED_FALL_DAMPING = 3.0  # strong linear damping; on Isaac this more than halves the free-fall drop
 damped_fall_twin = SceneConfig(
-    rigid_objects={
-        "twin": RigidObjectConfig(
+    objects={
+        "twin": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[0.0, 2.0, 5.0],  # tall: stays airborne the whole window so only drag, no floor
@@ -646,8 +642,8 @@ damped_fall_twin = SceneConfig(
 # per-shape value write cannot), so robot and twin rebound identically. The harness widens the
 # terrain restitution for this scenario so the Isaac ground is bouncy.
 restitution_twin = SceneConfig(
-    rigid_objects={
-        "twin": RigidObjectConfig(
+    objects={
+        "twin": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             # Same drop height as the robot's init_state z (0.6) so impact speed, and thus rebound
@@ -680,7 +676,7 @@ _COMBINE_MU = 0.1  # object per-shape friction; far below the ground's, so min v
 
 
 def _combine_box(y, combine_mode):
-    return RigidObjectConfig(
+    return ObjectConfig(
         urdf_file=_SMALL_BOX,
         usd_file=_SMALL_BOX_USD,
         position=[1.0, y, 0.06],  # resting height on the floor
@@ -696,7 +692,7 @@ def _combine_box(y, combine_mode):
 
 
 combine_mode = SceneConfig(
-    rigid_objects={
+    objects={
         "slide_min": _combine_box(y=0.0, combine_mode="min"),  # low effective friction -> far
         "slide_max": _combine_box(y=1.5, combine_mode="max"),  # high effective friction -> short
     }
@@ -710,8 +706,8 @@ combine_mode = SceneConfig(
 # per-shape value write cannot carry. The robot's own material is set on its preset's link_physics
 # in behavior_assert (_twin_robot_link_physics); this scene only holds the twin.
 robot_combine_mode = SceneConfig(
-    rigid_objects={
-        "twin": RigidObjectConfig(
+    objects={
+        "twin": ObjectConfig(
             urdf_file=_SMALL_BOX,
             usd_file=_SMALL_BOX_USD,
             position=[1.0, 2.0, 0.06],

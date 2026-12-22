@@ -23,7 +23,7 @@ PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from holosoma.config_types.scene import PhysicsConfig, RigidObjectConfig  # noqa: E402
+from holosoma.config_types.scene import ObjectConfig, PhysicsConfig  # noqa: E402
 from holosoma.hooks import Phase  # noqa: E402
 from tests.simulators import _camera_presets, _lidar_presets  # noqa: E402, F401
 from tests.simulators._sim_harness import (  # noqa: E402
@@ -106,8 +106,8 @@ def main() -> int:
         sensors=sensors,
     )
     visual_collision_asset = str(Path(__file__).with_name("data") / "lidar_visual_collision_target.usda")
-    scene_objects = dict(config.scene.rigid_objects)
-    scene_objects["visual_collision_target"] = RigidObjectConfig(
+    scene_objects = dict(config.scene.standalone_objects)
+    scene_objects["visual_collision_target"] = ObjectConfig(
         usd_file=visual_collision_asset,
         position=_lidar_presets.VISUAL_COLLISION_TARGET_POSITION,
         fixed=True,

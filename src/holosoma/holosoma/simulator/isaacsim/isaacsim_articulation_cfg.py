@@ -22,7 +22,7 @@ from holosoma.utils.robot_properties import resolve_dof_properties
 
 if TYPE_CHECKING:
     from holosoma.config_types.robot import RobotConfig
-    from holosoma.config_types.scene import ArticulatedObjectConfig, PhysicsConfig
+    from holosoma.config_types.scene import ObjectConfig, PhysicsConfig
     from holosoma.config_types.simulator import JointDriveCfg
 
 ARTICULATION_CFG = ArticulationCfg(
@@ -305,7 +305,7 @@ def build_robot_articulation_cfg(
 
 
 def build_object_articulation_cfg(
-    name: str, obj: ArticulatedObjectConfig, supported_formats: list[str], scene_asset_root: str | None
+    name: str, obj: ObjectConfig, supported_formats: list[str], scene_asset_root: str | None
 ) -> ArticulationCfg:
     """Assemble the ``ArticulationCfg`` of articulated object ``name``, spawned at ``/World/envs/env_.*/{name}``.
 

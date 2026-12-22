@@ -27,7 +27,7 @@ pytestmark = pytest.mark.mujoco_warp
 if not torch.cuda.is_available():
     pytest.skip("WarpBackend multi-env tests require a CUDA device", allow_module_level=True)
 
-from holosoma.config_types.scene import RigidObjectConfig, SceneConfig  # noqa: E402
+from holosoma.config_types.scene import ObjectConfig, SceneConfig  # noqa: E402
 from holosoma.envs.base_task.base_task import BaseTask  # noqa: E402
 from holosoma.managers.randomization.terms.objects import jitter_object_pose_on_reset  # noqa: E402
 from holosoma.simulator.shared.object_registry import ObjectType  # noqa: E402
@@ -40,10 +40,10 @@ NUM_ENVS = 4
 
 def _free_and_static_scene():
     return SceneConfig(
-        rigid_objects={
-            "free0": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6]),
-            "free1": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.3, 0.6]),
-            "pillar": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.7, 0.0, 0.3], fixed=True),
+        objects={
+            "free0": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6]),
+            "free1": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.3, 0.6]),
+            "pillar": ObjectConfig(urdf_file=SMALL_BOX, position=[0.7, 0.0, 0.3], fixed=True),
         }
     )
 
@@ -174,9 +174,7 @@ def test_jitter_composes_onto_nonidentity_orientation():
 
     c, sn = math.cos(math.pi / 4), math.sin(math.pi / 4)  # 90deg about Z, wxyz config order
     scene = SceneConfig(
-        rigid_objects={
-            "rbox": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6], orientation=[c, 0.0, 0.0, sn])
-        }
+        objects={"rbox": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6], orientation=[c, 0.0, 0.0, sn])}
     )
     s = build_warp_sim(scene, seed=42)
     all_envs = torch.arange(NUM_ENVS, device=s.sim_device)
@@ -198,8 +196,8 @@ def test_reset_restores_configured_initial_velocity():
     lin, ang = [0.7, -0.3, 0.0], [0.0, 0.0, 1.5]
     s = build_warp_sim(
         SceneConfig(
-            rigid_objects={
-                "vbox": RigidObjectConfig(
+            objects={
+                "vbox": ObjectConfig(
                     urdf_file=SMALL_BOX,
                     position=[0.4, 0.0, 0.6],
                     linear_velocity=lin,

@@ -36,7 +36,7 @@ from isaacsim.core.simulation_manager import SimulationManager
 from loguru import logger
 from omegaconf import DictConfig
 
-from holosoma.config_types.scene import ArticulatedObjectConfig, PhysicsConfig, SceneConfig
+from holosoma.config_types.scene import ObjectConfig, PhysicsConfig, SceneConfig
 from holosoma.config_types.simulator import SimulatorInitConfig
 from holosoma.managers.terrain import TerrainManager
 from holosoma.simulator.shared.root_states import robot_rows
@@ -171,7 +171,7 @@ def _articulation_root_link(prim_path: str) -> str:
     return roots[0][len(prim_path) + 1 :]
 
 
-def _author_joint_limits(prim_path: str, obj: ArticulatedObjectConfig, *, label: str) -> None:
+def _author_joint_limits(prim_path: str, obj: ObjectConfig, *, label: str) -> None:
     """Author ``obj``'s configured position limits on its joint prims and check its defaults against the result.
 
     Revolute limits are authored in degrees, as USD stores them.
@@ -550,7 +550,7 @@ class IsaacSim(BaseSimulator):
         an object providing neither fails loud); both formats build the identical RigidObject
         via object_spawner; the only difference is the spawn cfg.
         """
-        for obj_name, obj in scene_config.rigid_objects.items():
+        for obj_name, obj in scene_config.single_body_objects.items():
             self.scene.rigid_objects[obj_name] = build_standalone_rigid_object(
                 obj_name, obj, self.get_supported_scene_formats(), scene_config.asset_root
             )
@@ -688,7 +688,7 @@ class IsaacSim(BaseSimulator):
         static_names = self.scene_config.static_object_names(self.scene_file_static_names)
         # The handles also hold scene-file (1->N) bodies, which have no standalone config. Map name ->
         # config so each spawned body can look up its configured velocity (None for scene-file bodies;
-        # zero for fixed bodies, enforced by SceneObjectConfig).
+        # zero for fixed bodies, enforced by ObjectConfig).
         cfg_by_name = self.scene_config.standalone_objects
         names = list(self.object_handles)
         items = []

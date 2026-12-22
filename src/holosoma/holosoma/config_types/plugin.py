@@ -351,7 +351,7 @@ class MotionPlaybackPluginConfig(PluginConfig):
     lets RTX path-tracing reconverge before each episode's rendered frames begin."""
 
     objects: list[str] = field(default_factory=list)
-    """Scene-object names (``--scene.rigid_objects`` keys) to drive, in the same order as their
+    """Scene-object names (``--scene.objects`` keys) to drive, in the same order as their
     7-column pose blocks appear after the robot block. Empty (default) drives only the robot."""
 
     fps: float = 50.0

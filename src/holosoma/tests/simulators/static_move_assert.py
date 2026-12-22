@@ -45,7 +45,7 @@ if sys.path and sys.path[0].endswith("tests/simulators"):
 import tyro
 
 from holosoma.config_types.run_sim import RunSimConfig
-from holosoma.config_types.scene import RigidObjectConfig, SceneConfig
+from holosoma.config_types.scene import ObjectConfig, SceneConfig
 from holosoma.simulator.shared.object_registry import ObjectType
 
 # steps_for_seconds re-exported (subset_write_assert imports it from here).
@@ -69,9 +69,9 @@ SETTLE_SECONDS = 1.5  # sim-time to let the box settle on the pillar / fall afte
 
 def _scene() -> SceneConfig:
     return SceneConfig(
-        rigid_objects={
-            "freebox": RigidObjectConfig(urdf_file=SMALL_BOX, position=[BOX_X, 0.0, BOX_DROP_Z]),
-            "pillar": RigidObjectConfig(urdf_file=SMALL_BOX, position=[BOX_X, 0.0, PILLAR_Z], fixed=True),
+        objects={
+            "freebox": ObjectConfig(urdf_file=SMALL_BOX, position=[BOX_X, 0.0, BOX_DROP_Z]),
+            "pillar": ObjectConfig(urdf_file=SMALL_BOX, position=[BOX_X, 0.0, PILLAR_Z], fixed=True),
         }
     )
 

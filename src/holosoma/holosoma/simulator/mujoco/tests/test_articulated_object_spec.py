@@ -15,7 +15,7 @@ else:
     # no_sim lane runs in an env without the mujoco package (isaacsim conda); skip when unavailable.
     mujoco = pytest.importorskip("mujoco")
 
-from holosoma.config_types.scene import ArticulatedObjectConfig, PhysicsConfig
+from holosoma.config_types.scene import ObjectConfig, PhysicsConfig
 from holosoma.config_values.simulator import mujoco as mujoco_config
 from holosoma.simulator.mujoco.scene_manager import MujocoSceneManager
 
@@ -37,9 +37,7 @@ _CABINET = """
 def _compile_cabinet(tmp_path: Path, *, fixed: bool) -> mujoco.MjModel:
     asset = tmp_path / "cabinet.xml"
     asset.write_text(_CABINET)
-    cfg = ArticulatedObjectConfig(
-        dof_names=["door"], xml_file=str(asset), fixed=fixed, physics=PhysicsConfig(density=123.0)
-    )
+    cfg = ObjectConfig(dof_names=["door"], xml_file=str(asset), fixed=fixed, physics=PhysicsConfig(density=123.0))
     scene_manager = MujocoSceneManager(mujoco_config.config)
     scene_manager.add_object("cab", cfg, ["xml"])
     return scene_manager.compile()

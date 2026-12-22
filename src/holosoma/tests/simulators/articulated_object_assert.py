@@ -38,7 +38,7 @@ from typing import Any
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
-from holosoma.config_types.scene import ArticulatedObjectConfig, SceneConfig
+from holosoma.config_types.scene import ObjectConfig, SceneConfig
 from holosoma.config_types.sensor import (
     CameraSensorConfig,
     ContactSensorConfig,
@@ -73,8 +73,8 @@ _DRAWER_MASS, DRAWER_DAMPING = 0.05, 0.05
 DRAWER_SPEED, DRAWER_SECONDS = 0.1, 0.2
 
 SCENE = SceneConfig(
-    articulated_objects={
-        "chest": ArticulatedObjectConfig(
+    objects={
+        "chest": ObjectConfig(
             dof_names=["lid_hinge", "drawer_slide"],
             body_names=["drawer", "lid"],
             xml_file=f"{_ASSET}.xml",
@@ -83,7 +83,7 @@ SCENE = SceneConfig(
             fixed=True,
             default_joint_positions={"lid_hinge": LID_OPEN},
         ),
-        "crate": ArticulatedObjectConfig(
+        "crate": ObjectConfig(
             dof_names=["drawer_slide", "lid_hinge"],
             xml_file=f"{_ASSET}.xml",
             urdf_file=f"{_ASSET}.urdf",

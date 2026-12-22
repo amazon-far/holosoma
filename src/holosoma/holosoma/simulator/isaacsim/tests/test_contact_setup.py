@@ -136,7 +136,7 @@ def _sim() -> SimpleNamespace:
         },
         scene=SimpleNamespace(
             sensors={"contact_sensor": robot_sensor, "__holosoma_contact_1": existing},
-            rigid_objects={"bundle": object(), "single": object()},
+            objects={"bundle": object(), "single": object()},
         ),
         object_handles={"bundle": object(), "single": object()},
         training_config=SimpleNamespace(num_envs=2),

@@ -24,7 +24,7 @@ else:
     # no_sim lane runs in an env without the mujoco package (isaacsim conda); skip when unavailable.
     mujoco = pytest.importorskip("mujoco")
 
-from holosoma.config_types.scene import ObjectPatternConfig, RigidObjectConfig, SceneFileConfig
+from holosoma.config_types.scene import ObjectConfig, ObjectPatternConfig, SceneFileConfig
 from holosoma.config_values.simulator import mujoco as mujoco_config
 from holosoma.simulator.mujoco.robot_addressing import resolve_actor_addressing
 from holosoma.simulator.mujoco.scene_manager import MujocoSceneManager
@@ -128,7 +128,7 @@ def test_rigid_object_root_joint_follows_fixed(tmp_path: Path, root_joint: str, 
     )
     position = [1.0, 2.0, 3.0]
     yaw90_wxyz = [0.7071068, 0.0, 0.0, 0.7071068]  # config orientation is [w, x, y, z]
-    cfg = RigidObjectConfig(xml_file=str(asset), fixed=fixed, position=position, orientation=yaw90_wxyz)
+    cfg = ObjectConfig(xml_file=str(asset), fixed=fixed, position=position, orientation=yaw90_wxyz)
 
     scene_manager = _scene_manager()
     scene_manager.add_object("obj", cfg, ["xml"])
