@@ -43,7 +43,7 @@ class ContactSubstepRecorder:
         """Storage for the current control step's force samples."""
         if self._buffer is None:
             raise RuntimeError(
-                "Contact history is disabled. Pass --simulator.config.record-contact-substeps True "
+                "Contact history is disabled. Pass --simulator.config.record-contact-history True "
                 "to record history, or read simulator.contact_forces for current forces."
             )
         return self._buffer

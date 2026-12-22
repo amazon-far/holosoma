@@ -101,7 +101,7 @@ Cameras and LiDARs reserve that name for Isaac's legacy native contact view.
 ## Robot contact history
 
 Holosoma records robot contact forces after every physics step by default.
-If your standalone simulation does not use this history, pass `--simulator.config.record-contact-substeps False`.
+If your standalone simulation does not use this history, pass `--simulator.config.record-contact-history False`.
 If code reads the history while recording is off, Holosoma raises an error with instructions to turn recording on.
 
 Use `sim.contact_forces` to read current robot forces on demand.

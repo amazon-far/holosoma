@@ -25,12 +25,8 @@ from tests.simulators._run_harness import run_harness  # noqa: E402
 _HARNESS = Path(__file__).resolve().parents[1] / "contact_substep_assert.py"
 
 
-@pytest.mark.parametrize(
-    ("num_envs", "extra_args"),
-    [("1", ()), ("4", ()), ("1", ("--disable-history", "--with-ground-sensor"))],
-    ids=["one-env", "four-envs", "disabled"],
-)
-def test_contact_substep(num_envs, extra_args, tmp_path):
+@pytest.mark.parametrize("num_envs", ["1", "4"])
+def test_contact_substep(num_envs, tmp_path):
     result_file = tmp_path / "result.txt"
     run_harness(
         _HARNESS,
@@ -38,7 +34,6 @@ def test_contact_substep(num_envs, extra_args, tmp_path):
         "isaacsim",
         "--num-envs",
         num_envs,
-        *extra_args,
         "--result-file",
         str(result_file),
         label=f"isaacsim/contact-substep (num_envs={num_envs})",

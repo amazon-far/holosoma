@@ -364,7 +364,7 @@ class SimulatorInitConfig:
     virtual_gantry: VirtualGantryCfg = field(default_factory=VirtualGantryCfg)
     """Virtual gantry system configuration."""
 
-    record_contact_substeps: bool = True
+    record_contact_history: bool = True
     """Record robot contact forces at every physics step for history consumers."""
 
     @model_validator(mode="before")
