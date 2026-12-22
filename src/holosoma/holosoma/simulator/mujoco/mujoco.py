@@ -514,6 +514,7 @@ class MuJoCo(BaseSimulator):
         """
         assert self.root_model
         self.object_dof_addrs: dict[str, tuple[list[int], list[int]]] = {}
+        self._object_actuator_ids: dict[str, tuple[list[int], torch.Tensor]] = {}
         for name, obj in self.scene_config.articulated_objects.items():
             meta = self.scene_manager.articulated_object_meta[name]
             qpos_addrs, qvel_addrs = resolve_dof_addresses(
@@ -545,6 +546,11 @@ class MuJoCo(BaseSimulator):
             # Every joint's spring, configured or authored, rests at the default position, as Isaac Sim's drives do.
             self.root_model.qpos_spring[qpos_addrs] = list(defaults.values())
             self.object_dof_addrs[name] = (qpos_addrs, qvel_addrs)
+            actuator_ids = validate_dof_actuators(self.root_model, meta, obj.dof_names, build_joint_name_map(meta, obj))
+            self._object_actuator_ids[name] = (
+                actuator_ids,
+                torch.tensor(actuator_ids, dtype=torch.long, device=self.sim_device),
+            )
 
     def _collect_spawned_actors(
         self,
@@ -961,6 +967,11 @@ class MuJoCo(BaseSimulator):
             raise RuntimeError("The DOF actuators are joint_drive position servos; use apply_position_targets_at_dof")
         self._write_dof_ctrl(torques, dof_indices, "Torque")
 
+    def apply_object_torques(self, name: str, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
+        """See base class. Writes the object's joint motors, added at load as for robot DOFs."""
+        actuator_ids, actuator_ids_t = self._object_actuator_ids[name]
+        self._write_ctrl(actuator_ids, actuator_ids_t, torques, dof_indices, f"{name} torque")
+
     def apply_position_targets_at_dof(
         self, position_targets: torch.Tensor, dof_indices: list[int] | None = None
     ) -> None:
@@ -970,7 +981,21 @@ class MuJoCo(BaseSimulator):
         self._write_dof_ctrl(position_targets, dof_indices, "Target")
 
     def _write_dof_ctrl(self, values: torch.Tensor, dof_indices: list[int] | None, label: str) -> None:
-        """Write the DOF actuators' ctrl columns; unselected actuator controls are preserved."""
+        """Write the robot DOF actuators' ctrl columns; unselected actuator controls are preserved."""
+        self._write_ctrl(self._dof_actuator_ids, self._dof_actuator_ids_t, values, dof_indices, label)
+
+    def _write_ctrl(
+        self,
+        actuator_ids: list[int],
+        actuator_ids_t: torch.Tensor,
+        values: torch.Tensor,
+        dof_indices: list[int] | None,
+        label: str,
+    ) -> None:
+        """Write the ctrl columns of ``actuator_ids`` (one per DOF), or of the ``dof_indices`` subset.
+
+        Unselected actuator controls are preserved.
+        """
         assert self.root_model
         assert self.root_data
 
@@ -984,21 +1009,19 @@ class MuJoCo(BaseSimulator):
         if ctrl_tensor is not None:
             # Fast path: Direct zero-copy write (WarpBackend). ctrl is [num_envs, nu].
             if dof_indices is None:
-                ctrl_tensor[:, self._dof_actuator_ids_t] = values.to(ctrl_tensor.dtype)
+                ctrl_tensor[:, actuator_ids_t] = values.to(ctrl_tensor.dtype)
             else:
-                idx_t = self._dof_actuator_ids_t[
-                    torch.as_tensor(dof_indices, device=ctrl_tensor.device, dtype=torch.long)
-                ]
+                idx_t = actuator_ids_t[torch.as_tensor(dof_indices, device=ctrl_tensor.device, dtype=torch.long)]
                 ctrl_tensor[:, idx_t] = values.reshape(-1, len(dof_indices)).to(ctrl_tensor.dtype)
         else:
             # Slow path: addressed NumPy write (ClassicBackend)
             values_np = values.detach().cpu().numpy().flatten()
-            target_dofs = list(range(self.num_dof)) if dof_indices is None else dof_indices
+            target_dofs = list(range(len(actuator_ids))) if dof_indices is None else dof_indices
 
             if len(values_np) != len(target_dofs):
                 raise ValueError(f"{label} count mismatch: got {len(values_np)}, expected {len(target_dofs)}")
 
-            self.root_data.ctrl[[self._dof_actuator_ids[i] for i in target_dofs]] = values_np
+            self.root_data.ctrl[[actuator_ids[i] for i in target_dofs]] = values_np
 
     def draw_debug_viz(self) -> None:
         if self.virtual_gantry:

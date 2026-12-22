@@ -8,10 +8,11 @@ spring-loaded lid, joints listed in the reverse of the asset's order), then chec
   2. LIMIT — the chest lid, released open, closes under gravity and stops at its lower limit; the welded root stays.
   3. SPRING — the crate lid settles where its spring balances gravity, and its free root lands, its contact sensor
      reading its weight.
-  4. WRITE — joint positions written through ``object_dof_pos`` read back after a step.
-  5. ASSET DAMPING — the chest drawer, with no configured damping, slows at the rate its asset authors.
-  6. SENSE — a ray cast hits the chest lid when it is open and misses it when closed.
-  7. RESET — after the task's object reset and a step, moving joints are back at their defaults and near rest.
+  4. TORQUE — a torque applied to the crate lid joint shifts its spring equilibrium as predicted.
+  5. WRITE — joint positions written through ``object_dof_pos`` read back after a step.
+  6. ASSET DAMPING — the chest drawer, with no configured damping, slows at the rate its asset authors.
+  7. SENSE — a ray cast hits the chest lid when it is open and misses it when closed.
+  8. RESET — after the task's object reset and a step, moving joints are back at their defaults and near rest.
 
 Exits 0 on success, non-zero with a message on failure.
 
@@ -55,6 +56,7 @@ LID_OPEN = 1.0  # rad
 SPRING_REST = 0.8  # rad
 SPRING_STIFFNESS = 0.5  # N m/rad
 SETTLE_SECONDS = 2.0
+LID_TORQUE = 0.1  # N m, opening
 
 # Lid: 0.1 kg, centre of mass 0.15 m from the hinge along the lid and 0.005 m above it.
 _LID_MASS, _LID_COM, _LID_LIFT, _GRAVITY = 0.1, 0.15, 0.005, 9.81
@@ -98,14 +100,14 @@ HINGE_RAY_RANGE = 0.9  # m, from the sensor to the open lid's near face
 _CRATE_MASS = 1.15  # kg, base + lid + drawer
 
 
-def _spring_equilibrium() -> float:
-    """Lid angle where the spring torque balances the gravity torque about the hinge (bisection)."""
+def _spring_equilibrium(applied: float = 0.0) -> float:
+    """Lid angle where the spring and ``applied`` torques balance the gravity torque about the hinge (bisection)."""
 
     def net_torque(q: float) -> float:
         lever = _LID_COM * math.cos(q) - _LID_LIFT * math.sin(q)
-        return SPRING_STIFFNESS * (SPRING_REST - q) - _LID_MASS * _GRAVITY * lever
+        return SPRING_STIFFNESS * (SPRING_REST - q) + applied - _LID_MASS * _GRAVITY * lever
 
-    low, high = 0.0, SPRING_REST
+    low, high = 0.0, 1.6
     for _ in range(60):
         mid = 0.5 * (low + high)
         low, high = (mid, high) if net_torque(mid) > 0 else (low, mid)
@@ -178,7 +180,17 @@ def main() -> int:
     if not bool(((crate_force[:, 2] - _CRATE_MASS * _GRAVITY).abs() < 0.2).all()):
         failures.append(f"crate contact force {crate_force.tolist()}, its weight is {_CRATE_MASS * _GRAVITY:.2f} N")
 
-    # 4. WRITE
+    # 4. TORQUE: an applied joint torque shifts the spring equilibrium; the crate lists the lid second.
+    sim.apply_object_torques_by_names("crate", {"lid_hinge": LID_TORQUE})
+    step(sim, steps_for_seconds(sim, SETTLE_SECONDS))
+    torqued_lid = sim.object_dof_pos("crate")[:, 1]
+    torqued_equilibrium = _spring_equilibrium(LID_TORQUE)
+    print(f"  TORQUE crate lid {torqued_lid.tolist()} (expected {torqued_equilibrium:.4f})")
+    if not bool(((torqued_lid - torqued_equilibrium).abs() < 0.02).all()):
+        failures.append(f"torqued crate lid settled at {torqued_lid.tolist()}, expected {torqued_equilibrium:.4f}")
+    sim.apply_object_torques_by_names("crate", {"lid_hinge": 0.0})
+
+    # 5. WRITE
     written = torch.tensor([0.5, 0.05], device=sim.sim_device)
     sim.object_dof_pos("chest")[:] = written
     sim.object_dof_vel("chest")[:] = 0.0
@@ -188,7 +200,7 @@ def main() -> int:
     if not torch.allclose(read, written.expand_as(read), atol=5e-3):
         failures.append(f"chest joints read {read.tolist()} after writing {written.tolist()}")
 
-    # 5. ASSET DAMPING: the chest's drawer has no configured damping, so it keeps the asset's.
+    # 6. ASSET DAMPING: the chest's drawer has no configured damping, so it keeps the asset's.
     sim.object_dof_pos("chest")[:, 1] = 0.02
     sim.object_dof_vel("chest")[:] = 0.0
     sim.object_dof_vel("chest")[:, 1] = DRAWER_SPEED
@@ -199,7 +211,7 @@ def main() -> int:
     if not bool(((drawer_vel - expected_vel).abs() < 0.004).all()):
         failures.append(f"chest drawer slowed to {drawer_vel.tolist()} m/s, asset damping predicts {expected_vel:.4f}")
 
-    # 6. SENSE: a ray cast follows the lid link.
+    # 7. SENSE: a ray cast follows the lid link.
     for angle, expected_range in ((1.5, HINGE_RAY_RANGE), (0.0, math.inf)):
         sim.object_dof_pos("chest")[:, 0] = angle
         sim.object_dof_vel("chest")[:] = 0.0
@@ -210,7 +222,7 @@ def main() -> int:
         if not bool(torch.isclose(ray, torch.full_like(ray, expected_range), atol=0.01).all()):
             failures.append(f"ray to the chest lid at {angle} rad read {ray.tolist()}, expected {expected_range}")
 
-    # 7. RESET: from moving joints away from their defaults, the reset must reach the physics.
+    # 8. RESET: from moving joints away from their defaults, the reset must reach the physics.
     for name in defaults:
         sim.object_dof_vel(name)[:] = 2.0
     task = BaseTask.__new__(BaseTask)

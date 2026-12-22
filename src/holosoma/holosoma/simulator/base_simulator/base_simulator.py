@@ -34,6 +34,15 @@ if TYPE_CHECKING:
     from holosoma.simulator.shared.virtual_gantry import VirtualGantry
 
 
+def _dof_indices(names: Sequence[str], dof_names: Sequence[str], owner: str) -> list[int]:
+    """Each of ``names``' index in ``dof_names``; raise ``ValueError`` naming ``owner`` for an unknown name."""
+    index = {name: i for i, name in enumerate(dof_names)}
+    unknown = [name for name in names if name not in index]
+    if unknown:
+        raise ValueError(f"Unknown DOF names {unknown}; {owner}'s DOFs are {list(dof_names)}")
+    return [index[name] for name in names]
+
+
 class BaseSimulator:
     """Base class for robotic simulation environments.
 
@@ -621,11 +630,7 @@ class BaseSimulator:
         Raises:
             ValueError: a name is not one of the robot's DOFs.
         """
-        index = {name: i for i, name in enumerate(self.dof_names)}
-        unknown = [name for name in names if name not in index]
-        if unknown:
-            raise ValueError(f"Unknown DOF names {unknown}; the robot's DOFs are {self.dof_names}")
-        return [index[name] for name in names]
+        return _dof_indices(names, self.dof_names, "the robot")
 
     def get_dof_state_by_names(
         self, names: Sequence[str] | None = None, env_ids: EnvIds | None = None
@@ -668,11 +673,32 @@ class BaseSimulator:
         Args:
             torques: ``{joint_name: value}``; each value a scalar or a ``[num_envs]`` tensor.
         """
+        self.apply_torques_at_dof(self._torque_columns(torques), dof_indices=self.dof_indices(list(torques)))
+
+    def apply_object_torques(self, name: str, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
+        """Apply joint torques to articulated object ``name``, as :meth:`apply_torques_at_dof` does to the robot.
+
+        ``torques`` is ``[num_envs, n]`` in the object's ``dof_names`` order, or aligned with ``dof_indices`` for a
+        subset. Torques persist until overwritten; the joints are passive at zero torque.
+        """
+        raise NotImplementedError("The 'apply_object_torques' method must be implemented in subclasses.")
+
+    def apply_object_torques_by_names(self, name: str, torques: Mapping[str, float | torch.Tensor]) -> None:
+        """Apply torques to the named joints of articulated object ``name`` (see :meth:`apply_object_torques`).
+
+        Args:
+            torques: ``{joint_name: value}``; each value a scalar or a ``[num_envs]`` tensor.
+        """
+        indices = _dof_indices(list(torques), self.object_dof_names[name], f"articulated object {name!r}")
+        self.apply_object_torques(name, self._torque_columns(torques), dof_indices=indices)
+
+    def _torque_columns(self, torques: Mapping[str, float | torch.Tensor]) -> torch.Tensor:
+        """``torques``' values as a ``[num_envs, len(torques)]`` tensor, scalars broadcast over environments."""
         columns = [
             torch.as_tensor(value, dtype=torch.float32, device=self.sim_device).expand(self.num_envs)
             for value in torques.values()
         ]
-        self.apply_torques_at_dof(torch.stack(columns, dim=-1), dof_indices=self.dof_indices(list(torques)))
+        return torch.stack(columns, dim=-1)
 
     def apply_position_targets_at_dof(
         self, position_targets: torch.Tensor, dof_indices: list[int] | None = None

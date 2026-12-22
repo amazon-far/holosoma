@@ -101,6 +101,17 @@ def _write_position_limits(
     return pos_limits
 
 
+def _set_effort_targets(
+    articulation: Articulation, joint_ids: list[int], torques: torch.Tensor, dof_indices: list[int] | None
+) -> None:
+    """Set effort targets on ``articulation``'s ``joint_ids`` (canonical DOF order), or on the ``dof_indices`` subset.
+
+    ``set_joint_effort_target`` writes only the given joints, so a subset composes with a co-controller on the others.
+    """
+    selected = joint_ids if dof_indices is None else [joint_ids[i] for i in dof_indices]
+    articulation.set_joint_effort_target(torques, joint_ids=selected)
+
+
 def _articulation_root_link(prim_path: str) -> str:
     """The root link of the articulation spawned at ``prim_path``, relative to it: its one rigid body that no joint
     from another link moves. A joint anchored to the world (a welded base) has no first body and does not count."""
@@ -893,13 +904,11 @@ class IsaacSim(BaseSimulator):
         self._robot.set_joint_position_target(position_targets, joint_ids=joint_ids)
 
     def apply_torques_at_dof(self, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
-        # set_joint_effort_target writes only the given joint_ids without clobbering the rest, so a
-        # subset (dof_indices) composes natively with a co-controller on the other DOFs.
-        if dof_indices is None:
-            joint_ids = self.dof_ids
-        else:
-            joint_ids = [self.dof_ids[i] for i in dof_indices]
-        self._robot.set_joint_effort_target(torques, joint_ids=joint_ids)
+        _set_effort_targets(self._robot, self.dof_ids, torques, dof_indices)
+
+    def apply_object_torques(self, name: str, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
+        """See base class. The object's implicit drives take the torques as feed-forward efforts."""
+        _set_effort_targets(self.articulated_objects[name], self._object_joint_ids[name], torques, dof_indices)
 
     def draw_debug_viz(self) -> None:
         if self.virtual_gantry:

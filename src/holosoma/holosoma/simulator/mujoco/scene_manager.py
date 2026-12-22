@@ -424,8 +424,8 @@ class MujocoSceneManager:
         pose; it has no qpos slice and its pose is read from xpos. The asset format is
         chosen by ``supported_formats`` preference order via ``select_asset_format``.
 
-        An articulated object keeps the joints below its root: each must be a named hinge or slide, no
-        actuators are added, its physics applies to every link, and its element inventory is recorded in
+        An articulated object keeps the joints below its root: each must be a named hinge or slide and gets a
+        torque motor as a robot DOF does, its physics applies to every link, and its element inventory is recorded in
         :attr:`articulated_object_meta` for joint addressing after compile. Its links collide with each
         other except across a joint.
 
@@ -464,6 +464,7 @@ class MujocoSceneManager:
         articulated = isinstance(obj_config, ArticulatedObjectConfig)
         if articulated:
             validate_dof_joint_types(obj_spec, name)
+            add_missing_dof_motors(obj_spec, name)
             for index, body in enumerate(obj_spec.worldbody.find_all(mujoco.mjtObj.mjOBJ_BODY)):
                 if not body.name:
                     body.name = f"link_{index}"  # contact excludes name their bodies
