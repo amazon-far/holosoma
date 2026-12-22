@@ -12,7 +12,7 @@ spring-loaded lid, joints listed in the reverse of the asset's order), then chec
   5. WRITE — joint positions written by name read back after a step; the served links follow them, and the
      joint limits read back.
   6. ASSET DAMPING — the chest drawer, with no configured damping, slows at the rate its asset authors.
-  7. JOINT DR — randomizing the drawer damping changes its decay to match.
+  7. JOINT DR — randomizing the drawer damping, selected by tag, changes its decay to match.
   8. SENSE — a ray cast hits the chest lid when it is open and misses it when closed.
   9. DOF STATE DR — randomized joint positions reach the physics within their band.
   10. RESET — after the task's object reset and a step, moving joints are back at their defaults and near rest.
@@ -77,6 +77,7 @@ SCENE = SceneConfig(
         "chest": ObjectConfig(
             dof_names=["lid_hinge", "drawer_slide"],
             body_names=["drawer", "lid"],
+            joint_tags={"#drawer": {"drawer_slide"}},
             xml_file=f"{_ASSET}.xml",
             urdf_file=f"{_ASSET}.urdf",
             position=[0.0, 1.5, 0.3],
@@ -275,7 +276,7 @@ def main() -> int:
         sampler=_sampler(env),
         damping_range=[RANDOM_DAMPING, RANDOM_DAMPING],
         target="chest",
-        joints=["drawer_slide"],
+        joints=["#drawer"],
     )
     drawer_vel, expected_vel = _drawer_decay(sim, RANDOM_DAMPING)
     print(f"  JOINT DR chest drawer {drawer_vel.tolist()} m/s (expected {expected_vel:.4f})")

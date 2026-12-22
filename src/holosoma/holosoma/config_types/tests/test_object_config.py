@@ -8,6 +8,7 @@ import pydantic
 import pytest
 
 from holosoma.config_types.scene import ObjectConfig, PhysicsConfig, RigidObjectConfig, SceneConfig
+from holosoma.utils.dof_properties import resolve_dof_properties
 
 _XML = "holosoma/data/scene_objects/hinged_box/hinged_box.xml"
 
@@ -23,6 +24,16 @@ def test_default_positions_follow_dof_names_with_zero_for_unset() -> None:
     }
 
 
+def test_joint_tags_select_joints_in_defaults_and_tables() -> None:
+    box = _box(
+        joint_tags={"#moving": {"lid_hinge", "drawer_slide"}},
+        default_joint_positions={"#moving": 0.05},
+        dof_damping={"#moving": 0.2},
+    )
+    assert box.default_dof_positions() == {"lid_hinge": 0.05, "drawer_slide": 0.05}
+    assert resolve_dof_properties(box).damping == {"lid_hinge": 0.2, "drawer_slide": 0.2}
+
+
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
@@ -33,6 +44,8 @@ def test_default_positions_follow_dof_names_with_zero_for_unset() -> None:
         ({"dof_stiffness": {"lid_hinge": -1.0}}, "dof_stiffness"),
         ({"dof_damping": {"lid_hinge": float("inf")}}, "dof_damping"),
         ({"physics": PhysicsConfig(mass=1.0)}, "cannot carry mass"),
+        ({"joint_tags": {"#lid": {"hinge"}}}, "hinge"),
+        ({"dof_names": [], "joint_tags": {"#lid": {"lid_hinge"}}}, "without dof_names"),
     ],
 )
 def test_invalid_config_is_rejected(kwargs: dict[str, Any], match: str) -> None:

@@ -12,7 +12,7 @@ from dataclasses import field
 from typing import Annotated, ClassVar
 
 import tyro
-from pydantic import ConfigDict, model_validator
+from pydantic import ConfigDict, field_serializer, model_validator
 from pydantic.dataclasses import dataclass
 
 import holosoma.config_values.light
@@ -21,7 +21,7 @@ from holosoma.config_types.mujoco import MujocoGeomPhysicsConfig as MujocoPhysic
 from holosoma.config_types.value_types import UnitQuaternionWXYZ
 from holosoma.utils.config_registry import UseRegistry
 from holosoma.utils.dof_properties import resolve_dof_properties
-from holosoma.utils.name_tags import expand_joint_value_map
+from holosoma.utils.name_tags import expand_joint_value_map, validate_tag_table
 
 # Reject unknown fields on the physics configs so a typo'd or misplaced field (e.g. a damping
 # field that belongs on ``physx``) fails loud at construction instead of being ignored.
@@ -366,10 +366,19 @@ class ObjectConfig:
     """Name -> passive spring stiffness (N m/rad for hinges, N/m for slides). Unspecified joints keep asset
     values."""
 
-    @property
-    def joint_tags(self) -> dict[str, set[str]]:
-        """No joint tags: properties are keyed by exact joint name."""
-        return {}
+    joint_tags: dict[str, set[str]] = field(default_factory=dict)
+    """Named groups of ``dof_names``, declared and referenced with a leading ``#``, as
+    :attr:`RobotConfig.joint_tags`. Usable as keys of ``default_joint_positions`` and the ``dof_*`` tables, and in
+    the joint randomization terms' ``joints``."""
+
+    body_tags: dict[str, set[str]] = field(default_factory=dict)
+    """Named groups of ``body_names``, declared and referenced with a leading ``#``, as
+    :attr:`RobotConfig.body_tags`."""
+
+    @field_serializer("body_tags", "joint_tags")
+    def _serialize_tags(self, tags: dict[str, set[str]]) -> dict[str, list[str]]:
+        """Serialize set membership as sorted arrays for saved configurations."""
+        return {tag: sorted(members) for tag, members in sorted(tags.items())}
 
     @property
     def dof_vel_limits(self) -> dict[str, float] | None:
@@ -385,7 +394,7 @@ class ObjectConfig:
         """Exact DOF names to default joint positions, in ``dof_names`` order; unspecified joints get zero."""
         supplied = expand_joint_value_map(
             self.default_joint_positions,
-            {},
+            self.joint_tags,
             self.dof_names,
             what="ObjectConfig.default_joint_positions",
             required=False,
@@ -416,6 +425,8 @@ class ObjectConfig:
             "dof_joint_friction": self.dof_joint_friction,
             "dof_damping": self.dof_damping,
             "dof_stiffness": self.dof_stiffness,
+            "joint_tags": self.joint_tags,
+            "body_tags": self.body_tags,
         }
         if not self.dof_names:
             if set_fields := sorted(name for name, value in joint_fields.items() if value):
@@ -425,6 +436,8 @@ class ObjectConfig:
             raise ValueError(f"ObjectConfig.dof_names has duplicate entries: {self.dof_names}")
         if len(set(self.body_names)) != len(self.body_names):
             raise ValueError(f"ObjectConfig.body_names has duplicate entries: {self.body_names}")
+        validate_tag_table(self.joint_tags, self.dof_names, kind="joint")
+        validate_tag_table(self.body_tags, self.body_names, kind="body")
         if self.physics is not None and self.physics.mass is not None:
             raise ValueError(
                 "ObjectConfig.physics applies to every link of an object with joints and cannot carry mass; set link "

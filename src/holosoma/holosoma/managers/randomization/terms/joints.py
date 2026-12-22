@@ -1,9 +1,10 @@
 """Startup randomization of joint properties: damping, friction, armature and spring stiffness.
 
 Each term targets the robot (``target="robot"``) or an articulated object by name, and optionally a subset of its
-joints. One value is drawn per (environment, joint). MuJoCo writes the model field through ``randomize_field``;
-Isaac Sim writes the articulation's joint property. Friction follows each backend's convention, as
-:attr:`RobotConfig.dof_joint_friction` does: friction loss on MuJoCo, a dimensionless coefficient on Isaac Sim.
+joints, given by name or ``#tag``. One value is drawn per (environment, joint). MuJoCo writes the model field
+through ``randomize_field``; Isaac Sim writes the articulation's joint property. Friction follows each backend's
+convention, as :attr:`RobotConfig.dof_joint_friction` does: friction loss on MuJoCo, a dimensionless coefficient on
+Isaac Sim.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import torch
 from holosoma.managers.randomization.exceptions import RandomizerNotSupportedError
 from holosoma.managers.randomization.terms._shared import _ensure_env_ids_tensor
 from holosoma.simulator import mujoco_required_field
+from holosoma.utils.name_tags import expand_name_spec
 from holosoma.utils.sampler import DistributionLike, TermSampler
 from holosoma.utils.simulator_config import SimulatorType
 
@@ -48,10 +50,8 @@ def _randomize_joint_property(
         return
     simulator = env.simulator
     dof_names = simulator.articulation_dof_names(target)
-    names = dof_names if joints is None else list(joints)
-    unknown = sorted(set(names) - set(dof_names))
-    if unknown:
-        raise ValueError(f"Unknown joints {unknown} for {target!r}; its joints are {dof_names}")
+    config = simulator.robot_config if target == "robot" else simulator.scene_config.standalone_objects[target]
+    names = dof_names if joints is None else expand_name_spec(joints, config.joint_tags, dof_names, kind="joint")
     columns = [dof_names.index(name) for name in names]
     writer, by_joint = _PROPERTIES[field]
 
