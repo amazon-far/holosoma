@@ -22,8 +22,7 @@ from holosoma.config_types.light import DEFAULT_LIGHT_KEY, DefaultLightConfig, L
 from holosoma.config_types.mujoco import MujocoGeomPhysicsConfig as MujocoPhysicsConfig
 from holosoma.config_types.value_types import UnitQuaternionWXYZ
 from holosoma.utils.config_registry import UseRegistry
-from holosoma.utils.dof_properties import resolve_dof_properties
-from holosoma.utils.name_tags import expand_joint_value_map, validate_tag_table
+from holosoma.utils.dof_properties import expand_default_dof_positions, validate_articulation_names
 
 # Reject unknown fields on the physics configs so a typo'd or misplaced field (e.g. a damping
 # field that belongs on ``physx``) fails loud at construction instead of being ignored.
@@ -392,14 +391,7 @@ class ObjectConfig:
 
     def default_dof_positions(self) -> dict[str, float]:
         """Exact DOF names to default joint positions, in ``dof_names`` order; unspecified joints get zero."""
-        supplied = expand_joint_value_map(
-            self.default_joint_positions,
-            self.joint_tags,
-            self.dof_names,
-            what="ObjectConfig.default_joint_positions",
-            required=False,
-        )
-        return {name: supplied.get(name, 0.0) for name in self.dof_names}
+        return expand_default_dof_positions(self, self.default_joint_positions, label="ObjectConfig")
 
     @model_validator(mode="after")
     def validate_velocity_requires_free(self) -> ObjectConfig:
@@ -433,18 +425,12 @@ class ObjectConfig:
             if set_fields := sorted(name for name, value in joint_fields.items() if value):
                 raise ValueError(f"ObjectConfig sets {set_fields} without dof_names; a rigid object has no joints.")
             return self
-        if len(set(self.dof_names)) != len(self.dof_names):
-            raise ValueError(f"ObjectConfig.dof_names has duplicate entries: {self.dof_names}")
-        if len(set(self.body_names)) != len(self.body_names):
-            raise ValueError(f"ObjectConfig.body_names has duplicate entries: {self.body_names}")
-        validate_tag_table(self.joint_tags, self.dof_names, kind="joint")
-        validate_tag_table(self.body_tags, self.body_names, kind="body")
         if self.physics is not None and self.physics.mass is not None:
             raise ValueError(
                 "ObjectConfig.physics applies to every link of an object with joints and cannot carry mass; set link "
                 "masses in the asset or use density."
             )
-        resolve_dof_properties(self, label="ObjectConfig")
+        validate_articulation_names(self, label="ObjectConfig")
         return self
 
 

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import field
 from typing import ClassVar
 
@@ -9,8 +8,11 @@ from pydantic.dataclasses import dataclass
 
 from holosoma.config_types.scene import PhysicsConfig
 from holosoma.config_types.value_types import UnitQuaternionWXYZ
-from holosoma.utils.dof_properties import resolve_dof_properties
-from holosoma.utils.name_tags import expand_joint_value_map, validate_tag_table
+from holosoma.utils.dof_properties import (
+    expand_default_dof_positions,
+    require_unique_names,
+    validate_articulation_names,
+)
 
 # Reject undeclared configuration fields.
 _FORBID_EXTRA = ConfigDict(extra="forbid")
@@ -216,35 +218,17 @@ class RobotConfig:
         overlapping assignments and non-finite values are rejected (rad for hinges, m for slides).
         Use ``list(result.values())`` for a vector.
         """
-        supplied = expand_joint_value_map(
-            self.init_state.default_joint_positions,
-            self.joint_tags,
-            self.dof_names,
-            what="RobotConfig.init_state.default_joint_positions",
-            required=False,
-        )
-        return {name: supplied.get(name, 0.0) for name in self.dof_names}
+        return expand_default_dof_positions(self, self.init_state.default_joint_positions, label="RobotConfig")
 
     @model_validator(mode="after")
     def _validate_articulation(self) -> RobotConfig:
         """Cross-field consistency: every per-DOF table is indexed by ``dof_names``."""
-        _require_unique(self.dof_names, "dof_names")
         if not self.body_names:
             raise ValueError("RobotConfig.body_names must not be empty.")
-        _require_unique(self.body_names, "body_names")
-        _require_unique(list(self.bridge.controlled_dof_names), "bridge.controlled_dof_names")
+        validate_articulation_names(self, label="RobotConfig")
+        require_unique_names(self.bridge.controlled_dof_names, what="RobotConfig.bridge.controlled_dof_names")
         bridge_names = set(self.bridge.controlled_dof_names) | set(self.bridge.excluded_dof_names)
         unknown_bridge = sorted(bridge_names - set(self.dof_names))
         if unknown_bridge:
             raise ValueError(f"RobotConfig.bridge names {unknown_bridge} are not in dof_names.")
-
-        validate_tag_table(self.body_tags, self.body_names, kind="body")
-        validate_tag_table(self.joint_tags, self.dof_names, kind="joint")
-        resolve_dof_properties(self)
         return self
-
-
-def _require_unique(names: list[str], field_name: str) -> None:
-    duplicates = sorted(name for name, count in Counter(names).items() if count > 1)
-    if duplicates:
-        raise ValueError(f"RobotConfig.{field_name} has duplicate entries: {duplicates}")
