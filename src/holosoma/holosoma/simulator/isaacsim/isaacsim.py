@@ -118,6 +118,9 @@ class IsaacSim(BaseSimulator):
             self.sim: SimulationContext = SimulationContext(sim_config)
         else:
             raise RuntimeError("Simulation context already exists. Cannot create a new one.")
+        # The context applies Isaac Lab's rendering-mode preset over the Kit command line.
+        for path, value in self.simulator_config.isaacsim.carb_settings().items():
+            self.sim.set_setting(path, value)
 
         self.sim.set_camera_view([2.0, 0.0, 2.5], [-0.5, 0.0, 0.5])
 

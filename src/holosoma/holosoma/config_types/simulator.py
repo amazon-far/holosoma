@@ -101,7 +101,8 @@ class IsaacSimRenderConfig:
 
     kit_args: str = ""
     """Space-separated Kit/carb settings forwarded to AppLauncher — the way to set RTX/render options,
-    e.g. ``--/rtx/rendermode=PathTracing --/rtx/pathtracing/spp=32``."""
+    e.g. ``--/rtx/rendermode=PathTracing --/rtx/pathtracing/spp=32``. The ``--/<path>=<value>`` settings
+    are applied again once the simulation context exists, so they win over the rendering-mode preset."""
 
     def app_launcher_args(self) -> dict[str, Any]:
         """The audited subset of settings accepted by Isaac Lab's AppLauncher."""
@@ -111,6 +112,29 @@ class IsaacSimRenderConfig:
         if self.kit_args:
             launcher_args["kit_args"] = self.kit_args
         return launcher_args
+
+    def carb_settings(self) -> dict[str, bool | int | float | str]:
+        """The ``--/<path>=<value>`` settings in ``kit_args``, by carb path, with values parsed as Kit parses them."""
+        settings: dict[str, bool | int | float | str] = {}
+        for arg in self.kit_args.split():
+            if not arg.startswith("--/") or "=" not in arg:
+                continue
+            path, value = arg[2:].split("=", 1)
+            settings[path] = _parse_carb_value(value)
+        return settings
+
+
+def _parse_carb_value(value: str) -> bool | int | float | str:
+    if value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    try:
+        return int(value)
+    except ValueError:
+        pass
+    try:
+        return float(value)
+    except ValueError:
+        return value
 
 
 @dataclass(frozen=True)
