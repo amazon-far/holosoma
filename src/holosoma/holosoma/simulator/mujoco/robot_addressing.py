@@ -12,7 +12,6 @@ from loguru import logger
 from holosoma.utils.robot_properties import DofPropertySource, resolve_dof_properties
 
 if TYPE_CHECKING:
-    from holosoma.config_types.robot import RobotConfig
     from holosoma.config_types.simulator import JointDriveCfg
     from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta, MujocoSceneManager
 
@@ -402,18 +401,23 @@ def apply_dof_properties_from_config(
 
 
 def read_dof_limits(
-    model: mujoco.MjModel, meta: ActorSpecMeta, robot_config: RobotConfig
+    model: mujoco.MjModel,
+    meta: ActorSpecMeta,
+    config: DofPropertySource,
+    *,
+    label: str = "RobotConfig",
+    defaults_field: str = "init_state.default_joint_positions",
 ) -> tuple[list[list[float]], list[float], list[float]]:
     """Return canonical position, velocity, and effective motor/joint effort limits.
 
     Unbounded limits are infinite. MuJoCo reports configured velocity limits without enforcing them.
     Other drives' individual limits are excluded.
     """
-    overrides = resolve_dof_properties(robot_config)
-    dof_names = robot_config.dof_names
+    overrides = resolve_dof_properties(config, label=label, defaults_field=defaults_field)
+    dof_names = config.dof_names
     if not dof_names:
         return [], [], []
-    clean_to_prefixed = build_joint_name_map(meta, robot_config)
+    clean_to_prefixed = build_joint_name_map(meta, config)
     inf = float("inf")
     joint_ids = _dof_joint_ids(model, dof_names, clean_to_prefixed)
     position = [

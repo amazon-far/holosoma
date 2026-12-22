@@ -340,9 +340,9 @@ def build_object_articulation_cfg(
         },
     )
     actuators = {
-        # Uncapped, so an asset drive limit (a URDF effort of 0) cannot clip the spring.
+        # Uncapped, so an asset drive limit (a URDF effort of 0) cannot clip the spring or applied torques.
         f"dofs_{index}": ImplicitActuatorCfg(
-            joint_names_expr=[re.escape(dof) for dof in dofs], effort_limit_sim=1.0e9, **parameters
+            joint_names_expr=[re.escape(dof) for dof in dofs], effort_limit_sim=float("inf"), **parameters
         )
         for index, (dofs, parameters) in enumerate(groups)
     }

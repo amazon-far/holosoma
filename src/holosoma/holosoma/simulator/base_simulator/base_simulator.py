@@ -4,7 +4,7 @@ import dataclasses
 import warnings
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
@@ -32,6 +32,26 @@ if TYPE_CHECKING:
     from holosoma.simulator.shared.simulator_bridge import SimulatorBridge
     from holosoma.simulator.shared.video_recorder import VideoRecorderInterface
     from holosoma.simulator.shared.virtual_gantry import VirtualGantry
+
+
+RIGID_BODY_STATE_FIELDS = ("rigid_body_pos_w", "rigid_body_quat_w", "rigid_body_lin_vel_w", "rigid_body_ang_vel_w")
+"""The per-link state fields, for the robot and (suffixed ``/<object>``) each articulated object."""
+
+
+def _dof_state_by_names(
+    names: Sequence[str] | None,
+    dof_names: Sequence[str],
+    owner: str,
+    dof_pos: torch.Tensor,
+    dof_vel: torch.Tensor,
+    env_ids: EnvIds | None,
+) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
+    """``{joint: (position, velocity)}`` of ``owner``'s named DOFs (all by default) from its state tensors."""
+    names = list(dof_names) if names is None else list(names)
+    cols = _dof_indices(names, dof_names, owner)
+    rows = slice(None) if env_ids is None else env_ids
+    positions, velocities = dof_pos[rows][:, cols], dof_vel[rows][:, cols]
+    return {name: (positions[:, i], velocities[:, i]) for i, name in enumerate(names)}
 
 
 def _dof_indices(names: Sequence[str], dof_names: Sequence[str], owner: str) -> list[int]:
@@ -473,6 +493,21 @@ class BaseSimulator:
         """Joint names of each articulated object, in the column order of its joint state."""
         return {name: list(obj.dof_names) for name, obj in self.scene_config.articulated_objects.items()}
 
+    @property
+    def object_body_names(self) -> dict[str, list[str]]:
+        """Served links of each articulated object, in the column order of its link state."""
+        return {name: list(obj.body_names) for name, obj in self.scene_config.articulated_objects.items()}
+
+    def object_rigid_body_states(self, name: str) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """World position, xyzw orientation, linear and angular velocity of articulated object ``name``'s served links.
+
+        Each is ``[num_envs, len(body_names), k]``, as the robot's ``rigid_body_*_w``; state ``rigid_body_*_w/<name>``.
+        """
+        return cast(
+            "tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]",
+            tuple(self.state.get(f"{field}/{name}") for field in RIGID_BODY_STATE_FIELDS),
+        )
+
     def object_dof_pos(self, name: str) -> torch.Tensor:
         """Joint positions of articulated object ``name``, ``[num_envs, n]``: writable ``object_dof_pos/<name>``."""
         return self.state.get(f"object_dof_pos/{name}")
@@ -641,11 +676,7 @@ class BaseSimulator:
             names: DOFs to read; ``None`` => all, in ``dof_names`` order.
             env_ids: Environments to read; ``None`` => all.
         """
-        names = list(self.dof_names) if names is None else list(names)
-        cols = self.dof_indices(names)
-        rows = slice(None) if env_ids is None else env_ids
-        positions, velocities = self.dof_pos[rows][:, cols], self.dof_vel[rows][:, cols]
-        return {name: (positions[:, i], velocities[:, i]) for i, name in enumerate(names)}
+        return _dof_state_by_names(names, self.dof_names, "the robot", self.dof_pos, self.dof_vel, env_ids)
 
     def set_dof_state_by_names(
         self,
@@ -660,10 +691,73 @@ class BaseSimulator:
             positions: ``{joint_name: value}``; each value a scalar or a ``[len(env_ids)]`` tensor.
             velocities: Same form as ``positions``; ``None`` leaves velocities unchanged.
         """
+        self._set_dof_state_by_names(
+            self.dof_names, "the robot", self.dof_pos, self.dof_vel, env_ids, positions, velocities
+        )
+
+    def get_object_dof_state_by_names(
+        self, name: str, names: Sequence[str] | None = None, env_ids: EnvIds | None = None
+    ) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
+        """Articulated object ``name``'s :meth:`get_dof_state_by_names`."""
+        return _dof_state_by_names(
+            names,
+            self.object_dof_names[name],
+            f"articulated object {name!r}",
+            self.object_dof_pos(name),
+            self.object_dof_vel(name),
+            env_ids,
+        )
+
+    def set_object_dof_state_by_names(
+        self,
+        name: str,
+        env_ids: EnvIds | None,
+        positions: Mapping[str, float | torch.Tensor],
+        velocities: Mapping[str, float | torch.Tensor] | None = None,
+    ) -> None:
+        """Articulated object ``name``'s :meth:`set_dof_state_by_names`."""
+        self._set_dof_state_by_names(
+            self.object_dof_names[name],
+            f"articulated object {name!r}",
+            self.object_dof_pos(name),
+            self.object_dof_vel(name),
+            env_ids,
+            positions,
+            velocities,
+        )
+
+    def articulation_dof_names(self, target: str) -> list[str]:
+        """DOF names of ``target``: ``"robot"`` or an articulated object's name."""
+        if target == "robot":
+            return list(self.dof_names)
+        if target not in self.scene_config.articulated_objects:
+            raise ValueError(
+                f"Unknown articulation {target!r}; expected 'robot' or one of {list(self.object_dof_names)}"
+            )
+        return self.object_dof_names[target]
+
+    def get_object_dof_limits_properties(self, name: str) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Articulated object ``name``'s :meth:`get_dof_limits_properties`, in its ``dof_names`` order."""
+        raise NotImplementedError("The 'get_object_dof_limits_properties' method must be implemented in subclasses.")
+
+    def get_object_dof_forces(self, name: str, env_id: int | None = 0) -> torch.Tensor:
+        """Articulated object ``name``'s :meth:`get_dof_forces`: the torques :meth:`apply_object_torques` applies."""
+        raise NotImplementedError("The 'get_object_dof_forces' method must be implemented in subclasses.")
+
+    def _set_dof_state_by_names(
+        self,
+        dof_names: Sequence[str],
+        owner: str,
+        dof_pos: torch.Tensor,
+        dof_vel: torch.Tensor,
+        env_ids: EnvIds | None,
+        positions: Mapping[str, float | torch.Tensor],
+        velocities: Mapping[str, float | torch.Tensor] | None,
+    ) -> None:
         if env_ids is None:
             env_ids = torch.arange(self.num_envs, device=self.sim_device)
-        for target, values in ((self.dof_pos, positions), (self.dof_vel, velocities or {})):
-            for col, value in zip(self.dof_indices(list(values)), values.values(), strict=True):
+        for target, values in ((dof_pos, positions), (dof_vel, velocities or {})):
+            for col, value in zip(_dof_indices(list(values), dof_names, owner), values.values(), strict=True):
                 target[env_ids, col] = torch.as_tensor(value, dtype=target.dtype, device=target.device)
         self.forward_kinematics()
 

@@ -24,6 +24,7 @@ from holosoma.managers.randomization.exceptions import RandomizerNotSupportedErr
 from holosoma.managers.randomization.terms._shared import (
     _MATERIAL_NUM_BUCKETS,
     _ensure_env_ids_tensor,
+    draw_dof_state,
 )
 from holosoma.simulator import mujoco_required_field
 from holosoma.simulator.shared.field_decorators import MUJOCO_FIELD_ATTR
@@ -794,3 +795,42 @@ def jitter_object_pose_on_reset(
         states[:, 3:7] = quat_mul(yaw_quat, base[:, 3:7].clone(), w_last=True)
 
     env.simulator.set_actor_states(names, idx, states)
+
+
+def randomize_object_dof_state(
+    env: Any,
+    env_ids: Sequence[int] | torch.Tensor | None,
+    *,
+    sampler: TermSampler,
+    joint_pos_scale_range: DistributionLike,
+    joint_pos_bias_range: DistributionLike,
+    joint_vel_range: DistributionLike,
+    randomize_dof_pos_bias: bool = False,
+    object_names: Sequence[str] | None = None,
+    **_: Any,
+) -> None:
+    """Randomize articulated objects' joint positions and velocities, as ``randomize_dof_state`` does the robot's.
+
+    Positions are each object's default joint positions scaled and offset by the draws. Targets every articulated
+    object by default; each draws independently.
+    """
+    idx = _ensure_env_ids_tensor(env, env_ids)
+    if idx.numel() == 0:
+        return
+    simulator = env.simulator
+    articulated = list(simulator.scene_config.articulated_objects)
+    for name in articulated if object_names is None else object_names:
+        obj = simulator.scene_config.articulated_objects[name]
+        defaults = torch.tensor(list(obj.default_dof_positions().values()), device=env.device).expand(len(idx), -1)
+        positions, velocities = draw_dof_state(
+            sampler,
+            idx,
+            defaults,
+            joint_pos_scale_range=joint_pos_scale_range,
+            joint_pos_bias_range=joint_pos_bias_range,
+            joint_vel_range=joint_vel_range,
+            randomize_dof_pos_bias=randomize_dof_pos_bias,
+            key=(articulated.index(name),),
+        )
+        simulator.object_dof_pos(name)[idx] = positions
+        simulator.object_dof_vel(name)[idx] = velocities

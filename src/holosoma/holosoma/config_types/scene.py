@@ -370,6 +370,10 @@ class ArticulatedObjectConfig(SceneObjectConfig):
     """Every non-fixed joint of the asset, each a named hinge/revolute or slide/prismatic joint. This order
     is the column order of the joint state on every backend. Required."""
 
+    body_names: list[str] = field(default_factory=list)
+    """Links whose world poses and velocities are served as ``rigid_body_*_w/<name>``, in this order, as
+    :attr:`RobotConfig.body_names` are for the robot. Defaults to none."""
+
     default_joint_positions: dict[str, float] = field(default_factory=dict)
     """Joint positions at spawn and reset (rad for hinges, m for slides) by exact ``dof_names`` entry.
     Unspecified joints start at zero. Also the rest position of every joint's spring, configured or authored."""
@@ -418,6 +422,8 @@ class ArticulatedObjectConfig(SceneObjectConfig):
             raise ValueError("ArticulatedObjectConfig.dof_names must not be empty; use a RigidObjectConfig.")
         if len(set(self.dof_names)) != len(self.dof_names):
             raise ValueError(f"ArticulatedObjectConfig.dof_names has duplicate entries: {self.dof_names}")
+        if len(set(self.body_names)) != len(self.body_names):
+            raise ValueError(f"ArticulatedObjectConfig.body_names has duplicate entries: {self.body_names}")
         if self.physics is not None and self.physics.mass is not None:
             raise ValueError(
                 "ArticulatedObjectConfig.physics applies to every link and cannot carry mass; set link masses in "

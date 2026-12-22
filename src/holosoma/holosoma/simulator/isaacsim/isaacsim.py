@@ -40,7 +40,7 @@ from holosoma.config_types.scene import ArticulatedObjectConfig, PhysicsConfig, 
 from holosoma.config_types.simulator import SimulatorInitConfig
 from holosoma.managers.terrain import TerrainManager
 from holosoma.simulator.shared.root_states import robot_rows
-from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
+from holosoma.simulator.base_simulator.base_simulator import RIGID_BODY_STATE_FIELDS, BaseSimulator
 from holosoma.hooks import HookRegistry, Phase
 from holosoma.simulator.isaacsim.event_cfg import EventCfg
 from holosoma.simulator.isaacsim.events import randomize_body_com, randomize_rigid_body_inertia
@@ -99,6 +99,44 @@ def _write_position_limits(
             pos_limits.unsqueeze(0).expand(num_envs, -1, -1), joint_ids=joint_ids
         )
     return pos_limits
+
+
+def _joint_limits(
+    articulation: Articulation, joint_ids: list[int], pos_limits: torch.Tensor, device: str
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """``(pos_limits [n, 2], vel_limits [n], effort_limits [n])`` of ``articulation``'s ``joint_ids``.
+
+    Velocity and effort limits are its actuators'; explicit actuators clip at their own effort_limit, independently
+    of effort_limit_sim. Joints no actuator covers are unlimited.
+    """
+    vel_limits = torch.full((articulation.num_joints,), float("inf"), device=pos_limits.device)
+    effort_limits = torch.full_like(vel_limits, float("inf"))
+    for actuator in articulation.actuators.values():
+        joint_indices = actuator.joint_indices
+        vel_limits[joint_indices] = actuator.velocity_limit[0]
+        effort_limits[joint_indices] = actuator.effort_limit[0]
+    return (
+        pos_limits.to(device=device, dtype=torch.float),
+        vel_limits[joint_ids].to(device=device, dtype=torch.float),
+        effort_limits[joint_ids].to(device=device, dtype=torch.float),
+    )
+
+
+def _joint_columns(values: torch.Tensor, joint_ids: list[int], env_id: int | None) -> torch.Tensor:
+    """``values``' ``joint_ids`` columns, ``[n]`` for ``env_id`` or ``[num_envs, n]`` for ``None``."""
+    return values[:, joint_ids] if env_id is None else values[env_id, joint_ids]
+
+
+def _link_state_sources(data: Any) -> tuple[Callable[[], torch.Tensor], ...]:
+    """Readers of an articulation's link world pose and velocity, in :data:`RIGID_BODY_STATE_FIELDS` order."""
+    return (
+        lambda: data.body_pos_w,
+        # Isaac Lab stores wxyz; holosoma uses xyzw.
+        lambda: data.body_quat_w.roll(-1, dims=-1),
+        # Link-frame linear velocity, to match rigid_body_pos_w: body_lin_vel_w is the COM velocity.
+        lambda: data.body_link_lin_vel_w,
+        lambda: data.body_ang_vel_w,
+    )
 
 
 def _set_effort_targets(
@@ -549,11 +587,16 @@ class IsaacSim(BaseSimulator):
 
         configure_robot_names(self, list(self._robot.joint_names), list(self._robot.body_names))
         self._object_joint_ids: dict[str, list[int]] = {}
+        self._object_body_ids: dict[str, list[int]] = {}
+        self._object_dof_limit_properties: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
         for name, obj in self.scene_config.articulated_objects.items():
             articulation = self.articulated_objects[name]
             validate_asset_names(obj.dof_names, list(articulation.joint_names), kind="joint", require_all=True)
             joint_names = list(articulation.joint_names)
             self._object_joint_ids[name] = [joint_names.index(dof) for dof in obj.dof_names]
+            validate_asset_names(obj.body_names, list(articulation.body_names), kind="body")
+            body_names = list(articulation.body_names)
+            self._object_body_ids[name] = [body_names.index(body) for body in obj.body_names]
 
         self._contact_to_robot_body_ids = torch.tensor(
             [self.contact_sensor.body_names.index(self.body_name_map[body_name]) for body_name in self.body_names],
@@ -603,28 +646,26 @@ class IsaacSim(BaseSimulator):
         pos_limits = _write_position_limits(
             self._robot, self.dof_ids, robot_config.dof_names, overrides.position, self.num_envs
         )
-
-        # Explicit actuators clip at their own effort_limit, independently of effort_limit_sim.
-        vel_limits = torch.full((self._robot.num_joints,), float("inf"), device=pos_limits.device)
-        effort_limits = torch.full_like(vel_limits, float("inf"))
-        for actuator in self._robot.actuators.values():
-            joint_indices = actuator.joint_indices
-            vel_limits[joint_indices] = actuator.velocity_limit[0]
-            effort_limits[joint_indices] = actuator.effort_limit[0]
-
-        self.dof_pos_limits = pos_limits.to(device=device, dtype=torch.float)
-        self.dof_vel_limits = vel_limits[self.dof_ids].to(device=device, dtype=torch.float)
-        self.torque_limits = effort_limits[self.dof_ids].to(device=device, dtype=torch.float)
-        self._dof_limit_properties = self.dof_pos_limits, self.dof_vel_limits, self.torque_limits
+        self._dof_limit_properties = _joint_limits(self._robot, self.dof_ids, pos_limits, device)
+        self.dof_pos_limits, self.dof_vel_limits, self.torque_limits = self._dof_limit_properties
 
     def _initialize_object_joints(self) -> None:
-        """Start each articulated object's joints and drive targets at the defaults."""
+        """Cache each articulated object's joint limits and start its joints and drive targets at the defaults."""
         for name, obj in self.scene_config.articulated_objects.items():
             articulation, joint_ids = self.articulated_objects[name], self._object_joint_ids[name]
+            # Configured limits are authored before initialization (_author_joint_limits); this reads them back.
+            pos_limits = _write_position_limits(articulation, joint_ids, obj.dof_names, {}, self.num_envs)
+            self._object_dof_limit_properties[name] = _joint_limits(
+                articulation, joint_ids, pos_limits, self.sim_device
+            )
             defaults = torch.tensor(list(obj.default_dof_positions().values()), device=self.sim_device)
             defaults = defaults.expand(self.num_envs, -1)
             articulation.write_joint_state_to_sim(defaults, torch.zeros_like(defaults), joint_ids=joint_ids)
             articulation.set_joint_position_target(defaults, joint_ids=joint_ids)
+
+    def get_object_dof_limits_properties(self, name: str) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """See base class; cached at environment creation like the robot's."""
+        return self._object_dof_limit_properties[name]
 
     def find_rigid_body_indice(self, body_name: str) -> int:
         """Return the canonical body-observation index; raise ``ValueError`` for an unknown name."""
@@ -881,16 +922,13 @@ class IsaacSim(BaseSimulator):
                     stales=(DERIVED,),
                 )
         self.state.register("contact_forces", self._robot_contact_forces, stale_with=(DERIVED,), stales=())
-        body_sources = {
-            "rigid_body_pos_w": lambda: data.body_pos_w,
-            # Isaac Lab stores wxyz; holosoma uses xyzw.
-            "rigid_body_quat_w": lambda: data.body_quat_w.roll(-1, dims=-1),
-            # Link-frame linear velocity, to match rigid_body_pos_w: body_lin_vel_w is the COM velocity.
-            "rigid_body_lin_vel_w": lambda: data.body_link_lin_vel_w,
-            "rigid_body_ang_vel_w": lambda: data.body_ang_vel_w,
-        }
-        for name, source in body_sources.items():
-            self.state.register(name, Columns(source, self.body_ids), stale_with=(DERIVED,), stales=())
+        link_groups = [("", data, self.body_ids)]
+        link_groups += [
+            (f"/{name}", self.articulated_objects[name].data, ids) for name, ids in self._object_body_ids.items()
+        ]
+        for suffix, link_data, ids in link_groups:
+            for field, source in zip(RIGID_BODY_STATE_FIELDS, _link_state_sources(link_data), strict=True):
+                self.state.register(f"{field}{suffix}", Columns(source, ids), stale_with=(DERIVED,), stales=())
 
     def _robot_contact_forces(self) -> torch.Tensor:
         """Return legacy contact forces in canonical robot body order."""
@@ -1191,10 +1229,24 @@ class IsaacSim(BaseSimulator):
             return torch.zeros(shape, device=self.sim_device)
 
         # Get applied torques which represent the forces being applied to joints
-        if env_id is None:
-            return self._robot.data.applied_torque[:, self.dof_ids]
-        applied_torques = self._robot.data.applied_torque[env_id, self.dof_ids]
-        return applied_torques
+        return _joint_columns(self._robot.data.applied_torque, self.dof_ids, env_id)
+
+    def joint_handle(self, target: str) -> tuple[Articulation, list[int]]:
+        """``(articulation, joint ids)`` of ``target``'s DOFs, in its DOF order.
+
+        ``target`` is ``"robot"`` or an articulated object's name.
+        """
+        if target == "robot":
+            return self._robot, list(self.dof_ids)
+        self.articulation_dof_names(target)  # validates the name
+        return self.articulated_objects[target], self._object_joint_ids[target]
+
+    def get_object_dof_forces(self, name: str, env_id: int | None = 0) -> torch.Tensor:
+        """See base class. The effort targets: an object's applied torque would also hold its drives' spring and
+        damping, which MuJoCo's motor forces exclude."""
+        return _joint_columns(
+            self.articulated_objects[name].data.joint_effort_target, self._object_joint_ids[name], env_id
+        )
 
     def write_state_updates(self) -> None:
         """See base class.

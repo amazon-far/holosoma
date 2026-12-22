@@ -15,6 +15,7 @@ from holosoma.managers.randomization.exceptions import RandomizerNotSupportedErr
 from holosoma.managers.randomization.terms._shared import (
     _MATERIAL_NUM_BUCKETS,
     _ensure_env_ids_tensor,
+    draw_dof_state,
 )
 from holosoma.simulator import mujoco_required_field
 from holosoma.simulator.shared.field_decorators import MUJOCO_FIELD_ATTR
@@ -586,16 +587,17 @@ def randomize_dof_state(
     if idx.numel() == 0:
         return
 
-    n_dof = env.num_dof
-    dof_ids = torch.arange(n_dof)[None, :]  # [1, n_dof] -> [n_env, n_dof]; ints 0/1/2 = streams
-    scale_factor = sampler.draw(joint_pos_scale_range, env_ids=idx, coords=(0, dof_ids), device=env.device)
-    if randomize_dof_pos_bias:
-        bias_offset = sampler.draw(joint_pos_bias_range, env_ids=idx, coords=(1, dof_ids), device=env.device)
-    else:
-        bias_offset = torch.zeros((idx.shape[0], n_dof), device=env.device)
-
-    env.simulator.dof_pos[idx] = env.default_dof_pos[idx] * scale_factor + bias_offset
-    env.simulator.dof_vel[idx] = sampler.draw(joint_vel_range, env_ids=idx, coords=(2, dof_ids), device=env.device)
+    positions, velocities = draw_dof_state(
+        sampler,
+        idx,
+        env.default_dof_pos[idx],
+        joint_pos_scale_range=joint_pos_scale_range,
+        joint_pos_bias_range=joint_pos_bias_range,
+        joint_vel_range=joint_vel_range,
+        randomize_dof_pos_bias=randomize_dof_pos_bias,
+    )
+    env.simulator.dof_pos[idx] = positions
+    env.simulator.dof_vel[idx] = velocities
 
 
 def _resolve_one_body(env: Any, spec: str, *, what: str) -> str:

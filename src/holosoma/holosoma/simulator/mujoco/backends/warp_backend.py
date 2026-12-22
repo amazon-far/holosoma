@@ -320,8 +320,9 @@ class WarpBackend(IMujocoBackend):
         #
         # The list = body_pos/body_quat (set_static_body_world_pose) PLUS every field a
         # @mujoco_required_field randomization term writes (geom_friction / body_mass / body_inertia
-        # / body_ipos). prepare_manager_fields() runs AFTER prepare_sim()/capture in the managed
-        # flow, so a DR field expanded only there would be orphaned from the captured graph; pinning
+        # / body_ipos / joint dof_* and jnt_stiffness). prepare_manager_fields() runs AFTER
+        # prepare_sim()/capture in the managed flow, so a DR field expanded only there would be
+        # orphaned from the captured graph; pinning
         # the full set here keeps runtime randomization affecting the live simulation on Warp.
         if self.num_envs > 1:
             from .randomization import expand_model_fields
@@ -336,6 +337,9 @@ class WarpBackend(IMujocoBackend):
                 "body_inertia",
                 "body_ipos",
                 "dof_damping",  # mass/inertia/com/damping DR
+                "dof_frictionloss",
+                "dof_armature",
+                "jnt_stiffness",  # joint friction/armature/stiffness DR
                 # cam_pos so a world-mount camera (worldbody child, cam_bodyid==0) can be placed at
                 # each env's origin. The camlight kernel (inside the captured step graph) reads
                 # cam_pos per world to compute cam_xpos, so it MUST be expanded before capture;

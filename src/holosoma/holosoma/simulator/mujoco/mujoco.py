@@ -7,7 +7,7 @@ implementations for terrain rendering, contact detection, and physics simulation
 from __future__ import annotations
 
 from collections.abc import Sequence
-from functools import cached_property
+from functools import cached_property, partial
 from typing import Any, cast
 
 import mujoco
@@ -20,7 +20,7 @@ from holosoma.config_types.sensor import CameraSensorConfig, LidarSensorConfig
 from holosoma.config_types.simulator import MujocoBackend
 from holosoma.hooks import HookRegistry, Phase
 from holosoma.managers.terrain.manager import TerrainManager
-from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
+from holosoma.simulator.base_simulator.base_simulator import RIGID_BODY_STATE_FIELDS, BaseSimulator
 from holosoma.simulator.base_simulator.state import DERIVED, STATE, Columns
 from holosoma.simulator.mujoco import light_setup
 from holosoma.simulator.mujoco.backends import WARP_AVAILABLE, ClassicBackend, IMujocoBackend, WarpBackend
@@ -42,7 +42,7 @@ from holosoma.simulator.mujoco.robot_addressing import (
     validate_dof_actuators,
     validate_dof_addressing,
 )
-from holosoma.simulator.mujoco.scene_manager import MujocoSceneManager
+from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta, MujocoSceneManager
 from holosoma.simulator.mujoco.sensor_setup import create_sensors, initialize_camera_mounts, render_sensors
 from holosoma.simulator.mujoco.video_recorder import MuJoCoVideoRecorder
 from holosoma.simulator.mujoco.viewer_input import ViewerInputController
@@ -55,9 +55,13 @@ from holosoma.simulator.shared.scene_types import EnvOriginsScene
 from holosoma.simulator.shared.virtual_gantry import create_virtual_gantry
 from holosoma.simulator.types import ActorIndices, ActorNames, ActorPoses, ActorStates, EnvIds
 from holosoma.utils.adapters import mujoco_draw_adapter
-from holosoma.utils.robot_names import configure_robot_names
-from holosoma.utils.robot_properties import check_defaults_within_limits
+from holosoma.utils.robot_names import configure_robot_names, validate_asset_names
+from holosoma.utils.robot_properties import DofPropertySource, check_defaults_within_limits
 from holosoma.utils.rotations import quat_rotate, quat_rotate_inverse
+
+
+def _constant(value: Any) -> Any:
+    return value
 
 
 class MuJoCo(BaseSimulator):
@@ -435,7 +439,10 @@ class MuJoCo(BaseSimulator):
         # full-model physics tensors.
         self.body_ids = resolve_robot_body_ids(self.root_model, self.body_names, self.clean_to_prefixed_names)
         self._body_ids_t = torch.tensor(self.body_ids, dtype=torch.long, device=self.sim_device)
-        self.backend.configure_rigid_body_refresh(self.body_ids)
+        # One extraction serves the robot's links and then each articulated object's, in that order.
+        self.backend.configure_rigid_body_refresh(
+            [*self.body_ids, *(i for ids in self.object_body_ids.values() for i in ids)]
+        )
 
         logger.info(f"Total joints: {self.root_model.njnt}, Robot DOFs: {self.num_dof}")
         logger.info(f"DOF names: {self.dof_names}")
@@ -515,6 +522,9 @@ class MuJoCo(BaseSimulator):
         assert self.root_model
         self.object_dof_addrs: dict[str, tuple[list[int], list[int]]] = {}
         self._object_actuator_ids: dict[str, tuple[list[int], torch.Tensor]] = {}
+        self.object_body_ids: dict[str, list[int]] = {}
+        self._object_model_joint_ids: dict[str, list[int]] = {}
+        self._object_dof_limit_properties: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
         for name, obj in self.scene_config.articulated_objects.items():
             meta = self.scene_manager.articulated_object_meta[name]
             qpos_addrs, qvel_addrs = resolve_dof_addresses(
@@ -543,9 +553,14 @@ class MuJoCo(BaseSimulator):
                 label=f"articulated_objects[{name!r}]",
                 defaults_field="default_joint_positions",
             )
+            self._object_model_joint_ids[name] = joint_ids
             # Every joint's spring, configured or authored, rests at the default position, as Isaac Sim's drives do.
             self.root_model.qpos_spring[qpos_addrs] = list(defaults.values())
             self.object_dof_addrs[name] = (qpos_addrs, qvel_addrs)
+            validate_asset_names(obj.body_names, meta.body_names, kind="body")
+            self.object_body_ids[name] = resolve_robot_body_ids(
+                self.root_model, obj.body_names, build_name_maps(meta)[0]
+            )
             actuator_ids = validate_dof_actuators(self.root_model, meta, obj.dof_names, build_joint_name_map(meta, obj))
             self._object_actuator_ids[name] = (
                 actuator_ids,
@@ -949,12 +964,23 @@ class MuJoCo(BaseSimulator):
             stales=(DERIVED,),
         )
 
-        body_names = ("rigid_body_pos_w", "rigid_body_quat_w", "rigid_body_lin_vel_w", "rigid_body_ang_vel_w")
-        if b == 0:
-            empty = tuple(torch.zeros(n, 0, width, device=device) for width in (3, 4, 3, 3))
-            state.register(body_names, lambda: empty, stale_with=(DERIVED,), stales=())
-        else:
-            state.register(body_names, self.backend.refresh_rigid_body_states, stale_with=(DERIVED,), stales=())
+        link_groups: list[tuple[tuple[str, ...], int, int]] = [(RIGID_BODY_STATE_FIELDS, 0, b)]
+        offset = b
+        for obj_name, obj_body_ids in self.object_body_ids.items():
+            link_groups.append(
+                (tuple(f"{field}/{obj_name}" for field in RIGID_BODY_STATE_FIELDS), offset, len(obj_body_ids))
+            )
+            offset += len(obj_body_ids)
+        for names, start, count in link_groups:
+            if count == 0:
+                empty = tuple(torch.zeros(n, 0, width, device=device) for width in (3, 4, 3, 3))
+                state.register(names, partial(_constant, empty), stale_with=(DERIVED,), stales=())
+                continue
+
+            def read_links(start: int = start, count: int = count) -> tuple[torch.Tensor, ...]:
+                return tuple(tensor[:, start : start + count] for tensor in self.backend.refresh_rigid_body_states())
+
+            state.register(names, read_links, stale_with=(DERIVED,), stales=())
 
     def apply_torques_at_dof(self, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
         """Write efforts in canonical DOF order, or in ``dof_indices`` order for a subset.
@@ -1423,11 +1449,31 @@ class MuJoCo(BaseSimulator):
         """
         meta = self.scene_manager.robot_spec_meta
         assert meta is not None, "robot_spec_meta must be captured in scene_manager.add_robot"
-        position, velocity, effort = read_dof_limits(self.root_model, meta, self.robot_config)
-        self.dof_pos_limits = torch.tensor(position, dtype=torch.float, device=self.sim_device).reshape(-1, 2)
-        self.dof_vel_limits = torch.tensor(velocity, dtype=torch.float, device=self.sim_device)
-        self.torque_limits = torch.tensor(effort, dtype=torch.float, device=self.sim_device)
+        self.dof_pos_limits, self.dof_vel_limits, self.torque_limits = self._read_dof_limits(meta, self.robot_config)
         return self.dof_pos_limits, self.dof_vel_limits, self.torque_limits
+
+    def get_object_dof_limits_properties(self, name: str) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """See base class; cached like the robot's."""
+        if name not in self._object_dof_limit_properties:
+            self._object_dof_limit_properties[name] = self._read_dof_limits(
+                self.scene_manager.articulated_object_meta[name],
+                self.scene_config.articulated_objects[name],
+                label=f"articulated_objects[{name!r}]",
+                defaults_field="default_joint_positions",
+            )
+        return self._object_dof_limit_properties[name]
+
+    def _read_dof_limits(
+        self, meta: ActorSpecMeta, config: DofPropertySource, **labels: str
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """``config``'s ``(pos_limits [n, 2], vel_limits [n], effort_limits [n])`` as the compiled model has them."""
+        assert self.root_model
+        position, velocity, effort = read_dof_limits(self.root_model, meta, config, **labels)
+        return (
+            torch.tensor(position, dtype=torch.float, device=self.sim_device).reshape(-1, 2),
+            torch.tensor(velocity, dtype=torch.float, device=self.sim_device),
+            torch.tensor(effort, dtype=torch.float, device=self.sim_device),
+        )
 
     def find_rigid_body_indice(self, body_name: str) -> int:
         """Return the canonical body-observation index; raise ``RuntimeError`` for an unknown name."""
@@ -1519,20 +1565,45 @@ class MuJoCo(BaseSimulator):
         Classic supports only ``env_id=0`` and raises ``RuntimeError`` otherwise.
         Warp raises ``IndexError`` for an environment outside ``[0, num_envs)``.
         """
+        return self._actuator_forces(self._dof_actuator_ids, self._dof_actuator_ids_t, env_id)
+
+    def joint_model_ids(self, target: str) -> tuple[list[int], list[int]]:
+        """``(joint ids, dof addresses)`` of ``target``'s DOFs in the compiled model, in its DOF order.
+
+        ``target`` is ``"robot"`` or an articulated object's name; each DOF is a one-address hinge or slide.
+        """
+        if target == "robot":
+            assert self.root_model
+            joint_ids = [
+                mujoco.mj_name2id(self.root_model, mujoco.mjtObj.mjOBJ_JOINT, self.joint_name_map[dof])
+                for dof in self.dof_names
+            ]
+            return joint_ids, list(self.dof_qvel_addrs)
+        self.articulation_dof_names(target)  # validates the name
+        return self._object_model_joint_ids[target], self.object_dof_addrs[target][1]
+
+    def get_object_dof_forces(self, name: str, env_id: int | None = 0) -> torch.Tensor:
+        """See base class. The object's joint motors' efforts, as :meth:`get_dof_forces` reads the robot's."""
+        return self._actuator_forces(*self._object_actuator_ids[name], env_id)
+
+    def _actuator_forces(
+        self, actuator_ids: list[int], actuator_ids_t: torch.Tensor, env_id: int | None
+    ) -> torch.Tensor:
+        """float32 ``actuator_force`` of ``actuator_ids``, ``[n]`` for ``env_id`` or ``[num_envs, n]`` for ``None``."""
         if env_id is None:
             if isinstance(self.backend, WarpBackend):
-                return self.backend.actuator_force_t[:, self._dof_actuator_ids_t].float()
-            return self.get_dof_forces(0)[None, :]
+                return self.backend.actuator_force_t[:, actuator_ids_t].float()
+            return self._actuator_forces(actuator_ids, actuator_ids_t, 0)[None, :]
         if isinstance(self.backend, WarpBackend):
             if not 0 <= env_id < self.num_envs:
                 raise IndexError(f"Environment {env_id} is outside [0, {self.num_envs}).")
-            return self.backend.actuator_force_t[env_id, self._dof_actuator_ids_t].float()
+            return self.backend.actuator_force_t[env_id, actuator_ids_t].float()
 
         if env_id != 0:
             raise RuntimeError(f"MuJoCo classic currently only supports single environment (env_id=0), got {env_id}")
 
         assert self.root_data is not None
-        return torch.from_numpy(self.root_data.actuator_force[self._dof_actuator_ids]).float().to(self.sim_device)
+        return torch.from_numpy(self.root_data.actuator_force[actuator_ids]).float().to(self.sim_device)
 
     def print_mujoco_model_tree(self) -> None:
         """Print comprehensive MuJoCo model structure for debugging."""

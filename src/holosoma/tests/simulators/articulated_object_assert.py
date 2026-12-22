@@ -8,11 +8,14 @@ spring-loaded lid, joints listed in the reverse of the asset's order), then chec
   2. LIMIT — the chest lid, released open, closes under gravity and stops at its lower limit; the welded root stays.
   3. SPRING — the crate lid settles where its spring balances gravity, and its free root lands, its contact sensor
      reading its weight.
-  4. TORQUE — a torque applied to the crate lid joint shifts its spring equilibrium as predicted.
-  5. WRITE — joint positions written through ``object_dof_pos`` read back after a step.
+  4. TORQUE — a torque applied to the crate lid joint shifts its spring equilibrium as predicted, and reads back.
+  5. WRITE — joint positions written by name read back after a step; the served links follow them, and the
+     joint limits read back.
   6. ASSET DAMPING — the chest drawer, with no configured damping, slows at the rate its asset authors.
-  7. SENSE — a ray cast hits the chest lid when it is open and misses it when closed.
-  8. RESET — after the task's object reset and a step, moving joints are back at their defaults and near rest.
+  7. JOINT DR — randomizing the drawer damping changes its decay to match.
+  8. SENSE — a ray cast hits the chest lid when it is open and misses it when closed.
+  9. DOF STATE DR — randomized joint positions reach the physics within their band.
+  10. RESET — after the task's object reset and a step, moving joints are back at their defaults and near rest.
 
 Exits 0 on success, non-zero with a message on failure.
 
@@ -28,6 +31,7 @@ import argparse
 import dataclasses
 import math
 import sys
+from typing import Any
 
 # tests/simulators/ has an isaacsim/ subpackage that would shadow the real IsaacSim package if it
 # lands on sys.path[0] when run as a script.
@@ -43,6 +47,9 @@ from holosoma.config_types.sensor import (
     LidarSensorConfig,
     SensorMountConfig,
 )
+from holosoma.managers.randomization.terms.joints import randomize_joint_damping_startup
+from holosoma.managers.randomization.terms.objects import randomize_object_dof_state
+from tests.simulators._dr_matrix import _sampler
 from tests.simulators._sim_harness import (
     build_run_sim_config,
     build_simulator,
@@ -57,6 +64,7 @@ SPRING_REST = 0.8  # rad
 SPRING_STIFFNESS = 0.5  # N m/rad
 SETTLE_SECONDS = 2.0
 LID_TORQUE = 0.1  # N m, opening
+RANDOM_DAMPING = 0.1  # N s/m, the drawer damping the joint DR term draws
 
 # Lid: 0.1 kg, centre of mass 0.15 m from the hinge along the lid and 0.005 m above it.
 _LID_MASS, _LID_COM, _LID_LIFT, _GRAVITY = 0.1, 0.15, 0.005, 9.81
@@ -68,6 +76,7 @@ SCENE = SceneConfig(
     articulated_objects={
         "chest": ArticulatedObjectConfig(
             dof_names=["lid_hinge", "drawer_slide"],
+            body_names=["drawer", "lid"],
             xml_file=f"{_ASSET}.xml",
             urdf_file=f"{_ASSET}.urdf",
             position=[0.0, 1.5, 0.3],
@@ -114,6 +123,15 @@ def _spring_equilibrium(applied: float = 0.0) -> float:
     return 0.5 * (low + high)
 
 
+def _env_shell(sim: Any, num_envs: int) -> Any:
+    """A task wired to ``sim`` without its managers, for calling object resets and randomization terms."""
+    from holosoma.envs.base_task.base_task import BaseTask
+
+    task = BaseTask.__new__(BaseTask)
+    task.simulator, task.device, task.num_envs = sim, sim.sim_device, num_envs
+    return task
+
+
 def _build(simulator: str, num_envs: int):
     config = build_run_sim_config(simulator, "empty", "g1-29dof", "terrain_locomotion_plane")
     config = dataclasses.replace(
@@ -133,8 +151,6 @@ def main() -> int:
     num_envs = 1 if args.simulator == "mujoco" else 2
 
     import torch
-
-    from holosoma.envs.base_task.base_task import BaseTask
 
     sim = _build(args.simulator, num_envs)
     failures: list[str] = []
@@ -184,21 +200,57 @@ def main() -> int:
     sim.apply_object_torques_by_names("crate", {"lid_hinge": LID_TORQUE})
     step(sim, steps_for_seconds(sim, SETTLE_SECONDS))
     torqued_lid = sim.object_dof_pos("crate")[:, 1]
+    forces = sim.get_object_dof_forces("crate", None)
+    print(f"  TORQUE crate joint forces {forces.tolist()}")
+    if not torch.allclose(forces, torch.tensor([0.0, LID_TORQUE], device=forces.device).expand_as(forces), atol=1e-5):
+        failures.append(f"crate joint forces read {forces.tolist()}, {LID_TORQUE} N m was applied to the lid")
     torqued_equilibrium = _spring_equilibrium(LID_TORQUE)
     print(f"  TORQUE crate lid {torqued_lid.tolist()} (expected {torqued_equilibrium:.4f})")
     if not bool(((torqued_lid - torqued_equilibrium).abs() < 0.02).all()):
         failures.append(f"torqued crate lid settled at {torqued_lid.tolist()}, expected {torqued_equilibrium:.4f}")
     sim.apply_object_torques_by_names("crate", {"lid_hinge": 0.0})
 
-    # 5. WRITE
-    written = torch.tensor([0.5, 0.05], device=sim.sim_device)
-    sim.object_dof_pos("chest")[:] = written
-    sim.object_dof_vel("chest")[:] = 0.0
+    # 5. WRITE: by name, then the links follow the joints and the limits read back.
+    written = {"lid_hinge": 0.5, "drawer_slide": 0.05}
+    sim.set_object_dof_state_by_names("chest", None, written, dict.fromkeys(written, 0.0))
     step(sim, 1)
-    read = sim.object_dof_pos("chest")
-    print(f"  WRITE chest wrote {written.tolist()}, read {read.tolist()}")
-    if not torch.allclose(read, written.expand_as(read), atol=5e-3):
-        failures.append(f"chest joints read {read.tolist()} after writing {written.tolist()}")
+    state = sim.get_object_dof_state_by_names("chest")
+    read = {joint: position.tolist() for joint, (position, _velocity) in state.items()}
+    print(f"  WRITE chest wrote {written}, read {read}")
+    if any(
+        not torch.allclose(state[joint][0], torch.full_like(state[joint][0], value), atol=5e-3)
+        for joint, value in written.items()
+    ):
+        failures.append(f"chest joints read {read} after writing {written}")
+    lid, slide = state["lid_hinge"][0], state["drawer_slide"][0]
+    root = sim.object_root_states[:, chest, :3]
+    link_pos, link_quat, _lin, _ang = sim.object_rigid_body_states("chest")
+    expected_pos = torch.stack(
+        [
+            root
+            + torch.tensor([0.15, 0.0, -0.03], device=root.device)
+            + slide[:, None] * torch.tensor([1.0, 0.0, 0.0], device=root.device),
+            root + torch.tensor([-0.15, 0.0, 0.05], device=root.device),
+        ],
+        dim=1,
+    )  # drawer, then lid: body_names order; each link's frame is its joint's
+    half = lid / 2
+    expected_lid_quat = torch.stack(
+        [torch.zeros_like(half), -torch.sin(half), torch.zeros_like(half), torch.cos(half)], -1
+    )
+    print(f"  LINKS chest {sim.object_body_names['chest']} at {link_pos.tolist()}, lid quat {link_quat[:, 1].tolist()}")
+    if not torch.allclose(link_pos, expected_pos, atol=1e-3):
+        failures.append(f"chest links at {link_pos.tolist()}, joints place them at {expected_pos.tolist()}")
+    if not bool(((link_quat[:, 1] * expected_lid_quat).sum(-1).abs() > 1 - 1e-5).all()):
+        failures.append(
+            f"chest lid link quat {link_quat[:, 1].tolist()}, its hinge angle gives {expected_lid_quat.tolist()}"
+        )
+    pos_limits, _vel_limits, effort_limits = sim.get_object_dof_limits_properties("chest")
+    print(f"  LIMITS chest {pos_limits.tolist()}, effort {effort_limits.tolist()}")
+    if not torch.allclose(pos_limits, torch.tensor([[0.0, 1.6], [0.0, 0.1]], device=pos_limits.device), atol=1e-4):
+        failures.append(f"chest position limits read {pos_limits.tolist()}, the asset's are [[0, 1.6], [0, 0.1]]")
+    if not bool(torch.isinf(effort_limits).all()):
+        failures.append(f"chest effort limits read {effort_limits.tolist()}, its joints are uncapped")
 
     # 6. ASSET DAMPING: the chest's drawer has no configured damping, so it keeps the asset's.
     sim.object_dof_pos("chest")[:, 1] = 0.02
@@ -211,7 +263,29 @@ def main() -> int:
     if not bool(((drawer_vel - expected_vel).abs() < 0.004).all()):
         failures.append(f"chest drawer slowed to {drawer_vel.tolist()} m/s, asset damping predicts {expected_vel:.4f}")
 
-    # 7. SENSE: a ray cast follows the lid link.
+    # 7. JOINT DR: randomizing the drawer's damping to a fixed value changes its decay to match.
+    env = _env_shell(sim, num_envs)
+    randomize_joint_damping_startup(
+        env,
+        None,
+        sampler=_sampler(env),
+        damping_range=[RANDOM_DAMPING, RANDOM_DAMPING],
+        target="chest",
+        joints=["drawer_slide"],
+    )
+    sim.set_object_dof_state_by_names(
+        "chest", None, {"drawer_slide": 0.02}, {"lid_hinge": 0.0, "drawer_slide": DRAWER_SPEED}
+    )
+    step(sim, steps_for_seconds(sim, DRAWER_SECONDS))
+    drawer_vel = sim.object_dof_vel("chest")[:, 1]
+    expected_vel = DRAWER_SPEED * math.exp(-RANDOM_DAMPING / _DRAWER_MASS * DRAWER_SECONDS)
+    print(f"  JOINT DR chest drawer {drawer_vel.tolist()} m/s (expected {expected_vel:.4f})")
+    if not bool(((drawer_vel - expected_vel).abs() < 0.004).all()):
+        failures.append(
+            f"randomized drawer slowed to {drawer_vel.tolist()} m/s; {RANDOM_DAMPING} N s/m predicts {expected_vel:.4f}"
+        )
+
+    # 8. SENSE: a ray cast follows the lid link.
     for angle, expected_range in ((1.5, HINGE_RAY_RANGE), (0.0, math.inf)):
         sim.object_dof_pos("chest")[:, 0] = angle
         sim.object_dof_vel("chest")[:] = 0.0
@@ -222,11 +296,27 @@ def main() -> int:
         if not bool(torch.isclose(ray, torch.full_like(ray, expected_range), atol=0.01).all()):
             failures.append(f"ray to the chest lid at {angle} rad read {ray.tolist()}, expected {expected_range}")
 
-    # 8. RESET: from moving joints away from their defaults, the reset must reach the physics.
+    # 9. DOF STATE DR: randomized joint positions reach the physics, scaled from each object's defaults.
+    randomize_object_dof_state(
+        env,
+        None,
+        sampler=_sampler(env),
+        joint_pos_scale_range=[0.5, 1.5],
+        joint_pos_bias_range=[0.0, 0.0],
+        joint_vel_range=[0.0, 0.0],
+    )
+    step(sim, 1)
+    lids = {name: sim.get_object_dof_state_by_names(name, ["lid_hinge"])["lid_hinge"][0] for name in defaults}
+    print(f"  DOF STATE DR lids { ({name: value.tolist() for name, value in lids.items()}) }")
+    for name, value in lids.items():
+        default = SCENE.articulated_objects[name].default_dof_positions()["lid_hinge"]
+        if not bool(((value >= 0.5 * default - 0.01) & (value <= 1.5 * default + 0.01)).all()):
+            failures.append(f"{name} lid randomized to {value.tolist()}, outside [0.5, 1.5] x {default}")
+
+    # 10. RESET: from moving joints away from their defaults, the reset must reach the physics.
     for name in defaults:
         sim.object_dof_vel(name)[:] = 2.0
-    task = BaseTask.__new__(BaseTask)
-    task.simulator, task.device, task.num_envs = sim, sim.sim_device, num_envs
+    task = _env_shell(sim, num_envs)
     task._reset_objects_callback(torch.arange(num_envs, device=sim.sim_device))
     step(sim, 1)
     for name, default in defaults.items():
