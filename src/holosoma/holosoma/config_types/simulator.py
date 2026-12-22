@@ -101,8 +101,9 @@ class IsaacSimRenderConfig:
 
     kit_args: str = ""
     """Space-separated Kit/carb settings forwarded to AppLauncher — the way to set RTX/render options,
-    e.g. ``--/rtx/rendermode=PathTracing --/rtx/pathtracing/spp=32``. The ``--/<path>=<value>`` settings
-    are applied again once the simulation context exists, so they win over the rendering-mode preset."""
+    e.g. ``--/rtx/rendermode=PathTracing --/rtx/pathtracing/spp=32``. Scalar ``--/<path>=<value>`` settings
+    (bool, int, float or bare string) are applied again once the simulation context exists, so they win over
+    the rendering-mode preset; array and quoted values keep Kit's own parse."""
 
     def app_launcher_args(self) -> dict[str, Any]:
         """The audited subset of settings accepted by Isaac Lab's AppLauncher."""
@@ -114,19 +115,24 @@ class IsaacSimRenderConfig:
         return launcher_args
 
     def carb_settings(self) -> dict[str, bool | int | float | str]:
-        """The ``--/<path>=<value>`` settings in ``kit_args``, by carb path, with values parsed as Kit parses them."""
+        """The scalar ``--/<path>=<value>`` settings in ``kit_args`` by carb path: bools, ints, floats and bare strings.
+
+        Array (``[...]``), quoted and comma-separated values are left out.
+        """
         settings: dict[str, bool | int | float | str] = {}
         for arg in self.kit_args.split():
             if not arg.startswith("--/") or "=" not in arg:
                 continue
             path, value = arg[2:].split("=", 1)
-            settings[path] = _parse_carb_value(value)
+            if value and not any(char in value for char in "[]{}\"',"):
+                settings[path] = _parse_carb_value(value)
         return settings
 
 
 def _parse_carb_value(value: str) -> bool | int | float | str:
-    if value.lower() in ("true", "false"):
-        return value.lower() == "true"
+    lowered = value.lower()
+    if lowered in ("true", "false"):
+        return lowered == "true"
     try:
         return int(value)
     except ValueError:
