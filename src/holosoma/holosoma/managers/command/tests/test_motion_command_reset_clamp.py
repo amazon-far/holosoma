@@ -1,4 +1,4 @@
-"""``MotionCommand.reset`` clamps the noised initial DOF pose to soft limits it derives itself (no sim).
+"""``MotionCommand.on_episode_start`` clamps the noised initial DOF pose to soft limits it derives itself (no sim).
 
 ``simulator.dof_pos_limits`` is the hard range on every backend; the term applies
 ``soft_limits(hard, init_pose_cfg.soft_dof_pos_limit)`` (default 0.95) on its first reset and caches the

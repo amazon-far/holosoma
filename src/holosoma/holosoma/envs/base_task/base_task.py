@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import datetime
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, TypeVar
 
@@ -22,6 +21,7 @@ from holosoma.simulator.session import get_local_rank, get_process_seed, resolve
 from holosoma.simulator.shared.object_registry import ObjectType
 from holosoma.task_hooks import TASK_SLOT, EpisodeEnd, EpisodeStart, FrameEnd, PreStep
 from holosoma.utils.common import seeding
+from holosoma.utils.deprecations import REMOVAL_DATE
 from holosoma.utils.experiment_paths import get_experiment_dir, get_timestamp
 from holosoma.utils.helpers import get_class
 from holosoma.utils.rate import RateLimiter
@@ -35,7 +35,6 @@ def _dr_base_seed(config: EnvConfig) -> int:
     return get_process_seed(config) if config.training.dr_seed_per_rank else config.training.seed
 
 
-# Methods BaseTask does not call; a subclass defining one raises. Delete the check after this date.
 _Step = TypeVar("_Step")
 _Key = TypeVar("_Key", PreStep, FrameEnd, EpisodeEnd, EpisodeStart)
 
@@ -46,7 +45,7 @@ _STEP_PHASES = {
     EpisodeStart: Phase.EPISODE_START,
 }
 
-_REMOVED_OVERRIDES_CHECK_REMOVAL_DATE = datetime.date(2027, 3, 1)
+# Methods BaseTask does not call; a subclass defining one raises until REMOVAL_DATE.
 _REMOVED_OVERRIDES = {
     "_prepare_reset": "hook Phase.EPISODE_END",
     "_reset_task_managers": "hook Phase.EPISODE_START, or replace a step in _episode_start_steps()",
@@ -69,7 +68,7 @@ class BaseTask:
         for name in sorted(_REMOVED_OVERRIDES.keys() & vars(cls).keys()):
             raise TypeError(
                 f"{cls.__name__}.{name}: BaseTask does not call it; {_REMOVED_OVERRIDES[name]}. "
-                f"This check is removed after {_REMOVED_OVERRIDES_CHECK_REMOVAL_DATE}."
+                f"This check is removed after {REMOVAL_DATE}."
             )
 
     def __init__(self, tyro_config: EnvConfig) -> None:
@@ -226,34 +225,24 @@ class BaseTask:
         the reset state.
         """
         with self.hooks.installing(TASK_SLOT):
-            self.hooks.add(
-                Phase.PRE_STEP,
-                lambda: self._apply_force_in_physics_step(),
-                name=_step_name(PreStep.APPLY_ACTIONS),
-                key=PreStep.APPLY_ACTIONS,
-            )
-            previous: HookHandle | None = None
-            for key, start_step in _in_run_order(self._episode_start_steps(), EpisodeStart):
-                previous = self.hooks.add(
-                    Phase.EPISODE_START, start_step, name=_step_name(key), key=key, after=previous or ()
-                )
+            self._add_steps({PreStep.APPLY_ACTIONS: lambda: self._apply_force_in_physics_step()}, PreStep)
+            self._add_steps(self._episode_start_steps(), EpisodeStart)
 
     def _register_step_hooks(self) -> None:
-        """Register the ``FRAME_END`` and ``EPISODE_END`` steps, each ordered after the one before it.
+        """Register the ``FRAME_END`` and ``EPISODE_END`` steps.
 
         Registered after the plugins are installed, so plugin hooks that declare no order run first.
         """
         with self.hooks.installing(TASK_SLOT):
-            previous: HookHandle | None = None
-            for key, frame_step in _in_run_order(self._frame_end_steps(), FrameEnd):
-                previous = self.hooks.add(
-                    Phase.FRAME_END, frame_step, name=_step_name(key), key=key, after=previous or ()
-                )
-            previous_end: HookHandle | None = None
-            for end_key, end_step in _in_run_order(self._episode_end_steps(), EpisodeEnd):
-                previous_end = self.hooks.add(
-                    Phase.EPISODE_END, end_step, name=_step_name(end_key), key=end_key, after=previous_end or ()
-                )
+            self._add_steps(self._frame_end_steps(), FrameEnd)
+            self._add_steps(self._episode_end_steps(), EpisodeEnd)
+
+    def _add_steps(self, steps: Mapping[_Key, Callable[..., None]], keys: type[_Key]) -> None:
+        """Register ``steps`` on the phase of ``keys``, in its declaration order, each after the one before it."""
+        add: Callable[..., HookHandle] = self.hooks.add
+        previous: HookHandle | None = None
+        for key, step in _in_run_order(steps, keys):
+            previous = add(_STEP_PHASES[keys], step, name=_step_name(key), key=key, after=previous or ())
 
     def _frame_end_steps(self) -> dict[FrameEnd, Callable[[], None]]:
         """The task's ``FRAME_END`` steps by key; they run in ``FrameEnd`` order and look up their methods when run."""

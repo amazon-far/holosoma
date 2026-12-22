@@ -13,6 +13,7 @@ from loguru import logger
 
 from holosoma.managers.curriculum.base import CurriculumTermBase
 from holosoma.managers.curriculum.manager import CurriculumManager
+from holosoma.utils.deprecations import REMOVAL_DATE
 
 if TYPE_CHECKING:
     from holosoma.envs.policy_task import PolicyTask
@@ -46,9 +47,7 @@ class AverageEpisodeLengthTracker(CurriculumTermBase):
         self._average_value: float | None = None
 
     def setup(self) -> None:
-        self.average_episode_length = torch.as_tensor(
-            float(self.average_episode_length), device=self.env.device, dtype=torch.float
-        )
+        return
 
     def update(self) -> None:
         return
@@ -93,12 +92,12 @@ class AverageEpisodeLengthTracker(CurriculumTermBase):
 def average_episode_length(curriculum_manager: CurriculumManager | PolicyTask | None) -> float:
     """The average episode length tracked by the manager's ``AverageEpisodeLengthTracker`` term.
 
-    Passing the task instead is deprecated, removed after 2027-03-01; it reads the task's installed curriculum.
+    Passing the task instead is deprecated; it reads the task's installed curriculum.
     """
     if curriculum_manager is not None and not isinstance(curriculum_manager, CurriculumManager):
         warnings.warn(
             "average_episode_length(task) is deprecated; pass the curriculum manager. "
-            "It will be removed after 2027-03-01.",
+            f"It will be removed after {REMOVAL_DATE}.",
             FutureWarning,
             stacklevel=2,
         )
@@ -158,14 +157,10 @@ class PenaltyCurriculum(CurriculumTermBase):
                 f"the penalty curriculum will have no effect."
             )
 
-        # Store original weights and apply initial scaling
-        for name in self.penalty_reward_names:
-            term_cfg = self.env.reward_manager.get_term_cfg(name)
-            # Store original weight
-            self.original_weights[name] = float(term_cfg.weight)
-            # Apply initial scale
-            scaled_cfg = replace(term_cfg, weight=term_cfg.weight * self.current_scale)
-            self.env.reward_manager.set_term_cfg(name, scaled_cfg)
+        self.original_weights = {
+            name: float(self.env.reward_manager.get_term_cfg(name).weight) for name in self.penalty_reward_names
+        }
+        self._apply_weights()
 
     def on_episode_end(self, env_ids: torch.Tensor, lengths: torch.Tensor) -> None:
         return
@@ -241,6 +236,5 @@ def convert_legacy_checkpoint_state(curriculum_manager: CurriculumManager, state
         )
         if datetime.datetime.now(tz=datetime.timezone.utc).date() > _LEGACY_CHECKPOINT_REMOVAL_DATE:
             raise RuntimeError(message)
-        # FutureWarning: shown by default (DeprecationWarning is filtered outside __main__).
         warnings.warn(message, FutureWarning, stacklevel=3)
     return {**state, "curriculum": curriculum}

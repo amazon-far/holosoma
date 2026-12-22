@@ -2,25 +2,20 @@
 
 from __future__ import annotations
 
-import datetime
 import importlib
 import warnings
 from typing import Any
 
-GET_STATE_REMOVAL_DATE = datetime.date(2027, 3, 1)
+from holosoma.utils.deprecations import REMOVAL_DATE
 
 
 def warn_get_state_deprecated(manager: object) -> None:
     """Warn that ``manager.get_state`` is deprecated in favour of ``get_term``."""
     warnings.warn(
-        f"{type(manager).__name__}.get_state is deprecated; use get_term. "
-        f"It will be removed after {GET_STATE_REMOVAL_DATE}.",
+        f"{type(manager).__name__}.get_state is deprecated; use get_term. It will be removed after {REMOVAL_DATE}.",
         FutureWarning,
         stacklevel=3,
     )
-
-
-TERM_RESET_REMOVAL_DATE = datetime.date(2027, 3, 1)
 
 
 class LegacyResetAlias:
@@ -39,7 +34,7 @@ class LegacyResetAlias:
         if "reset" in own and "on_episode_start" not in own:
             warnings.warn(
                 f"{cls.__name__}.reset is deprecated; rename it on_episode_start. "
-                f"It will be removed after {TERM_RESET_REMOVAL_DATE}.",
+                f"It will be removed after {REMOVAL_DATE}.",
                 FutureWarning,
                 stacklevel=2,
             )
@@ -47,10 +42,10 @@ class LegacyResetAlias:
             cls._legacy_reset = True
 
     def reset(self, *args: Any, **kwargs: Any) -> Any:
-        """Deprecated, removed after 2027-03-01: use ``on_episode_start``."""
+        """Deprecated: use ``on_episode_start``."""
         warnings.warn(
             f"{type(self).__name__}.reset is deprecated; call on_episode_start. "
-            f"It will be removed after {TERM_RESET_REMOVAL_DATE}.",
+            f"It will be removed after {REMOVAL_DATE}.",
             FutureWarning,
             stacklevel=2,
         )
@@ -110,3 +105,17 @@ def resolve_callable(path: Any | str, context: str = "term") -> Any:
         return getattr(module, callable_name)
     except (ImportError, AttributeError) as exc:
         raise ValueError(f"Failed to import {context} '{path}': {exc}") from exc
+
+
+def resolve_term(name: str, func: Any, *, term_base: type[Any], context: str) -> Any:
+    """Resolve the term ``name`` from ``func``: a function, or a class that must inherit from ``term_base``.
+
+    Raises
+    ------
+    TypeError
+        If ``func`` resolves to a class that does not inherit from ``term_base``.
+    """
+    resolved = resolve_callable(func, context=context)
+    if isinstance(resolved, type) and not issubclass(resolved, term_base):
+        raise TypeError(f"Class-based {context} '{name}' must inherit from {term_base.__name__}.")
+    return resolved

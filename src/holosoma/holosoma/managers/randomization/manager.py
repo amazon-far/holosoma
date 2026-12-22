@@ -47,7 +47,7 @@ class RandomizationManager(LegacyResetAlias, StagedTermsManager[RandomizationTer
         self._failed_randomizers: set[str] = set()
 
     def get_state(self, term_name: str) -> RandomizationTermBase | None:
-        """Deprecated, removed after 2027-03-01: use :meth:`get_term`."""
+        """Deprecated: use :meth:`get_term`."""
         warn_get_state_deprecated(self)
         return self.get_term(term_name)
 

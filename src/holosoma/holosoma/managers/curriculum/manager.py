@@ -21,8 +21,8 @@ class CurriculumManager(StagedTermsManager[CurriculumTermBase]):
 
     Curriculum terms adjust difficulty or scaling factors as training
     progresses. The manager resolves the configured terms, instantiates
-    stateful ones, and triggers their lifecycle hooks automatically so that
-    environments remain free of ad-hoc curriculum state.
+    stateful ones, and triggers their lifecycle hooks automatically. Every class term gets every call,
+    whichever of ``setup_terms``, ``episode_end_terms`` and ``step_terms`` lists it.
 
     Parameters
     ----------
@@ -30,8 +30,6 @@ class CurriculumManager(StagedTermsManager[CurriculumTermBase]):
         Curriculum manager configuration specifying terms and parameters.
     env : Any
         Environment instance operated on by curriculum terms.
-
-    Every class term gets every call, whichever of ``setup_terms``, ``episode_end_terms`` and ``step_terms`` lists it.
     """
 
     def __init__(self, cfg: CurriculumManagerCfg, env: Any):

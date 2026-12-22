@@ -6,7 +6,7 @@ from collections.abc import Callable, ItemsView, Iterator
 from dataclasses import dataclass, field
 from typing import Any, Generic, Literal, TypeVar
 
-from holosoma.managers.utils import resolve_callable
+from holosoma.managers.utils import resolve_term
 
 Stage = Literal["setup", "episode_start", "episode_end", "step"]
 STAGES: tuple[Stage, ...] = ("setup", "episode_start", "episode_end", "step")
@@ -63,9 +63,9 @@ class StagedTerms:
 
         for stage in STAGES:
             for name, term_cfg in getattr(cfg, f"{stage}_terms", {}).items():
-                resolved = resolve_callable(term_cfg.func, context=context)
+                resolved = resolve_term(name, term_cfg.func, term_base=term_base, context=context)
                 if isinstance(resolved, type):
-                    self._add_class(name, resolved, term_cfg, stage, env, term_base, context, owner)
+                    self._add_class(name, resolved, term_cfg, stage, env, context, owner)
                 else:
                     self._add_function(name, resolved, term_cfg, stage, context)
 
@@ -76,12 +76,9 @@ class StagedTerms:
         term_cfg: Any,
         stage: Stage,
         env: Any,
-        term_base: type[Any],
         context: str,
         owner: Any,
     ) -> None:
-        if not issubclass(term_class, term_base):
-            raise TypeError(f"Class-based {context} '{name}' must inherit from {term_base.__name__}.")
         if name in self._function_names:
             raise ValueError(f"{context.capitalize()} '{name}' is listed as both a function and a class.")
         entry = self._class_terms.get(name)

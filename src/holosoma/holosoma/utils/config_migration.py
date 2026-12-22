@@ -274,7 +274,7 @@ def _migrate_robot_control(
 
 def _migrate_motion_root(out: dict[str, Any], robot: Mapping[str, Any]) -> None:
     """Preserve the old WBT column-zero choice only when its body identity is known."""
-    for term in _iter_terms(out.get("command"), ("setup_terms", "episode_start_terms", "step_terms")):
+    for term in _iter_terms(out.get("command"), _TERM_STAGES):
         if term.get("func") not in _MOTION_COMMAND_FUNCS:
             continue
         motion = _get_path(term, "params.motion_config")
@@ -323,6 +323,7 @@ def _migrate_saved_simulator(out: dict[str, Any]) -> None:
         extra["gravity"] = gravity
 
 
+_TERM_STAGES = ("setup_terms", "episode_start_terms", "step_terms")
 _RENAMED_TERM_STAGES = {
     "command": "episode_start_terms",
     "randomization": "episode_start_terms",
@@ -509,7 +510,7 @@ def migrate_legacy_experiment_config(raw: Mapping[str, Any]) -> dict[str, Any]:
                     )
         has_base = "#base" in body_tags
         unset_base_params: list[str] = []
-        for term in _iter_terms(out.get("randomization"), ("setup_terms", "episode_start_terms", "step_terms")):
+        for term in _iter_terms(out.get("randomization"), _TERM_STAGES):
             func = str(term.get("func", ""))
             if func.endswith(":randomize_mass_startup"):
                 params = term.setdefault("params", {})
@@ -551,7 +552,7 @@ def migrate_legacy_experiment_config(raw: Mapping[str, Any]) -> dict[str, Any]:
     if soft is not None and abs(float(soft) - _DEFAULT_SOFT_DOF_POS_LIMIT) > 1e-9:
         # Carry the initial-pose clamp into each motion term without replacing an explicit term value.
         carried = 0
-        for term in _iter_terms(out.get("command"), ("setup_terms", "episode_start_terms", "step_terms")):
+        for term in _iter_terms(out.get("command"), _TERM_STAGES):
             # Preserve legacy extension matching; the builtin dotted spelling is also recognized.
             func = str(term.get("func", ""))
             if not func.endswith(":MotionCommand") and func not in _MOTION_COMMAND_FUNCS:

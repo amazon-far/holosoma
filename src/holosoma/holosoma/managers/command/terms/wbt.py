@@ -477,10 +477,8 @@ class AdaptiveTimestepsSampler:
             self.num_bins - 1,
         ).long()
         assert failed_bin.min() >= 0 and failed_bin.max() < self.num_bins, "Failed bin is out of range"
-        # Accumulate (not overwrite): reset() may be called more than once per env
-        # step — once for termination-driven resets and again for clip-ended resets
-        # in MotionCommand.step() — before update_bin_failed_count() folds + zeroes
-        # this buffer. Overwriting clobbered the earlier wave's failures.
+        # Accumulate: EPISODE_END can fire more than once before update_bin_failed_count() folds and
+        # clears this buffer.
         self.current_bin_failed_count += torch.bincount(failed_bin, minlength=self.num_bins).float()
 
     def update_bin_failed_count(self) -> None:

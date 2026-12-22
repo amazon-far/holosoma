@@ -26,7 +26,7 @@ What it demonstrates, in order:
      AND initial velocity (so a body set to start moving re-starts moving). Static bodies untouched.
 
   4. POSE JITTER ON RESET — ``jitter_object_pose_on_reset`` is wired into the env's REAL
-     ``RandomizationManager`` as a *reset* term, so step 3's reset already ran it: each free body's
+     ``RandomizationManager`` as an *episode-start* term, so step 3's reset already ran it: each free body's
      XY/yaw is perturbed per env (around the baseline reset pose) while its velocity is preserved.
      Omitting the term gives a clean deterministic reset; eval disables the manager, so eval is clean.
 

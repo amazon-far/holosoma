@@ -75,8 +75,12 @@ class MuJoCo(BaseSimulator):
         ----------
         tyro_config : FullSimConfig
             Tyro configuration containing simulator, robot, and terrain settings.
+        terrain_manager : TerrainManager
+            Terrain manager for the simulation.
         device : str
             Device type for simulation ('cpu' or 'cuda').
+        hooks : HookRegistry
+            The owning task's hook registry; the simulator registers its own callbacks on it.
 
         Raises
         ------

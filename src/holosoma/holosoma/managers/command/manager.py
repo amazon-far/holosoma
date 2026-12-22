@@ -34,11 +34,11 @@ def _resolve_command_cfg(command_params: dict[str, Any] | DictConfig | None) -> 
 
 
 class CommandManager(LegacyResetAlias, StagedTermsManager[CommandTermBase]):
-    """Coordinate command-related hooks across setup, reset, and step phases.
+    """Coordinate command terms at setup, at episode ends and starts, and every step.
 
     The command manager evaluates the configured command terms during the
     environment lifecycle. Terms can be simple functions or subclasses of
-    :class:`CommandTermBase` that expose ``setup``/``reset``/``step`` hooks.
+    :class:`CommandTermBase` that expose ``setup``/``on_episode_end``/``on_episode_start``/``step`` hooks.
     This keeps command sampling and gait state management centralized and
     ensures environments do not own redundant buffers.
 
@@ -85,7 +85,7 @@ class CommandManager(LegacyResetAlias, StagedTermsManager[CommandTermBase]):
             func(self.env, **(term_cfg.params or {}))
 
     def get_state(self, term_name: str) -> CommandTermBase | None:
-        """Deprecated, removed after 2027-03-01: use :meth:`get_term`."""
+        """Deprecated: use :meth:`get_term`."""
         warn_get_state_deprecated(self)
         return self.get_term(term_name)
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any, Generic, Protocol, TypeVar
 
-from holosoma.managers.utils import resolve_callable
+from holosoma.managers.utils import resolve_term
 
 
 class _TermCfg(Protocol):
@@ -51,10 +51,8 @@ class CalledTerms(Generic[CfgT]):
         """Class terms by name."""
 
         for name, term_cfg in terms.items():
-            resolved = resolve_callable(term_cfg.func, context=context)
+            resolved = resolve_term(name, term_cfg.func, term_base=term_base, context=context)
             if isinstance(resolved, type):
-                if not issubclass(resolved, term_base):
-                    raise TypeError(f"Class-based {context} '{name}' must inherit from {term_base.__name__}.")
                 resolved = self.instances[name] = resolved(term_cfg, env)
             self.callables[name] = resolved
             self.cfgs[name] = term_cfg

@@ -113,8 +113,8 @@ class VirtualGantry:
     def register_hooks(self, hooks: HookRegistry) -> None:
         """Register virtual gantry lifecycle hooks with the simulator loop.
 
-        step() is PRE_STEP: gantry forces must be applied before the substep so they act within it,
-        not reactively after. reanchor() is EPISODE_START, after the task writes the reset robot state.
+        ``step()`` runs on PRE_STEP so its force acts within the substep; ``reanchor()`` runs on EPISODE_START
+        after the task writes the reset state.
         """
         hooks.add(Phase.PRE_STEP, self.step, name="virtual_gantry.step")
         hooks.add(

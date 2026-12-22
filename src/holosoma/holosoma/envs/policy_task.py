@@ -16,6 +16,7 @@ from holosoma.managers.curriculum import CurriculumManager
 from holosoma.managers.observation import ObservationManager
 from holosoma.managers.reward import RewardManager
 from holosoma.task_hooks import EpisodeEnd, EpisodeStart, FrameEnd
+from holosoma.utils.deprecations import REMOVAL_DATE
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.sim_utils import setup_keyboard_listener
 
@@ -129,12 +130,9 @@ class PolicyTask(BaseTask):
         }
 
     def _episode_start_steps(self) -> dict[EpisodeStart, Callable[[torch.Tensor], None]]:
-        def reset_rewards(env_ids: torch.Tensor) -> None:
-            self.reward_manager.on_episode_start(env_ids)
-
         return {
             **super()._episode_start_steps(),
-            EpisodeStart.REWARDS: reset_rewards,
+            EpisodeStart.REWARDS: lambda env_ids: self.reward_manager.on_episode_start(env_ids),
             EpisodeStart.ACTIONS: lambda env_ids: self.action_manager.on_episode_start(env_ids),
             EpisodeStart.COMMANDS: lambda env_ids: self.command_manager.on_episode_start(env_ids),
             EpisodeStart.PRE_COMPUTE_OBSERVATIONS: lambda _env_ids: self._pre_compute_observations_callback(),
@@ -313,20 +311,20 @@ class PolicyTask(BaseTask):
 
     @property
     def curriculum_manager(self) -> CurriculumManager | None:
-        """Deprecated, removed after 2027-03-01: use the training algorithm's ``curriculum``."""
+        """Deprecated: use the training algorithm's ``curriculum``."""
         warnings.warn(
             "PolicyTask.curriculum_manager is deprecated; use the training algorithm's curriculum. "
-            "It will be removed after 2027-03-01.",
+            f"It will be removed after {REMOVAL_DATE}.",
             FutureWarning,
             stacklevel=2,
         )
         return self.curriculum
 
     def synchronize_curriculum_state(self, *, device: str, world_size: int) -> None:
-        """Deprecated, removed after 2027-03-01: call ``synchronize`` on the training algorithm's ``curriculum``."""
+        """Deprecated: call ``synchronize`` on the training algorithm's ``curriculum``."""
         warnings.warn(
             "PolicyTask.synchronize_curriculum_state is deprecated; call the training algorithm's "
-            "curriculum.synchronize. It will be removed after 2027-03-01.",
+            f"curriculum.synchronize. It will be removed after {REMOVAL_DATE}.",
             FutureWarning,
             stacklevel=2,
         )

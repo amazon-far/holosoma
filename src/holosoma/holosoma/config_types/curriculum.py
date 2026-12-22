@@ -38,7 +38,7 @@ class CurriculumManagerCfg:
     """Functions called once per control frame."""
 
     reset_terms: dict[str, CurriculumTermCfg] = field(default_factory=dict)
-    """Deprecated, removed after 2027-03-01: use ``episode_end_terms``."""
+    """Deprecated: use ``episode_end_terms``."""
 
     def __post_init__(self) -> None:
         fold_reset_terms(self, "episode_end_terms")

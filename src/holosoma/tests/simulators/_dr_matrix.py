@@ -311,7 +311,7 @@ def run_robot_dr(env, reader: ModelReader) -> list[str]:
 def run_push_dr(env) -> None:
     """Run the push DR terms and assert a push imparts root velocity (backend-agnostic read).
 
-    Covers BOTH the reset-stage ``randomize_push_schedule`` (+ a direct push) AND the
+    Covers BOTH the episode-start-stage ``randomize_push_schedule`` (+ a direct push) AND the
     step-stage ``apply_pushes`` (the schedule -> due-envs -> push flow that runs every step in
     training), so the registered push term — not just the manager helper — is exercised.
     """

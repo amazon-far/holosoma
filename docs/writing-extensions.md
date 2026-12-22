@@ -275,8 +275,8 @@ A plugin's hooks attach to lifecycle phases via `add(phase, callback, *, name=No
 | `PRE_STEP` | simulator | before each physics substep | — | physics `fps` |
 | `POST_STEP` | simulator | after each physics substep (freshest sim time) | — | physics `fps` |
 | `FRAME_END` | task | after the frame's last substep (read state here) | — | control rate |
-| `EPISODE_END` | task (motion playback also emits it at clip boundaries) | when episodes end, before their environments reset; the task reports the ended episodes' reward sums and commands record how they ended, without resetting anything | `env_ids` (long tensor) | per batch |
-| `EPISODE_START` | task (motion playback also emits it at clip boundaries) | when episodes start, as environments reset; the task's state writes, each manager's `on_episode_start`, the kinematics refresh, contact reset, sensor re-render and observation reset run first, then the phase's other hooks | `env_ids` (long tensor) | per batch |
+| `EPISODE_END` | task (motion playback also emits it at clip boundaries) | when episodes end, before their environments reset | `env_ids` (long tensor) | per batch |
+| `EPISODE_START` | task (motion playback also emits it at clip boundaries) | when episodes start, as their environments reset | `env_ids` (long tensor) | per batch |
 | `CLOSE` | task | teardown (release resources); `before`/`after` describe execution here too, and ties go to the latest registered | — | once |
 
 ### Ordering

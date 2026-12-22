@@ -336,8 +336,8 @@ class ObservationManager(LegacyResetAlias):
     def on_episode_start(self, env_ids: torch.Tensor | None = None) -> None:
         """Reset observation history and stateful terms when episodes start in ``env_ids``.
 
-        Also call it after a teleport. Call it after the new state is written and its sensors are
-        re-rendered, so stateful terms reset against that state.
+        Also call it after a teleport. In both cases, call it once the new state is written and its sensors
+        are re-rendered, so stateful terms reset against that state.
 
         Parameters
         ----------

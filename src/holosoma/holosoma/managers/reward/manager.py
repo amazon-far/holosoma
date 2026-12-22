@@ -38,9 +38,8 @@ class RewardManager(LegacyResetAlias):
         self.device = device
         self.logger = getattr(env, "logger", None)
 
-        # Zero-weight terms are left out.
-        active = {name: term_cfg for name, term_cfg in cfg.terms.items() if term_cfg.weight != 0.0}
-        self._terms = CalledTerms(active, env, term_base=RewardTermBase, context="reward term")
+        nonzero_weight_terms = {name: term_cfg for name, term_cfg in cfg.terms.items() if term_cfg.weight != 0.0}
+        self._terms = CalledTerms(nonzero_weight_terms, env, term_base=RewardTermBase, context="reward term")
 
         # Buffers for reward tracking
         self._reward_buf = torch.zeros(self.env.num_envs, dtype=torch.float, device=self.device)
@@ -126,25 +125,13 @@ class RewardManager(LegacyResetAlias):
 
         return self._reward_buf
 
-    def on_episode_start(self, env_ids: torch.Tensor | None = None) -> dict[str, dict[str, torch.Tensor]]:
-        """Reset reward tracking when episodes start in ``env_ids``, returning their episodic sums for logging.
+    def on_episode_start(self, env_ids: torch.Tensor | None = None) -> None:
+        """Zero the episodic sums and reset the stateful terms when episodes start in ``env_ids``.
 
         Parameters
         ----------
         env_ids : torch.Tensor or None, optional
             Environments starting new episodes. If ``None``, all environments.
-
-        Returns
-        -------
-        dict[str, dict[str, torch.Tensor]]
-            Dictionary mirroring the direct reward path structure::
-
-                {
-                    "episode": {term_name: tensor_per_reset_env},
-                    "episode_all": {term_name: tensor_per_all_envs},
-                    "raw_episode": {...},
-                    "raw_episode_all": {...},
-                }
         """
         # Resolve environment ids to operate on
         if env_ids is None:
@@ -153,8 +140,6 @@ class RewardManager(LegacyResetAlias):
             env_ids_tensor = env_ids.to(device=self.device, dtype=torch.long)
         else:
             env_ids_tensor = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
-
-        extras = self.episode_extras(env_ids_tensor)
 
         # Reset episodic sums for the completed environments
         if env_ids_tensor is None:
@@ -166,10 +151,8 @@ class RewardManager(LegacyResetAlias):
         for instance in self._terms.instances.values():
             instance.on_episode_start(env_ids=env_ids_tensor)
 
-        return extras
-
     def episode_extras(self, env_ids: torch.Tensor | None) -> dict[str, dict[str, torch.Tensor]]:
-        """Return the episodic sums :meth:`reset` reports for ``env_ids``, without resetting them.
+        """Return the scaled and raw episodic sums of ``env_ids``, per term and over all envs, without zeroing them.
 
         ``None`` reports every environment as finished; an empty tensor reports none.
         """

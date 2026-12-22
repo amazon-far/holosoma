@@ -51,6 +51,6 @@ class TerrainManager:
         return self.terrain_term
 
     def get_state(self, term_name: str) -> TerrainTermBase:
-        """Deprecated, removed after 2027-03-01: use :meth:`get_term`."""
+        """Deprecated: use :meth:`get_term`."""
         warn_get_state_deprecated(self)
         return self.get_term(term_name)

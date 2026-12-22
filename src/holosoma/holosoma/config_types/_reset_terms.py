@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import datetime
 import warnings
 from typing import Any
 
-RESET_TERMS_REMOVAL_DATE = datetime.date(2027, 3, 1)
+from holosoma.utils.deprecations import REMOVAL_DATE
 
 
 def fold_reset_terms(cfg: Any, field_name: str) -> None:
@@ -23,7 +22,7 @@ def fold_reset_terms(cfg: Any, field_name: str) -> None:
     if getattr(cfg, field_name):
         raise ValueError(f"{name} sets both reset_terms and {field_name}; set only {field_name}.")
     warnings.warn(
-        f"{name}.reset_terms is deprecated; use {field_name}. It will be removed after {RESET_TERMS_REMOVAL_DATE}.",
+        f"{name}.reset_terms is deprecated; use {field_name}. It will be removed after {REMOVAL_DATE}.",
         FutureWarning,
         stacklevel=3,
     )
