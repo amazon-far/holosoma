@@ -9,12 +9,13 @@ from typing import Any
 from holosoma.config_types.randomization import RandomizationManagerCfg
 from holosoma.managers.randomization.exceptions import RandomizerNotSupportedError
 from holosoma.managers.staged_terms import StagedTerms
+from holosoma.managers.utils import LegacyResetAlias, warn_get_state_deprecated
 from holosoma.utils.sampler import STAGE_RESET, STAGE_SETUP, STAGE_STEP, TermSampler
 
 from .base import RandomizationTermBase
 
 
-class RandomizationManager:
+class RandomizationManager(LegacyResetAlias):
     """Apply domain-randomization hooks during setup, reset, and rollout.
 
     The manager loads the configured randomization terms, instantiates
@@ -45,24 +46,14 @@ class RandomizationManager:
         # Terms a simulator does not support, skipped after setup when ``ignore_unsupported`` is set
         self._failed_randomizers: set[str] = set()
 
-    def get_state(self, term_name: str) -> RandomizationTermBase | None:
-        """Return a stateful randomization term by name.
-
-        Parameters
-        ----------
-        term_name : str
-            Name of the randomization term.
-
-        Returns
-        -------
-        RandomizationTermBase or None
-            Stateful term instance if found, otherwise ``None``.
-        """
+    def get_term(self, term_name: str) -> RandomizationTermBase | None:
+        """Return the class randomization term named ``term_name``, or ``None`` if there is none."""
         return self.staged_terms.instances.get(term_name)
 
-    def get_term(self, name: str) -> RandomizationTermBase | None:
-        """Return the class term registered as ``name``, or ``None``."""
-        return self.staged_terms.instances.get(name)
+    def get_state(self, term_name: str) -> RandomizationTermBase | None:
+        """Deprecated, removed after 2027-03-01: use :meth:`get_term`."""
+        warn_get_state_deprecated(self)
+        return self.get_term(term_name)
 
     def iter_terms(self) -> ItemsView[str, RandomizationTermBase]:
         """Iterate over ``(name, instance)`` for the class terms."""
@@ -92,17 +83,17 @@ class RandomizationManager:
 
         self.env.simulator.forward_kinematics()
 
-    def reset(self, env_ids: Any) -> None:
-        """Run episodic hooks during environment reset.
+    def on_episode_start(self, env_ids: Any) -> None:
+        """Run the ``reset_terms`` when episodes start in ``env_ids``.
 
         Parameters
         ----------
         env_ids : Any
-            Environment identifiers selected for reset (matches environment API expectations).
+            Environments starting new episodes.
         """
         for name, instance in self.staged_terms.classes("reset"):
             if name not in self._failed_randomizers:
-                instance.reset(env_ids, self._sampler(name, STAGE_RESET))
+                instance.on_episode_start(env_ids, self._sampler(name, STAGE_RESET))
         for name, func, term_cfg in self.staged_terms.functions("reset"):
             if name not in self._failed_randomizers:
                 func(self.env, env_ids, sampler=self._sampler(name, STAGE_RESET), **term_cfg.params)

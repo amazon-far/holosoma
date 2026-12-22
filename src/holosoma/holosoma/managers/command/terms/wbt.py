@@ -664,8 +664,8 @@ class MotionCommand(CommandTermBase):
         if self._env.viewer and self._env.simulator.get_simulator_type() == SimulatorType.ISAACSIM:
             self._setup_visualization_markers_for_isaacsim()
 
-    def reset(self, env_ids: torch.Tensor | None) -> None:
-        """called per reset_idx, reset timesteps and robot/object poses."""
+    def on_episode_start(self, env_ids: torch.Tensor | None) -> None:
+        """Start new episodes in ``env_ids``: sample their time steps and write the robot and object poses."""
         env_ids = self._ensure_index_tensor(env_ids)
         if env_ids.numel() == 0:
             return
@@ -844,7 +844,7 @@ class MotionCommand(CommandTermBase):
         if ended_env_ids.numel() > 0:
             self._stepping = True
             try:
-                self.reset(ended_env_ids)
+                self.on_episode_start(ended_env_ids)
             finally:
                 self._stepping = False
             # Flush the mutated root/dof state into the simulator so that
@@ -856,7 +856,7 @@ class MotionCommand(CommandTermBase):
             simulator = self._env.simulator
             simulator.sensor_manager.reset_contacts(ended_env_ids)
             simulator.render_sensors(ended_env_ids, simulator.simulator_config.sim.num_rerenders_on_reset)
-            self._env.observation_manager.reset(ended_env_ids)
+            self._env.observation_manager.on_episode_start(ended_env_ids)
 
         self.update_relative_body_targets()
 

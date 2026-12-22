@@ -5,11 +5,13 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
+from holosoma.managers.utils import LegacyResetAlias
+
 if TYPE_CHECKING:
     from holosoma.config_types.curriculum import CurriculumTermCfg
 
 
-class CurriculumTermBase(ABC):
+class CurriculumTermBase(LegacyResetAlias, ABC):
     """Base class for stateful curriculum terms.
 
     Curriculum terms can maintain state across episodes and adapt based on
@@ -46,7 +48,7 @@ class CurriculumTermBase(ABC):
         """
 
     @abstractmethod
-    def reset(self, env_ids: Any) -> None:
+    def on_episode_start(self, env_ids: Any) -> None:
         """Reset hook called when environments are reset.
 
         Override this to perform per-episode reset operations.
@@ -76,8 +78,8 @@ class CurriculumTermBase(ABC):
         """
         return {}
 
-    def load_state_dict(self, state: dict[str, Any]) -> None:  # noqa: B027 - stateless terms have nothing to restore.
+    def load_state_dict(self, state: dict[str, Any]) -> None:
         """Restore state returned by :meth:`state_dict`."""
 
-    def after_checkpoint_load(self) -> None:  # noqa: B027 - most terms need nothing here.
+    def after_checkpoint_load(self) -> None:
         """Called once after this term's state is restored from a checkpoint (not on multi-GPU sync)."""

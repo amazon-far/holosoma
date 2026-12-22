@@ -129,7 +129,7 @@ def test_checkpoint_round_trip_restores_all_terms() -> None:
     assert average_episode_length(resumed) == pytest.approx(900.0)
 
     # The first reset after a restore steps the curriculum from the restored scale, not from initial_scale.
-    resumed.penalty.reset(None)
+    resumed.penalty.on_episode_start(None)
     _assert_scale_applied(resumed, 0.8 * 1.00025)
 
 
@@ -207,7 +207,7 @@ def test_first_reset_after_restore_keeps_tracker_average(env_cls: type) -> None:
     resumed._pending_episode_lengths = torch.zeros(resumed.num_envs, dtype=torch.long)
     resumed._pending_episode_update_mask = torch.ones(resumed.num_envs, dtype=torch.bool)
     resumed.load_checkpoint_state(state)
-    resumed.tracker.reset(torch.arange(resumed.num_envs))
+    resumed.tracker.on_episode_start(torch.arange(resumed.num_envs))
     assert float(resumed.tracker.get_average()) == pytest.approx(300.0)
 
 

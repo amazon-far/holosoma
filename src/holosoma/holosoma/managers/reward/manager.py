@@ -9,11 +9,12 @@ import torch
 
 from holosoma.config_types.reward import RewardManagerCfg, RewardTermCfg
 from holosoma.managers.called_terms import CalledTerms
+from holosoma.managers.utils import LegacyResetAlias
 
 from .base import RewardTermBase
 
 
-class RewardManager:
+class RewardManager(LegacyResetAlias):
     """Manages reward computation as a weighted sum of individual terms.
 
     The reward manager computes the total reward by evaluating each configured
@@ -125,13 +126,13 @@ class RewardManager:
 
         return self._reward_buf
 
-    def reset(self, env_ids: torch.Tensor | None = None) -> dict[str, dict[str, torch.Tensor]]:
-        """Reset reward tracking and return episodic sums for logging.
+    def on_episode_start(self, env_ids: torch.Tensor | None = None) -> dict[str, dict[str, torch.Tensor]]:
+        """Reset reward tracking when episodes start in ``env_ids``, returning their episodic sums for logging.
 
         Parameters
         ----------
         env_ids : torch.Tensor or None, optional
-            Environment IDs to reset. If ``None``, reset all environments.
+            Environments starting new episodes. If ``None``, all environments.
 
         Returns
         -------
@@ -181,7 +182,7 @@ class RewardManager:
 
         # Reset stateful reward terms
         for instance in self._terms.instances.values():
-            instance.reset(env_ids=env_ids_tensor)
+            instance.on_episode_start(env_ids=env_ids_tensor)
 
         return extras
 

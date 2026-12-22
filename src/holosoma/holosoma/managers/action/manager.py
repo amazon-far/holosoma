@@ -8,12 +8,12 @@ from typing import Any
 import torch
 
 from holosoma.config_types.action import ActionManagerCfg
-from holosoma.managers.utils import resolve_callable
+from holosoma.managers.utils import LegacyResetAlias, resolve_callable
 
 from .base import ActionTermBase
 
 
-class ActionManager:
+class ActionManager(LegacyResetAlias):
     """Manages action processing and application.
 
     The action manager handles splitting the raw action vector into different
@@ -190,13 +190,13 @@ class ActionManager:
         for term in self._term_instances.values():
             term.apply_actions()
 
-    def reset(self, env_ids: torch.Tensor | None = None) -> None:
-        """Reset action manager state.
+    def on_episode_start(self, env_ids: torch.Tensor | None = None) -> None:
+        """Clear the action history and reset the terms when episodes start in ``env_ids``.
 
         Parameters
         ----------
         env_ids : torch.Tensor or None, optional
-            Environment IDs to reset. If None, reset all.
+            Environments starting new episodes. If None, all environments.
         """
         # Reset action history
         if env_ids is None:
@@ -208,7 +208,7 @@ class ActionManager:
 
         # Reset all action terms
         for term in self._term_instances.values():
-            term.reset(env_ids=env_ids)
+            term.on_episode_start(env_ids=env_ids)
 
     def get_term(self, name: str) -> ActionTermBase:
         """Get action term by name.

@@ -35,7 +35,7 @@ class _CommandManager:
     def __init__(self, env: PolicyTask) -> None:
         self._env = env
 
-    def reset(self, env_ids: torch.Tensor) -> None:
+    def on_episode_start(self, env_ids: torch.Tensor) -> None:
         self.terminated_at_reset = self._env.termination_manager.terminated[env_ids].clone()
         self.time_outs_at_reset = self._env.termination_manager.time_outs[env_ids].clone()
 
@@ -53,7 +53,7 @@ class _Env(PolicyTask):
         self.robot_config = cast("RobotConfig", SimpleNamespace(default_dof_positions=dict))
         self.dof_names = []
         BaseTask._init_buffers(self)
-        no_state = SimpleNamespace(reset=lambda _env_ids: {})
+        no_state = SimpleNamespace(on_episode_start=lambda _env_ids: {})
         self.reward_manager = no_state  # type: ignore[assignment]
         self.randomization_manager = no_state  # type: ignore[assignment]
         self.action_manager = no_state  # type: ignore[assignment]

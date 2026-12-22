@@ -148,13 +148,13 @@ class JointPositionActionTermBase(ActionTermBase):
         if self.controller.control_type == "P":
             self._pd_target = self._actions_scaled + self.env.default_dof_pos
 
-    def reset(self, env_ids: torch.Tensor | None = None) -> None:
-        """Reset action term state.
+    def on_episode_start(self, env_ids: torch.Tensor | None = None) -> None:
+        """Reset action term state when episodes start in ``env_ids``.
 
         Args:
             env_ids: Environment IDs to reset. If None, reset all.
         """
-        super().reset(env_ids)
+        super().on_episode_start(env_ids)
 
         # Reset action delay queue if applicable
         if self.action_queue is not None:
@@ -346,8 +346,8 @@ class JointPositionActionTerm(JointPositionActionTermBase):
 
         return torques
 
-    def reset(self, env_ids: torch.Tensor | None = None) -> None:
-        super().reset(env_ids)
+    def on_episode_start(self, env_ids: torch.Tensor | None = None) -> None:
+        super().on_episode_start(env_ids)
 
         # Reset cached velocities
         if env_ids is None:
@@ -442,7 +442,7 @@ class JointPositionTargetActionTerm(JointPositionActionTermBase):
                 f"{type(self).__name__} needs the simulator's native joint drive (FullSimConfig.joint_drive)"
             )
         rand_manager = getattr(self.env, "randomization_manager", None)
-        state = rand_manager.get_state("actuator_randomizer_state") if rand_manager is not None else None
+        state = rand_manager.get_term("actuator_randomizer_state") if rand_manager is not None else None
         if state is not None and (state.enable_pd_gain or state.enable_rfi_lim):
             raise ValueError(
                 f"ActuatorRandomizerState with enable_pd_gain or enable_rfi_lim needs JointPositionActionTerm, not "

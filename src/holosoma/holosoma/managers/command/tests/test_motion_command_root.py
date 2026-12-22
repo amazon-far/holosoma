@@ -212,7 +212,7 @@ def test_root_selection_drives_accessors_and_reset(tmp_path: Path, selector: str
     torch.testing.assert_close(term.joint_vel, torch.tensor([[4.0, 2.0], [4.0, 2.0]]))
 
     untouched = simulator.robot_root_states[1].clone()
-    term.reset(torch.tensor([0]))
+    term.on_episode_start(torch.tensor([0]))
 
     expected = torch.cat((_POS[0] + origins[0], _QUAT[0], _LIN[0], _ANG[0]))
     torch.testing.assert_close(simulator.robot_root_states[0], expected)
@@ -298,7 +298,7 @@ def test_explicit_selector_can_choose_a_body_other_than_root_tag(tmp_path: Path,
 
     term.time_steps[:] = torch.tensor([0, 2])
     _assert_root(term, _POS[[0, 2]] + simulator.scene.env_origins, torch.tensor([0, 2]))
-    term.reset(None)
+    term.on_episode_start(None)
     expected = torch.cat((_POS[0], _QUAT[0], _LIN[0], _ANG[0])).repeat(2, 1)
     expected[:, :3] += simulator.scene.env_origins
     torch.testing.assert_close(simulator.robot_root_states, expected)
@@ -320,7 +320,7 @@ def test_each_motion_uses_its_own_column_mapping(tmp_path: Path, different_extra
     torch.manual_seed(9)
     seen: set[int] = set()
     for _ in range(8):
-        term.reset(None)
+        term.on_episode_start(None)
         for row, motion_id in enumerate(term.motion_ids.tolist()):
             seen.add(motion_id)
             shift = 100.0 * motion_id
@@ -457,7 +457,7 @@ def test_legacy_checkpoint_load_then_reset_preserves_old_first_body(tmp_path: Pa
     simulator = _Simulator(robot, root_name=old_root)
     term = MotionCommand(term_cfg, _environment(robot, simulator))
     term.setup()
-    term.reset(None)
+    term.on_episode_start(None)
 
     expected = torch.cat((_POS[0], _QUAT[0], _LIN[0], _ANG[0])).repeat(2, 1)
     expected[:, :3] += simulator.scene.env_origins

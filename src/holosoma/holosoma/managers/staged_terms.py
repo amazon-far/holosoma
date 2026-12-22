@@ -124,12 +124,12 @@ class StagedTerms:
     def run(self, stage: Stage, env: Any, env_ids: Any = None) -> None:
         """Run ``stage`` with the plain calling convention.
 
-        Class terms get ``setup()``, ``reset(env_ids)`` or ``step()``; functions get ``func(env, **params)``,
+        Class terms get ``setup()``, ``on_episode_start(env_ids)`` or ``step()``; functions get ``func(env, **params)``,
         with ``env_ids`` after ``env`` in the reset stage.
         """
         for _, instance in self.classes(stage):
             if stage == "reset":
-                instance.reset(env_ids)
+                instance.on_episode_start(env_ids)
             else:
                 getattr(instance, stage)()
         for _, func, term_cfg in self.functions(stage):

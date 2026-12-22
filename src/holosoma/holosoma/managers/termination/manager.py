@@ -7,12 +7,13 @@ from typing import Any
 
 from holosoma.config_types.termination import TerminationManagerCfg
 from holosoma.managers.called_terms import CalledTerms
+from holosoma.managers.utils import LegacyResetAlias
 from holosoma.utils.safe_torch_import import torch
 
 from .base import TIMEOUT_REASON, TerminationTermBase
 
 
-class TerminationManager:
+class TerminationManager(LegacyResetAlias):
     """Evaluate termination terms and request the episode ends they flag.
 
     The termination manager runs the configured termination terms each
@@ -85,16 +86,16 @@ class TerminationManager:
                     )
                 self.env.request_episode_end(mask, reasons=timeout if reason is None else (reason, *timeout))
 
-    def reset(self, env_ids: torch.Tensor | None = None) -> None:
-        """Reset stateful terms.
+    def on_episode_start(self, env_ids: torch.Tensor | None = None) -> None:
+        """Reset stateful terms and clear the termination flags when episodes start in ``env_ids``.
 
         Parameters
         ----------
         env_ids : torch.Tensor or None, optional
-            Environment IDs to reset. If ``None``, reset all environments.
+            Environments starting new episodes. If ``None``, all environments.
         """
         for instance in self._terms.instances.values():
-            instance.reset(env_ids=env_ids)
+            instance.on_episode_start(env_ids=env_ids)
 
         if env_ids is None:
             self._reset_since_check.fill_(True)

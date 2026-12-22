@@ -26,7 +26,7 @@ class _Counter(RewardTermBase):
         self.calls = 0
         self.resets: list[Any] = []
 
-    def reset(self, env_ids: torch.Tensor | None = None) -> None:
+    def on_episode_start(self, env_ids: torch.Tensor | None = None) -> None:
         self.resets.append(env_ids)
 
     def __call__(self, env: Any, **kwargs: Any) -> torch.Tensor:
@@ -53,7 +53,7 @@ def test_reward_terms_use_the_config_set_after_construction() -> None:
     assert torch.equal(manager.compute(dt=0.5), torch.full((2,), 8.0 * 0.5 + 3.0 * 0.5))
     assert counter.calls == 2
 
-    manager.reset(torch.tensor([1]))
+    manager.on_episode_start(torch.tensor([1]))
     assert [ids.tolist() for ids in counter.resets] == [[1]]
     with pytest.raises(KeyError, match="'off'"):
         manager.get_term_cfg("off")

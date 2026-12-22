@@ -281,7 +281,7 @@ def get_command_ranges_from_env(env: PolicyTask) -> dict[str, Sequence[float]] |
     """Extract command limits from env command manager."""
 
     if env.command_manager is not None:
-        locomotion_cmd = env.command_manager.get_state("locomotion_command")
+        locomotion_cmd = env.command_manager.get_term("locomotion_command")
         if locomotion_cmd is not None and hasattr(locomotion_cmd, "command_ranges"):
             return cast("dict[str, Sequence[float]]", locomotion_cmd.command_ranges)
     return None

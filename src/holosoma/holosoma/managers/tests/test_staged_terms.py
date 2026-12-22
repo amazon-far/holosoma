@@ -21,7 +21,7 @@ class _Base:
     def setup(self) -> None:
         CALLS.append(("class.setup", id(self)))
 
-    def reset(self, env_ids: Any) -> None:
+    def on_episode_start(self, env_ids: Any) -> None:
         CALLS.append(("class.reset", id(self), env_ids))
 
     def step(self) -> None:

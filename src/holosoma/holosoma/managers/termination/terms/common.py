@@ -77,7 +77,7 @@ class PhysicsDiverged(TerminationTermBase):
             self._warned[first] = True
             logger.warning(f"Physics diverged in envs {first.tolist()}; put at rest at their start pose")
 
-    def reset(self, env_ids: torch.Tensor | None = None) -> None:
+    def on_episode_start(self, env_ids: torch.Tensor | None = None) -> None:
         if env_ids is None:
             self._warned.zero_()
         else:

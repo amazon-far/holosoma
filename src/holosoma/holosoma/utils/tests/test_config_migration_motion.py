@@ -122,7 +122,7 @@ def test_sparse_motion_params_preserve_reset_clamp_after_checkpoint_load(
     )
     term = MotionCommand(term_cfg, env)
     term.setup()
-    term.reset(torch.tensor([1]))
+    term.on_episode_start(torch.tensor([1]))
 
     torch.testing.assert_close(simulator.dof_pos[1], torch.full((count,), expected_target))
     torch.testing.assert_close(simulator.dof_pos[0], torch.full((count,), -0.3))

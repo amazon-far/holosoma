@@ -139,10 +139,10 @@ class PolicyTask(BaseTask):
     def _start_episodes(self, env_ids: torch.Tensor) -> None:
         # After the EPISODE_START hooks, so terms reset against re-rendered sensors.
         super()._start_episodes(env_ids)
-        self.observation_manager.reset(env_ids)
+        self.observation_manager.on_episode_start(env_ids)
 
     def _reset_task_managers(self, env_ids: torch.Tensor) -> None:
-        reward_extras = self.reward_manager.reset(env_ids)
+        reward_extras = self.reward_manager.on_episode_start(env_ids)
 
         # Normalise extras dictionary to contain (possibly empty) sub-sections.
         self.extras["episode"] = reward_extras.get("episode", {})
@@ -154,11 +154,11 @@ class PolicyTask(BaseTask):
 
         # Not super(): it resets the termination manager first, and command terms read
         # termination_manager.terminated for the episode that just ended.
-        self.randomization_manager.reset(env_ids)
-        self.action_manager.reset(env_ids)
-        self.command_manager.reset(env_ids)
-        self.curriculum_manager.reset(env_ids)
-        self.termination_manager.reset(env_ids)
+        self.randomization_manager.on_episode_start(env_ids)
+        self.action_manager.on_episode_start(env_ids)
+        self.command_manager.on_episode_start(env_ids)
+        self.curriculum_manager.on_episode_start(env_ids)
+        self.termination_manager.on_episode_start(env_ids)
 
     def _after_reset_synchronization(self, env_ids: torch.Tensor) -> None:
         self._pre_compute_observations_callback()

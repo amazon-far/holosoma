@@ -7,6 +7,7 @@ from omegaconf import DictConfig, OmegaConf
 
 from holosoma.config_types.command import CommandManagerCfg
 from holosoma.managers.staged_terms import StagedTerms
+from holosoma.managers.utils import LegacyResetAlias, warn_get_state_deprecated
 
 from .base import CommandTermBase
 
@@ -33,7 +34,7 @@ def _resolve_command_cfg(command_params: dict[str, Any] | DictConfig | None) -> 
     return OmegaConf.create(command_params or {})
 
 
-class CommandManager:
+class CommandManager(LegacyResetAlias):
     """Coordinate command-related hooks across setup, reset, and step phases.
 
     The command manager evaluates the configured command terms during the
@@ -66,30 +67,20 @@ class CommandManager:
     def setup(self) -> None:
         self.staged_terms.run("setup", self.env)
 
-    def reset(self, env_ids: Tensor | None) -> None:
+    def on_episode_start(self, env_ids: Tensor | None) -> None:
         self.staged_terms.run("reset", self.env, env_ids)
 
     def step(self) -> None:
         self.staged_terms.run("step", self.env)
 
+    def get_term(self, term_name: str) -> CommandTermBase | None:
+        """Return the class command term named ``term_name``, or ``None`` if there is none."""
+        return self.staged_terms.instances.get(term_name)
+
     def get_state(self, term_name: str) -> CommandTermBase | None:
-        """Retrieve a stateful command term by name.
-
-        Parameters
-        ----------
-        term_name : str
-            Name of the command term.
-
-        Returns
-        -------
-        CommandTermBase or None
-            Stateful command term instance if it exists, otherwise ``None``.
-        """
-        return self._state_terms.get(term_name)
-
-    def get_term(self, name: str) -> CommandTermBase | None:
-        """Return the class term registered as ``name``, or ``None``."""
-        return self.staged_terms.instances.get(name)
+        """Deprecated, removed after 2027-03-01: use :meth:`get_term`."""
+        warn_get_state_deprecated(self)
+        return self.get_term(term_name)
 
     def iter_terms(self) -> ItemsView[str, CommandTermBase]:
         """Iterate over ``(name, instance)`` for the class terms."""
@@ -104,7 +95,7 @@ class CommandManager:
         torch.Tensor
             Reference to the locomotion command tensor maintained by the term.
         """
-        state = self.get_state("locomotion_command")
+        state = self.get_term("locomotion_command")
         if state is None or not hasattr(state, "commands") or state.commands is None:
             raise AttributeError("Locomotion command state is not available on the command manager.")
         return state.commands

@@ -50,7 +50,7 @@ class AverageEpisodeLengthTracker(CurriculumTermBase):
             float(self.average_episode_length), device=self.env.device, dtype=torch.float
         )
 
-    def reset(self, env_ids: Any) -> None:
+    def on_episode_start(self, env_ids: Any) -> None:
         if env_ids is None:
             return
 
@@ -209,7 +209,7 @@ class PenaltyCurriculum(CurriculumTermBase):
         self.env.use_reward_penalty_curriculum = True
         self.env.reward_penalty_scale = self.current_scale
 
-    def reset(self, env_ids: torch.Tensor | Sequence[int] | None) -> None:
+    def on_episode_start(self, env_ids: torch.Tensor | Sequence[int] | None) -> None:
         """Update penalty scale based on average episode length."""
         if not self.enabled or not hasattr(self.env, "reward_manager"):
             return

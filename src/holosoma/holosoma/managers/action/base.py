@@ -5,13 +5,14 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from holosoma.managers.utils import LegacyResetAlias
 from holosoma.utils.safe_torch_import import torch
 
 if TYPE_CHECKING:
     from holosoma.config_types.action import ActionTermCfg
 
 
-class ActionTermBase(ABC):
+class ActionTermBase(LegacyResetAlias, ABC):
     """Base class for action terms.
 
     Action terms process a portion of the raw action vector and apply it to
@@ -129,13 +130,13 @@ class ActionTermBase(ABC):
         actions to the environment (e.g., set joint targets, forces, etc.).
         """
 
-    def reset(self, env_ids: torch.Tensor | None = None) -> None:
-        """Reset action term state for specified environments.
+    def on_episode_start(self, env_ids: torch.Tensor | None = None) -> None:
+        """Called when episodes start in ``env_ids``; clears the action buffers by default.
 
         Parameters
         ----------
         env_ids : torch.Tensor or None, optional
-            Environment IDs to reset. If None, reset all environments.
+            Environments starting new episodes. If None, all environments.
         """
         # Default implementation: reset action buffers
         if env_ids is None:

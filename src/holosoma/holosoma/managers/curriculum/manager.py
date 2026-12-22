@@ -9,11 +9,12 @@ from loguru import logger
 
 from holosoma.config_types.curriculum import CurriculumManagerCfg
 from holosoma.managers.staged_terms import StagedTerms
+from holosoma.managers.utils import LegacyResetAlias
 
 from .base import CurriculumTermBase
 
 
-class CurriculumManager:
+class CurriculumManager(LegacyResetAlias):
     """Drive curriculum terms at setup, reset, and step boundaries.
 
     Curriculum terms adjust difficulty or scaling factors as training
@@ -51,7 +52,7 @@ class CurriculumManager:
         self.env._manager_curriculum_cfg = self.cfg
         self.staged_terms.run("setup", self.env)
 
-    def reset(self, env_ids: Any) -> None:
+    def on_episode_start(self, env_ids: Any) -> None:
         """Run reset hooks: ``reset(env_ids)`` on every class term, then the reset functions."""
         self.staged_terms.run("reset", self.env, env_ids)
 
