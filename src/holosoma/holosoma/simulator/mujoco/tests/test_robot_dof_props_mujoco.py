@@ -25,7 +25,7 @@ else:
 
 from loguru import logger
 
-from holosoma.simulator.mujoco.robot_addressing import (
+from holosoma.simulator.mujoco.articulation_addressing import (
     apply_dof_properties_from_config,
     build_name_maps,
     read_dof_limits,

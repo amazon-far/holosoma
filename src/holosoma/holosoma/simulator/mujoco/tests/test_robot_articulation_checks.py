@@ -1,7 +1,7 @@
-"""Robot articulation contract checks (``robot_addressing.validate_*``) — pure, no simulator build.
+"""Robot articulation contract checks (``articulation_addressing.validate_*``) — pure, no simulator build.
 
 Compiles tiny inline MJCF robots through the same isolated-spec -> capture meta -> attach-with-prefix
-path ``MujocoSceneManager.add_robot`` uses, then asserts each rule documented in ``robot_addressing``:
+path ``MujocoSceneManager.add_robot`` uses, then asserts each rule documented in ``articulation_addressing``:
 named 1-DOF joints only (hinge/slide; the unnamed root freejoint is exempt), one pure torque motor per
 DOF resolved by name (any actuator order, extra actuators allowed and left alone; a DOF without one
 gets a motor at load), distinct scalar DOF qpos/qvel addresses in any config order.
@@ -21,7 +21,7 @@ else:
     mujoco = pytest.importorskip("mujoco")
 
 
-from holosoma.simulator.mujoco.robot_addressing import (
+from holosoma.simulator.mujoco.articulation_addressing import (
     add_missing_dof_motors,
     build_name_maps,
     resolve_dof_addresses,

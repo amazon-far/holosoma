@@ -229,18 +229,18 @@ def build_name_maps(meta: ActorSpecMeta) -> tuple[dict[str, str], dict[str, str]
     return clean_to_prefixed, prefixed_to_clean
 
 
-def resolve_robot_body_ids(
+def resolve_body_ids(
     model: mujoco.MjModel, body_names: Sequence[str], clean_to_prefixed: Mapping[str, str]
 ) -> list[int]:
-    """Map each robot body (clean name) to its compiled MuJoCo body id, in ``body_names`` order.
+    """Map each body of a robot or articulated object (clean name) to its compiled MuJoCo body id, in order.
 
     This is the cross-backend ``body_ids`` mapping (``body_ids[holosoma_idx] -> backend body
-    id``) used to gather robot rows out of the full, ``model.nbody``-wide physics tensors.
+    id``) used to gather link rows out of the full, ``model.nbody``-wide physics tensors.
 
     Raises
     ------
     ValueError
-        If a robot body is not present in the compiled model.
+        If a body is not present in the compiled model.
     """
     body_ids: list[int] = []
     for clean_name in body_names:

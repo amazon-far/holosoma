@@ -2,7 +2,7 @@
 
 import mujoco
 
-from holosoma.simulator.mujoco.robot_addressing import validate_dof_joint_types
+from holosoma.simulator.mujoco.articulation_addressing import validate_dof_joint_types
 from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta, MujocoSceneManager
 
 

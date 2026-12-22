@@ -26,7 +26,7 @@ else:
 
 from holosoma.config_types.scene import ObjectConfig, ObjectPatternConfig, SceneFileConfig
 from holosoma.config_values.simulator import mujoco as mujoco_config
-from holosoma.simulator.mujoco.robot_addressing import resolve_actor_addressing
+from holosoma.simulator.mujoco.articulation_addressing import resolve_actor_addressing
 from holosoma.simulator.mujoco.scene_manager import MujocoSceneManager
 from holosoma.simulator.mujoco.tests._robot_spec import compile_robot_spec
 

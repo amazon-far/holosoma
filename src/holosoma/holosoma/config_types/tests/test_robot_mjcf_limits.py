@@ -16,7 +16,7 @@ else:
     mujoco = pytest.importorskip("mujoco")
 
 from holosoma.config_values.robot import ROBOT_REGISTRY
-from holosoma.simulator.mujoco.robot_addressing import apply_dof_properties_from_config
+from holosoma.simulator.mujoco.articulation_addressing import apply_dof_properties_from_config
 from holosoma.simulator.mujoco.scene_manager import MujocoSceneManager
 from holosoma.utils.path import resolve_asset_path
 from holosoma.utils.robot_properties import resolve_dof_properties

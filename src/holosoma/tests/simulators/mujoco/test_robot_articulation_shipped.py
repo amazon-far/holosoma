@@ -2,7 +2,7 @@
 
 Builds the real single-env sim for g1_29dof and t1_29dof_waist_wrist through ``load_assets`` (scene
 manager -> compile -> ``_set_robot_properties`` -> ``_set_robot_joint_addressing``), so every
-``robot_addressing.validate_*`` check runs against the shipped MJCF + ``RobotConfig`` pair, and asserts
+``articulation_addressing.validate_*`` check runs against the shipped MJCF + ``RobotConfig`` pair, and asserts
 the config armature/friction lists landed on the compiled model.
 The shared robot mapping harness exercises canonical name permutations.
 

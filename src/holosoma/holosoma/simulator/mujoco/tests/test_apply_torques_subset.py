@@ -22,8 +22,8 @@ if TYPE_CHECKING:
 else:
     mujoco = pytest.importorskip("mujoco")
 
+from holosoma.simulator.mujoco.articulation_addressing import validate_dof_actuators
 from holosoma.simulator.mujoco.mujoco import MuJoCo
-from holosoma.simulator.mujoco.robot_addressing import validate_dof_actuators
 from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta
 from holosoma.utils.safe_torch_import import torch
 

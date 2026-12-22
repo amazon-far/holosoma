@@ -24,13 +24,7 @@ from holosoma.managers.terrain.manager import TerrainManager
 from holosoma.simulator.base_simulator.base_simulator import RIGID_BODY_STATE_FIELDS, BaseSimulator
 from holosoma.simulator.base_simulator.state import DERIVED, STATE, Columns
 from holosoma.simulator.mujoco import light_setup
-from holosoma.simulator.mujoco.backends import WARP_AVAILABLE, ClassicBackend, IMujocoBackend, WarpBackend
-from holosoma.simulator.mujoco.backends.base import apply_sensor_scene_flags, mj_to_holosoma_quat
-from holosoma.simulator.mujoco.contact_setup import prepare_contact_targets
-from holosoma.simulator.mujoco.fields import prepare_fields, prepare_manager_fields
-from holosoma.simulator.mujoco.model_debug import print_mujoco_model_tree
-from holosoma.simulator.mujoco.object_state_reader import ObjectReadPlan
-from holosoma.simulator.mujoco.robot_addressing import (
+from holosoma.simulator.mujoco.articulation_addressing import (
     apply_dof_properties_from_config,
     apply_initial_joint_angles,
     build_joint_name_map,
@@ -39,11 +33,17 @@ from holosoma.simulator.mujoco.robot_addressing import (
     dof_joint_ids,
     read_dof_limits,
     resolve_actor_addressing,
+    resolve_body_ids,
     resolve_dof_addresses,
-    resolve_robot_body_ids,
     validate_dof_actuators,
     validate_dof_addressing,
 )
+from holosoma.simulator.mujoco.backends import WARP_AVAILABLE, ClassicBackend, IMujocoBackend, WarpBackend
+from holosoma.simulator.mujoco.backends.base import apply_sensor_scene_flags, mj_to_holosoma_quat
+from holosoma.simulator.mujoco.contact_setup import prepare_contact_targets
+from holosoma.simulator.mujoco.fields import prepare_fields, prepare_manager_fields
+from holosoma.simulator.mujoco.model_debug import print_mujoco_model_tree
+from holosoma.simulator.mujoco.object_state_reader import ObjectReadPlan
 from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta, MujocoSceneManager
 from holosoma.simulator.mujoco.sensor_setup import create_sensors, initialize_camera_mounts, render_sensors
 from holosoma.simulator.mujoco.video_recorder import MuJoCoVideoRecorder
@@ -436,7 +436,7 @@ class MuJoCo(BaseSimulator):
         # map a 0-based body_names index to the full-model xfrc/applied_forces layout
         # (e.g. virtual gantry). The tensor form gathers robot rows out of the
         # full-model physics tensors.
-        self.body_ids = resolve_robot_body_ids(self.root_model, self.body_names, self.clean_to_prefixed_names)
+        self.body_ids = resolve_body_ids(self.root_model, self.body_names, self.clean_to_prefixed_names)
         self._body_ids_t = torch.tensor(self.body_ids, dtype=torch.long, device=self.sim_device)
         # One extraction serves the robot's links and then each articulated object's, in that order.
         self.backend.configure_rigid_body_refresh(
@@ -456,7 +456,7 @@ class MuJoCo(BaseSimulator):
 
         Then enforces the distinct DOF qpos/qvel addresses the state views rely on. The DOF actuators,
         ``dof_actuator_ids`` (the ctrl columns ``apply_torques_at_dof`` and ``apply_position_targets_at_dof``
-        write), were resolved in ``load_assets``; see ``robot_addressing``.
+        write), were resolved in ``load_assets``; see ``articulation_addressing``.
         """
         logger.info("=== Setting up robot DOF joint addressing ===")
         assert self.root_model
@@ -538,9 +538,7 @@ class MuJoCo(BaseSimulator):
             self._object_model_joint_ids[name] = joint_ids
             self.object_dof_addrs[name] = (qpos_addrs, qvel_addrs)
             validate_asset_names(obj.body_names, meta.body_names, kind="body")
-            self.object_body_ids[name] = resolve_robot_body_ids(
-                self.root_model, obj.body_names, build_name_maps(meta)[0]
-            )
+            self.object_body_ids[name] = resolve_body_ids(self.root_model, obj.body_names, build_name_maps(meta)[0])
             actuator_ids = validate_dof_actuators(self.root_model, meta, obj.dof_names, joint_map)
             self._object_actuator_ids[name] = (
                 actuator_ids,
