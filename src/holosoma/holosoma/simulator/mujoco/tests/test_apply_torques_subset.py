@@ -71,6 +71,7 @@ class _ClassicStub:
 
     joint_drive = None
     _write_dof_ctrl = MuJoCo._write_dof_ctrl
+    _write_ctrl = MuJoCo._write_ctrl
 
     def __init__(self, mjcf: str = _MJCF) -> None:
         self.root_model = mujoco.MjModel.from_xml_string(mjcf)
@@ -78,6 +79,7 @@ class _ClassicStub:
         self.dof_names = list(_DOFS)
         self.num_dof = len(_DOFS)
         self._dof_actuator_ids = _actuator_ids(self.root_model)
+        self._dof_actuator_ids_t = torch.tensor(self._dof_actuator_ids)
         self.backend = type("B", (), {"get_ctrl_tensor": staticmethod(lambda: None)})()
 
     def apply_torques_at_dof(self, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
@@ -90,13 +92,15 @@ class _WarpStub:
 
     joint_drive = None
     _write_dof_ctrl = MuJoCo._write_dof_ctrl
+    _write_ctrl = MuJoCo._write_ctrl
 
     def __init__(self, num_envs: int = 2, mjcf: str = _MJCF) -> None:
         self.root_model = mujoco.MjModel.from_xml_string(mjcf)
         self.root_data = mujoco.MjData(self.root_model)
         self.dof_names = list(_DOFS)
         self.num_dof = len(_DOFS)
-        self._dof_actuator_ids_t = torch.tensor(_actuator_ids(self.root_model))
+        self._dof_actuator_ids = _actuator_ids(self.root_model)
+        self._dof_actuator_ids_t = torch.tensor(self._dof_actuator_ids)
         self._ctrl = torch.zeros(num_envs, len(_DOFS))
         self.backend = type("B", (), {"get_ctrl_tensor": staticmethod(lambda: self._ctrl)})()
 
