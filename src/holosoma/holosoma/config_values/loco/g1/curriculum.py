@@ -25,7 +25,7 @@ g1_29dof_curriculum = CurriculumManagerCfg(
             },
         ),
     },
-    reset_terms={},
+    episode_end_terms={},
     step_terms={},
 )
 
@@ -52,7 +52,7 @@ g1_29dof_curriculum_fast_sac = CurriculumManagerCfg(
             },
         ),
     },
-    reset_terms={},
+    episode_end_terms={},
     step_terms={},
 )
 

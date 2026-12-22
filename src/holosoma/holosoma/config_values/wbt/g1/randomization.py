@@ -94,7 +94,7 @@ base_setup_terms = {
     **robot_state_dr_at_setup,
 }
 
-base_reset_terms = {
+base_episode_start_terms = {
     "push_randomizer_state": RandomizationTermCfg(
         func="holosoma.managers.randomization.terms.locomotion:PushRandomizerState"
     ),
@@ -129,7 +129,7 @@ base_step_terms = {
 
 g1_29dof_wbt_randomization = RandomizationManagerCfg(
     setup_terms={**base_setup_terms},
-    reset_terms={**base_reset_terms},
+    episode_start_terms={**base_episode_start_terms},
     step_terms={**base_step_terms},
 )
 
@@ -138,8 +138,8 @@ g1_29dof_wbt_randomization_w_object = RandomizationManagerCfg(
         **base_setup_terms,
         **object_state_dr_at_setup,
     },
-    reset_terms={
-        **base_reset_terms,
+    episode_start_terms={
+        **base_episode_start_terms,
     },
     step_terms={
         **base_step_terms,

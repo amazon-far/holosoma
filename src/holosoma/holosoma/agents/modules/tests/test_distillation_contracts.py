@@ -96,17 +96,14 @@ def test_learn_synchronizes_curriculum_every_iteration_on_multi_gpu(
     events: list[tuple[Any, ...]] = []
     algo = _stub_learn_loop(algo_cls, events)
 
-    def synchronize_curriculum_state(*, device: str, world_size: int) -> None:
+    def synchronize(*, device: str, world_size: int) -> None:
         del device
         events.append(("sync", world_size))
 
     algo.env = SimpleNamespace(
-        reset_envs_idx=lambda: None,
-        compute_reset_observations=dict,
-        use_reward_penalty_curriculum=True,
-        synchronize_curriculum_state=synchronize_curriculum_state,
-        all_envs_reset_together=False,
+        reset_envs_idx=lambda: None, compute_reset_observations=dict, all_envs_reset_together=False
     )
+    algo.curriculum = SimpleNamespace(synchronize=synchronize)
     algo.device = "cpu"
     algo.is_multi_gpu = True
     algo.gpu_world_size = 2
@@ -472,6 +469,7 @@ class _FakeEnv:
     all_envs_reset_together = False
 
     def __init__(self, depth_group: tuple[str, str] | None = None) -> None:
+        self.config = SimpleNamespace(curriculum=None)
         self.depth_group = depth_group
         self.robot_config = SimpleNamespace(dof_names=["joint_a", "joint_b"])
         self.dim_actions = len(self.robot_config.dof_names)

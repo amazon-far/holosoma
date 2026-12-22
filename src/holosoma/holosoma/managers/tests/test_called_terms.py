@@ -57,3 +57,15 @@ def test_reward_terms_use_the_config_set_after_construction() -> None:
     assert [ids.tolist() for ids in counter.resets] == [[1]]
     with pytest.raises(KeyError, match="'off'"):
         manager.get_term_cfg("off")
+
+
+class _NotARewardTerm:
+    def __init__(self, cfg: Any, env: Any) -> None:
+        pass
+
+
+def test_a_class_that_is_not_a_reward_term_is_rejected() -> None:
+    cfg = RewardManagerCfg(terms={"bad": RewardTermCfg(func=f"{__name__}:_NotARewardTerm")})
+
+    with pytest.raises(TypeError, match="'bad' must inherit from RewardTermBase"):
+        RewardManager(cfg, SimpleNamespace(num_envs=2, max_episode_length_s=1.0), "cpu")

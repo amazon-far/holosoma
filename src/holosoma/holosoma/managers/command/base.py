@@ -30,6 +30,10 @@ class CommandTermBase(LegacyResetAlias, ABC):
     def setup(self) -> None:
         """Setup hook called once during environment initialization."""
 
+    def on_episode_end(self, env_ids: Tensor) -> None:
+        """Called when episodes end, before their environments reset; reads the ended episodes' state."""
+        del env_ids
+
     @abstractmethod
     def on_episode_start(self, env_ids: Tensor | None) -> None:
         """Called when episodes start in ``env_ids``, after their state is written.

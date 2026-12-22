@@ -180,7 +180,9 @@ def test_zero_rerender_episode_reset_clears_contacts_without_restarting_physics_
     old_copy = record.buffer_on("forces", "meta")
     ids = torch.tensor([0])
 
-    sim.hooks.emit(Phase.EPISODE_START, ids)
+    # The task's reset steps for these envs, in order.
+    sim.sensor_manager.reset_contacts(ids)
+    sim.render_sensors(ids, sim.simulator_config.sim.num_rerenders_on_reset)
 
     assert len(rendered) == 1
     assert torch.equal(rendered[0][0], ids)

@@ -7,6 +7,8 @@ from typing import Any
 
 from pydantic.dataclasses import dataclass
 
+from holosoma.config_types._reset_terms import fold_reset_terms
+
 
 @dataclass(frozen=True)
 class CurriculumTermCfg:
@@ -27,10 +29,16 @@ class CurriculumManagerCfg:
     """Global parameters shared across curriculum hooks."""
 
     setup_terms: dict[str, CurriculumTermCfg] = field(default_factory=dict)
-    """Hooks invoked during environment setup."""
+    """Functions called with ``env`` once, when the training algorithm installs the curriculum."""
 
-    reset_terms: dict[str, CurriculumTermCfg] = field(default_factory=dict)
-    """Hooks invoked on environment reset."""
+    episode_end_terms: dict[str, CurriculumTermCfg] = field(default_factory=dict)
+    """Functions called with ``(env, env_ids)`` when episodes end."""
 
     step_terms: dict[str, CurriculumTermCfg] = field(default_factory=dict)
-    """Hooks invoked every simulation step."""
+    """Functions called once per control frame."""
+
+    reset_terms: dict[str, CurriculumTermCfg] = field(default_factory=dict)
+    """Deprecated, removed after 2027-03-01: use ``episode_end_terms``."""
+
+    def __post_init__(self) -> None:
+        fold_reset_terms(self, "episode_end_terms")

@@ -20,6 +20,7 @@ from holosoma.utils.eval_utils import CheckpointConfig, load_saved_experiment_co
 pytestmark = pytest.mark.no_sim
 
 _FUNC = "holosoma.managers.command.terms.wbt:MotionCommand"
+_MIGRATED_STAGE = {"reset_terms": "episode_start_terms"}
 _DATA = Path(__file__).parent / "data" / "legacy_experiments" / "g1_29dof_isaacsim.yaml"
 
 
@@ -83,7 +84,7 @@ def test_sparse_motion_params_preserve_reset_clamp_after_checkpoint_load(
     migrated = migrate_legacy_experiment_config(raw)
     assert raw == original
     assert migrate_legacy_experiment_config(migrated) == migrated
-    assert migrated["command"]["reset_terms"] == raw["command"]["reset_terms"]
+    assert migrated["command"]["episode_start_terms"] == raw["command"]["reset_terms"]
     assert migrated["command"]["step_terms"] == raw["command"]["step_terms"]
 
     _write_clip(clip_path, robot["body_names"], robot["dof_names"])
@@ -129,7 +130,7 @@ def test_sparse_motion_params_preserve_reset_clamp_after_checkpoint_load(
     assert term_cfg.params["motion_config"]["noise_to_initial_pose"] == expected_noise
 
 
-@pytest.mark.parametrize("stage", ["setup_terms", "reset_terms", "step_terms"])
+@pytest.mark.parametrize("stage", ["setup_terms", "reset_terms", "episode_start_terms", "step_terms"])
 @pytest.mark.parametrize("func", [_FUNC, _FUNC.replace(":", ".")], ids=["colon", "dotted"])
 @pytest.mark.parametrize("explicit_factor", [None, 0.6, 0.95], ids=["omitted", "explicit-factor", "explicit-default"])
 def test_motion_soft_limit_migration_recognizes_canonical_paths_in_every_stage(
@@ -152,7 +153,7 @@ def test_motion_soft_limit_migration_recognizes_canonical_paths_in_every_stage(
 
     migrated = migrate_legacy_experiment_config(raw)
 
-    term = migrated["command"][stage]["motion_command"]
+    term = migrated["command"][_MIGRATED_STAGE.get(stage, stage)]["motion_command"]
     assert term["func"] == func
     assert term["params"]["motion_config"]["noise_to_initial_pose"] == {
         "soft_dof_pos_limit": 0.8 if explicit_factor is None else explicit_factor
@@ -166,7 +167,7 @@ def test_motion_soft_limit_migration_recognizes_canonical_paths_in_every_stage(
     [(None, 0.8), ({"dof_pos": 0.125}, 0.8), ({"soft_dof_pos_limit": 0.6}, 0.6)],
     ids=["sparse", "existing-noise-dict", "explicit-factor"],
 )
-@pytest.mark.parametrize("stage", ["setup_terms", "reset_terms", "step_terms"])
+@pytest.mark.parametrize("stage", ["setup_terms", "reset_terms", "episode_start_terms", "step_terms"])
 def test_extension_motion_command_keeps_legacy_soft_limit_relocation(
     stage: str, noise: dict[str, float] | None, expected_factor: float
 ) -> None:
@@ -187,6 +188,7 @@ def test_extension_motion_command_keeps_legacy_soft_limit_relocation(
         **(noise or {}),
         "soft_dof_pos_limit": expected_factor,
     }
+    expected = {_MIGRATED_STAGE.get(key, key): terms for key, terms in expected.items()}
 
     migrated = migrate_legacy_experiment_config(raw)
 

@@ -275,7 +275,8 @@ A plugin's hooks attach to lifecycle phases via `add(phase, callback, *, name=No
 | `PRE_STEP` | simulator | before each physics substep | — | physics `fps` |
 | `POST_STEP` | simulator | after each physics substep (freshest sim time) | — | physics `fps` |
 | `FRAME_END` | task | after the frame's last substep (read state here) | — | control rate |
-| `EPISODE_START` / `EPISODE_END` | task (motion playback also emits them at clip boundaries) | on reset boundaries, once per batch of envs | `env_ids` (long tensor) | per batch |
+| `EPISODE_END` | task (motion playback also emits it at clip boundaries) | when episodes end, before their environments reset; the task reports the ended episodes' reward sums and commands record how they ended, without resetting anything | `env_ids` (long tensor) | per batch |
+| `EPISODE_START` | task (motion playback also emits it at clip boundaries) | when episodes start, as environments reset; the task's state writes, each manager's `on_episode_start`, the kinematics refresh, contact reset, sensor re-render and observation reset run first, then the phase's other hooks | `env_ids` (long tensor) | per batch |
 | `CLOSE` | task | teardown (release resources); `before`/`after` describe execution here too, and ties go to the latest registered | — | once |
 
 ### Ordering
@@ -305,13 +306,28 @@ task.hooks.add(                                         # a separately construct
 )
 ```
 
-Take the slot through your own config, as sensor routes do; slot keys belong to whoever launches the run.
+Take the slot through your own config, as sensor routes do; slot keys belong to whoever launches the run. A slot your package fixes in code, as the task fixes `TASK_SLOT`, is namespaced `<org>/<package>/<slot>` so it cannot collide with another package's.
 
 `after` / `before` each take one dependency or a list of them. **Targets are required**, so wrap the ones a run may lack in `if_present(...)`. A disabled target satisfies the reference but contributes no edge, so ordering reflects only the hooks that fire.
 
 **`hooks.validate()` runs at the end of task setup**, after every plugin is built, resolving every phase without calling anything, so a cycle or an unresolved target stops the run before the first step. Hooks registered later are checked when their phase next resolves. `hooks.names(phase)` returns the resolved order.
 
 **`CLOSE` sorts like every other phase** but breaks ties toward the latest registered, so teardown reverses construction while `before`/`after` still describe execution: a node's cleanup declares `before=[runtime.close_hook]`. It is one pass that stops at the first failing callback.
+
+### Ordering against the task's steps
+
+The task runs its own work as hooks published under the reserved slot `"far/holosoma/task"` (`TASK_SLOT`), keyed by one enum per phase (`PreStep`, `FrameEnd`, `EpisodeEnd`, `EpisodeStart`): applying actions first on `PRE_STEP`; on `FRAME_END`, after the phase's other hooks, termination, reward, resetting completed environments, the manager steps, metrics and observations; on `EPISODE_END`, after the phase's other hooks, the episode reward sums and the commands' record of the ended episodes; and on `EPISODE_START`, before the phase's other hooks, the state writes, each manager's `on_episode_start`, the kinematics refresh, then the contact reset, sensor re-render and observation reset. Each enum lists its phase's steps in run order, a member named after a manager (`EpisodeStart.COMMANDS`) is that manager's work in the phase, and a step is named `task.<phase>.<member>` (`task.episode_start.commands`); `task.hooks.names(phase)` shows the resolved order of a running task.
+
+Order against a step with a `HookRef`. One edge only places your hook somewhere after (or before) the step; among hooks that are free to run, the earliest registered goes first. Plugins register before the task's steps, so a plugin hook that declares only `after=` a step runs right after it, and one that declares only `before=` a step runs as early as the phase allows. The `EPISODE_START` steps register before everything else, so there a hook with only `before=` a step runs right before it. A hook added once the task is built registers after the task's steps, so with only `after=` it runs after the rest of them. Name both neighbours to fix the position either way:
+
+```python
+task.hooks.add(
+    Phase.FRAME_END, self.shape_reward, name="my_plugin.shape_reward",
+    after=HookRef(TASK_SLOT, FrameEnd.REWARDS), before=HookRef(TASK_SLOT, FrameEnd.UPDATE_LOG_DICT),
+)
+```
+
+A scene reset that writes state goes on `EPISODE_START` `after=HookRef(TASK_SLOT, EpisodeStart.WRITE_STATE)` and `before=HookRef(TASK_SLOT, EpisodeStart.FORWARD_KINEMATICS)`, so the task's robot and object reset does not overwrite it; a hook that changes only what sensors see (lighting, materials) goes `before=HookRef(TASK_SLOT, EpisodeStart.RERENDER_SENSORS)`, so the first observation of the episode shows it. An `EPISODE_START` hook that declares no order runs after the task's steps, on the reset state.
 
 ### Cadence
 
@@ -354,7 +370,7 @@ An env whose episode ends is held until no episode is open, then every env reset
 Per-reset-call costs, such as re-rendering every world, are then paid once per batch.
 Held envs keep stepping and get zero reward. They keep reporting `done`, with the reasons their episode ended with,
 until the batch reset; `EPISODE_END` fires once, on the frame the episode ends.
-Their recorded episode length is the length at the end, but reward-manager episode sums include the held frames.
+An episode's length, reward sums and failure frame are taken when it ends, so the held frames count toward none of them.
 Training algorithms reject the setting, because held frames are not transitions to learn from.
 With the `PhysicsDiverged` termination term, an env whose physics diverges is put at rest at its start pose
 and held like any other ended env.
@@ -371,7 +387,6 @@ To defer the resets of completed episodes, override both hooks:
 class ExternallyResetTask(PolicyTask):
     def _reset_completed_envs(self, env_ids: torch.Tensor) -> None:
         self._end_episodes(env_ids[self._episode_open[env_ids]])
-        self._reset_task_managers(env_ids[:0])
 
     def _capture_timeout_observations(self) -> None:
         pass
@@ -379,7 +394,6 @@ class ExternallyResetTask(PolicyTask):
 
 `_reset_completed_envs(env_ids)` ends the completed episodes once, without resetting native state.
 Termination is re-evaluated every frame, so filtering on `_episode_open` emits each `EPISODE_END` once.
-The empty-row `_reset_task_managers()` call keeps the per-frame manager reset that refreshes `extras["episode"]`.
 The default implementation calls `reset_envs_idx(env_ids)`, which keeps automatic training resets.
 A completion flag does not freeze the row: it runs every part of `step()` until the application resets it.
 `done` is recomputed each frame and can clear for terminations other than timeouts, so the application must latch completions itself.
@@ -398,11 +412,11 @@ After an explicit reset, call `compute_reset_observations(env_ids)` for the sele
 It observes their reset state without advancing other rows' observation terms or history, and returns a new dict.
 Sensors show the reset state when `sim.num_rerenders_on_reset` is above 0, because `reset_envs_idx()` re-renders the starting rows.
 Call it between control frames, after `reset_envs_idx()` returns.
-Read the reset rows' episode sums from `task.extras["episode"]` right after `reset_envs_idx()`, because the next `step()` replaces them.
 Use `compute_reset_observations()` without an argument for the existing full-frame behavior.
 
-Some per-episode values cover the frames between completion and the explicit reset.
-These include the episode length recorded for curriculum, the episode reward sums, and the time step at which a whole-body tracking command records a failure.
+An episode's bookkeeping closes when it ends, on the completion frame, not at the explicit reset.
+That frame's `task.extras["episode"]` holds the episode reward sums, and a whole-body tracking command records a failure at that frame's time step.
+Rewards from the frames held between completion and the explicit reset are cleared at the reset and not reported.
 The command manager is not stepped between the reset and `compute_reset_observations(env_ids)`.
 A motion command is therefore observed at its reset frame, one frame earlier than after an automatic reset.
 

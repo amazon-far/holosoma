@@ -404,11 +404,11 @@ class JointPositionActionTerm(JointPositionActionTermBase):
         if rand_manager is None:
             return
 
-        get_state = getattr(rand_manager, "get_state", None)
-        if not callable(get_state):
+        get_term = getattr(rand_manager, "get_term", None)
+        if not callable(get_term):
             return
 
-        state = get_state("actuator_randomizer_state")
+        state = get_term("actuator_randomizer_state")
         if state is None:
             return
 

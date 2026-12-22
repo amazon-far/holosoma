@@ -70,7 +70,7 @@ def test_a_reset_randomization_term_sets_the_joint_state():
     )
     config = dataclasses.replace(
         base,
-        randomization=RandomizationManagerCfg(reset_terms={"randomize_dof_state": scale_twice}),
+        randomization=RandomizationManagerCfg(episode_start_terms={"randomize_dof_state": scale_twice}),
         training=dataclasses.replace(base.training, headless=True),
         time_scale=0.0,
     )

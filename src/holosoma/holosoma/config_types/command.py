@@ -7,6 +7,8 @@ from typing import Any
 
 from pydantic.dataclasses import dataclass
 
+from holosoma.config_types._reset_terms import fold_reset_terms
+
 
 @dataclass(frozen=True)
 class CommandTermCfg:
@@ -29,10 +31,16 @@ class CommandManagerCfg:
     setup_terms: dict[str, CommandTermCfg] = field(default_factory=dict)
     """Hooks invoked during environment setup."""
 
-    reset_terms: dict[str, CommandTermCfg] = field(default_factory=dict)
-    """Hooks invoked on environment reset."""
+    episode_start_terms: dict[str, CommandTermCfg] = field(default_factory=dict)
+    """Terms run when episodes start: class terms' ``on_episode_start``, and functions with ``(env, env_ids)``."""
 
     step_terms: dict[str, CommandTermCfg] = field(default_factory=dict)
+
+    reset_terms: dict[str, CommandTermCfg] = field(default_factory=dict)
+    """Deprecated, removed after 2027-03-01: use ``episode_start_terms``."""
+
+    def __post_init__(self) -> None:
+        fold_reset_terms(self, "episode_start_terms")
 
 
 ########################################################################################################################

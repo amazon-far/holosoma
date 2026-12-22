@@ -73,7 +73,7 @@ def fixed_base_arm_experiment(backend: str, num_envs: int, log_root: Path) -> Ex
             }
         ),
         randomization=RandomizationManagerCfg(
-            reset_terms={
+            episode_start_terms={
                 "randomize_pd_gains": RandomizationTermCfg(
                     func="holosoma.managers.randomization.terms.locomotion:randomize_pd_gains",
                     params={"kp_range": [0.9, 1.1], "kd_range": [0.9, 1.1]},

@@ -32,9 +32,14 @@ class CalledTerms(Generic[CfgT]):
     env : Any
         Task passed to class-term constructors.
     term_base : type
-        Base class that marks a resolved class as a class term.
+        Base class every class term must inherit from.
     context : str
         Term kind named in error messages, e.g. ``"reward term"``.
+
+    Raises
+    ------
+    TypeError
+        If a class term does not inherit from ``term_base``.
     """
 
     def __init__(self, terms: Mapping[str, CfgT], env: Any, *, term_base: type[Any], context: str) -> None:
@@ -47,7 +52,9 @@ class CalledTerms(Generic[CfgT]):
 
         for name, term_cfg in terms.items():
             resolved = resolve_callable(term_cfg.func, context=context)
-            if isinstance(resolved, type) and issubclass(resolved, term_base):
+            if isinstance(resolved, type):
+                if not issubclass(resolved, term_base):
+                    raise TypeError(f"Class-based {context} '{name}' must inherit from {term_base.__name__}.")
                 resolved = self.instances[name] = resolved(term_cfg, env)
             self.callables[name] = resolved
             self.cfgs[name] = term_cfg

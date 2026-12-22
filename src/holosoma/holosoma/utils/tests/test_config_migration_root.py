@@ -59,7 +59,7 @@ def test_legacy_known_body_order_becomes_exact_selector(backend: str, separator:
 
     assert _motion(migrated)["root_body"] == "pelvis"
     assert "#root" not in migrated["robot"]["body_tags"]
-    assert migrated["command"]["reset_terms"] == raw["command"]["reset_terms"]
+    assert migrated["command"]["episode_start_terms"] == raw["command"]["reset_terms"]
     assert migrated["command"]["step_terms"] == raw["command"]["step_terms"]
     assert raw == original
     assert migrate_legacy_experiment_config(migrated) == migrated

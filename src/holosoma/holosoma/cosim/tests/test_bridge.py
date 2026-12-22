@@ -424,7 +424,6 @@ def plugin(monkeypatch: pytest.MonkeyPatch) -> PluginFixture:
     fake.sensor_render_hook = fake.hooks.add(
         Phase.FRAME_END, lambda: None, name="sensors.render", after=fake.sensor_capture_hook
     )
-    fake.sensor_rerender_hook = fake.hooks.add(Phase.EPISODE_START, lambda _env_ids: None, name="sensors.rerender")
     task = SimpleNamespace(simulator=sim, hooks=fake.hooks)
     with fake.hooks.installing("cosim"):
         head = CosimRenderPlugin(CosimRenderPluginConfig(endpoint="ipc:///unused"), cast("Any", task))

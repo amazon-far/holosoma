@@ -61,14 +61,17 @@ class CommandManager(LegacyResetAlias):
         self.command_cfg = _resolve_command_cfg(getattr(self.cfg, "params", None))
 
         self.staged_terms = StagedTerms(cfg, env, term_base=CommandTermBase, context="command term", owner=self)
-        # Read by downstream code; keep the name.
-        self._state_terms = self.staged_terms.instances
 
     def setup(self) -> None:
         self.staged_terms.run("setup", self.env)
 
+    def on_episode_end(self, env_ids: Tensor) -> None:
+        """Pass the ended episodes to every class term."""
+        for term in self.staged_terms.instances.values():
+            term.on_episode_end(env_ids)
+
     def on_episode_start(self, env_ids: Tensor | None) -> None:
-        self.staged_terms.run("reset", self.env, env_ids)
+        self.staged_terms.run("episode_start", self.env, env_ids)
 
     def step(self) -> None:
         self.staged_terms.run("step", self.env)

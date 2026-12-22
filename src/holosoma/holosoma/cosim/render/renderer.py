@@ -16,7 +16,7 @@ here as ordinary cameras. Start the renderer before the head; it exits when the 
 from __future__ import annotations
 
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import replace
 from typing import Any
@@ -31,6 +31,7 @@ from holosoma.cosim.bridge import PeerBridge, Snapshot
 from holosoma.cosim.cuda import BufferSpec, FieldSpec
 from holosoma.cosim.render.plugin import scene_layout
 from holosoma.envs.base_task.base_task import BaseTask
+from holosoma.envs.base_task.task_hooks import EpisodeStart
 from holosoma.envs.simulation_task import simulation_env_origins
 from holosoma.hooks import Phase
 from holosoma.simulator.session import task_session
@@ -71,6 +72,11 @@ class RenderTask(BaseTask):
             self.close()
             raise
 
+    def _episode_start_steps(self) -> dict[EpisodeStart, Callable[[torch.Tensor], None]]:
+        # The head owns the state, in buffers this process borrows; starting an episode here only re-renders.
+        steps = super()._episode_start_steps()
+        return {EpisodeStart.RERENDER_SENSORS: steps[EpisodeStart.RERENDER_SENSORS]}
+
     def _get_env_origins(self) -> torch.Tensor:
         origins = self.simulator.native_env_origins()
         return simulation_env_origins(self) if origins is None else origins
@@ -79,7 +85,7 @@ class RenderTask(BaseTask):
         """End the open episodes of ``env_ids``, then start theirs, as a reset does.
 
         With ``sim.num_rerenders_on_reset`` above 0 the applied state reaches the scene first, so the
-        simulator's ``EPISODE_START`` re-render draws it.
+        task's ``EPISODE_START`` re-render step draws it.
         """
         ids = torch.tensor(env_ids, dtype=torch.long, device=self.device)
         if self.simulator.simulator_config.sim.num_rerenders_on_reset > 0:

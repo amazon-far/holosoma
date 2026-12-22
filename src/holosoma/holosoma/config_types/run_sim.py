@@ -89,7 +89,7 @@ class RunSimConfig:
     randomization: Annotated[
         RandomizationManagerCfg | None, UseRegistry(holosoma.config_values.randomization.RANDOMIZATION_REGISTRY)
     ] = holosoma.config_values.randomization.none
-    """Randomization terms run at setup, on reset and every step. Terms that act on policy actions or
+    """Randomization terms run at setup, when episodes start and every step. Terms that act on policy actions or
     policy-task state (actuator gains, action delay, pushes) need a policy task."""
 
     # Plugins: declare on the CLI as ``plugin.<key>:<variant>`` (resolved from

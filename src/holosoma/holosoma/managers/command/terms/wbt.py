@@ -664,6 +664,17 @@ class MotionCommand(CommandTermBase):
         if self._env.viewer and self._env.simulator.get_simulator_type() == SimulatorType.ISAACSIM:
             self._setup_visualization_markers_for_isaacsim()
 
+    def on_episode_end(self, env_ids: torch.Tensor) -> None:
+        """Record in the adaptive sampler the time steps at which the ended episodes failed.
+
+        Training only, so evaluation episodes don't contaminate the training sampler's failure distribution.
+        """
+        if not self.motion_cfg.use_adaptive_timesteps_sampler or self._env.is_evaluating:
+            return
+        episode_failed = self._env.termination_manager.terminated[env_ids]
+        if torch.any(episode_failed):
+            self.adaptive_timesteps_sampler.update_current_bin_failed_count(self.time_steps[env_ids][episode_failed])
+
     def on_episode_start(self, env_ids: torch.Tensor | None) -> None:
         """Start new episodes in ``env_ids``: sample their time steps and write the robot and object poses."""
         env_ids = self._ensure_index_tensor(env_ids)
@@ -676,16 +687,6 @@ class MotionCommand(CommandTermBase):
         # 0. Sample the time steps (and, for the adaptive sampler, the motion id).
         adaptive_global_idx = None
         if self.motion_cfg.use_adaptive_timesteps_sampler:
-            # Match BeyondMimic behavior: update failed bins from environments
-            # that terminated before this reset, then sample new phases.
-            # Gate the failure-stat update on training mode so evaluation episodes
-            # don't contaminate the training sampler's failure distribution
-            # (the is_evaluating phase-zeroing below only affects sampling, not stats).
-            if not self._env.is_evaluating:
-                episode_failed = self._env.termination_manager.terminated[env_ids]
-                if torch.any(episode_failed):
-                    failed_at_time_step = self.time_steps[env_ids][episode_failed]
-                    self.adaptive_timesteps_sampler.update_current_bin_failed_count(failed_at_time_step)
             # The sampler bins failures over the GLOBAL concatenated-motion frame
             # axis, so it must return a global frame index here. The motion id is
             # then derived from that index (NOT chosen independently), keeping the

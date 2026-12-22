@@ -37,7 +37,8 @@ from loguru import logger
 
 from holosoma.cosim.base import HeadPlugin
 from holosoma.cosim.bridge import as_received
-from holosoma.hooks import Phase
+from holosoma.envs.base_task.task_hooks import TASK_SLOT, EpisodeStart
+from holosoma.hooks import HookRef, Phase, if_present
 
 if TYPE_CHECKING:
     from holosoma.config_types.plugin import CosimRenderPluginConfig
@@ -105,7 +106,10 @@ class CosimRenderPlugin(HeadPlugin):
             Phase.EPISODE_START,
             self._episode_start,
             name=f"{self.name}.episode_start",
-            after=self.simulator.sensor_rerender_hook,
+            # Between the task's local re-render and its observation reset, so stateful observation terms
+            # reset against the renderer's re-rendered rows.
+            after=if_present(HookRef(TASK_SLOT, EpisodeStart.RERENDER_SENSORS)),
+            before=if_present(HookRef(TASK_SLOT, EpisodeStart.OBSERVATIONS)),
         )
 
     def _episode_start(self, env_ids: torch.Tensor) -> None:
