@@ -569,6 +569,7 @@ def test_previous_schema_configs_load_with_backend_settings_intact(
     saved_simulator = copy.deepcopy(saved["simulator"])
     saved_simulator["config"].pop("contact_sensor_history_length")
     saved_warp = saved_simulator["config"].pop("mujoco_warp")
+    saved_simulator["config"]["record_contact_substeps"] = True
     loaded_simulator = copy.deepcopy(loaded["simulator"])
     loaded_simulator["config"]["sim"].pop("mujoco")
     assert loaded_simulator["config"]["sim"].pop("num_rerenders_on_reset") == 0
@@ -590,6 +591,17 @@ def test_previous_schema_configs_load_with_backend_settings_intact(
     if saved_material_term is not None:
         loaded_material = loaded["randomization"]["setup_terms"][_MATERIAL_TERM]["params"]["material"]
         assert loaded_material == saved_material_term["params"]["material"]
+
+
+@pytest.mark.parametrize("boundary", ["checkpoint", "wandb"])
+def test_saved_contact_history_opt_out_is_preserved(boundary: str, tmp_path: Path) -> None:
+    saved = ExperimentConfig().to_serializable_dict()
+    saved["simulator"]["config"]["record_contact_substeps"] = False
+
+    loaded = _load_through(boundary, saved, tmp_path)
+
+    assert loaded.simulator.config.record_contact_substeps is False
+    assert loaded.to_serializable_dict()["simulator"]["config"]["record_contact_substeps"] is False
 
 
 @pytest.mark.parametrize(
