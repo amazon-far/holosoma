@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import importlib
-from collections.abc import Iterable
+from collections.abc import ItemsView, Iterable
 from typing import Any
 
-from holosoma.config_types.termination import TerminationManagerCfg, TerminationTermCfg
+from holosoma.config_types.termination import TerminationManagerCfg
+from holosoma.managers.called_terms import CalledTerms
 from holosoma.utils.safe_torch_import import torch
 
 from .base import TIMEOUT_REASON, TerminationTermBase
@@ -37,46 +37,19 @@ class TerminationManager:
         self.device = device
         self.logger = getattr(env, "logger", None)
 
-        self._term_funcs: dict[str, Any] = {}
-        self._term_instances: dict[str, TerminationTermBase] = {}
-        self._term_names: list[str] = []
-        self._term_cfgs: list[TerminationTermCfg] = []
-
         # Rows reset since the last check, so terminated/time_outs report an ended episode to its reset only once.
         self._reset_since_check = torch.ones(self.env.num_envs, dtype=torch.bool, device=self.device)
 
-        self._initialize_terms()
+        self._terms = CalledTerms(cfg.terms, env, term_base=TerminationTermBase, context="termination term")
 
-    def _initialize_terms(self) -> None:
-        for term_name, term_cfg in self.cfg.terms.items():
-            func = self._resolve_function(term_cfg.func)
-
-            if isinstance(func, type) and issubclass(func, TerminationTermBase):
-                instance = func(term_cfg, self.env)
-                self._term_instances[term_name] = instance
-            else:
-                self._term_funcs[term_name] = func
-
-            self._term_names.append(term_name)
-            self._term_cfgs.append(term_cfg)
-
-    def _resolve_function(self, func: Any | str) -> Any:
-        if isinstance(func, str):
-            if ":" not in func:
-                raise ValueError(f"Function string must be in format 'module:function', got: {func}")
-
-            module_path, func_name = func.split(":", 1)
-            try:
-                module = importlib.import_module(module_path)
-                return getattr(module, func_name)
-            except (ImportError, AttributeError) as exc:
-                raise ValueError(f"Failed to import termination function '{func}': {exc}") from exc
-        return func
+    def iter_terms(self) -> ItemsView[str, TerminationTermBase]:
+        """Iterate over ``(name, instance)`` for the class terms."""
+        return self._terms.instances.items()
 
     @property
     def has_terms(self) -> bool:
         """Whether this manager evaluates any configured termination terms."""
-        return bool(self._term_names)
+        return bool(self._terms.cfgs)
 
     @property
     def time_outs(self) -> torch.Tensor:
@@ -98,11 +71,8 @@ class TerminationManager:
         ``is_timeout``, every episode the term ends also gets ``TIMEOUT_REASON``.
         """
         self._reset_since_check.zero_()
-        for term_name, term_cfg in zip(self._term_names, self._term_cfgs, strict=False):
-            if term_name in self._term_instances:
-                result = self._term_instances[term_name](self.env, **term_cfg.params)
-            else:
-                result = self._term_funcs[term_name](self.env, **term_cfg.params)
+        for term_name, term, term_cfg in self._terms:
+            result = term(self.env, **term_cfg.params)
 
             timeout = (TIMEOUT_REASON,) if term_cfg.is_timeout else ()
             outcomes: Iterable[tuple[str | None, torch.Tensor]] = (
@@ -123,7 +93,7 @@ class TerminationManager:
         env_ids : torch.Tensor or None, optional
             Environment IDs to reset. If ``None``, reset all environments.
         """
-        for instance in self._term_instances.values():
+        for instance in self._terms.instances.values():
             instance.reset(env_ids=env_ids)
 
         if env_ids is None:

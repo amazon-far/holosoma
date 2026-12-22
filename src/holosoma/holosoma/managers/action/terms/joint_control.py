@@ -46,6 +46,8 @@ class JointPositionActionTermBase(ActionTermBase):
         # Sub-step torque history: [num_envs, decimation, num_dof], allocated in setup().
         self._substep_idx: int = 0
 
+        self.metrics: dict[str, torch.Tensor] = {}
+
         # PD gains and action scales
         self.p_gains = torch.zeros(self._action_dim, dtype=torch.float, device=env.device)
         self.d_gains = torch.zeros_like(self.p_gains)
@@ -111,13 +113,13 @@ class JointPositionActionTermBase(ActionTermBase):
             assert self._processed_actions is not None
             self._processed_actions[:] = torch.clip(actions, lower, upper)
             # Log clipping fraction
-            self.env.log_dict["action_clip_frac"] = (
+            self.metrics["action_clip_frac"] = (
                 (self._processed_actions == lower) | (self._processed_actions == upper)
             ).sum() / self._processed_actions.numel()
         else:
             assert self._processed_actions is not None
             self._processed_actions[:] = actions
-            self.env.log_dict["action_clip_frac"] = torch.tensor(0.0)
+            self.metrics["action_clip_frac"] = torch.tensor(0.0)
 
         # Apply action delay if configured
         if getattr(self.env, "_randomize_ctrl_delay", False):
@@ -295,17 +297,17 @@ class JointPositionActionTerm(JointPositionActionTermBase):
         self._prev_dof_vel.copy_(self.env.simulator.dof_vel)
 
     def _log_torque_saturation(self) -> None:
-        """Log the fraction of this step's envs and substeps with ``|torque| >= torque_limits``.
+        """Publish the fraction of this step's envs and substeps with ``|torque| >= torque_limits`` as metrics.
 
         Joints with a zero or infinite limit are excluded."""
         if self._bounded_ids.numel() == 0:
             return
         sat = (self.torques_substep.abs() >= self.env.torque_limits).float().mean(dim=(0, 1))[self._bounded_ids]
-        self.env.log_dict["torque_sat_frac"] = sat.mean()
-        self.env.log_dict["torque_sat_max"] = sat.max()
+        self.metrics["torque_sat_frac"] = sat.mean()
+        self.metrics["torque_sat_max"] = sat.max()
         if self._torque_sat_keys:
             for key, value in zip(self._torque_sat_keys, sat, strict=True):
-                self.env.log_dict[key] = value
+                self.metrics[key] = value
 
     def _compute_torques(self) -> torch.Tensor:
         """Compute torques from the frame's PD terms (see ``_update_pd_terms``) and the current DOF state.

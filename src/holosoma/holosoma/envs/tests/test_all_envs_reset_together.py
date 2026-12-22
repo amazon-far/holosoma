@@ -109,6 +109,9 @@ class _PolicyTask(PolicyTask, _Task):
     def _step_managers(self) -> None:
         pass
 
+    def _metric_managers(self) -> list[Any]:
+        return []
+
 
 def test_held_timeouts_keep_the_terminal_observation_of_the_frame_they_ended() -> None:
     task = _PolicyTask()
