@@ -16,6 +16,7 @@ import isaaclab.sim as sim_utils
 import isaaclab.terrains as terrain_gen
 import isaacsim.core.utils.stage as stage_utils
 import omni.log
+import carb
 import torch
 from pxr import Usd
 from isaaclab.assets import Articulation
@@ -113,14 +114,17 @@ class IsaacSim(BaseSimulator):
             ),
         )
 
+        # The context applies Isaac Lab's rendering-mode preset over the Kit command line.
+        carb_settings = carb.settings.get_settings()
+        kit_settings = {path: carb_settings.get(path) for path in self.simulator_config.isaacsim.kit_setting_paths()}
         # create a simulation context to control the simulator
         if SimulationContext.instance() is None:
             self.sim: SimulationContext = SimulationContext(sim_config)
         else:
             raise RuntimeError("Simulation context already exists. Cannot create a new one.")
-        # The context applies Isaac Lab's rendering-mode preset over the Kit command line.
-        for path, value in self.simulator_config.isaacsim.carb_settings().items():
-            self.sim.set_setting(path, value)
+        for path, value in kit_settings.items():
+            if value is not None:
+                self.sim.set_setting(path, value)
 
         self.sim.set_camera_view([2.0, 0.0, 2.5], [-0.5, 0.0, 0.5])
 

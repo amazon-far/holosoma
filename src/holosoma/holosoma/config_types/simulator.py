@@ -101,9 +101,8 @@ class IsaacSimRenderConfig:
 
     kit_args: str = ""
     """Space-separated Kit/carb settings forwarded to AppLauncher — the way to set RTX/render options,
-    e.g. ``--/rtx/rendermode=PathTracing --/rtx/pathtracing/spp=32``. Scalar ``--/<path>=<value>`` settings
-    (bool, int, float or bare string) are applied again once the simulation context exists, so they win over
-    the rendering-mode preset; array and quoted values keep Kit's own parse."""
+    e.g. ``--/rtx/rendermode=PathTracing --/rtx/pathtracing/spp=32``. ``--/<path>`` settings take precedence over
+    the rendering-mode preset."""
 
     def app_launcher_args(self) -> dict[str, Any]:
         """The audited subset of settings accepted by Isaac Lab's AppLauncher."""
@@ -114,33 +113,9 @@ class IsaacSimRenderConfig:
             launcher_args["kit_args"] = self.kit_args
         return launcher_args
 
-    def carb_settings(self) -> dict[str, bool | int | float | str]:
-        """The scalar ``--/<path>=<value>`` settings in ``kit_args`` by carb path: bools, ints, floats and bare strings.
-
-        Array (``[...]``), quoted and comma-separated values are left out.
-        """
-        settings: dict[str, bool | int | float | str] = {}
-        for arg in self.kit_args.split():
-            if not arg.startswith("--/") or "=" not in arg:
-                continue
-            path, value = arg[2:].split("=", 1)
-            if value and not any(char in value for char in "[]{}\"',"):
-                settings[path] = _parse_carb_value(value)
-        return settings
-
-
-def _parse_carb_value(value: str) -> bool | int | float | str:
-    lowered = value.lower()
-    if lowered in ("true", "false"):
-        return lowered == "true"
-    try:
-        return int(value)
-    except ValueError:
-        pass
-    try:
-        return float(value)
-    except ValueError:
-        return value
+    def kit_setting_paths(self) -> list[str]:
+        """The carb paths set by ``--/<path>[=<value>]`` arguments in ``kit_args``."""
+        return [arg[2:].split("=", 1)[0] for arg in self.kit_args.split() if arg.startswith("--/")]
 
 
 @dataclass(frozen=True)
