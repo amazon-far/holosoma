@@ -407,6 +407,7 @@ def test_fixed_base_contacts_follow_canonical_rows_and_resolve_extra_asset_links
     sim.sensor_config = sensors
     sim.sensor_manager = SensorManager("cpu", 50.0, physics_hz=200.0)
     sim.contact_target_map = targets
+    sim.object_body_ids = {}
     sim._set_robot_properties()
     register_contacts(sim)
     try:
