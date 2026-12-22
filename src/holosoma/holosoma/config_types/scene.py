@@ -1,7 +1,7 @@
 """Scene-asset configuration types.
 
-Declarative description of what is spawned into a scene — standalone rigid
-objects, scene files (USD/URDF), and their physics.
+Declarative description of what is spawned into a scene — standalone objects,
+rigid or with joints, scene files (USD/URDF), and their physics.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 import fnmatch
 import warnings
 from dataclasses import field
-from typing import Annotated
+from typing import Annotated, ClassVar
 
 import tyro
 from pydantic import ConfigDict, model_validator
@@ -170,7 +170,7 @@ class SceneFileConfig:
     jointless / fixed-to-world / kinematic => static), unless an ``object_configs`` entry
     overrides it with ``fixed``. Inter-body relative poses authored in the file are
     preserved; the whole file is placed at ``position``/``orientation`` (world pose).
-    Tri-format like RigidObjectConfig.
+    Tri-format like ObjectConfig.
 
     Two distinct, complementary controls:
 
@@ -181,7 +181,7 @@ class SceneFileConfig:
       pattern still loads, keeping the file's own structural ``fixed`` and its authored physics.
     """
 
-    # --- asset format (tri-format sibling fields, like RigidObjectConfig) ---
+    # --- asset format (tri-format sibling fields, like ObjectConfig) ---
     usd_path: str | None = None
     """Path to USD scene file. Defaults to None."""
 
@@ -304,6 +304,8 @@ class ObjectConfig:
     except for springs, damping and the torques applied with ``BaseSimulator.apply_object_torques``. Per-DOF tables
     follow :class:`RobotConfig`'s and override the asset only for the joints they name.
     """
+
+    DEFAULTS_FIELD: ClassVar[str] = "default_joint_positions"
 
     # --- asset format (tri-format sibling fields) ---
     # what format is used depends on the simulator preference
@@ -428,12 +430,17 @@ class ObjectConfig:
                 "ObjectConfig.physics applies to every link of an object with joints and cannot carry mass; set link "
                 "masses in the asset or use density."
             )
-        resolve_dof_properties(self, label="ObjectConfig", defaults_field="default_joint_positions")
+        resolve_dof_properties(self, label="ObjectConfig")
         return self
 
 
 RigidObjectConfig = ObjectConfig
 """Deprecated name of :class:`ObjectConfig`."""
+
+
+def object_label(name: str) -> str:
+    """How error messages name standalone object ``name``."""
+    return f"objects[{name!r}]"
 
 
 @dataclass(frozen=True)

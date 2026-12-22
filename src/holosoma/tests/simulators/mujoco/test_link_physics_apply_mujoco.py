@@ -18,7 +18,6 @@ mujoco = pytest.importorskip("mujoco")
 # MuJoCo ClassicBackend (CPU) only.
 pytestmark = pytest.mark.mujoco_classic
 
-from dataclasses import replace  # noqa: E402
 
 from holosoma.config_types.scene import (  # noqa: E402
     IsaacSimPhysicsConfig,
@@ -26,7 +25,6 @@ from holosoma.config_types.scene import (  # noqa: E402
     PhysicsConfig,
     PhysXPhysicsConfig,
 )
-from holosoma.config_values.robot import g1_29dof  # noqa: E402
 from holosoma.config_values.simulator import mujoco as preset  # noqa: E402
 from holosoma.simulator.mujoco.scene_manager import MujocoSceneManager  # noqa: E402
 
@@ -85,14 +83,9 @@ def _make_density_spec() -> mujoco.MjSpec:  # type: ignore[name-defined]
     return spec
 
 
-def _robot_stub(link_physics: PhysicsConfig | None):
-    return replace(g1_29dof, asset=replace(g1_29dof.asset, link_physics=link_physics))
-
-
 def _apply_whole_robot(spec, link_physics):
     """Run the whole-robot seam (``apply_mass=False``)."""
-    robot = _robot_stub(link_physics)
-    MujocoSceneManager(preset.config)._apply_physics_to_links(spec, robot.asset.link_physics, robot.asset.robot_type)
+    MujocoSceneManager(preset.config)._apply_physics_to_links(spec, link_physics, "robot")
 
 
 def _compile(spec):

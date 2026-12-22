@@ -322,8 +322,8 @@ class WarpBackend(IMujocoBackend):
         # @mujoco_required_field randomization term writes (geom_friction / body_mass / body_inertia
         # / body_ipos / joint dof_* and jnt_stiffness). prepare_manager_fields() runs AFTER
         # prepare_sim()/capture in the managed flow, so a DR field expanded only there would be
-        # orphaned from the captured graph; pinning
-        # the full set here keeps runtime randomization affecting the live simulation on Warp.
+        # orphaned from the captured graph; pinning the full set here keeps runtime randomization
+        # affecting the live simulation on Warp.
         if self.num_envs > 1:
             from .randomization import expand_model_fields
 

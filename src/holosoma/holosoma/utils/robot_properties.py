@@ -6,13 +6,16 @@ import math
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, ClassVar, Protocol
 
 from holosoma.utils.name_tags import expand_name_assignments, expand_name_spec
 
 
 class DofPropertySource(Protocol):
     """An articulation config with sparse per-DOF property tables: a robot or an articulated object."""
+
+    DEFAULTS_FIELD: ClassVar[str]
+    """The config field holding its default joint positions, for error messages."""
 
     @property
     def dof_names(self) -> list[str]: ...
@@ -127,13 +130,11 @@ def resolve_dof_properties(
     config: DofPropertySource,
     *,
     label: str = "RobotConfig",
-    defaults_field: str = "init_state.default_joint_positions",
 ) -> DofPropertyOverrides:
     """Resolve sparse physical-property assignments to canonical names.
 
     Reject overlapping keys, invalid values, and defaults outside configured position limits.
-    Unspecified joints retain asset values. ``label`` and ``defaults_field`` name the config and its
-    default-position field in error messages.
+    Unspecified joints retain asset values. ``label`` names the config in error messages.
     """
 
     def resolve(spec: Sequence[str]) -> list[str]:
@@ -151,7 +152,7 @@ def resolve_dof_properties(
         default = defaults[name]
         if not lower <= default <= upper:
             raise ValueError(
-                f"{label}.{defaults_field}: "
+                f"{label}.{config.DEFAULTS_FIELD}: "
                 f"DOF {name!r} default {default} is outside configured position range [{lower}, {upper}]."
             )
 
@@ -178,16 +179,19 @@ def resolve_dof_properties(
 
 
 def check_defaults_within_limits(
-    defaults: dict[str, float], limits: dict[str, tuple[float, float]], *, label: str, defaults_field: str
+    config: DofPropertySource, limits: dict[str, tuple[float, float]], *, label: str = "RobotConfig"
 ) -> None:
     """Raise ``ValueError`` naming every DOF whose default lies outside its effective ``(lower, upper)`` limits.
 
     ``limits`` are the limits the simulation uses, asset or configured; DOFs without limits are omitted.
     """
+    defaults = config.default_dof_positions()
     outside = [
         f"{name} {defaults[name]:g} not in [{lower:g}, {upper:g}]"
         for name, (lower, upper) in limits.items()
         if not lower - 1e-6 <= defaults[name] <= upper + 1e-6
     ]
     if outside:
-        raise ValueError(f"{label}.{defaults_field}: defaults outside the joint position limits: {', '.join(outside)}.")
+        raise ValueError(
+            f"{label}.{config.DEFAULTS_FIELD}: defaults outside the joint position limits: {', '.join(outside)}."
+        )

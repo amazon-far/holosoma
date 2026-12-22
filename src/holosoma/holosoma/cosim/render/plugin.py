@@ -49,8 +49,10 @@ if TYPE_CHECKING:
 
 
 def scene_layout(sim: BaseSimulator) -> dict[str, Any]:
-    """The ``handshake``: joint, body, object and object-joint order of the state fields, environment origins and
-    re-render count."""
+    """The ``handshake``: state-field orders, environment origins and re-render count.
+
+    The orders are of the joint, robot-body, object and object-joint fields.
+    """
     layout: dict[str, Any] = as_received(
         {
             "dof_names": list(sim.dof_names),

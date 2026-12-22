@@ -474,10 +474,11 @@ class BaseTask:
     def _reset_objects_callback(self, env_ids: torch.Tensor) -> None:
         """Reset registered objects to their initial pose and velocity, and articulated objects' joints to defaults.
 
-        Default implementation iterates the simulator's registered rigid objects and
+        Default implementation iterates the simulator's registered free objects and
         writes each back to its configured initial pose (env_origins already applied) and
         initial velocity, via the unified actor API, so objects do not accumulate drift
-        across episodes.
+        across episodes. Each articulated object's joints go back to
+        ``object_default_dof_pos`` with zero velocity.
 
         A subclass that manages objects itself (e.g. an object-tracking task that resets
         objects from motion data) may override this. No-op for robot-only scenes.

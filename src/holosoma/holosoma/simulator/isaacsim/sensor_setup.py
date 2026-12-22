@@ -108,24 +108,19 @@ def build_cameras(sim: IsaacSim) -> None:
             sim.scene.sensors[cam_name] = sim.tiled_cameras[cam_name]
 
 
-def _actor_mount_path(sim: IsaacSim, namespace: str, actor: str) -> str:
-    """The prim an ``actor`` mount follows: a rigid object's body, or an articulated object's root link."""
-    root_link = sim.object_root_links.get(actor)
-    return f"{namespace}/{actor}" if root_link is None else f"{namespace}/{actor}/{root_link}"
-
-
 def _camera_mount_prim_path(sim: IsaacSim, mount: SensorMountConfig) -> str:
     """Resolve a sensor mount to a per-env camera prim path (parent = the mount body prim).
 
     ``robot_link`` -> a robot link prim (name the root link to mount on the base);
-    ``actor`` -> a spawned scene object's body (an articulated object's root link). The camera prim is created as a child of this
-    path so the USD transform hierarchy makes it follow the body natively.
+    ``actor`` -> a spawned scene object's body (an articulated object's root link). The camera
+    prim is created as a child of this path so the USD transform hierarchy makes it follow the
+    body natively.
     """
     ns = "/World/envs/env_.*"
     if mount.target_kind == "robot_link":
         return resolve_robot_link_prim_expression(mount.target)
     if mount.target_kind == "actor":
-        return _actor_mount_path(sim, ns, mount.target)
+        return sim.object_body_prim(mount.target, ns)
     if mount.target_kind == "world":
         # Free-floating: child of the env prim itself, so the mount offset is the pose in the
         # per-env frame (each cloned env carries its own copy at the same relative pose).
@@ -511,7 +506,7 @@ def _mount_parent_path(sim: IsaacSim, mount: SensorMountConfig) -> str:
     if mount.target_kind == "robot_link":
         return resolve_robot_link_prim_expression(mount.target)
     if mount.target_kind == "actor":
-        return _actor_mount_path(sim, namespace, mount.target)
+        return sim.object_body_prim(mount.target, namespace)
     if mount.target_kind == "world":
         return namespace
     raise ValueError(f"Unknown LiDAR mount target_kind '{mount.target_kind}'.")

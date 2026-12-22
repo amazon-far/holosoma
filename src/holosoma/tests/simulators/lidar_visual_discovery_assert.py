@@ -106,7 +106,7 @@ def main() -> int:
         sensors=sensors,
     )
     visual_collision_asset = str(Path(__file__).with_name("data") / "lidar_visual_collision_target.usda")
-    scene_objects = dict(config.scene.standalone_objects)
+    scene_objects = dict(config.scene.objects)
     scene_objects["visual_collision_target"] = ObjectConfig(
         usd_file=visual_collision_asset,
         position=_lidar_presets.VISUAL_COLLISION_TARGET_POSITION,

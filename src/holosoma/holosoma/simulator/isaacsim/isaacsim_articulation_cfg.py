@@ -10,6 +10,7 @@ from isaaclab.assets.articulation import ArticulationCfg
 from isaaclab.sensors import ContactSensorCfg
 from isaaclab.sim.utils import clone
 
+from holosoma.config_types.scene import object_label
 from holosoma.simulator.isaacsim.converters import (
     physics_to_collision_props,
     physics_to_mass_props,
@@ -189,7 +190,6 @@ def _articulation_spawn_cfg(
     merge_fixed_joints: bool,
     replace_cylinders_with_capsules: bool,
     drive_target_type: str,
-    activate_contact_sensors: bool,
     urdf_damping: bool = False,
     conversion_subdir: str | None = None,
 ) -> sim_utils.UrdfFileCfg | sim_utils.UsdFileCfg:
@@ -245,7 +245,7 @@ def _articulation_spawn_cfg(
                 ),
                 target_type=drive_target_type,
             ),
-            activate_contact_sensors=activate_contact_sensors,
+            activate_contact_sensors=True,
             rigid_props=rigid_props,
             collision_props=collision_props,
             mass_props=mass_props,
@@ -253,7 +253,7 @@ def _articulation_spawn_cfg(
         )
     return sim_utils.UsdFileCfg(
         usd_path=asset_path,
-        activate_contact_sensors=activate_contact_sensors,
+        activate_contact_sensors=True,
         rigid_props=rigid_props,
         collision_props=collision_props,
         mass_props=mass_props,
@@ -286,7 +286,6 @@ def build_robot_articulation_cfg(
         merge_fixed_joints=asset.collapse_fixed_joints,
         replace_cylinders_with_capsules=asset.replace_cylinder_with_capsule,
         drive_target_type="none" if joint_drive is None else "position",
-        activate_contact_sensors=True,
     )
 
     dof_names_list = [re.escape(name) for name in robot_config.dof_names]
@@ -323,13 +322,10 @@ def build_object_articulation_cfg(
         merge_fixed_joints=False,
         replace_cylinders_with_capsules=False,
         drive_target_type="position",
-        activate_contact_sensors=True,
         urdf_damping=True,
         conversion_subdir=name,
     )
-    overrides = resolve_dof_properties(
-        obj, label=f"articulated_objects[{name!r}]", defaults_field="default_joint_positions"
-    )
+    overrides = resolve_dof_properties(obj, label=object_label(name))
     groups = _group_dof_parameters(
         obj.dof_names,
         {

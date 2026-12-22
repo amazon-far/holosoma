@@ -123,6 +123,17 @@ def _spring_equilibrium(applied: float = 0.0) -> float:
     return 0.5 * (low + high)
 
 
+def _drawer_decay(sim: Any, damping: float) -> tuple[Any, float]:
+    """Release the chest drawer at ``DRAWER_SPEED`` and return its velocity after ``DRAWER_SECONDS``, and the
+    velocity ``damping`` (N s/m) predicts."""
+    sim.set_object_dof_state_by_names(
+        "chest", None, {"drawer_slide": 0.02}, {"lid_hinge": 0.0, "drawer_slide": DRAWER_SPEED}
+    )
+    step(sim, steps_for_seconds(sim, DRAWER_SECONDS))
+    expected = DRAWER_SPEED * math.exp(-damping / _DRAWER_MASS * DRAWER_SECONDS)
+    return sim.object_dof_vel("chest")[:, 1], expected
+
+
 def _env_shell(sim: Any, num_envs: int) -> Any:
     """A task wired to ``sim`` without its managers, for calling object resets and randomization terms."""
     from holosoma.envs.base_task.base_task import BaseTask
@@ -249,19 +260,15 @@ def main() -> int:
     if not bool(torch.isinf(effort_limits).all()):
         failures.append(f"chest effort limits read {effort_limits.tolist()}, its joints are uncapped")
 
+    env = _env_shell(sim, num_envs)
+
     # 6. ASSET DAMPING: the chest's drawer has no configured damping, so it keeps the asset's.
-    sim.object_dof_pos("chest")[:, 1] = 0.02
-    sim.object_dof_vel("chest")[:] = 0.0
-    sim.object_dof_vel("chest")[:, 1] = DRAWER_SPEED
-    step(sim, steps_for_seconds(sim, DRAWER_SECONDS))
-    drawer_vel = sim.object_dof_vel("chest")[:, 1]
-    expected_vel = DRAWER_SPEED * math.exp(-DRAWER_DAMPING / _DRAWER_MASS * DRAWER_SECONDS)
+    drawer_vel, expected_vel = _drawer_decay(sim, DRAWER_DAMPING)
     print(f"  ASSET DAMPING chest drawer {drawer_vel.tolist()} m/s (expected {expected_vel:.4f})")
     if not bool(((drawer_vel - expected_vel).abs() < 0.004).all()):
         failures.append(f"chest drawer slowed to {drawer_vel.tolist()} m/s, asset damping predicts {expected_vel:.4f}")
 
     # 7. JOINT DR: randomizing the drawer's damping to a fixed value changes its decay to match.
-    env = _env_shell(sim, num_envs)
     randomize_joint_damping_startup(
         env,
         None,
@@ -270,12 +277,7 @@ def main() -> int:
         target="chest",
         joints=["drawer_slide"],
     )
-    sim.set_object_dof_state_by_names(
-        "chest", None, {"drawer_slide": 0.02}, {"lid_hinge": 0.0, "drawer_slide": DRAWER_SPEED}
-    )
-    step(sim, steps_for_seconds(sim, DRAWER_SECONDS))
-    drawer_vel = sim.object_dof_vel("chest")[:, 1]
-    expected_vel = DRAWER_SPEED * math.exp(-RANDOM_DAMPING / _DRAWER_MASS * DRAWER_SECONDS)
+    drawer_vel, expected_vel = _drawer_decay(sim, RANDOM_DAMPING)
     print(f"  JOINT DR chest drawer {drawer_vel.tolist()} m/s (expected {expected_vel:.4f})")
     if not bool(((drawer_vel - expected_vel).abs() < 0.004).all()):
         failures.append(
@@ -304,8 +306,8 @@ def main() -> int:
     )
     step(sim, 1)
     lids = {name: sim.get_object_dof_state_by_names(name, ["lid_hinge"])["lid_hinge"][0] for name in defaults}
-    print(f"  DOF STATE DR lids { ({name: value.tolist() for name, value in lids.items()}) }")
     for name, value in lids.items():
+        print(f"  DOF STATE DR {name} lid {value.tolist()}")
         default = SCENE.articulated_objects[name].default_dof_positions()["lid_hinge"]
         if not bool(((value >= 0.5 * default - 0.01) & (value <= 1.5 * default + 0.01)).all()):
             failures.append(f"{name} lid randomized to {value.tolist()}, outside [0.5, 1.5] x {default}")
@@ -313,8 +315,7 @@ def main() -> int:
     # 10. RESET: from moving joints away from their defaults, the reset must reach the physics.
     for name in defaults:
         sim.object_dof_vel(name)[:] = 2.0
-    task = _env_shell(sim, num_envs)
-    task._reset_objects_callback(torch.arange(num_envs, device=sim.sim_device))
+    env._reset_objects_callback(torch.arange(num_envs, device=sim.sim_device))
     step(sim, 1)
     for name, default in defaults.items():
         pos, vel = sim.object_dof_pos(name), sim.object_dof_vel(name)

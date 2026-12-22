@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import field
+from typing import ClassVar
 
 from pydantic import ConfigDict, field_serializer, model_validator
 from pydantic.dataclasses import dataclass
@@ -153,6 +154,8 @@ class RobotConfig:
     Names match the asset exactly; tags select joints or bodies in task terms.
     Sparse name/tag property maps override asset values only for the joints they cover.
     """
+
+    DEFAULTS_FIELD: ClassVar[str] = "init_state.default_joint_positions"
 
     dof_names: list[str]
     """Every robot DOF is a NAMED 1-DOF joint (hinge/revolute or slide/prismatic). This order is the

@@ -94,8 +94,7 @@ def _build(simulator: str, num_envs: int):
         device=("cpu" if simulator == "mujoco" else "cuda:0"),
         training=dataclasses.replace(config.training, num_envs=num_envs),
     )
-    s, origins = build_simulator(config, num_envs, env_spacing=8.0)
-    return s, origins
+    return build_simulator(config, num_envs, env_spacing=8.0)
 
 
 def _step(sim, n):

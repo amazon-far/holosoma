@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import math
-
 import builtins
 import copy
 import dataclasses
+import math
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from typing import Any
@@ -36,7 +35,7 @@ from isaacsim.core.simulation_manager import SimulationManager
 from loguru import logger
 from omegaconf import DictConfig
 
-from holosoma.config_types.scene import PhysicsConfig, SceneConfig
+from holosoma.config_types.scene import PhysicsConfig, SceneConfig, object_label
 from holosoma.config_types.simulator import SimulatorInitConfig
 from holosoma.managers.terrain import TerrainManager
 from holosoma.simulator.shared.root_states import robot_rows
@@ -80,19 +79,15 @@ from holosoma.simulator.shared.virtual_gantry import (
 from holosoma.simulator.types import ActorNames, ActorIndices, EnvIds, ActorStates, ActorPoses
 
 
-def _read_position_limits(articulation: Articulation, joint_ids: list[int]) -> torch.Tensor:
-    """``articulation``'s ``[len(joint_ids), 2]`` position limits of ``joint_ids``, as PhysX enforces them."""
-    return articulation.data.joint_pos_limits[0, joint_ids].clone()
-
-
 def _joint_limits(
-    articulation: Articulation, joint_ids: list[int], pos_limits: torch.Tensor, device: str
+    articulation: Articulation, joint_ids: list[int], device: str
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """``(pos_limits [n, 2], vel_limits [n], effort_limits [n])`` of ``articulation``'s ``joint_ids``.
 
-    Velocity and effort limits are its actuators'; explicit actuators clip at their own effort_limit, independently
-    of effort_limit_sim. Joints no actuator covers are unlimited.
+    Position limits are as PhysX enforces them. Velocity and effort limits are its actuators'; explicit actuators
+    clip at their own effort_limit, independently of effort_limit_sim. Joints no actuator covers are unlimited.
     """
+    pos_limits = articulation.data.joint_pos_limits[0, joint_ids].clone()
     vel_limits = torch.full((articulation.num_joints,), float("inf"), device=pos_limits.device)
     effort_limits = torch.full_like(vel_limits, float("inf"))
     for actuator in articulation.actuators.values():
@@ -135,8 +130,11 @@ def _set_effort_targets(
 
 
 def _articulation_root_link(prim_path: str) -> str:
-    """The root link of the articulation spawned at ``prim_path``, relative to it: its one rigid body that no joint
-    from another link moves. A joint anchored to the world (a welded base) has no first body and does not count."""
+    """The root link of the articulation spawned at ``prim_path``, as a path relative to it.
+
+    That is its one rigid body that no joint from another link moves. A joint anchored to the world (a welded base)
+    has no first body and does not count.
+    """
     prims = list(Usd.PrimRange(stage_utils.get_current_stage().GetPrimAtPath(prim_path)))
     joints = [UsdPhysics.Joint(prim) for prim in prims if prim.IsA(UsdPhysics.Joint)]
     jointed = {
@@ -155,14 +153,15 @@ def _articulation_root_link(prim_path: str) -> str:
     return roots[0][len(prim_path) + 1 :]
 
 
-def _author_joint_limits(prim_path: str, config: DofPropertySource, *, label: str, defaults_field: str) -> None:
-    """Author ``config``'s configured position limits on the joint prims under ``prim_path``, then check its
-    defaults against the resulting limits.
+def _author_joint_limits(prim_path: str, config: DofPropertySource, *, label: str) -> None:
+    """Author ``config``'s configured position limits on the joint prims under ``prim_path`` and check its defaults.
+
+    The defaults are checked against the resulting limits.
 
     Runs before the articulation initializes, which checks defaults against the authored limits. Revolute limits are
     authored in degrees, as USD stores them.
     """
-    overrides = resolve_dof_properties(config, label=label, defaults_field=defaults_field)
+    overrides = resolve_dof_properties(config, label=label)
     joints = {
         prim.GetName(): prim
         for prim in Usd.PrimRange(stage_utils.get_current_stage().GetPrimAtPath(prim_path))
@@ -184,7 +183,7 @@ def _author_joint_limits(prim_path: str, config: DofPropertySource, *, label: st
         authored: tuple[float | None, float | None] = (joint.GetLowerLimitAttr().Get(), joint.GetUpperLimitAttr().Get())
         if authored[0] is not None and authored[1] is not None:
             limits[dof] = (authored[0] / scale, authored[1] / scale)
-    check_defaults_within_limits(config.default_dof_positions(), limits, label=label, defaults_field=defaults_field)
+    check_defaults_within_limits(config, limits, label=label)
 
 
 class IsaacSim(BaseSimulator):
@@ -393,7 +392,6 @@ class IsaacSim(BaseSimulator):
             "/World/envs/env_0/Robot",
             self.robot_config,
             label="RobotConfig",
-            defaults_field="init_state.default_joint_positions",
         )
 
         # The robot must be spawned before fixtures and mounted sensors resolve imported link prims.
@@ -559,11 +557,12 @@ class IsaacSim(BaseSimulator):
             set_instanceable(stage_utils.get_current_stage(), prim_path, False)
             self._bind_link_material(prim_path, obj.physics, name)
             self.object_root_links[name] = _articulation_root_link(prim_path)
-            # Isaac Lab checks default joint positions against the authored limits when it initializes the
-            # articulation, so configured limits are authored first.
-            _author_joint_limits(
-                prim_path, obj, label=f"articulated_objects[{name!r}]", defaults_field="default_joint_positions"
-            )
+            _author_joint_limits(prim_path, obj, label=object_label(name))
+
+    def object_body_prim(self, name: str, namespace: str) -> str:
+        """The prim of object ``name``'s moving body under ``namespace``: its own, or an articulated object's root link."""
+        root_link = self.object_root_links.get(name)
+        return f"{namespace}/{name}" if root_link is None else f"{namespace}/{name}/{root_link}"
 
     @property
     def object_handles(self) -> dict[str, RigidObject | Articulation]:
@@ -585,11 +584,10 @@ class IsaacSim(BaseSimulator):
         self._object_dof_limit_properties: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
         for name, obj in self.scene_config.articulated_objects.items():
             articulation = self.articulated_objects[name]
-            validate_asset_names(obj.dof_names, list(articulation.joint_names), kind="joint", require_all=True)
-            joint_names = list(articulation.joint_names)
+            joint_names, body_names = list(articulation.joint_names), list(articulation.body_names)
+            validate_asset_names(obj.dof_names, joint_names, kind="joint", require_all=True)
             self._object_joint_ids[name] = [joint_names.index(dof) for dof in obj.dof_names]
-            validate_asset_names(obj.body_names, list(articulation.body_names), kind="body")
-            body_names = list(articulation.body_names)
+            validate_asset_names(obj.body_names, body_names, kind="body")
             self._object_body_ids[name] = [body_names.index(body) for body in obj.body_names]
 
         self._contact_to_robot_body_ids = torch.tensor(
@@ -634,18 +632,14 @@ class IsaacSim(BaseSimulator):
             self._dof_limit_properties = self.dof_pos_limits, self.dof_vel_limits, self.torque_limits
             return
 
-        pos_limits = _read_position_limits(self._robot, self.dof_ids)
-        self._dof_limit_properties = _joint_limits(self._robot, self.dof_ids, pos_limits, device)
+        self._dof_limit_properties = _joint_limits(self._robot, self.dof_ids, device)
         self.dof_pos_limits, self.dof_vel_limits, self.torque_limits = self._dof_limit_properties
 
     def _initialize_object_joints(self) -> None:
         """Cache each articulated object's joint limits and start its joints and drive targets at the defaults."""
         for name in self.scene_config.articulated_objects:
             articulation, joint_ids = self.articulated_objects[name], self._object_joint_ids[name]
-            pos_limits = _read_position_limits(articulation, joint_ids)
-            self._object_dof_limit_properties[name] = _joint_limits(
-                articulation, joint_ids, pos_limits, self.sim_device
-            )
+            self._object_dof_limit_properties[name] = _joint_limits(articulation, joint_ids, self.sim_device)
             defaults = self.object_default_dof_pos(name).expand(self.num_envs, -1)
             articulation.write_joint_state_to_sim(defaults, torch.zeros_like(defaults), joint_ids=joint_ids)
             articulation.set_joint_position_target(defaults, joint_ids=joint_ids)
@@ -1229,8 +1223,10 @@ class IsaacSim(BaseSimulator):
         return self.articulated_objects[target], self._object_joint_ids[target]
 
     def get_object_dof_forces(self, name: str, env_id: int | None = 0) -> torch.Tensor:
-        """See base class. The effort targets: an object's applied torque would also hold its drives' spring and
-        damping, which MuJoCo's motor forces exclude."""
+        """See base class; reads the effort targets.
+
+        An object's applied torque would also hold its drives' spring and damping, which MuJoCo's motor forces exclude.
+        """
         return _joint_columns(
             self.articulated_objects[name].data.joint_effort_target, self._object_joint_ids[name], env_id
         )

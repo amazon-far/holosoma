@@ -280,6 +280,7 @@ def resolve_dof_addresses(
 
 
 def dof_joint_ids(model: mujoco.MjModel, dof_names: Sequence[str], clean_to_prefixed: Mapping[str, str]) -> list[int]:
+    """Compiled joint ids in ``dof_names`` order; raises ``ValueError`` for a joint missing from the model."""
     ids: list[int] = []
     for dof_name in dof_names:
         joint_name = clean_to_prefixed.get(dof_name, dof_name)
@@ -323,7 +324,6 @@ def apply_dof_properties_from_config(
     config: DofPropertySource,
     *,
     label: str = "RobotConfig",
-    defaults_field: str = "init_state.default_joint_positions",
 ) -> None:
     """Apply configured position/effort limits, armature, friction, damping and stiffness to a compiled articulation.
 
@@ -331,7 +331,7 @@ def apply_dof_properties_from_config(
     effort at its joint; other drives keep their parameters. Velocity limits are reported only.
     Call before creating backend model copies. Changed authored values are logged.
     """
-    overrides = resolve_dof_properties(config, label=label, defaults_field=defaults_field)
+    overrides = resolve_dof_properties(config, label=label)
     dof_names = config.dof_names
     if not dof_names:
         return
@@ -405,14 +405,13 @@ def read_dof_limits(
     config: DofPropertySource,
     *,
     label: str = "RobotConfig",
-    defaults_field: str = "init_state.default_joint_positions",
 ) -> tuple[list[list[float]], list[float], list[float]]:
     """Return canonical position, velocity, and effective motor/joint effort limits.
 
     Unbounded limits are infinite. MuJoCo reports configured velocity limits without enforcing them.
     Other drives' individual limits are excluded.
     """
-    overrides = resolve_dof_properties(config, label=label, defaults_field=defaults_field)
+    overrides = resolve_dof_properties(config, label=label)
     dof_names = config.dof_names
     if not dof_names:
         return [], [], []

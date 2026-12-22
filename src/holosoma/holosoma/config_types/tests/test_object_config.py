@@ -41,16 +41,12 @@ def test_invalid_config_is_rejected(kwargs: dict[str, Any], match: str) -> None:
         ObjectConfig(**fields)
 
 
-def test_scene_splits_objects_by_their_joints() -> None:
-    scene = SceneConfig(objects={"box": ObjectConfig(xml_file=_XML, physics=PhysicsConfig(mass=1.0)), "chest": _box()})
-    assert list(scene.single_body_objects) == ["box"]
-    assert list(scene.articulated_objects) == ["chest"]
-
-
-def test_deprecated_rigid_objects_join_objects_with_a_warning() -> None:
+def test_deprecated_rigid_objects_join_objects_and_split_by_joints() -> None:
     with pytest.warns(FutureWarning, match="rigid_objects is deprecated"):
         scene = SceneConfig(rigid_objects={"box": RigidObjectConfig(xml_file=_XML)}, objects={"chest": _box()})
     assert set(scene.standalone_objects) == {"box", "chest"}
+    assert list(scene.single_body_objects) == ["box"]
+    assert list(scene.articulated_objects) == ["chest"]
 
 
 def test_name_shared_across_object_maps_is_rejected() -> None:

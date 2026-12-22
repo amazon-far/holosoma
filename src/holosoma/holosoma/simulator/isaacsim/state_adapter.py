@@ -166,8 +166,6 @@ class IsaacSimStateAdapter:
             self.write_robot_root_states(states, env_ids)
 
         elif obj_type in ("individual", "scene") and obj_name in self._objects:
-            # A scene object — free (INDIVIDUAL) or static (SCENE). Every object,
-            # including multi-body scene-file bodies, has its own handle.
             self._write_root_states(obj_name, self._objects[obj_name], states, env_ids)
 
         else:

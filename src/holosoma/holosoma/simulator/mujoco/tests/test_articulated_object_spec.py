@@ -53,11 +53,14 @@ def _excluded_pairs(model: mujoco.MjModel) -> set[frozenset[str]]:
 
 def test_welded_object_excludes_every_pair_mujoco_does_not_filter(tmp_path: Path) -> None:
     model = _compile_cabinet(tmp_path, fixed=True)
-    door_id = int(model.jnt_bodyid[0])
-    door = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, door_id)
+    door = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, int(model.jnt_bodyid[0]))
     assert _excluded_pairs(model) == {frozenset({"cab_base", "cab_frame"}), frozenset({"cab_frame", door})}
+
+
+def test_unnamed_link_takes_the_object_physics(tmp_path: Path) -> None:
+    model = _compile_cabinet(tmp_path, fixed=False)
     # The unnamed door body takes the object's density like every other link (box 0.4 x 0.04 x 0.4 m).
-    assert model.body_mass[door_id] == pytest.approx(123.0 * 0.4 * 0.04 * 0.4)
+    assert model.body_mass[int(model.jnt_bodyid[1])] == pytest.approx(123.0 * 0.4 * 0.04 * 0.4)
 
 
 def test_free_object_relies_on_mujoco_parent_filter(tmp_path: Path) -> None:

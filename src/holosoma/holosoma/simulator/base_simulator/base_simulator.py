@@ -742,11 +742,10 @@ class BaseSimulator:
         """DOF names of ``target``: ``"robot"`` or an articulated object's name."""
         if target == "robot":
             return list(self.dof_names)
-        if target not in self.scene_config.articulated_objects:
-            raise ValueError(
-                f"Unknown articulation {target!r}; expected 'robot' or one of {list(self.object_dof_names)}"
-            )
-        return self.object_dof_names[target]
+        object_dof_names = self.object_dof_names
+        if target not in object_dof_names:
+            raise ValueError(f"Unknown articulation {target!r}; expected 'robot' or one of {list(object_dof_names)}")
+        return object_dof_names[target]
 
     def get_object_dof_limits_properties(self, name: str) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Articulated object ``name``'s :meth:`get_dof_limits_properties`, in its ``dof_names`` order."""

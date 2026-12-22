@@ -7,7 +7,7 @@ implementations for terrain rendering, contact detection, and physics simulation
 from __future__ import annotations
 
 from collections.abc import Sequence
-from functools import cached_property, partial
+from functools import cached_property
 from typing import Any, cast
 
 import mujoco
@@ -16,6 +16,7 @@ import torch
 from loguru import logger
 
 from holosoma.config_types.full_sim import FullSimConfig
+from holosoma.config_types.scene import object_label
 from holosoma.config_types.sensor import CameraSensorConfig, LidarSensorConfig
 from holosoma.config_types.simulator import MujocoBackend
 from holosoma.hooks import HookRegistry, Phase
@@ -59,10 +60,6 @@ from holosoma.utils.adapters import mujoco_draw_adapter
 from holosoma.utils.robot_names import configure_robot_names, validate_asset_names
 from holosoma.utils.robot_properties import DofPropertySource, check_defaults_within_limits
 from holosoma.utils.rotations import quat_rotate, quat_rotate_inverse
-
-
-def _constant(value: Any) -> Any:
-    return value
 
 
 class MuJoCo(BaseSimulator):
@@ -287,9 +284,8 @@ class MuJoCo(BaseSimulator):
         meta = self.scene_manager.robot_spec_meta
         assert meta is not None, "robot_spec_meta must be captured in scene_manager.add_robot"
         apply_dof_properties_from_config(self.root_model, meta, self.robot_config)
-        self.dof_joint_ids = dof_joint_ids(
-            self.root_model, self.dof_names, build_joint_name_map(meta, self.robot_config)
-        )
+        joint_map = build_joint_name_map(meta, self.robot_config)
+        self.dof_joint_ids = dof_joint_ids(self.root_model, self.dof_names, joint_map)
         self._check_defaults_within_limits(self.robot_config, self.dof_joint_ids)
         self._set_articulated_object_joints()
         if self.robot_config.dof_armature is not None or any(
@@ -299,9 +295,7 @@ class MuJoCo(BaseSimulator):
             # constants before either backend uses them or Warp copies the model to the GPU.
             mujoco.mj_setConst(self.root_model, self.root_data)
         # One pure torque motor per DOF, resolved by name; joint_drive then turns them into its servos.
-        self.dof_actuator_ids = validate_dof_actuators(
-            self.root_model, meta, self.dof_names, build_joint_name_map(meta, self.robot_config)
-        )
+        self.dof_actuator_ids = validate_dof_actuators(self.root_model, meta, self.dof_names, joint_map)
         if self.joint_drive is not None:
             convert_dof_motors_to_servos(self.root_model, self.dof_names, self.dof_actuator_ids, self.joint_drive)
 
@@ -533,12 +527,12 @@ class MuJoCo(BaseSimulator):
         for name, obj in self.scene_config.articulated_objects.items():
             meta = self.scene_manager.articulated_object_meta[name]
             joint_map = build_joint_name_map(meta, obj)
-            labels = {"label": f"articulated_objects[{name!r}]", "defaults_field": "default_joint_positions"}
+            label = object_label(name)
             qpos_addrs, qvel_addrs = resolve_dof_addresses(self.root_model, obj.dof_names, joint_map)
             validate_dof_addressing(qpos_addrs, qvel_addrs)
-            apply_dof_properties_from_config(self.root_model, meta, obj, **labels)
+            apply_dof_properties_from_config(self.root_model, meta, obj, label=label)
             joint_ids = dof_joint_ids(self.root_model, obj.dof_names, joint_map)
-            self._check_defaults_within_limits(obj, joint_ids, **labels)
+            self._check_defaults_within_limits(obj, joint_ids, label=label)
             # Every joint's spring, configured or authored, rests at the default position, as Isaac Sim's drives do.
             self.root_model.qpos_spring[qpos_addrs] = list(obj.default_dof_positions().values())
             self._object_model_joint_ids[name] = joint_ids
@@ -559,7 +553,6 @@ class MuJoCo(BaseSimulator):
         joint_ids: list[int],
         *,
         label: str = "RobotConfig",
-        defaults_field: str = "init_state.default_joint_positions",
     ) -> None:
         """Reject ``config``'s default positions outside the compiled joint limits of ``joint_ids`` (its DOF order)."""
         assert self.root_model
@@ -569,7 +562,7 @@ class MuJoCo(BaseSimulator):
             for dof, j in zip(config.dof_names, joint_ids, strict=True)
             if model.jnt_limited[j]
         }
-        check_defaults_within_limits(config.default_dof_positions(), limits, label=label, defaults_field=defaults_field)
+        check_defaults_within_limits(config, limits, label=label)
 
     def _collect_spawned_actors(
         self,
@@ -650,7 +643,8 @@ class MuJoCo(BaseSimulator):
 
         Mirrors _set_robot_initial_state: the freejoint qpos is the absolute world pose,
         written here after compile + addressing. Initial velocities are applied in prepare_sim.
-        Requires object_addrs and object_dof_addrs (call after _set_object_addressing).
+        Requires object_addrs and object_dof_addrs (call after _set_object_addressing and
+        _set_articulated_object_joints).
         """
         assert self.root_data
         for name, obj in self.scene_config.standalone_objects.items():
@@ -978,7 +972,11 @@ class MuJoCo(BaseSimulator):
         for names, start, count in link_groups:
             if count == 0:
                 empty = tuple(torch.zeros(n, 0, width, device=device) for width in (3, 4, 3, 3))
-                state.register(names, partial(_constant, empty), stale_with=(DERIVED,), stales=())
+
+                def read_empty(empty: tuple[torch.Tensor, ...] = empty) -> tuple[torch.Tensor, ...]:
+                    return empty
+
+                state.register(names, read_empty, stale_with=(DERIVED,), stales=())
                 continue
 
             def read_links(start: int = start, count: int = count) -> tuple[torch.Tensor, ...]:
@@ -1462,17 +1460,16 @@ class MuJoCo(BaseSimulator):
             self._object_dof_limit_properties[name] = self._read_dof_limits(
                 self.scene_manager.articulated_object_meta[name],
                 self.scene_config.articulated_objects[name],
-                label=f"articulated_objects[{name!r}]",
-                defaults_field="default_joint_positions",
+                label=object_label(name),
             )
         return self._object_dof_limit_properties[name]
 
     def _read_dof_limits(
-        self, meta: ActorSpecMeta, config: DofPropertySource, **labels: str
+        self, meta: ActorSpecMeta, config: DofPropertySource, *, label: str = "RobotConfig"
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """``config``'s ``(pos_limits [n, 2], vel_limits [n], effort_limits [n])`` as the compiled model has them."""
         assert self.root_model
-        position, velocity, effort = read_dof_limits(self.root_model, meta, config, **labels)
+        position, velocity, effort = read_dof_limits(self.root_model, meta, config, label=label)
         return (
             torch.tensor(position, dtype=torch.float, device=self.sim_device).reshape(-1, 2),
             torch.tensor(velocity, dtype=torch.float, device=self.sim_device),

@@ -9,6 +9,8 @@ and no-ops cleanly on a robot-only scene.
   MuJoCo), each branch addressing the object's own bodies/geoms (mirrors the robot
   mass/friction DR in ``locomotion.py``).
 - ``jitter_object_pose_on_reset`` — opt-in reset-time pose jitter on free bodies.
+- ``randomize_object_dof_state`` — reset-time joint positions and velocities of objects with joints, drawn as
+  ``randomize_dof_state`` draws the robot's.
 """
 
 from __future__ import annotations
@@ -542,8 +544,7 @@ def _isaacsim_randomize_body_damping(
     for name_off, name in enumerate(names):
         for env_off, e in enumerate(env_id_list):
             # An articulated object's free motion is its root link's; its other links move on joints.
-            root_link = simulator.object_root_links.get(name)
-            prefix = f"/World/envs/env_{e}/{name}" + ("" if root_link is None else f"/{root_link}")
+            prefix = simulator.object_body_prim(name, f"/World/envs/env_{e}")
             value = float(damping[env_off, name_off])
             for path_str, prim in rigid_prims:
                 # Boundary-anchored match: the prim is this body or a child of it. A bare

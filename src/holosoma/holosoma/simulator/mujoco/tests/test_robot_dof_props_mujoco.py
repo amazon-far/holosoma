@@ -104,6 +104,7 @@ def _robot(
             dof_joint_friction=None if friction is None else dict(zip(dof_names, friction, strict=False)),
             dof_damping=None,
             dof_stiffness=None,
+            DEFAULTS_FIELD="init_state.default_joint_positions",
             default_dof_positions=lambda: dict.fromkeys(dof_names, 0.0),
         ),
     )
