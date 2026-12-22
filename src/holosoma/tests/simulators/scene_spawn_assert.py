@@ -50,6 +50,8 @@ from tests.simulators import _scene_presets
 from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit
 
 _KIT_ARG_SETTING = "/holosoma/tests/launcherKitArg"
+# A setting every rendering-mode preset also sets (to 1.0), so the preset would revert it.
+_PRESET_SETTING, _PRESET_OVERRIDE = "/rtx/sceneDb/ambientLightIntensity", 0.25
 _DEFAULT_SUN_INTENSITY = 1000.0
 _DEFAULT_SUN_COLOR = (1.0, 1.0, 1.0)
 
@@ -188,7 +190,11 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             parser.error("--probe-isaacsim-render-config requires --simulator isaacsim")
         render_config = IsaacSimRenderConfig(
             rendering_mode=args.rendering_mode,
-            kit_args=(f"--{_KIT_ARG_SETTING}={args.kit_arg_sentinel}" if args.kit_arg_sentinel is not None else ""),
+            kit_args=(
+                f"--{_KIT_ARG_SETTING}={args.kit_arg_sentinel} --{_PRESET_SETTING}={_PRESET_OVERRIDE}"
+                if args.kit_arg_sentinel is not None
+                else ""
+            ),
         )
         simulator = dataclasses.replace(
             config.simulator,
@@ -248,6 +254,10 @@ def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             actual_sentinel = settings.get(_KIT_ARG_SETTING)
             if actual_sentinel != args.kit_arg_sentinel:
                 print(f"FAIL: Kit arg setting {actual_sentinel!r} != configured {args.kit_arg_sentinel!r}")
+                return 1
+            actual_override = settings.get(_PRESET_SETTING)
+            if actual_override != _PRESET_OVERRIDE:
+                print(f"FAIL: Kit arg {_PRESET_SETTING} {actual_override!r} != configured {_PRESET_OVERRIDE!r}")
                 return 1
         from pxr import UsdLux
 

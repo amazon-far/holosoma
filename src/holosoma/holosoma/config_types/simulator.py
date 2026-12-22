@@ -101,7 +101,8 @@ class IsaacSimRenderConfig:
 
     kit_args: str = ""
     """Space-separated Kit/carb settings forwarded to AppLauncher — the way to set RTX/render options,
-    e.g. ``--/rtx/rendermode=PathTracing --/rtx/pathtracing/spp=32``."""
+    e.g. ``--/rtx/rendermode=PathTracing --/rtx/pathtracing/spp=32``. ``--/<path>`` settings take precedence over
+    the rendering-mode preset."""
 
     def app_launcher_args(self) -> dict[str, Any]:
         """The audited subset of settings accepted by Isaac Lab's AppLauncher."""
@@ -111,6 +112,10 @@ class IsaacSimRenderConfig:
         if self.kit_args:
             launcher_args["kit_args"] = self.kit_args
         return launcher_args
+
+    def kit_setting_paths(self) -> list[str]:
+        """The carb paths set by ``--/<path>[=<value>]`` arguments in ``kit_args``."""
+        return [arg[2:].split("=", 1)[0] for arg in self.kit_args.split() if arg.startswith("--/")]
 
 
 @dataclass(frozen=True)
