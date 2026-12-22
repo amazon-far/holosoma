@@ -11,9 +11,9 @@ import torch
 from holosoma.config_types.robot import RobotConfig
 from holosoma.config_types.termination import TerminationManagerCfg, TerminationTermCfg
 from holosoma.envs.base_task.base_task import BaseTask, _in_run_order
-from holosoma.envs.base_task.task_hooks import EpisodeEnd, EpisodeStart
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.managers.termination.manager import TerminationManager
+from holosoma.task_hooks import EpisodeEnd, EpisodeStart
 
 pytestmark = pytest.mark.no_sim
 

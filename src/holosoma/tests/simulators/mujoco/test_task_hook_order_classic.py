@@ -14,9 +14,9 @@ pytestmark = pytest.mark.mujoco_classic
 from holosoma.config_values import logger as logger_values  # noqa: E402
 from holosoma.config_values import simulator as simulator_values  # noqa: E402
 from holosoma.config_values.loco.g1.experiment import g1_29dof  # noqa: E402
-from holosoma.envs.base_task.task_hooks import TASK_SLOT, FrameEnd  # noqa: E402
 from holosoma.hooks import HookRef, Phase  # noqa: E402
 from holosoma.managers.curriculum import CurriculumManager  # noqa: E402
+from holosoma.task_hooks import TASK_SLOT, FrameEnd  # noqa: E402
 
 FRAME_END = (
     "sensors.capture",

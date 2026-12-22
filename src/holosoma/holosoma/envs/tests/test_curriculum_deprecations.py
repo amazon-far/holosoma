@@ -20,7 +20,7 @@ def test_task_curriculum_access_reaches_the_installed_curriculum() -> None:
     curriculum = CurriculumManager(CurriculumManagerCfg(), SimpleNamespace())
     synced: list[tuple[str, int]] = []
     curriculum.synchronize = lambda *, device, world_size: synced.append((device, world_size))  # type: ignore[method-assign]
-    task._metric_sources = [curriculum]
+    task.curriculum = curriculum
 
     with pytest.warns(FutureWarning, match="PolicyTask.curriculum_manager is deprecated"):
         assert task.curriculum_manager is curriculum

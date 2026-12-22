@@ -11,7 +11,6 @@ from holosoma.config_types.env import EnvConfig
 from holosoma.config_types.full_sim import FullSimConfig
 from holosoma.config_types.randomization import RandomizationManagerCfg
 from holosoma.config_types.termination import TerminationManagerCfg
-from holosoma.envs.base_task.task_hooks import TASK_SLOT, EpisodeEnd, EpisodeStart, FrameEnd, PreStep
 from holosoma.hooks import HookHandle, HookRegistry, Phase, frame_base_rates
 from holosoma.managers.action.terms.joint_control import native_joint_drive
 from holosoma.managers.randomization import RandomizationManager
@@ -21,6 +20,7 @@ from holosoma.managers.terrain import TerrainManager
 from holosoma.simulator.base_simulator.base_simulator import BaseSimulator, _warn_deprecated
 from holosoma.simulator.session import get_local_rank, get_process_seed, resolve_simulation_device
 from holosoma.simulator.shared.object_registry import ObjectType
+from holosoma.task_hooks import TASK_SLOT, EpisodeEnd, EpisodeStart, FrameEnd, PreStep
 from holosoma.utils.common import seeding
 from holosoma.utils.experiment_paths import get_experiment_dir, get_timestamp
 from holosoma.utils.helpers import get_class
@@ -203,6 +203,8 @@ class BaseTask:
         self._initialize_task_managers()
 
         self._episode_open = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
+        # reset_envs_idx's target states and buffers for the WRITE_STATE step, set only while it emits
+        # EPISODE_START; an EPISODE_START emitted elsewhere writes the default state.
         self._reset_targets: tuple[dict[str, Any] | None, dict[str, Any] | None] = (None, None)
         self._init_buffers()
 

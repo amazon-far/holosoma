@@ -31,10 +31,10 @@ from holosoma.cosim.bridge import PeerBridge, Snapshot
 from holosoma.cosim.cuda import BufferSpec, FieldSpec
 from holosoma.cosim.render.plugin import scene_layout
 from holosoma.envs.base_task.base_task import BaseTask
-from holosoma.envs.base_task.task_hooks import EpisodeStart
 from holosoma.envs.simulation_task import simulation_env_origins
 from holosoma.hooks import Phase
 from holosoma.simulator.session import task_session
+from holosoma.task_hooks import EpisodeStart
 from holosoma.utils.config_registry import parse_config
 
 

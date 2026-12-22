@@ -5,16 +5,17 @@ from __future__ import annotations
 import datetime
 import warnings
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
 from loguru import logger
 
 from holosoma.managers.curriculum.base import CurriculumTermBase
+from holosoma.managers.curriculum.manager import CurriculumManager
 
 if TYPE_CHECKING:
-    from holosoma.managers.curriculum.manager import CurriculumManager
+    from holosoma.envs.policy_task import PolicyTask
 
 _LEGACY_CHECKPOINT_REMOVAL_DATE = datetime.date(2027, 3, 1)
 
@@ -89,19 +90,19 @@ class AverageEpisodeLengthTracker(CurriculumTermBase):
         self._suppress_next_update = bool(state.get("suppress_next_update", False))
 
 
-def average_episode_length(curriculum_manager: CurriculumManager | None) -> float:
+def average_episode_length(curriculum_manager: CurriculumManager | PolicyTask | None) -> float:
     """The average episode length tracked by the manager's ``AverageEpisodeLengthTracker`` term.
 
     Passing the task instead is deprecated, removed after 2027-03-01; it reads the task's installed curriculum.
     """
-    if curriculum_manager is not None and not hasattr(curriculum_manager, "iter_terms"):
+    if curriculum_manager is not None and not isinstance(curriculum_manager, CurriculumManager):
         warnings.warn(
             "average_episode_length(task) is deprecated; pass the curriculum manager. "
             "It will be removed after 2027-03-01.",
             FutureWarning,
             stacklevel=2,
         )
-        curriculum_manager = cast("Any", curriculum_manager)._installed_curriculum()
+        curriculum_manager = curriculum_manager.curriculum
     terms = curriculum_manager.iter_terms() if curriculum_manager is not None else ()
     tracker = next((term for _, term in terms if isinstance(term, AverageEpisodeLengthTracker)), None)
     if tracker is None:

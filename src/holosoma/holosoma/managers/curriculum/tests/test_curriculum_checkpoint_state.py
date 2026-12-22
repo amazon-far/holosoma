@@ -19,10 +19,10 @@ import torch.multiprocessing as mp
 
 from holosoma.agents.base_algo.base_algo import BaseAlgo
 from holosoma.config_types.curriculum import CurriculumManagerCfg, CurriculumTermCfg
-from holosoma.envs.base_task.task_hooks import TASK_SLOT, FrameEnd
 from holosoma.hooks import HookRegistry, Phase
 from holosoma.managers.curriculum.manager import CurriculumManager
 from holosoma.managers.curriculum.terms.locomotion import AverageEpisodeLengthTracker, PenaltyCurriculum
+from holosoma.task_hooks import TASK_SLOT, FrameEnd
 
 pytestmark = pytest.mark.no_sim
 

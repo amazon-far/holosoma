@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, ItemsView, Iterator
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Generic, Literal, TypeVar
 
 from holosoma.managers.utils import resolve_callable
 
 Stage = Literal["setup", "episode_start", "episode_end", "step"]
 STAGES: tuple[Stage, ...] = ("setup", "episode_start", "episode_end", "step")
-_EPISODE_STAGES = ("episode_start", "episode_end")
 
 
 @dataclass
@@ -23,8 +22,8 @@ class StagedTerms:
     """Terms configured under ``setup_terms``, ``episode_start_terms`` or ``episode_end_terms``, and ``step_terms``.
 
     Each term is a function or a subclass of ``term_base``. A class listed under several stages is one
-    shared instance. In every stage, class terms run first, in the order they were first listed, then
-    function terms in config order.
+    shared instance. :meth:`classes` yields a stage's class terms in the order they were first listed and
+    :meth:`functions` its function terms in config order; managers run the class terms first.
 
     Parameters
     ----------
@@ -114,21 +113,19 @@ class StagedTerms:
         """Return ``(name, function, term_cfg)`` for the function terms listed under ``stage``."""
         return self._functions[stage]
 
-    def run(self, stage: Stage, env: Any, env_ids: Any = None) -> None:
-        """Run ``stage`` with the plain calling convention.
 
-        Class terms get ``setup()``, ``on_<stage>(env_ids)`` in an episode stage, or ``step()``; functions get
-        ``func(env, **params)``, with ``env_ids`` after ``env`` in an episode stage.
-        """
-        episode = stage in _EPISODE_STAGES
-        for _, instance in self.classes(stage):
-            if episode:
-                getattr(instance, f"on_{stage}")(env_ids)
-            else:
-                getattr(instance, stage)()
-        for _, func, term_cfg in self.functions(stage):
-            params: Mapping[str, Any] = term_cfg.params or {}
-            if episode:
-                func(env, env_ids, **params)
-            else:
-                func(env, **params)
+TermT = TypeVar("TermT")
+
+
+class StagedTermsManager(Generic[TermT]):
+    """Manager mixin: look up and iterate the class terms of the manager's ``staged_terms``."""
+
+    staged_terms: StagedTerms
+
+    def get_term(self, term_name: str) -> TermT | None:
+        """Return the class term named ``term_name``, or ``None`` if there is none."""
+        return self.staged_terms.instances.get(term_name)
+
+    def iter_terms(self) -> ItemsView[str, TermT]:
+        """Iterate over ``(name, instance)`` for the class terms."""
+        return self.staged_terms.instances.items()

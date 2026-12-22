@@ -69,7 +69,7 @@ class Phase(str, Enum):
     environments that end or start together, with their ids as a long tensor. The task closes an
     ended episode's bookkeeping on ``EPISODE_END`` and writes and resets the new episode's state on
     ``EPISODE_START``, running its own steps as hooks on ``PRE_STEP``, ``FRAME_END``, ``EPISODE_END`` and
-    ``EPISODE_START`` (see ``holosoma.envs.base_task.task_hooks``).
+    ``EPISODE_START`` (see ``holosoma.task_hooks``).
     """
 
     payload: tuple[str, ...]

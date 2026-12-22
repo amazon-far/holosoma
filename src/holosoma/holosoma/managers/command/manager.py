@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import ItemsView
 from typing import TYPE_CHECKING, Any
 
 from omegaconf import DictConfig, OmegaConf
 
 from holosoma.config_types.command import CommandManagerCfg
-from holosoma.managers.staged_terms import StagedTerms
+from holosoma.managers.staged_terms import StagedTerms, StagedTermsManager
 from holosoma.managers.utils import LegacyResetAlias, warn_get_state_deprecated
 
 from .base import CommandTermBase
@@ -34,7 +33,7 @@ def _resolve_command_cfg(command_params: dict[str, Any] | DictConfig | None) -> 
     return OmegaConf.create(command_params or {})
 
 
-class CommandManager(LegacyResetAlias):
+class CommandManager(LegacyResetAlias, StagedTermsManager[CommandTermBase]):
     """Coordinate command-related hooks across setup, reset, and step phases.
 
     The command manager evaluates the configured command terms during the
@@ -63,7 +62,10 @@ class CommandManager(LegacyResetAlias):
         self.staged_terms = StagedTerms(cfg, env, term_base=CommandTermBase, context="command term", owner=self)
 
     def setup(self) -> None:
-        self.staged_terms.run("setup", self.env)
+        for _, term in self.staged_terms.classes("setup"):
+            term.setup()
+        for _, func, term_cfg in self.staged_terms.functions("setup"):
+            func(self.env, **(term_cfg.params or {}))
 
     def on_episode_end(self, env_ids: Tensor) -> None:
         """Pass the ended episodes to every class term."""
@@ -71,23 +73,21 @@ class CommandManager(LegacyResetAlias):
             term.on_episode_end(env_ids)
 
     def on_episode_start(self, env_ids: Tensor | None) -> None:
-        self.staged_terms.run("episode_start", self.env, env_ids)
+        for _, term in self.staged_terms.classes("episode_start"):
+            term.on_episode_start(env_ids)
+        for _, func, term_cfg in self.staged_terms.functions("episode_start"):
+            func(self.env, env_ids, **(term_cfg.params or {}))
 
     def step(self) -> None:
-        self.staged_terms.run("step", self.env)
-
-    def get_term(self, term_name: str) -> CommandTermBase | None:
-        """Return the class command term named ``term_name``, or ``None`` if there is none."""
-        return self.staged_terms.instances.get(term_name)
+        for _, term in self.staged_terms.classes("step"):
+            term.step()
+        for _, func, term_cfg in self.staged_terms.functions("step"):
+            func(self.env, **(term_cfg.params or {}))
 
     def get_state(self, term_name: str) -> CommandTermBase | None:
         """Deprecated, removed after 2027-03-01: use :meth:`get_term`."""
         warn_get_state_deprecated(self)
         return self.get_term(term_name)
-
-    def iter_terms(self) -> ItemsView[str, CommandTermBase]:
-        """Iterate over ``(name, instance)`` for the class terms."""
-        return self.staged_terms.instances.items()
 
     @property
     def commands(self) -> Tensor:

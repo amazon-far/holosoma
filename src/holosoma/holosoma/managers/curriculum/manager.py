@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import ItemsView, Mapping
+from collections.abc import Mapping
 from typing import Any
 
 from loguru import logger
 
 from holosoma.config_types.curriculum import CurriculumManagerCfg
 from holosoma.hooks import HookRef, Phase
-from holosoma.managers.staged_terms import StagedTerms
+from holosoma.managers.staged_terms import StagedTerms, StagedTermsManager
+from holosoma.task_hooks import TASK_SLOT, FrameEnd
 from holosoma.utils.safe_torch_import import torch
 
 from .base import CurriculumTermBase
 
 
-class CurriculumManager:
+class CurriculumManager(StagedTermsManager[CurriculumTermBase]):
     """Drive curriculum terms at setup, at each episode end, and once per control frame.
 
     Curriculum terms adjust difficulty or scaling factors as training
@@ -44,8 +45,6 @@ class CurriculumManager:
         ``on_episode_end`` runs on ``Phase.EPISODE_END``, and ``update`` on ``Phase.FRAME_END`` right after
         the task's reset step; the task also collects this manager's term metrics.
         """
-        from holosoma.envs.base_task.task_hooks import TASK_SLOT, FrameEnd
-
         for term in self.staged_terms.instances.values():
             term.setup()
         for _, func, term_cfg in self.staged_terms.functions("setup"):
@@ -58,6 +57,7 @@ class CurriculumManager:
             after=HookRef(TASK_SLOT, FrameEnd.RESET_COMPLETED_ENVS),
             before=HookRef(TASK_SLOT, FrameEnd.CLEAR_EPISODE_EXTRAS),
         )
+        self.env.curriculum = self
         self.env.add_metric_source(self)
 
     def on_episode_end(self, env_ids: torch.Tensor) -> None:
@@ -74,14 +74,6 @@ class CurriculumManager:
             term.update()
         for _, func, term_cfg in self.staged_terms.functions("step"):
             func(self.env, **(term_cfg.params or {}))
-
-    def get_term(self, name: str) -> CurriculumTermBase | None:
-        """Return the instantiated curriculum term by name, if available."""
-        return self.staged_terms.instances.get(name)
-
-    def iter_terms(self) -> ItemsView[str, CurriculumTermBase]:
-        """Iterate over registered class-based curriculum terms."""
-        return self.staged_terms.instances.items()
 
     def state_dict(self) -> dict[str, dict[str, Any]]:
         """Collect checkpoint state from class-based terms by name; terms with no state are left out."""

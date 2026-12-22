@@ -37,8 +37,8 @@ from loguru import logger
 
 from holosoma.cosim.base import HeadPlugin
 from holosoma.cosim.bridge import as_received
-from holosoma.envs.base_task.task_hooks import TASK_SLOT, EpisodeStart
 from holosoma.hooks import HookRef, Phase, if_present
+from holosoma.task_hooks import TASK_SLOT, EpisodeStart
 
 if TYPE_CHECKING:
     from holosoma.config_types.plugin import CosimRenderPluginConfig

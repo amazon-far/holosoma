@@ -10,12 +10,12 @@ from loguru import logger
 
 from holosoma.config_types.env import EnvConfig
 from holosoma.envs.base_task.base_task import BaseTask
-from holosoma.envs.base_task.task_hooks import EpisodeEnd, EpisodeStart, FrameEnd
 from holosoma.managers.action import ActionManager
 from holosoma.managers.command import CommandManager
 from holosoma.managers.curriculum import CurriculumManager
 from holosoma.managers.observation import ObservationManager
 from holosoma.managers.reward import RewardManager
+from holosoma.task_hooks import EpisodeEnd, EpisodeStart, FrameEnd
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.sim_utils import setup_keyboard_listener
 
@@ -79,6 +79,8 @@ class PolicyTask(BaseTask):
         self._episode_extras_written = False
         self._pending_torque_rfi: tuple[bool, float] = (False, 0.0)
         self._metric_sources: list[Any] = []
+        self.curriculum: CurriculumManager | None = None
+        """The curriculum installed on this task by ``CurriculumManager.install()``, if any."""
         self._curriculum_checked = False
 
     def get_checkpoint_state(self) -> dict[str, Any]:
@@ -199,7 +201,7 @@ class PolicyTask(BaseTask):
             raise TypeError("PolicyTask.step() requires an actor_state with 'actions'.")
         if not self._curriculum_checked:
             self._curriculum_checked = True
-            if self.config.curriculum is not None and self._installed_curriculum() is None:
+            if self.config.curriculum is not None and self.curriculum is None:
                 logger.warning(
                     "The config sets a curriculum, but none is installed, so it will not run. The training algorithm "
                     "installs it; a driver that steps the task itself calls "
@@ -309,11 +311,6 @@ class PolicyTask(BaseTask):
         """Also collect the metrics of ``source``'s terms, which it yields from ``iter_terms()``."""
         self._metric_sources.append(source)
 
-    def _installed_curriculum(self) -> CurriculumManager | None:
-        """The curriculum installed on this task, if any."""
-        sources = getattr(self, "_metric_sources", [])
-        return next((source for source in sources if isinstance(source, CurriculumManager)), None)
-
     @property
     def curriculum_manager(self) -> CurriculumManager | None:
         """Deprecated, removed after 2027-03-01: use the training algorithm's ``curriculum``."""
@@ -323,7 +320,7 @@ class PolicyTask(BaseTask):
             FutureWarning,
             stacklevel=2,
         )
-        return self._installed_curriculum()
+        return self.curriculum
 
     def synchronize_curriculum_state(self, *, device: str, world_size: int) -> None:
         """Deprecated, removed after 2027-03-01: call ``synchronize`` on the training algorithm's ``curriculum``."""
@@ -333,9 +330,8 @@ class PolicyTask(BaseTask):
             FutureWarning,
             stacklevel=2,
         )
-        curriculum = self._installed_curriculum()
-        if curriculum is not None:
-            curriculum.synchronize(device=device, world_size=world_size)
+        if self.curriculum is not None:
+            self.curriculum.synchronize(device=device, world_size=world_size)
 
     # ------------------------------------------------------------------
     # Hooks for subclasses

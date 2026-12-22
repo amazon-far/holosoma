@@ -15,6 +15,7 @@ from loguru import logger
 
 from holosoma.config_types.simulator import VirtualGantryCfg
 from holosoma.hooks import HookRef, Phase, if_present
+from holosoma.task_hooks import TASK_SLOT, EpisodeStart
 from holosoma.utils.name_tags import resolve_single_name_spec
 from holosoma.utils.safe_torch_import import torch
 
@@ -115,8 +116,6 @@ class VirtualGantry:
         step() is PRE_STEP: gantry forces must be applied before the substep so they act within it,
         not reactively after. reanchor() is EPISODE_START, after the task writes the reset robot state.
         """
-        from holosoma.envs.base_task.task_hooks import TASK_SLOT, EpisodeStart
-
         hooks.add(Phase.PRE_STEP, self.step, name="virtual_gantry.step")
         hooks.add(
             Phase.EPISODE_START,

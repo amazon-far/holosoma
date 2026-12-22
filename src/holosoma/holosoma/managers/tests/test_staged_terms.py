@@ -1,4 +1,4 @@
-"""StagedTerms: shared instances, stage filtering, call order and config errors."""
+"""StagedTerms: shared instances, stage filtering and config errors."""
 
 from __future__ import annotations
 
@@ -11,21 +11,10 @@ from holosoma.managers.staged_terms import StagedTerms
 
 pytestmark = pytest.mark.no_sim
 
-CALLS: list[tuple[Any, ...]] = []
-
 
 class _Base:
     def __init__(self, cfg: Any, env: Any) -> None:
         pass
-
-    def setup(self) -> None:
-        CALLS.append(("class.setup", id(self)))
-
-    def on_episode_start(self, env_ids: Any) -> None:
-        CALLS.append(("class.episode_start", id(self), env_ids))
-
-    def step(self) -> None:
-        CALLS.append(("class.step", id(self)))
 
 
 class _Term(_Base):
@@ -42,7 +31,7 @@ class _NotATerm:
 
 
 def _func(env: Any, *args: Any, **params: Any) -> None:
-    CALLS.append(("func", *args, *sorted(params.items())))
+    pass
 
 
 def _term(func: Any, **params: Any) -> SimpleNamespace:
@@ -59,26 +48,17 @@ def _staged(cfg: SimpleNamespace) -> StagedTerms:
     return StagedTerms(cfg, env="env", term_base=_Base, context="test term", owner="owner")
 
 
-@pytest.fixture(autouse=True)
-def _clear_calls() -> None:
-    CALLS.clear()
-
-
-def test_class_listed_in_several_stages_is_one_instance_that_runs_only_there_before_functions() -> None:
+def test_a_class_listed_in_several_stages_is_one_instance_listed_only_in_those_stages() -> None:
     staged = _staged(_cfg(start={"t": _term(_Term), "f": _term(_func, k=1)}, step={"t": _term(_Term)}))
     instance = staged.instances["t"]
 
-    staged.run("setup", "env")
-    staged.run("episode_start", "env", "ids")
-    staged.run("step", "env")
-
     assert list(staged.instances) == ["t"]
     assert instance.manager == "owner"
-    assert [
-        ("class.episode_start", id(instance), "ids"),
-        ("func", "ids", ("k", 1)),
-        ("class.step", id(instance)),
-    ] == CALLS
+    assert list(staged.classes("setup")) == []
+    assert list(staged.classes("episode_start")) == [("t", instance)]
+    assert list(staged.classes("step")) == [("t", instance)]
+    assert [(name, func) for name, func, _ in staged.functions("episode_start")] == [("f", _func)]
+    assert staged.functions("step") == []
 
 
 @pytest.mark.parametrize(
