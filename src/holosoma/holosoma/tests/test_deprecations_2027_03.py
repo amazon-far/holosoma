@@ -1,4 +1,4 @@
-"""Names deprecated until ``REMOVAL_DATE`` keep working with a FutureWarning, or fail loudly where they cannot."""
+"""Names deprecated until 2027-03-01 keep working with a FutureWarning, or fail loudly where they cannot."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from holosoma.managers.command.manager import CommandManager
 from holosoma.managers.curriculum import CurriculumManager
 from holosoma.managers.curriculum.base import CurriculumTermBase
 from holosoma.managers.reward.base import RewardTermBase
-from holosoma.utils.deprecations import REMOVAL_DATE
 
 pytestmark = pytest.mark.no_sim
 
@@ -108,7 +107,7 @@ def test_deprecated_name_warns_and_still_works(use: Callable[[], None], match: s
     with pytest.warns(FutureWarning, match=match) as warnings:
         use()
 
-    assert any(str(REMOVAL_DATE) in str(warning.message) for warning in warnings)
+    assert any("2027-03-01" in str(warning.message) for warning in warnings)
 
 
 def test_a_reset_override_runs_as_on_episode_start_and_reaches_its_parent() -> None:

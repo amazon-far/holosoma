@@ -2,20 +2,25 @@
 
 from __future__ import annotations
 
+import datetime
 import importlib
 import warnings
 from typing import Any
 
-from holosoma.utils.deprecations import REMOVAL_DATE
+GET_STATE_REMOVAL_DATE = datetime.date(2027, 3, 1)
 
 
 def warn_get_state_deprecated(manager: object) -> None:
     """Warn that ``manager.get_state`` is deprecated in favour of ``get_term``."""
     warnings.warn(
-        f"{type(manager).__name__}.get_state is deprecated; use get_term. It will be removed after {REMOVAL_DATE}.",
+        f"{type(manager).__name__}.get_state is deprecated; use get_term. "
+        f"It will be removed after {GET_STATE_REMOVAL_DATE}.",
         FutureWarning,
         stacklevel=3,
     )
+
+
+TERM_RESET_REMOVAL_DATE = datetime.date(2027, 3, 1)
 
 
 class LegacyResetAlias:
@@ -34,7 +39,7 @@ class LegacyResetAlias:
         if "reset" in own and "on_episode_start" not in own:
             warnings.warn(
                 f"{cls.__name__}.reset is deprecated; rename it on_episode_start. "
-                f"It will be removed after {REMOVAL_DATE}.",
+                f"It will be removed after {TERM_RESET_REMOVAL_DATE}.",
                 FutureWarning,
                 stacklevel=2,
             )
@@ -42,10 +47,10 @@ class LegacyResetAlias:
             cls._legacy_reset = True
 
     def reset(self, *args: Any, **kwargs: Any) -> Any:
-        """Deprecated: use ``on_episode_start``."""
+        """Deprecated, removed after 2027-03-01: use ``on_episode_start``."""
         warnings.warn(
             f"{type(self).__name__}.reset is deprecated; call on_episode_start. "
-            f"It will be removed after {REMOVAL_DATE}.",
+            f"It will be removed after {TERM_RESET_REMOVAL_DATE}.",
             FutureWarning,
             stacklevel=2,
         )

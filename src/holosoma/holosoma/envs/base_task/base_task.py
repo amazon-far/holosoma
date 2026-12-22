@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, TypeVar
 
@@ -21,7 +22,6 @@ from holosoma.simulator.session import get_local_rank, get_process_seed, resolve
 from holosoma.simulator.shared.object_registry import ObjectType
 from holosoma.task_hooks import TASK_SLOT, EpisodeEnd, EpisodeStart, FrameEnd, PreStep
 from holosoma.utils.common import seeding
-from holosoma.utils.deprecations import REMOVAL_DATE
 from holosoma.utils.experiment_paths import get_experiment_dir, get_timestamp
 from holosoma.utils.helpers import get_class
 from holosoma.utils.rate import RateLimiter
@@ -45,7 +45,8 @@ _STEP_PHASES = {
     EpisodeStart: Phase.EPISODE_START,
 }
 
-# Methods BaseTask does not call; a subclass defining one raises until REMOVAL_DATE.
+# Methods BaseTask does not call; a subclass defining one raises. Delete the check after this date.
+_REMOVED_OVERRIDES_CHECK_REMOVAL_DATE = datetime.date(2027, 3, 1)
 _REMOVED_OVERRIDES = {
     "_prepare_reset": "hook Phase.EPISODE_END",
     "_reset_task_managers": "hook Phase.EPISODE_START, or replace a step in _episode_start_steps()",
@@ -68,7 +69,7 @@ class BaseTask:
         for name in sorted(_REMOVED_OVERRIDES.keys() & vars(cls).keys()):
             raise TypeError(
                 f"{cls.__name__}.{name}: BaseTask does not call it; {_REMOVED_OVERRIDES[name]}. "
-                f"This check is removed after {REMOVAL_DATE}."
+                f"This check is removed after {_REMOVED_OVERRIDES_CHECK_REMOVAL_DATE}."
             )
 
     def __init__(self, tyro_config: EnvConfig) -> None:

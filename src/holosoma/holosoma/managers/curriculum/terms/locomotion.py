@@ -13,7 +13,6 @@ from loguru import logger
 
 from holosoma.managers.curriculum.base import CurriculumTermBase
 from holosoma.managers.curriculum.manager import CurriculumManager
-from holosoma.utils.deprecations import REMOVAL_DATE
 
 if TYPE_CHECKING:
     from holosoma.envs.policy_task import PolicyTask
@@ -92,12 +91,12 @@ class AverageEpisodeLengthTracker(CurriculumTermBase):
 def average_episode_length(curriculum_manager: CurriculumManager | PolicyTask | None) -> float:
     """The average episode length tracked by the manager's ``AverageEpisodeLengthTracker`` term.
 
-    Passing the task instead is deprecated; it reads the task's installed curriculum.
+    Passing the task instead is deprecated, removed after 2027-03-01; it reads the task's installed curriculum.
     """
     if curriculum_manager is not None and not isinstance(curriculum_manager, CurriculumManager):
         warnings.warn(
             "average_episode_length(task) is deprecated; pass the curriculum manager. "
-            f"It will be removed after {REMOVAL_DATE}.",
+            "It will be removed after 2027-03-01.",
             FutureWarning,
             stacklevel=2,
         )

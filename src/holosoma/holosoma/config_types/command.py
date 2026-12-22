@@ -37,7 +37,7 @@ class CommandManagerCfg:
     step_terms: dict[str, CommandTermCfg] = field(default_factory=dict)
 
     reset_terms: dict[str, CommandTermCfg] = field(default_factory=dict)
-    """Deprecated: use ``episode_start_terms``."""
+    """Deprecated, removed after 2027-03-01: use ``episode_start_terms``."""
 
     def __post_init__(self) -> None:
         fold_reset_terms(self, "episode_start_terms")

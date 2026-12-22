@@ -132,7 +132,7 @@ class RandomizationManagerCfg:
     """Flag to ignore errors when randomizers are not implemented by a simulator."""
 
     reset_terms: dict[str, RandomizationTermCfg] = field(default_factory=dict)
-    """Deprecated: use ``episode_start_terms``."""
+    """Deprecated, removed after 2027-03-01: use ``episode_start_terms``."""
 
     def __post_init__(self) -> None:
         fold_reset_terms(self, "episode_start_terms")

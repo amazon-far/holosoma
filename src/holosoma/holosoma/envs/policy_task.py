@@ -16,7 +16,6 @@ from holosoma.managers.curriculum import CurriculumManager
 from holosoma.managers.observation import ObservationManager
 from holosoma.managers.reward import RewardManager
 from holosoma.task_hooks import EpisodeEnd, EpisodeStart, FrameEnd
-from holosoma.utils.deprecations import REMOVAL_DATE
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.sim_utils import setup_keyboard_listener
 
@@ -311,20 +310,20 @@ class PolicyTask(BaseTask):
 
     @property
     def curriculum_manager(self) -> CurriculumManager | None:
-        """Deprecated: use the training algorithm's ``curriculum``."""
+        """Deprecated, removed after 2027-03-01: use the training algorithm's ``curriculum``."""
         warnings.warn(
             "PolicyTask.curriculum_manager is deprecated; use the training algorithm's curriculum. "
-            f"It will be removed after {REMOVAL_DATE}.",
+            "It will be removed after 2027-03-01.",
             FutureWarning,
             stacklevel=2,
         )
         return self.curriculum
 
     def synchronize_curriculum_state(self, *, device: str, world_size: int) -> None:
-        """Deprecated: call ``synchronize`` on the training algorithm's ``curriculum``."""
+        """Deprecated, removed after 2027-03-01: call ``synchronize`` on the training algorithm's ``curriculum``."""
         warnings.warn(
             "PolicyTask.synchronize_curriculum_state is deprecated; call the training algorithm's "
-            f"curriculum.synchronize. It will be removed after {REMOVAL_DATE}.",
+            "curriculum.synchronize. It will be removed after 2027-03-01.",
             FutureWarning,
             stacklevel=2,
         )

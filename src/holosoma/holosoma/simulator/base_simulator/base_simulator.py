@@ -23,7 +23,6 @@ from holosoma.simulator.shared.scene_types import SceneInterface
 from holosoma.simulator.shared.sensor_manager import SensorManager
 from holosoma.simulator.types import ActorIndices, ActorNames, ActorPoses, ActorStates, EnvIds
 from holosoma.task_hooks import TASK_SLOT, EpisodeStart
-from holosoma.utils.deprecations import REMOVAL_DATE
 from holosoma.utils.experiment_paths import get_video_dir
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.simulator_config import SimulatorType, get_simulator_type
@@ -1081,14 +1080,14 @@ class BaseSimulator:
 
     @property
     def sensor_rerender_hook(self) -> Any:
-        """Deprecated: order against ``HookRef(TASK_SLOT, EpisodeStart.RERENDER_SENSORS)``.
+        """Deprecated, removed after 2027-03-01: order against ``HookRef(TASK_SLOT, EpisodeStart.RERENDER_SENSORS)``.
 
         Resolves to the task's re-render step, which runs on ``EPISODE_START``, so ``before=`` it still orders a
         hook before the reset re-render; it is optional, so a simulator without a task orders nothing.
         """
         _warn_deprecated(
             "sim.sensor_rerender_hook",
-            f"order against HookRef(TASK_SLOT, EpisodeStart.RERENDER_SENSORS); removed after {REMOVAL_DATE}",
+            "order against HookRef(TASK_SLOT, EpisodeStart.RERENDER_SENSORS); removed after 2027-03-01",
         )
         return if_present(HookRef(TASK_SLOT, EpisodeStart.RERENDER_SENSORS))
 
