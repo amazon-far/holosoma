@@ -389,7 +389,7 @@ class MujocoSceneManager:
         # Apply the robot's shared link_physics (geom material/density) to every link body via the
         # same seam objects use, before attach/compile so it lands in root_model before put_model.
         # No-op unless link_physics/overrides are configured.
-        self._apply_link_physics_to_robot(robot_spec, robot_config)
+        self._apply_physics_to_links(robot_spec, robot_config.asset.link_physics, robot_config.asset.robot_type)
 
         # Capture the robot's element inventory before attach (see ActorSpecMeta).
         self.robot_spec_meta = self._capture_spec_meta(robot_spec, prefix, root_body)
@@ -465,11 +465,11 @@ class MujocoSceneManager:
         if articulated:
             validate_dof_joint_types(obj_spec, name)
             add_missing_dof_motors(obj_spec, name)
-            for index, body in enumerate(obj_spec.worldbody.find_all(mujoco.mjtObj.mjOBJ_BODY)):
-                if not body.name:
-                    body.name = f"link_{index}"  # contact excludes name their bodies
-                self._apply_physics_to_body(body, obj_config.physics, f"{name}/{body.name}", apply_mass=False)
+            self._apply_physics_to_links(obj_spec, obj_config.physics, name)
             if obj_config.fixed:
+                for index, body in enumerate(obj_spec.worldbody.find_all(mujoco.mjtObj.mjOBJ_BODY)):
+                    if not body.name:
+                        body.name = f"link_{index}"  # contact excludes name their bodies
                 # MuJoCo filters parent-child contacts except where the parent is welded to the world: the
                 # root and its jointless descendants. Exclude those pairs so connected links never collide,
                 # as in PhysX.
@@ -773,27 +773,15 @@ class MujocoSceneManager:
             if mj is not None:
                 apply_fields(geom, mj, f"physics.{name}.mujoco")
 
-    def _apply_link_physics_to_robot(self, robot_spec: mujoco.MjSpec, robot_config: RobotConfig) -> None:
-        """Apply the robot's ``link_physics`` to every robot link body, before attach/compile.
+    def _apply_physics_to_links(self, spec: mujoco.MjSpec, physics: PhysicsConfig | None, label: str) -> None:
+        """Apply ``physics`` to every link body of an articulation's spec (a robot or an object), before attach.
 
-        Walks the robot spec's bodies (the same all-links traversal ``_configure_robot_collisions``
-        uses) and routes each through the shared :meth:`_apply_physics_to_body`, giving robot links
-        the same MuJoCo geom-material path scene objects get.
-
-        ``link_physics`` is the whole-robot ``body_names='.*'`` default, so it is applied with
-        ``apply_mass=False``: one mass on every link is meaningless (the config validator forbids
-        ``mass`` here; this is the matching guard at the apply site). No-op when ``link_physics`` is
-        unset.
-
-        Runs pre-compile, so this is baked into ``root_model`` before ``WarpBackend.put_model`` and
-        the captured CUDA step graph, avoiding the graph-orphan concern that affects runtime DR.
+        ``physics`` applies to all links, so it is applied with ``apply_mass=False``: one mass on every link is
+        meaningless (the configs reject ``mass`` here; this is the matching guard at the apply site). Runs
+        pre-compile, so it is baked into ``root_model`` before ``WarpBackend.put_model`` and the captured step graph.
         """
-        asset = robot_config.asset
-        worldbody_name = robot_spec.worldbody.name
-        for body in robot_spec.bodies:
-            if not body.name or body.name == worldbody_name:
-                continue
-            self._apply_physics_to_body(body, asset.link_physics, f"{asset.robot_type}/{body.name}", apply_mass=False)
+        for body in spec.worldbody.find_all(mujoco.mjtObj.mjOBJ_BODY):
+            self._apply_physics_to_body(body, physics, f"{label}/{body.name or '<unnamed>'}", apply_mass=False)
 
     def _validate_robot_collision_masks(self, model: mujoco.MjModel, root_body_id: int) -> None:
         """Reject mask overrides that permit self-contact after native body filtering."""

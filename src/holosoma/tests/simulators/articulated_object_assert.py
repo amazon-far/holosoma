@@ -160,10 +160,7 @@ def main() -> int:
     if sim.object_dof_names != expected:
         print(f"FAIL: object_dof_names {sim.object_dof_names} != {expected}")
         return 1
-    defaults = {
-        name: torch.tensor(list(obj.default_dof_positions().values()), device=sim.sim_device)
-        for name, obj in SCENE.articulated_objects.items()
-    }
+    defaults = {name: sim.object_default_dof_pos(name) for name in SCENE.articulated_objects}
     for name, default in defaults.items():
         pos = sim.object_dof_pos(name)
         print(f"  LAYOUT {name}: {expected[name]} at {pos.tolist()}")

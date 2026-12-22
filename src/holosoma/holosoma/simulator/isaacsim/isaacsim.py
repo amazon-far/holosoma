@@ -13,7 +13,7 @@ import pathlib
 import trimesh
 
 from holosoma.utils.robot_names import configure_robot_names, validate_asset_names
-from holosoma.utils.robot_properties import check_defaults_within_limits, resolve_dof_properties
+from holosoma.utils.robot_properties import DofPropertySource, check_defaults_within_limits, resolve_dof_properties
 from holosoma.config_types.full_sim import FullSimConfig
 import isaaclab.sim as sim_utils
 import isaaclab.terrains as terrain_gen
@@ -36,7 +36,7 @@ from isaacsim.core.simulation_manager import SimulationManager
 from loguru import logger
 from omegaconf import DictConfig
 
-from holosoma.config_types.scene import ObjectConfig, PhysicsConfig, SceneConfig
+from holosoma.config_types.scene import PhysicsConfig, SceneConfig
 from holosoma.config_types.simulator import SimulatorInitConfig
 from holosoma.managers.terrain import TerrainManager
 from holosoma.simulator.shared.root_states import robot_rows
@@ -80,25 +80,9 @@ from holosoma.simulator.shared.virtual_gantry import (
 from holosoma.simulator.types import ActorNames, ActorIndices, EnvIds, ActorStates, ActorPoses
 
 
-def _write_position_limits(
-    articulation: Articulation,
-    joint_ids: list[int],
-    dof_names: list[str],
-    limits: dict[str, tuple[float, float]],
-    num_envs: int,
-) -> torch.Tensor:
-    """Write ``limits`` by DOF name over ``articulation``'s position limits of ``joint_ids`` (``dof_names`` order).
-
-    Returns the resulting ``[len(dof_names), 2]`` limits; nothing is written when ``limits`` is empty.
-    """
-    pos_limits = articulation.data.joint_pos_limits[0, joint_ids].clone()
-    for name, bounds in limits.items():
-        pos_limits[dof_names.index(name)] = torch.tensor(bounds, device=pos_limits.device)
-    if limits:
-        articulation.write_joint_position_limit_to_sim(
-            pos_limits.unsqueeze(0).expand(num_envs, -1, -1), joint_ids=joint_ids
-        )
-    return pos_limits
+def _read_position_limits(articulation: Articulation, joint_ids: list[int]) -> torch.Tensor:
+    """``articulation``'s ``[len(joint_ids), 2]`` position limits of ``joint_ids``, as PhysX enforces them."""
+    return articulation.data.joint_pos_limits[0, joint_ids].clone()
 
 
 def _joint_limits(
@@ -171,19 +155,23 @@ def _articulation_root_link(prim_path: str) -> str:
     return roots[0][len(prim_path) + 1 :]
 
 
-def _author_joint_limits(prim_path: str, obj: ObjectConfig, *, label: str) -> None:
-    """Author ``obj``'s configured position limits on its joint prims and check its defaults against the result.
+def _author_joint_limits(prim_path: str, config: DofPropertySource, *, label: str, defaults_field: str) -> None:
+    """Author ``config``'s configured position limits on the joint prims under ``prim_path``, then check its
+    defaults against the resulting limits.
 
-    Revolute limits are authored in degrees, as USD stores them.
+    Runs before the articulation initializes, which checks defaults against the authored limits. Revolute limits are
+    authored in degrees, as USD stores them.
     """
-    overrides = resolve_dof_properties(obj, label=label, defaults_field="default_joint_positions")
+    overrides = resolve_dof_properties(config, label=label, defaults_field=defaults_field)
     joints = {
         prim.GetName(): prim
         for prim in Usd.PrimRange(stage_utils.get_current_stage().GetPrimAtPath(prim_path))
         if prim.IsA(UsdPhysics.RevoluteJoint) or prim.IsA(UsdPhysics.PrismaticJoint)
     }
+    if missing := sorted(set(overrides.position) - set(joints)):
+        raise ValueError(f"{label}.dof_pos_limits: no hinge or slide joint prim under {prim_path} for {missing}.")
     limits: dict[str, tuple[float, float]] = {}
-    for dof in obj.dof_names:
+    for dof in config.dof_names:
         if dof not in joints:
             continue  # load_assets reports joints the asset lacks
         revolute = joints[dof].IsA(UsdPhysics.RevoluteJoint)
@@ -196,9 +184,7 @@ def _author_joint_limits(prim_path: str, obj: ObjectConfig, *, label: str) -> No
         authored: tuple[float | None, float | None] = (joint.GetLowerLimitAttr().Get(), joint.GetUpperLimitAttr().Get())
         if authored[0] is not None and authored[1] is not None:
             limits[dof] = (authored[0] / scale, authored[1] / scale)
-    check_defaults_within_limits(
-        obj.default_dof_positions(), limits, label=label, defaults_field="default_joint_positions"
-    )
+    check_defaults_within_limits(config.default_dof_positions(), limits, label=label, defaults_field=defaults_field)
 
 
 class IsaacSim(BaseSimulator):
@@ -403,6 +389,12 @@ class IsaacSim(BaseSimulator):
         contact_sensor_config = build_contact_sensor_cfg(self.debug_viz_enabled)
 
         self._robot = Articulation(robot_articulation_config)
+        _author_joint_limits(
+            "/World/envs/env_0/Robot",
+            self.robot_config,
+            label="RobotConfig",
+            defaults_field="init_state.default_joint_positions",
+        )
 
         # The robot must be spawned before fixtures and mounted sensors resolve imported link prims.
         # URDF conversion may preserve a dummy root link between /Robot and the configured bodies.
@@ -569,7 +561,9 @@ class IsaacSim(BaseSimulator):
             self.object_root_links[name] = _articulation_root_link(prim_path)
             # Isaac Lab checks default joint positions against the authored limits when it initializes the
             # articulation, so configured limits are authored first.
-            _author_joint_limits(prim_path, obj, label=f"articulated_objects[{name!r}]")
+            _author_joint_limits(
+                prim_path, obj, label=f"articulated_objects[{name!r}]", defaults_field="default_joint_positions"
+            )
 
     @property
     def object_handles(self) -> dict[str, RigidObject | Articulation]:
@@ -627,14 +621,11 @@ class IsaacSim(BaseSimulator):
         return self._dof_limit_properties
 
     def _initialize_dof_limit_properties(self) -> None:
-        """Apply configured limits and cache them in canonical DOF order.
+        """Cache the robot's joint limits in canonical DOF order.
 
-        Shapes are ``[num_dof, 2]``, ``[num_dof]`` and ``[num_dof]``. Config maps override asset values for the joints they cover.
-        Configured position limits are written during environment creation, before either the task
-        or direct-simulation API can start stepping.
+        Shapes are ``[num_dof, 2]``, ``[num_dof]`` and ``[num_dof]``. Configured position limits were authored at
+        spawn (``_author_joint_limits``); config maps override asset values for the joints they cover.
         """
-        robot_config = self.robot_config
-        overrides = resolve_dof_properties(robot_config)
         device = self.sim_device
         if self.num_dof == 0:
             self.dof_pos_limits = torch.zeros(0, 2, device=device)
@@ -643,23 +634,19 @@ class IsaacSim(BaseSimulator):
             self._dof_limit_properties = self.dof_pos_limits, self.dof_vel_limits, self.torque_limits
             return
 
-        pos_limits = _write_position_limits(
-            self._robot, self.dof_ids, robot_config.dof_names, overrides.position, self.num_envs
-        )
+        pos_limits = _read_position_limits(self._robot, self.dof_ids)
         self._dof_limit_properties = _joint_limits(self._robot, self.dof_ids, pos_limits, device)
         self.dof_pos_limits, self.dof_vel_limits, self.torque_limits = self._dof_limit_properties
 
     def _initialize_object_joints(self) -> None:
         """Cache each articulated object's joint limits and start its joints and drive targets at the defaults."""
-        for name, obj in self.scene_config.articulated_objects.items():
+        for name in self.scene_config.articulated_objects:
             articulation, joint_ids = self.articulated_objects[name], self._object_joint_ids[name]
-            # Configured limits are authored before initialization (_author_joint_limits); this reads them back.
-            pos_limits = _write_position_limits(articulation, joint_ids, obj.dof_names, {}, self.num_envs)
+            pos_limits = _read_position_limits(articulation, joint_ids)
             self._object_dof_limit_properties[name] = _joint_limits(
                 articulation, joint_ids, pos_limits, self.sim_device
             )
-            defaults = torch.tensor(list(obj.default_dof_positions().values()), device=self.sim_device)
-            defaults = defaults.expand(self.num_envs, -1)
+            defaults = self.object_default_dof_pos(name).expand(self.num_envs, -1)
             articulation.write_joint_state_to_sim(defaults, torch.zeros_like(defaults), joint_ids=joint_ids)
             articulation.set_joint_position_target(defaults, joint_ids=joint_ids)
 

@@ -1,6 +1,6 @@
 """MuJoCo apply-seam tests for robot ``link_physics`` (CPU, no CUDA, no full sim).
 
-Exercise the spawn-time seam ``MujocoSceneManager._apply_link_physics_to_robot`` /
+Exercise the spawn-time seam ``MujocoSceneManager._apply_physics_to_links`` /
 ``_apply_physics_to_body`` against a synthetic multi-link ``MjSpec``, then read the result back from
 the compiled ``MjModel``. Checks that configured values land on robot link geoms, that the
 whole-robot path does not write mass, and that foreign-backend sub-configs are ignored on MuJoCo.
@@ -91,7 +91,8 @@ def _robot_stub(link_physics: PhysicsConfig | None):
 
 def _apply_whole_robot(spec, link_physics):
     """Run the whole-robot seam (``apply_mass=False``)."""
-    MujocoSceneManager(preset.config)._apply_link_physics_to_robot(spec, _robot_stub(link_physics))
+    robot = _robot_stub(link_physics)
+    MujocoSceneManager(preset.config)._apply_physics_to_links(spec, robot.asset.link_physics, robot.asset.robot_type)
 
 
 def _compile(spec):

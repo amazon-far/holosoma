@@ -71,17 +71,17 @@ def add_missing_dof_motors(spec: mujoco.MjSpec, robot_name: str) -> list[str]:
         motor.trntype = mujoco.mjtTrn.mjTRN_JOINT
         added.append(joint.name)
     if added:
-        logger.info(f"Robot '{robot_name}': added a torque <motor> for {len(added)} DOF joint(s) without one: {added}")
+        logger.info(f"'{robot_name}': added a torque <motor> for {len(added)} DOF joint(s) without one: {added}")
     return added
 
 
 def validate_dof_addressing(qpos_addrs: Sequence[int], qvel_addrs: Sequence[int]) -> None:
     """Every canonical DOF must address one distinct scalar position and velocity."""
     if len(qpos_addrs) != len(qvel_addrs):
-        raise ValueError("Robot DOF qpos and qvel address counts differ.")
+        raise ValueError("DOF qpos and qvel address counts differ.")
     for label, addrs in (("qpos", qpos_addrs), ("qvel", qvel_addrs)):
         if len(set(addrs)) != len(addrs) or any(addr < 0 for addr in addrs):
-            raise ValueError(f"Robot DOF {label} addresses must be unique and nonnegative: {list(addrs)}.")
+            raise ValueError(f"DOF {label} addresses must be unique and nonnegative: {list(addrs)}.")
 
 
 def dof_address_index(addrs: Sequence[int]) -> slice | list[int]:
@@ -127,8 +127,7 @@ def validate_dof_actuators(
         if actuator_id == -1:
             present = [_actuator_name(model, k) for k in range(model.nu)]
             raise ValueError(
-                f"Robot '{robot}' DOF {i} '{dof}' has no actuator named '{prefixed}'; actuators present: {present}. "
-                f"{hint}"
+                f"'{robot}' DOF {i} '{dof}' has no actuator named '{prefixed}'; actuators present: {present}. {hint}"
             )
         joint_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, prefixed)
         trntype, trnid = int(model.actuator_trntype[actuator_id]), int(model.actuator_trnid[actuator_id, 0])
@@ -248,7 +247,7 @@ def resolve_robot_body_ids(
         prefixed_name = clean_to_prefixed.get(clean_name, clean_name)
         body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, prefixed_name)
         if body_id == -1:
-            raise ValueError(f"Robot body '{clean_name}' ('{prefixed_name}') not found in compiled model.")
+            raise ValueError(f"Body '{clean_name}' ('{prefixed_name}') not found in compiled model.")
         body_ids.append(body_id)
     return body_ids
 
@@ -280,7 +279,7 @@ def resolve_dof_addresses(
     return qpos_addrs, qvel_addrs
 
 
-def _dof_joint_ids(model: mujoco.MjModel, dof_names: Sequence[str], clean_to_prefixed: Mapping[str, str]) -> list[int]:
+def dof_joint_ids(model: mujoco.MjModel, dof_names: Sequence[str], clean_to_prefixed: Mapping[str, str]) -> list[int]:
     ids: list[int] = []
     for dof_name in dof_names:
         joint_name = clean_to_prefixed.get(dof_name, dof_name)
@@ -337,7 +336,7 @@ def apply_dof_properties_from_config(
     if not dof_names:
         return
     clean_to_prefixed = build_joint_name_map(meta, config)
-    joint_ids = _dof_joint_ids(model, dof_names, clean_to_prefixed)
+    joint_ids = dof_joint_ids(model, dof_names, clean_to_prefixed)
     dof_addrs = [int(model.jnt_dofadr[j]) for j in joint_ids]
     actuator_ids = _dof_actuator_ids(model, dof_names, clean_to_prefixed)
     inf = float("inf")
@@ -419,7 +418,7 @@ def read_dof_limits(
         return [], [], []
     clean_to_prefixed = build_joint_name_map(meta, config)
     inf = float("inf")
-    joint_ids = _dof_joint_ids(model, dof_names, clean_to_prefixed)
+    joint_ids = dof_joint_ids(model, dof_names, clean_to_prefixed)
     position = [
         [float(model.jnt_range[j, 0]), float(model.jnt_range[j, 1])] if model.jnt_limited[j] else [-inf, inf]
         for j in joint_ids

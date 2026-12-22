@@ -158,7 +158,7 @@ def test_zero_dof_robot_is_a_noop() -> None:
 
 def test_unknown_dof_name_raises() -> None:
     model, meta = _compile_robot()
-    with pytest.raises(ValueError, match="Robot joint 'nope' has no asset matches"):
+    with pytest.raises(ValueError, match="Configured joint 'nope' has no asset matches"):
         apply_dof_properties_from_config(model, meta, _robot(["nope"], [0.0], [0.0]))
 
 

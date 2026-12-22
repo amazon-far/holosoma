@@ -57,6 +57,7 @@ class _Stub:
     joint_drive = None
     _write_dof_ctrl = MuJoCo._write_dof_ctrl
     _write_ctrl = MuJoCo._write_ctrl
+    _actuator_forces = MuJoCo._actuator_forces
 
     def __init__(self, ctrl: torch.Tensor | None) -> None:
         self.root_model = mujoco.MjModel.from_xml_string(_MJCF)

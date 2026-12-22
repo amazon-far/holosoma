@@ -116,7 +116,7 @@ def main() -> int:
     config = dataclasses.replace(
         config,
         device="cuda:0",
-        scene=dataclasses.replace(config.scene, rigid_objects=scene_objects),
+        scene=dataclasses.replace(config.scene, objects=scene_objects),
         training=dataclasses.replace(config.training, num_envs=args.num_envs),
     )
 

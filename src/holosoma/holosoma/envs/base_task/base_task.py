@@ -491,9 +491,8 @@ class BaseTask:
             states[:, 7:] = init_vels  # configured initial velocity
             self.simulator.set_actor_states(object_names, env_ids, states)
 
-        for name, obj in self.simulator.scene_config.articulated_objects.items():
-            defaults = torch.tensor(list(obj.default_dof_positions().values()), device=self.device)
-            self.simulator.object_dof_pos(name)[env_ids] = defaults
+        for name in self.simulator.scene_config.articulated_objects:
+            self.simulator.object_dof_pos(name)[env_ids] = self.simulator.object_default_dof_pos(name)
             self.simulator.object_dof_vel(name)[env_ids] = 0.0
 
     def _reset_task_managers(self, env_ids: torch.Tensor) -> None:

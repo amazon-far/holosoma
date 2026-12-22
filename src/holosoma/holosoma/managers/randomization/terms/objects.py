@@ -820,8 +820,7 @@ def randomize_object_dof_state(
     simulator = env.simulator
     articulated = list(simulator.scene_config.articulated_objects)
     for name in articulated if object_names is None else object_names:
-        obj = simulator.scene_config.articulated_objects[name]
-        defaults = torch.tensor(list(obj.default_dof_positions().values()), device=env.device).expand(len(idx), -1)
+        defaults = simulator.object_default_dof_pos(name).expand(len(idx), -1)
         positions, velocities = draw_dof_state(
             sampler,
             idx,

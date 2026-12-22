@@ -26,7 +26,7 @@ def validate_asset_names(
     for name in names:
         if name not in available:
             raise ValueError(
-                f"Robot {kind} {name!r} has no asset matches; names must match exactly. "
+                f"Configured {kind} {name!r} has no asset matches; names must match exactly. "
                 f"Asset names: {list(asset_names)}."
             )
     if require_all and available != set(names):

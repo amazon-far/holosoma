@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import warnings
 from collections.abc import Mapping, Sequence
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -497,6 +498,17 @@ class BaseSimulator:
     def object_body_names(self) -> dict[str, list[str]]:
         """Served links of each articulated object, in the column order of its link state."""
         return {name: list(obj.body_names) for name, obj in self.scene_config.articulated_objects.items()}
+
+    def object_default_dof_pos(self, name: str) -> torch.Tensor:
+        """Default joint positions of articulated object ``name``, ``[n]`` in its ``dof_names`` order."""
+        return self._object_default_dof_pos[name]
+
+    @cached_property
+    def _object_default_dof_pos(self) -> dict[str, torch.Tensor]:
+        return {
+            name: torch.tensor(list(obj.default_dof_positions().values()), device=self.sim_device)
+            for name, obj in self.scene_config.articulated_objects.items()
+        }
 
     def object_rigid_body_states(self, name: str) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """World position, xyzw orientation, linear and angular velocity of articulated object ``name``'s served links.
