@@ -22,12 +22,15 @@ forces: a slot is legitimately zero whenever the body is airborne at that subste
 The robot is unactuated, so it settles into a resting sprawl — sustained ground contact, with
 enough solver jitter for consecutive substeps to differ.
 
+With ``--disable-history``, the harness checks that the recorder stays off and current forces are available.
+
 Teardown on some backends can kill the process before stdout flushes and can corrupt the exit
 code, so success is reported via an ``OK`` sentinel in ``--result-file`` followed by ``os._exit``
 (the _run_harness.py contract, as in behavior_assert.py).
 
 Usage:
   python contact_substep_assert.py --simulator mujoco                 # ClassicBackend, 1 env, cpu
+  python contact_substep_assert.py --simulator mujoco --disable-history
   python contact_substep_assert.py --simulator mjwarp   --num-envs 4  # WarpBackend, cuda
   python contact_substep_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
 """
@@ -44,18 +47,21 @@ import sys
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit
+from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit, step
 
 SETTLE_CONTROL_STEPS = 60
 ROBOT = "g1-29dof"
 TERRAIN = "terrain_locomotion_plane"
 
 
-def _build(simulator: str, num_envs: int, device: str | None = None):
+def _build(simulator: str, num_envs: int, device: str | None = None, *, disable_history: bool = False):
     """Build and prepare a sim with the robot dropped on flat ground (classic MuJoCo on CPU by default)."""
     import torch
 
     config = build_run_sim_config(simulator, "empty", ROBOT, TERRAIN)
+    if disable_history:
+        sim_config = dataclasses.replace(config.simulator.config, record_contact_history=False)
+        config = dataclasses.replace(config, simulator=dataclasses.replace(config.simulator, config=sim_config))
     config = dataclasses.replace(
         config,
         device=device or ("cpu" if simulator == "mujoco" else "cuda:0"),
@@ -174,21 +180,51 @@ def _check(sim, num_envs: int) -> tuple[list[str], list[str]]:
     return failures, report
 
 
+def _check_disabled(sim) -> tuple[list[str], list[str]]:
+    from holosoma.hooks import Phase
+
+    failures = []
+    if "contact.record" in sim.hooks.names(Phase.POST_STEP):
+        failures.append("The recorder registers a step hook with contact history off")
+
+    try:
+        _ = sim.contact_recorder.recorded_forces
+    except RuntimeError as exc:
+        if "Contact history is disabled" not in str(exc):
+            raise
+    else:
+        failures.append("A history read succeeded with contact history off")
+
+    decimation = sim.simulator_config.sim.control_decimation_steps
+    for _ in range(SETTLE_CONTROL_STEPS):
+        sim.hooks.emit(Phase.FRAME_BEGIN)
+        step(sim, decimation)
+    vertical_force = sim.contact_forces[:].sum(dim=1)[:, 2].tolist()
+    if not all(force > 0 for force in vertical_force):
+        failures.append(f"Expected upward ground contact force, got {vertical_force}")
+
+    return failures, [f"Contact history disabled. Current vertical force (N): {vertical_force}"]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
     parser.add_argument("--num-envs", type=int, default=1)
+    parser.add_argument("--disable-history", action="store_true")
     parser.add_argument("--result-file", default=None)
     args, _ = parser.parse_known_args()
     sys.argv = [sys.argv[0]]  # AppLauncher re-parses argv
 
-    sim = _build(args.simulator, args.num_envs)
-    failures, report = _check(sim, args.num_envs)
+    sim = _build(args.simulator, args.num_envs, disable_history=args.disable_history)
+    if args.disable_history:
+        failures, report = _check_disabled(sim)
+    else:
+        failures, report = _check(sim, args.num_envs)
+        if not failures:
+            report.append("OK: shape, filled, ordered, distinct, rewritten, restarts")
 
     lines = [f"==== contact_recorder on {args.simulator} ====", *report]
     lines += [f"FAIL {failure}" for failure in failures]
-    if not failures:
-        lines.append("OK: shape, filled, ordered, distinct, rewritten, restarts")
     print("\n".join(lines), flush=True)
     if args.result_file and not failures:
         pathlib.Path(args.result_file).write_text("OK")

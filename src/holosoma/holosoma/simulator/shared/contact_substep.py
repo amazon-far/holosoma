@@ -15,6 +15,8 @@ class ContactSubstepRecorder:
 
     Slot i holds the forces *after* substep i, unlike the ``*_substep`` buffers in joint_control,
     which record the state entering the substep. Read through :attr:`recorded_forces`.
+
+    A disabled recorder registers no hooks. History reads raise ``RuntimeError``.
     """
 
     def __init__(
@@ -25,13 +27,26 @@ class ContactSubstepRecorder:
         decimation: int,
         num_bodies: int,
         device: str,
+        *,
+        enabled: bool = True,
     ) -> None:
-        self.buffer = torch.zeros(num_envs, decimation, num_bodies, 3, device=device)
+        self._buffer = torch.zeros(num_envs, decimation, num_bodies, 3, device=device) if enabled else None
         self._current_forces = current_forces
         self._decimation = decimation
         self._substep_idx = 0
-        hooks.add(Phase.FRAME_BEGIN, self.begin_frame, name="contact.begin_frame")
-        hooks.add(Phase.POST_STEP, self._record_current, name="contact.record")
+        if enabled:
+            hooks.add(Phase.FRAME_BEGIN, self.begin_frame, name="contact.begin_frame")
+            hooks.add(Phase.POST_STEP, self._record_current, name="contact.record")
+
+    @property
+    def buffer(self) -> torch.Tensor:
+        """Storage for the current control step's force samples."""
+        if self._buffer is None:
+            raise RuntimeError(
+                "Contact history is disabled. Pass --simulator.config.record-contact-history True "
+                "to record history, or read simulator.contact_forces for current forces."
+            )
+        return self._buffer
 
     @property
     def recorded_forces(self) -> torch.Tensor:

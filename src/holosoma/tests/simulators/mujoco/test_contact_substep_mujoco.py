@@ -21,17 +21,20 @@ _HARNESS = Path(__file__).resolve().parents[1] / "contact_substep_assert.py"
 
 
 @pytest.mark.mujoco_classic
-def test_contact_substep_classic(tmp_path):
+@pytest.mark.parametrize("disable_history", [False, True], ids=["default", "disabled"])
+def test_contact_substep_classic(tmp_path, disable_history):
     result_file = tmp_path / "result.txt"
+    extra_args = ("--disable-history",) if disable_history else ()
     run_harness(
         _HARNESS,
         "--simulator",
         "mujoco",
         "--num-envs",
         "1",
+        *extra_args,
         "--result-file",
         str(result_file),
-        label="mujoco/contact-substep (classic)",
+        label=f"mujoco/contact-substep (classic, history {'off' if disable_history else 'on'})",
         timeout=600,
         reuse_process=True,
         result_file=result_file,

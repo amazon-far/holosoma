@@ -591,6 +591,7 @@ class IsaacSim(BaseSimulator):
             self.simulator_config.sim.control_decimation_steps,
             self.num_bodies,
             self.sim_device,
+            enabled=self.simulator_config.record_contact_history,
         )
 
         # Initialize virtual gantry system after object registry setup
