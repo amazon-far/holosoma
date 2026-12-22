@@ -364,6 +364,9 @@ class SimulatorInitConfig:
     virtual_gantry: VirtualGantryCfg = field(default_factory=VirtualGantryCfg)
     """Virtual gantry system configuration."""
 
+    record_contact_substeps: bool = True
+    """Record robot contact forces at every physics step for history consumers."""
+
     @model_validator(mode="before")
     @classmethod
     def reject_legacy_warp(cls, value: Any) -> Any:

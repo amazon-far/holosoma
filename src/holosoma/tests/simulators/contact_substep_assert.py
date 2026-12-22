@@ -38,6 +38,10 @@ import argparse
 import dataclasses
 import pathlib
 import sys
+from contextlib import AbstractContextManager, nullcontext
+from unittest.mock import Mock, patch
+
+import pytest
 
 # tests/simulators/ has an isaacsim/ subpackage that would shadow the real IsaacSim package if it
 # lands on sys.path[0] when run as a script — drop it (mirrors static_move_assert.py).
@@ -51,11 +55,24 @@ ROBOT = "g1-29dof"
 TERRAIN = "terrain_locomotion_plane"
 
 
-def _build(simulator: str, num_envs: int, device: str | None = None):
+def _build(
+    simulator: str,
+    num_envs: int,
+    device: str | None = None,
+    *,
+    disable_history: bool = False,
+    with_ground_sensor: bool = False,
+):
     """Build and prepare a sim with the robot dropped on flat ground (classic MuJoCo on CPU by default)."""
     import torch
 
-    config = build_run_sim_config(simulator, "empty", ROBOT, TERRAIN)
+    from holosoma.config_types.sensor import ContactSensorConfig, ContactTargetConfig
+
+    simulator_args = ("--simulator.config.record-contact-substeps", "False") if disable_history else ()
+    sensors = None
+    if with_ground_sensor:
+        sensors = {"ground": ContactSensorConfig(counterparts=[ContactTargetConfig(target_kind="terrain")])}
+    config = build_run_sim_config(simulator, "empty", ROBOT, TERRAIN, simulator_args=simulator_args, sensors=sensors)
     config = dataclasses.replace(
         config,
         device=device or ("cpu" if simulator == "mujoco" else "cuda:0"),
@@ -73,6 +90,9 @@ def _build(simulator: str, num_envs: int, device: str | None = None):
     init_state = config.robot.init_state
     base_init = torch.tensor(init_state.root_state_list(), device=device)
     sim.create_envs(num_envs, origins, base_init)
+    if disable_history:
+        # State registration binds this provider during prepare_sim.
+        sim._robot_contact_forces = Mock(wraps=sim._robot_contact_forces)
     sim.prepare_sim()
     return sim
 
@@ -174,21 +194,70 @@ def _check(sim, num_envs: int) -> tuple[list[str], list[str]]:
     return failures, report
 
 
+def _check_disabled(sim, *, with_ground_sensor: bool) -> None:
+    import torch
+
+    from holosoma.hooks import Phase
+
+    extraction: AbstractContextManager[Mock | None] = nullcontext()
+    if not with_ground_sensor:
+        # Classic teleop with no sensors must skip even direct native force extraction.
+        import mujoco
+
+        extraction = patch.object(mujoco, "mj_contactForce", wraps=mujoco.mj_contactForce)
+
+    with extraction as native_read:
+        for _ in range(SETTLE_CONTROL_STEPS):
+            sim.hooks.emit(Phase.FRAME_BEGIN)
+            for _ in range(sim.simulator_config.sim.control_decimation_steps):
+                sim.simulate_at_each_physics_step()
+
+        with pytest.raises(RuntimeError, match="Contact history is disabled"):
+            _ = sim.contact_recorder.recorded_forces
+
+        sim._robot_contact_forces.assert_not_called()
+        if native_read is not None:
+            native_read.assert_not_called()
+        forces = sim.contact_forces[:]
+        sim._robot_contact_forces.assert_called_once()
+        if native_read is not None:
+            native_read.assert_called()
+
+    if with_ground_sensor:
+        # The floor is the only external contact. Its normal force equals the total vertical force.
+        ground_force_z = sim.get_contact_data("ground")[:, 0, 2]
+        assert (ground_force_z > 10).all(), ground_force_z
+        torch.testing.assert_close(forces.sum(dim=1)[:, 2], ground_force_z, atol=1.0, rtol=0.05)
+    else:
+        expected = sim.backend.contact_pairs().body_forces[:, sim.body_ids]
+        assert (expected.sum(dim=1)[:, 2] > 10).all(), expected
+        torch.testing.assert_close(forces, expected)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
     parser.add_argument("--num-envs", type=int, default=1)
+    parser.add_argument("--disable-history", action="store_true")
+    parser.add_argument("--with-ground-sensor", action="store_true")
     parser.add_argument("--result-file", default=None)
     args, _ = parser.parse_known_args()
     sys.argv = [sys.argv[0]]  # AppLauncher re-parses argv
 
-    sim = _build(args.simulator, args.num_envs)
-    failures, report = _check(sim, args.num_envs)
+    sim = _build(
+        args.simulator, args.num_envs, disable_history=args.disable_history, with_ground_sensor=args.with_ground_sensor
+    )
+    failures: list[str]
+    if args.disable_history:
+        _check_disabled(sim, with_ground_sensor=args.with_ground_sensor)
+        failures, report = [], ["OK: on-demand force reads available with contact history off"]
+    else:
+        failures, report = _check(sim, args.num_envs)
+        if not failures:
+            report.append("OK: shape, filled, ordered, distinct, rewritten, restarts")
 
     lines = [f"==== contact_recorder on {args.simulator} ====", *report]
     lines += [f"FAIL {failure}" for failure in failures]
-    if not failures:
-        lines.append("OK: shape, filled, ordered, distinct, rewritten, restarts")
     print("\n".join(lines), flush=True)
     if args.result_file and not failures:
         pathlib.Path(args.result_file).write_text("OK")

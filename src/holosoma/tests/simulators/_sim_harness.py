@@ -14,13 +14,12 @@ import math
 import os
 import sys
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from types import SimpleNamespace
 from typing import Any, NoReturn
 
-import tyro
-
 from holosoma.config_types.run_sim import RunSimConfig
+from holosoma.utils.config_registry import parse_config
 
 
 def run_and_hard_exit(main: Callable[[], int]) -> NoReturn:
@@ -132,6 +131,7 @@ def build_run_sim_config(
     record_dir: str | None = None,
     video_camera: Any = None,
     show_command_overlay: bool = True,
+    simulator_args: Sequence[str] = (),
 ) -> RunSimConfig:
     """Parse a ``RunSimConfig`` as the CLI would, with the bridge + virtual gantry disabled.
 
@@ -148,8 +148,8 @@ def build_run_sim_config(
     """
     from holosoma.config_types.simulator import BridgeConfig, VirtualGantryCfg
 
-    argv = [f"simulator:{simulator}", f"robot:{robot}", f"terrain:{terrain}", f"scene:{scene}"]
-    config = tyro.cli(RunSimConfig, args=argv)
+    argv = [f"simulator:{simulator}", *simulator_args, f"robot:{robot}", f"terrain:{terrain}", f"scene:{scene}"]
+    config = parse_config(RunSimConfig, args=argv)
     if sensors is not None:
         config = dataclasses.replace(config, sensor=dict(sensors))
     sim_cfg = dataclasses.replace(

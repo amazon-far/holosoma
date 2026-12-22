@@ -97,4 +97,12 @@ Contact sensors exist in `SensorManager` only when explicitly configured.
 `get_contact_data` requires a sensor name.
 An explicit contact sensor can use the name `contact_sensor`.
 Cameras and LiDARs reserve that name for Isaac's legacy native contact view.
-Existing `sim.contact_forces`, `sim.contact_recorder`, rewards, and termination logic keep their current behavior.
+
+## Robot contact history
+
+Holosoma records robot contact forces after every physics step by default.
+If your standalone simulation does not use this history, pass `--simulator.config.record-contact-substeps False`.
+If code reads the history while recording is off, Holosoma raises an error with instructions to turn recording on.
+
+Use `sim.contact_forces` to read current robot forces on demand.
+With history off, configured contact sensors still measure forces and the simulator still resolves collisions.

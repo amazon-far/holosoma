@@ -11,6 +11,8 @@ rather than assumed.
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 
 from holosoma.hooks import HookRegistry, Phase
@@ -145,3 +147,25 @@ def test_buffer_is_not_reallocated() -> None:
     ptr = driver.recorder.buffer.data_ptr()
     driver.step(1)
     assert driver.recorder.buffer.data_ptr() == ptr
+
+
+def test_disabled_recorder_skips_force_reads_and_reports_unavailable_history() -> None:
+    hooks = HookRegistry()
+
+    def read_forces() -> torch.Tensor:
+        pytest.fail("Disabled recorder read contact forces")
+
+    with patch("holosoma.simulator.shared.contact_substep.torch", wraps=torch) as tensor_ops:
+        recorder = ContactSubstepRecorder(hooks, read_forces, NUM_ENVS, 4, NUM_BODIES, "cpu", enabled=False)
+    assert tensor_ops.mock_calls == []
+    for _ in range(2):
+        hooks.emit(Phase.FRAME_BEGIN)
+        for _ in range(4):
+            hooks.emit(Phase.POST_STEP)
+
+    error = r"--simulator\.config\.record-contact-substeps True"
+    for name in ("recorded_forces", "latest_forces", "buffer"):
+        with pytest.raises(RuntimeError, match=error):
+            getattr(recorder, name)
+    with pytest.raises(RuntimeError, match=error):
+        recorder.record(_frame(1))
