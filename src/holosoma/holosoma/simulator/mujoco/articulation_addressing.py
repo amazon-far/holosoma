@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 import mujoco
 from loguru import logger
 
-from holosoma.utils.robot_properties import DofPropertySource, resolve_dof_properties
+from holosoma.utils.dof_properties import DofPropertySource, resolve_dof_properties
 
 if TYPE_CHECKING:
     from holosoma.config_types.simulator import JointDriveCfg
@@ -95,7 +95,7 @@ def dof_address_index(addrs: Sequence[int]) -> slice | list[int]:
 
 def build_joint_name_map(meta: ActorSpecMeta, config: DofPropertySource) -> dict[str, str]:
     """Canonical joint -> prefixed asset joint, independently of the body namespace."""
-    from holosoma.utils.robot_names import validate_asset_names
+    from holosoma.utils.articulation_names import validate_asset_names
 
     validate_asset_names(
         config.dof_names,

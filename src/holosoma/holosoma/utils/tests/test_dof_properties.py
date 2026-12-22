@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 import pytest
 
-from holosoma.utils.robot_properties import dof_limits_from_sequences, dof_values_from_sequence
+from holosoma.utils.dof_properties import dof_limits_from_sequences, dof_values_from_sequence
 
 pytestmark = pytest.mark.no_sim
 

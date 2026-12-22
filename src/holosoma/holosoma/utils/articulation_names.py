@@ -1,4 +1,4 @@
-"""Validate exact robot names and establish native indices in configured order."""
+"""Validate exact robot and articulated-object names and establish the robot's native indices in configured order."""
 
 from __future__ import annotations
 

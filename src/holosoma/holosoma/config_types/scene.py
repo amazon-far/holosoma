@@ -20,8 +20,8 @@ from holosoma.config_types.light import DEFAULT_LIGHT_KEY, DefaultLightConfig, L
 from holosoma.config_types.mujoco import MujocoGeomPhysicsConfig as MujocoPhysicsConfig
 from holosoma.config_types.value_types import UnitQuaternionWXYZ
 from holosoma.utils.config_registry import UseRegistry
+from holosoma.utils.dof_properties import resolve_dof_properties
 from holosoma.utils.name_tags import expand_joint_value_map
-from holosoma.utils.robot_properties import resolve_dof_properties
 
 # Reject unknown fields on the physics configs so a typo'd or misplaced field (e.g. a damping
 # field that belongs on ``physx``) fails loud at construction instead of being ignored.

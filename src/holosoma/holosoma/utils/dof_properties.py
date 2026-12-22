@@ -1,4 +1,4 @@
-"""Resolve sparse physical-property overrides without changing the authored robot config."""
+"""Resolve sparse per-DOF physical-property overrides of a robot or articulated object without changing its config."""
 
 from __future__ import annotations
 

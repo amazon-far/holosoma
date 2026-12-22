@@ -19,7 +19,7 @@ from holosoma.simulator.isaacsim.converters import (
 from holosoma.simulator.isaacsim.urdf_visual_colors import spawn_from_urdf_with_visual_colors
 from holosoma.simulator.shared.asset_format import select_asset_format
 from holosoma.utils.path import resolve_asset_path
-from holosoma.utils.robot_properties import resolve_dof_properties
+from holosoma.utils.dof_properties import resolve_dof_properties
 
 if TYPE_CHECKING:
     from holosoma.config_types.robot import RobotConfig

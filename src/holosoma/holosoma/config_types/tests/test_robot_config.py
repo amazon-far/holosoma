@@ -22,9 +22,9 @@ from holosoma.config_types.robot import (
     RobotInitState,
 )
 from holosoma.config_values.robot import ROBOT_REGISTRY, g1_29dof, t1_29dof_waist_wrist
+from holosoma.utils.dof_properties import resolve_dof_properties
 from holosoma.utils.name_tags import expand_joint_value_map, expand_name_spec
 from holosoma.utils.robot_name_resolver import RobotNameResolver
-from holosoma.utils.robot_properties import resolve_dof_properties
 from holosoma.utils.rotations import quat_rotate
 
 pytestmark = pytest.mark.no_sim

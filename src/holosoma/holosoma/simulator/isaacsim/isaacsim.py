@@ -11,8 +11,8 @@ from typing import Any
 import pathlib
 import trimesh
 
-from holosoma.utils.robot_names import configure_robot_names, validate_asset_names
-from holosoma.utils.robot_properties import DofPropertySource, check_defaults_within_limits, resolve_dof_properties
+from holosoma.utils.articulation_names import configure_robot_names, validate_asset_names
+from holosoma.utils.dof_properties import DofPropertySource, check_defaults_within_limits, resolve_dof_properties
 from holosoma.config_types.full_sim import FullSimConfig
 import isaaclab.sim as sim_utils
 import isaaclab.terrains as terrain_gen

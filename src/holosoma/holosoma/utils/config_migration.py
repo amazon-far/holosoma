@@ -18,7 +18,7 @@ from loguru import logger
 
 from holosoma.config_types.command import NoiseToInitialPoseConfig
 from holosoma.config_types.robot import RobotConfig
-from holosoma.utils.robot_properties import dof_limits_from_sequences, dof_values_from_sequence
+from holosoma.utils.dof_properties import dof_limits_from_sequences, dof_values_from_sequence
 
 # Retired robot fields are removed after any supported values are migrated.
 _DELETED_ROBOT_KEYS = frozenset(

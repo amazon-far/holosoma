@@ -57,8 +57,8 @@ from holosoma.simulator.shared.scene_types import EnvOriginsScene
 from holosoma.simulator.shared.virtual_gantry import create_virtual_gantry
 from holosoma.simulator.types import ActorIndices, ActorNames, ActorPoses, ActorStates, EnvIds
 from holosoma.utils.adapters import mujoco_draw_adapter
-from holosoma.utils.robot_names import configure_robot_names, validate_asset_names
-from holosoma.utils.robot_properties import DofPropertySource, check_defaults_within_limits
+from holosoma.utils.articulation_names import configure_robot_names, validate_asset_names
+from holosoma.utils.dof_properties import DofPropertySource, check_defaults_within_limits
 from holosoma.utils.rotations import quat_rotate, quat_rotate_inverse
 
 

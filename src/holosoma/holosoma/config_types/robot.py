@@ -9,8 +9,8 @@ from pydantic.dataclasses import dataclass
 
 from holosoma.config_types.scene import PhysicsConfig
 from holosoma.config_types.value_types import UnitQuaternionWXYZ
+from holosoma.utils.dof_properties import resolve_dof_properties
 from holosoma.utils.name_tags import expand_joint_value_map, validate_tag_table
-from holosoma.utils.robot_properties import resolve_dof_properties
 
 # Reject undeclared configuration fields.
 _FORBID_EXTRA = ConfigDict(extra="forbid")

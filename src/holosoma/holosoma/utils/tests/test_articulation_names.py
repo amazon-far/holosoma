@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from holosoma.utils.robot_names import validate_asset_names
+from holosoma.utils.articulation_names import validate_asset_names
 
 
 def test_exact_names_allow_reordering_and_extra_bodies() -> None:

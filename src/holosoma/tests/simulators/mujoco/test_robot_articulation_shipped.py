@@ -23,7 +23,7 @@ pytestmark = pytest.mark.mujoco_classic
 import holosoma.config_values.robot as robot_values  # noqa: E402
 from holosoma.config_types.robot import RobotConfig  # noqa: E402
 from holosoma.hooks import Phase  # noqa: E402
-from holosoma.utils.robot_properties import resolve_dof_properties  # noqa: E402
+from holosoma.utils.dof_properties import resolve_dof_properties  # noqa: E402
 from tests.simulators.mujoco._build import build_classic_sim  # noqa: E402
 
 

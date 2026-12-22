@@ -722,7 +722,7 @@ class MujocoSceneManager:
             meta = self.robot_spec_meta
             if meta is None:
                 raise ValueError(f"Sensor mount target_kind='robot_link' (link '{target}') but no robot was added.")
-            from holosoma.utils.robot_names import validate_asset_names
+            from holosoma.utils.articulation_names import validate_asset_names
 
             validate_asset_names([target], meta.body_names, kind="body")
             return f"{meta.prefix}{target}"
