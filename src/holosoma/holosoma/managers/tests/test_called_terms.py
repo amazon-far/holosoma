@@ -1,4 +1,4 @@
-"""Reward terms of both kinds are called with their current config; zero-weight terms are left out."""
+"""Called terms: both kinds use their current config, zero-weight terms are left out, non-term classes are rejected."""
 
 from __future__ import annotations
 
@@ -9,8 +9,10 @@ from typing import Any
 import pytest
 
 from holosoma.config_types.reward import RewardManagerCfg, RewardTermCfg
+from holosoma.config_types.termination import TerminationManagerCfg, TerminationTermCfg
 from holosoma.managers.reward.base import RewardTermBase
 from holosoma.managers.reward.manager import RewardManager
+from holosoma.managers.termination.manager import TerminationManager
 from holosoma.utils.safe_torch_import import torch
 
 pytestmark = pytest.mark.no_sim
@@ -59,13 +61,21 @@ def test_reward_terms_use_the_config_set_after_construction() -> None:
         manager.get_term_cfg("off")
 
 
-class _NotARewardTerm:
+class _NotATerm:
     def __init__(self, cfg: Any, env: Any) -> None:
         pass
 
 
-def test_a_class_that_is_not_a_reward_term_is_rejected() -> None:
-    cfg = RewardManagerCfg(terms={"bad": RewardTermCfg(func=f"{__name__}:_NotARewardTerm")})
+@pytest.mark.parametrize(
+    ("manager", "manager_cfg", "term_cfg", "base"),
+    [
+        (RewardManager, RewardManagerCfg, RewardTermCfg, "RewardTermBase"),
+        (TerminationManager, TerminationManagerCfg, TerminationTermCfg, "TerminationTermBase"),
+    ],
+    ids=["reward", "termination"],
+)
+def test_a_class_that_is_not_a_term_is_rejected(manager: Any, manager_cfg: Any, term_cfg: Any, base: str) -> None:
+    cfg = manager_cfg(terms={"bad": term_cfg(func=f"{__name__}:_NotATerm")})
 
-    with pytest.raises(TypeError, match="'bad' must inherit from RewardTermBase"):
-        RewardManager(cfg, SimpleNamespace(num_envs=2, max_episode_length_s=1.0), "cpu")
+    with pytest.raises(TypeError, match=f"'bad' must inherit from {base}"):
+        manager(cfg, SimpleNamespace(num_envs=2, max_episode_length_s=1.0), "cpu")

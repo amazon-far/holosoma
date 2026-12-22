@@ -71,11 +71,17 @@ def _config(task_class: type[PolicyTask]) -> ExperimentConfig:
     )
 
 
+def _record_boundaries(task: PolicyTask) -> list[tuple[str, list[int]]]:
+    """Record each ``("start" | "end", env_ids)`` episode boundary the task emits from now on."""
+    boundaries: list[tuple[str, list[int]]] = []
+    task.hooks.add(Phase.EPISODE_START, lambda ids: boundaries.append(("start", ids.tolist())))
+    task.hooks.add(Phase.EPISODE_END, lambda ids: boundaries.append(("end", ids.tolist())))
+    return boundaries
+
+
 def test_default_policy_task_still_resets_after_capturing_timeout() -> None:
     with task_session(get_tyro_env_config(_config(PolicyTask)), PolicyTask) as task:
-        boundaries = []
-        task.hooks.add(Phase.EPISODE_START, lambda ids: boundaries.append(("start", ids.tolist())))
-        task.hooks.add(Phase.EPISODE_END, lambda ids: boundaries.append(("end", ids.tolist())))
+        boundaries = _record_boundaries(task)
         task.reset_envs_idx()
         task.compute_reset_observations()
         actions = torch.full_like(task.action_manager.action, 0.2)
@@ -88,17 +94,17 @@ def test_default_policy_task_still_resets_after_capturing_timeout() -> None:
         assert task.episode_length_buf.tolist() == [0]
         assert boundaries == [("start", [0]), ("end", [0]), ("start", [0])]
         final = extras["final_observations"]["state"]
-        torch.testing.assert_close(final[:, -87:-58], first_snapshot[:, -29:])
-        assert bool(final[:, -29:].abs().any())
+        n = len(task.dof_names)
+        # The history holds three frames of DOF positions, oldest first.
+        torch.testing.assert_close(final[:, -3 * n : -2 * n], first_snapshot[:, -n:])
+        assert bool(final[:, -n:].abs().any())
         torch.testing.assert_close(observations["state"], torch.zeros_like(observations["state"]))
         torch.testing.assert_close(task.action_manager.action, torch.zeros_like(actions))
 
 
 def test_deferred_reset_keeps_stepping_until_explicit_reset() -> None:
     with task_session(get_tyro_env_config(_config(_DeferredResetTask)), _DeferredResetTask) as task:
-        boundaries = []
-        task.hooks.add(Phase.EPISODE_START, lambda ids: boundaries.append(("start", ids.tolist())))
-        task.hooks.add(Phase.EPISODE_END, lambda ids: boundaries.append(("end", ids.tolist())))
+        boundaries = _record_boundaries(task)
         task.reset_envs_idx()
         initial = task.compute_reset_observations([0])["state"]
         actions = torch.full_like(task.action_manager.action, 0.2)

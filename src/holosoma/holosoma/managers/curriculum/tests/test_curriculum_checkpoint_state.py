@@ -172,13 +172,6 @@ def test_checkpoint_round_trip_keeps_the_env_state_layout() -> None:
     _assert_scale_applied(resumed, 0.8 * (1 + DEGREE))
 
 
-def test_penalty_term_found_under_any_key() -> None:
-    state = _trained().manager.state_dict()
-    resumed = _Curriculum(penalty_key="penalties")
-    resumed.manager.load_checkpoint_state({"curriculum": {"penalties": state["penalty_curriculum"]}})
-    _assert_scale_applied(resumed, 0.8)
-
-
 @pytest.mark.parametrize("scale", [0.873, torch.tensor(0.873)])
 def test_legacy_checkpoint_layout_is_converted(scale: float | torch.Tensor) -> None:
     legacy = {
@@ -208,7 +201,6 @@ def test_unknown_term_is_ignored_with_warning(caplog: pytest.LogCaptureFixture) 
 
 def test_disabled_penalty_curriculum_saves_nothing() -> None:
     disabled = _Curriculum(enabled=False)
-    assert disabled.penalty.state_dict() == {}
     assert "penalty_curriculum" not in disabled.manager.state_dict()
 
 

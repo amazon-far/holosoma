@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from typing import Any
 
 import pytest
 
@@ -20,26 +21,25 @@ from holosoma.hooks import Phase  # noqa: E402
 EPISODE_S = 0.1
 
 
-def test_a_timeout_term_ends_and_restarts_the_episode():
+def _config(**sim_overrides: Any) -> RunSimConfig:
+    """A headless ``RunSimConfig`` without the bridge or real-time pacing, with ``sim_overrides`` on its ``sim``."""
     base = RunSimConfig()
-    base = dataclasses.replace(
-        base,
-        simulator=dataclasses.replace(
-            base.simulator, config=dataclasses.replace(base.simulator.config, bridge=BridgeConfig(enabled=False))
-        ),
-    )
     sim_cfg = base.simulator.config
-    config = dataclasses.replace(
+    simulator_config = dataclasses.replace(
+        sim_cfg, bridge=BridgeConfig(enabled=False), sim=dataclasses.replace(sim_cfg.sim, **sim_overrides)
+    )
+    return dataclasses.replace(
         base,
-        simulator=dataclasses.replace(
-            base.simulator,
-            config=dataclasses.replace(sim_cfg, sim=dataclasses.replace(sim_cfg.sim, max_episode_length_s=EPISODE_S)),
-        ),
-        termination=termination.TERMINATION_REGISTRY.get("g1_29dof"),
+        simulator=dataclasses.replace(base.simulator, config=simulator_config),
         training=dataclasses.replace(base.training, headless=True),
         time_scale=0.0,
     )
 
+
+def test_a_timeout_term_ends_and_restarts_the_episode():
+    config = dataclasses.replace(
+        _config(max_episode_length_s=EPISODE_S), termination=termination.TERMINATION_REGISTRY.get("g1_29dof")
+    )
     with config.create_task() as task:
         ends: list[int] = []
         task.hooks.add(Phase.EPISODE_END, ends.append, name="test.episode_end")
@@ -52,13 +52,6 @@ def test_a_timeout_term_ends_and_restarts_the_episode():
 
 
 def test_a_reset_randomization_term_sets_the_joint_state():
-    base = RunSimConfig()
-    base = dataclasses.replace(
-        base,
-        simulator=dataclasses.replace(
-            base.simulator, config=dataclasses.replace(base.simulator.config, bridge=BridgeConfig(enabled=False))
-        ),
-    )
     scale_twice = RandomizationTermCfg(
         func="holosoma.managers.randomization.terms.locomotion:randomize_dof_state",
         params={
@@ -69,10 +62,7 @@ def test_a_reset_randomization_term_sets_the_joint_state():
         },
     )
     config = dataclasses.replace(
-        base,
-        randomization=RandomizationManagerCfg(episode_start_terms={"randomize_dof_state": scale_twice}),
-        training=dataclasses.replace(base.training, headless=True),
-        time_scale=0.0,
+        _config(), randomization=RandomizationManagerCfg(episode_start_terms={"randomize_dof_state": scale_twice})
     )
 
     with config.create_task() as task:

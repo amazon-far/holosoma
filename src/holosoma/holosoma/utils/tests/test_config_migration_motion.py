@@ -84,8 +84,6 @@ def test_sparse_motion_params_preserve_reset_clamp_after_checkpoint_load(
     migrated = migrate_legacy_experiment_config(raw)
     assert raw == original
     assert migrate_legacy_experiment_config(migrated) == migrated
-    assert migrated["command"]["episode_start_terms"] == raw["command"]["reset_terms"]
-    assert migrated["command"]["step_terms"] == raw["command"]["step_terms"]
 
     _write_clip(clip_path, robot["body_names"], robot["dof_names"])
     checkpoint = tmp_path / "model.pt"

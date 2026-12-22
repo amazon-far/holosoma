@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -10,11 +11,11 @@ import torch
 
 from holosoma.config_types.robot import RobotConfig
 from holosoma.config_types.termination import TerminationManagerCfg, TerminationTermCfg
-from holosoma.envs.base_task.base_task import BaseTask, _in_run_order
+from holosoma.envs.base_task.base_task import BaseTask
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.hooks import HookRegistry, Phase
 from holosoma.managers.termination.manager import TerminationManager
-from holosoma.task_hooks import FrameEnd
+from holosoma.task_hooks import EpisodeEnd, FrameEnd
 
 pytestmark = pytest.mark.no_sim
 
@@ -23,13 +24,6 @@ END_LENGTHS = torch.tensor([2, 5, 3, 5])
 
 def ended(env: Any, **_: Any) -> dict[str, torch.Tensor]:
     return {"ended": env.episode_length_buf >= END_LENGTHS}
-
-
-def _run_frame_end(task: BaseTask, keys: set[FrameEnd] | None = None) -> None:
-    """Run the task's ``FRAME_END`` steps (those in ``keys``, when given) in their run order."""
-    for key, step in _in_run_order(task._frame_end_steps(), FrameEnd):
-        if keys is None or key in keys:
-            step()
 
 
 class _Task(BaseTask):
@@ -45,7 +39,6 @@ class _Task(BaseTask):
             Phase.EPISODE_END,
             lambda env_ids: self.ended.append((env_ids.tolist(), self.episode_length_buf[env_ids].tolist())),
         )
-        self.hooks.validate()
         self.robot_config = cast("RobotConfig", SimpleNamespace(default_dof_positions=dict))
         self.dof_names = []
         self._init_buffers()
@@ -55,6 +48,8 @@ class _Task(BaseTask):
         cfg = TerminationManagerCfg(terms={"ended": TerminationTermCfg(func=f"{__name__}:ended")})
         self.termination_manager = TerminationManager(cfg, self, self.device)
         self.resets: list[list[int]] = []
+        self._register_step_hooks()
+        self.hooks.validate()
 
     def reset_envs_idx(self, env_ids: Any = None, target_states: Any = None, target_buf: Any = None) -> None:
         self.resets.append(env_ids.tolist())
@@ -66,7 +61,7 @@ def test_ended_envs_are_held_until_every_env_resets_in_one_call() -> None:
     task = _Task()
     dones = []
     for _ in range(5):
-        _run_frame_end(task)
+        task.hooks.emit(Phase.FRAME_END)
         dones.append(task.reset_buf.tolist())
         assert task.episode_end_mask_for("ended").long().tolist() == dones[-1]
 
@@ -74,6 +69,15 @@ def test_ended_envs_are_held_until_every_env_resets_in_one_call() -> None:
     # Each episode ends, with its length, on the frame it completes.
     assert task.ended == [([0], [2]), ([2], [3]), ([1, 3], [5, 5])]
     assert task.resets == [[0, 1, 2, 3]]
+
+
+_TIMEOUT_CAPTURE_STEPS = {
+    FrameEnd.EPISODE_LENGTH,
+    FrameEnd.TERMINATION,
+    FrameEnd.TIMEOUT_OBSERVATIONS,
+    FrameEnd.RESET_COMPLETED_ENVS,
+    FrameEnd.OBSERVATIONS,
+}
 
 
 class _Observations:
@@ -110,14 +114,11 @@ class _PolicyTask(PolicyTask, _Task):
     def _init_buffers(self) -> None:
         BaseTask._init_buffers(self)
 
+    def _frame_end_steps(self) -> dict[FrameEnd, Callable[[], None]]:
+        return {key: step for key, step in super()._frame_end_steps().items() if key in _TIMEOUT_CAPTURE_STEPS}
 
-_TIMEOUT_CAPTURE_STEPS = {
-    FrameEnd.EPISODE_LENGTH,
-    FrameEnd.TERMINATION,
-    FrameEnd.TIMEOUT_OBSERVATIONS,
-    FrameEnd.RESET_COMPLETED_ENVS,
-    FrameEnd.OBSERVATIONS,
-}
+    def _episode_end_steps(self) -> dict[EpisodeEnd, Callable[[torch.Tensor], None]]:
+        return {}
 
 
 def test_held_timeouts_keep_the_terminal_observation_of_the_frame_they_ended() -> None:
@@ -125,7 +126,7 @@ def test_held_timeouts_keep_the_terminal_observation_of_the_frame_they_ended() -
     task.extras["final_observations"] = {"actor_obs": torch.full((4, 1), -1.0)}  # a previous episode's
     for frame in range(1, 6):
         task.frame.fill_(frame)
-        _run_frame_end(task, _TIMEOUT_CAPTURE_STEPS)
+        task.hooks.emit(Phase.FRAME_END)
         if frame == 4:
             # Held envs 0 and 2 report their own episode's terminal frame, not a previous episode's.
             assert task.extras["final_observations"]["actor_obs"][[0, 2]].flatten().tolist() == [2.0, 3.0]

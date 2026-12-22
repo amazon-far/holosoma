@@ -10,10 +10,10 @@ import torch
 
 from holosoma.config_types.robot import RobotConfig
 from holosoma.config_types.termination import TerminationManagerCfg, TerminationTermCfg
-from holosoma.envs.base_task.base_task import BaseTask, _in_run_order
+from holosoma.envs.base_task.base_task import BaseTask
 from holosoma.envs.policy_task import PolicyTask
+from holosoma.hooks import HookRegistry
 from holosoma.managers.termination.manager import TerminationManager
-from holosoma.task_hooks import EpisodeEnd, EpisodeStart
 
 pytestmark = pytest.mark.no_sim
 
@@ -57,10 +57,13 @@ class _Env(PolicyTask):
         self.robot_config = cast("RobotConfig", SimpleNamespace(default_dof_positions=dict))
         self.dof_names = []
         BaseTask._init_buffers(self)
+        self._episode_open = torch.ones(NUM_ENVS, dtype=torch.bool)
         self.episode_count = torch.zeros(NUM_ENVS, dtype=torch.long)
         self._reset_targets = (None, None)
         no_state = SimpleNamespace(on_episode_start=lambda _env_ids: {})
-        self.reward_manager = SimpleNamespace(on_episode_start=lambda _env_ids: {}, episode_extras=lambda _env_ids: {})  # type: ignore[assignment]
+        self.reward_manager = SimpleNamespace(
+            on_episode_start=lambda _env_ids: None, episode_extras=lambda _env_ids: {}
+        )  # type: ignore[assignment]
         self.randomization_manager = no_state  # type: ignore[assignment]
         self.action_manager = no_state  # type: ignore[assignment]
         self.observation_manager = no_state  # type: ignore[assignment]
@@ -80,6 +83,10 @@ class _Env(PolicyTask):
             self,
             self.device,
         )
+        self.hooks = HookRegistry()
+        self._register_early_steps()
+        self._register_step_hooks()
+        self.hooks.validate()
 
     def _reset_envs_idx_impl(self, *_args: Any) -> None:
         pass
@@ -92,14 +99,7 @@ def test_command_terms_read_the_ended_episodes_termination_flags() -> None:
     env = _Env()
     env.request_episode_end(torch.tensor([0]), reasons=("clip_end",))
     env._check_termination()
-    env_ids = env._get_reset_env_ids()
-
-    steps = [
-        *_in_run_order(env._episode_end_steps(), EpisodeEnd),
-        *_in_run_order(env._episode_start_steps(), EpisodeStart),
-    ]
-    for _key, step in steps:
-        step(env_ids)
+    env.reset_envs_idx(env._get_reset_env_ids())
 
     assert env.command_manager.terminated_at_end.tolist() == [True, True, False]
     assert env.command_manager.time_outs_at_end.tolist() == [False, True, True]

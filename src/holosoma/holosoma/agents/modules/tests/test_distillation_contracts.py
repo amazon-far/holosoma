@@ -25,6 +25,10 @@ pytestmark = pytest.mark.no_sim
 DEPTH_BACKBONE = "holosoma.agents.modules.depth_backbone.DepthOnlyFCBackbone58x87Small"
 
 
+def _stub_env() -> SimpleNamespace:
+    return SimpleNamespace(reset_envs_idx=lambda: None, compute_reset_observations=dict, all_envs_reset_together=False)
+
+
 @pytest.mark.parametrize("algo_cls", [Distillation, DistillationPPO])
 @pytest.mark.parametrize(("start_iteration", "expected"), [(1, True), (5, False)])
 def test_warmup_uses_absolute_iteration(
@@ -41,9 +45,7 @@ def test_warmup_uses_absolute_iteration(
     )
     algo._train_mode = lambda: None
     algo.policy = SimpleNamespace(require_loaded_teachers=lambda: None, check_action_std=lambda: None)
-    algo.env = SimpleNamespace(
-        reset_envs_idx=lambda: None, compute_reset_observations=dict, all_envs_reset_together=False
-    )
+    algo.env = _stub_env()
     algo.logging_helper = SimpleNamespace(
         record_collection_time=nullcontext,
         record_learn_time=nullcontext,
@@ -75,6 +77,7 @@ def _stub_learn_loop(algo_cls: type[Distillation | DistillationPPO], events: lis
     algo._train_mode = lambda: None
     algo.policy = SimpleNamespace(require_loaded_teachers=lambda: None, check_action_std=lambda: None)
     algo.logging_helper = SimpleNamespace(record_collection_time=nullcontext, record_learn_time=nullcontext)
+    algo.env = _stub_env()
 
     def rollout(obs: dict[str, Any]) -> dict[str, Any]:
         events.append(("rollout",))
@@ -100,9 +103,6 @@ def test_learn_synchronizes_curriculum_every_iteration_on_multi_gpu(
         del device
         events.append(("sync", world_size))
 
-    algo.env = SimpleNamespace(
-        reset_envs_idx=lambda: None, compute_reset_observations=dict, all_envs_reset_together=False
-    )
     algo.curriculum = SimpleNamespace(synchronize=synchronize)
     algo.device = "cpu"
     algo.is_multi_gpu = True
@@ -118,9 +118,6 @@ def test_learn_synchronizes_curriculum_every_iteration_on_multi_gpu(
 def test_learn_leaves_export_ownership_to_application_save_hook(algo_cls: type[Distillation | DistillationPPO]) -> None:
     events: list[tuple[Any, ...]] = []
     algo = _stub_learn_loop(algo_cls, events)
-    algo.env = SimpleNamespace(
-        reset_envs_idx=lambda: None, compute_reset_observations=dict, all_envs_reset_together=False
-    )
     algo.is_multi_gpu = False
     algo.is_main_process = True
     algo._post_epoch_logging = lambda _it, _losses: None
@@ -590,9 +587,6 @@ def test_learning_in_chunks_continues_after_the_completed_iteration(
 ) -> None:
     algo = _stub_learn_loop(algo_cls, [])
     algo.config.distillation_warmup_steps = 1
-    algo.env = SimpleNamespace(
-        reset_envs_idx=lambda: None, compute_reset_observations=dict, all_envs_reset_together=False
-    )
     algo.is_multi_gpu = False
     algo.is_main_process = True
     algo._post_epoch_logging = lambda _it, _losses: None
