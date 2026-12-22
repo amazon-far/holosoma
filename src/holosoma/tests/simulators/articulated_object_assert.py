@@ -64,6 +64,7 @@ SPRING_REST = 0.8  # rad
 SPRING_STIFFNESS = 0.5  # N m/rad
 SETTLE_SECONDS = 2.0
 LID_TORQUE = 0.1  # N m, opening
+LID_VELOCITY_LIMIT = 30.0  # rad/s, well above the lid's speeds in these checks
 RANDOM_DAMPING = 0.1  # N s/m, the drawer damping the joint DR term draws
 
 # Lid: 0.1 kg, centre of mass 0.15 m from the hinge along the lid and 0.005 m above it.
@@ -78,6 +79,7 @@ SCENE = SceneConfig(
             dof_names=["lid_hinge", "drawer_slide"],
             body_names=["drawer", "lid"],
             joint_tags={"#drawer": {"drawer_slide"}},
+            dof_vel_limits={"lid_hinge": LID_VELOCITY_LIMIT},
             xml_file=f"{_ASSET}.xml",
             urdf_file=f"{_ASSET}.urdf",
             position=[0.0, 1.5, 0.3],
@@ -254,8 +256,10 @@ def main() -> int:
         failures.append(
             f"chest lid link quat {link_quat[:, 1].tolist()}, its hinge angle gives {expected_lid_quat.tolist()}"
         )
-    pos_limits, _vel_limits, effort_limits = sim.get_object_dof_limits_properties("chest")
-    print(f"  LIMITS chest {pos_limits.tolist()}, effort {effort_limits.tolist()}")
+    pos_limits, vel_limits, effort_limits = sim.get_object_dof_limits_properties("chest")
+    print(f"  LIMITS chest {pos_limits.tolist()}, lid velocity {vel_limits[0].item()}, effort {effort_limits.tolist()}")
+    if abs(vel_limits[0].item() - LID_VELOCITY_LIMIT) > 1e-4:
+        failures.append(f"chest lid velocity limit read {vel_limits[0].item()}, configured {LID_VELOCITY_LIMIT}")
     if not torch.allclose(pos_limits, torch.tensor([[0.0, 1.6], [0.0, 0.1]], device=pos_limits.device), atol=1e-4):
         failures.append(f"chest position limits read {pos_limits.tolist()}, the asset's are [[0, 1.6], [0, 0.1]]")
     if not bool(torch.isinf(effort_limits).all()):

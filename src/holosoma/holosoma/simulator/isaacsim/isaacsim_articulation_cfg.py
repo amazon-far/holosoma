@@ -341,6 +341,7 @@ def build_object_articulation_cfg(
             "damping": overrides.damping,
             "armature": overrides.armature,
             "friction": overrides.friction,
+            "velocity_limit_sim": overrides.velocity,
         },
     )
     actuators = {

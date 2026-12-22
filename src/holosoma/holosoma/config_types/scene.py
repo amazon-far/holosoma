@@ -356,6 +356,9 @@ class ObjectConfig:
 
     dof_pos_limits: dict[str, tuple[float, float]] | None = None
     """Name -> (lower, upper) position bounds (rad / m). Unspecified joints keep asset limits."""
+    dof_vel_limits: dict[str, float] | None = None
+    """Name -> velocity limit (rad/s or m/s), as :attr:`RobotConfig.dof_vel_limits`: Isaac Sim enforces it as the
+    joint's maximum velocity, MuJoCo reports it without enforcing it. Unspecified joints keep asset limits."""
     dof_armature: dict[str, float] | None = None
     """Name -> armature. Unspecified joints keep asset values."""
     dof_joint_friction: dict[str, float] | None = None
@@ -379,11 +382,6 @@ class ObjectConfig:
     def _serialize_tags(self, tags: dict[str, set[str]]) -> dict[str, list[str]]:
         """Serialize set membership as sorted arrays for saved configurations."""
         return {tag: sorted(members) for tag, members in sorted(tags.items())}
-
-    @property
-    def dof_vel_limits(self) -> dict[str, float] | None:
-        """Passive joints take no velocity limits."""
-        return None
 
     @property
     def dof_effort_limits(self) -> dict[str, float] | None:
@@ -421,6 +419,7 @@ class ObjectConfig:
             "body_names": self.body_names,
             "default_joint_positions": self.default_joint_positions,
             "dof_pos_limits": self.dof_pos_limits,
+            "dof_vel_limits": self.dof_vel_limits,
             "dof_armature": self.dof_armature,
             "dof_joint_friction": self.dof_joint_friction,
             "dof_damping": self.dof_damping,
