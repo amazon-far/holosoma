@@ -204,6 +204,15 @@ class InteractionMeshRetargeter:
             if active_index is not None:
                 target[active_index] = value
 
+    @staticmethod
+    def _is_locked_violation(active_jacobian: np.ndarray, lower_bound: float) -> bool:
+        """Return whether ``active_jacobian @ dqa >= lower_bound`` is violated and no active coordinate can change it.
+
+        This happens in reduced modes when locked links already penetrate, e.g. feet resting slightly below
+        ``penetration_tolerance`` in the nominal motion. Such a row would make every solve infeasible.
+        """
+        return lower_bound > 0 and bool(np.all(np.abs(active_jacobian) < 1e-9))
+
     def _init_foot_lock(self, foot_lock: FootLockConfig | None) -> None:
         """Initialize foot lock configuration and normalize window mappings."""
         self.foot_lock = foot_lock or FootLockConfig()
@@ -756,6 +765,8 @@ class InteractionMeshRetargeter:
             Ja_n_full = Js[key]
             Ja_n = Ja_n_full[self.q_a_indices]
             rhs = -phi - self.penetration_tolerance
+            if self._is_locked_violation(Ja_n, rhs):
+                continue
             constraints += [Ja_n @ dqa >= rhs]
 
         # Self-collision constraints
@@ -765,6 +776,8 @@ class InteractionMeshRetargeter:
             Ja_n = Ja_n_full[self.q_a_indices]
             # Enforce: new_distance >= tolerance  =>  phi + J @ dqa >= tol
             rhs = self._self_collision_tolerance - phi
+            if self._is_locked_violation(Ja_n, rhs):
+                continue
             constraints += [Ja_n @ dqa >= rhs]
 
         # Joint limits constraints (actuated)
@@ -810,7 +823,10 @@ class InteractionMeshRetargeter:
         # -------- Solve with Clarabel --------
         solver_kwargs = {"verbose": verbose}
         problem.solve(solver=cp.CLARABEL, **solver_kwargs)
-        if (problem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE)) and init_t:
+        # Locked coordinates follow the nominal motion between frames, so in reduced modes the active ones may have to
+        # move further than the trust region allows to satisfy the constraints again.
+        can_drop_trust_region = init_t or self.nq_a < self.robot_nq
+        if (problem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE)) and can_drop_trust_region:
             constraints = [c for c in constraints if not isinstance(c, cp.constraints.second_order.SOC)]
             problem = cp.Problem(cp.Minimize(cp.sum(obj_terms)), constraints)
             problem.solve(solver=cp.CLARABEL, **solver_kwargs)
