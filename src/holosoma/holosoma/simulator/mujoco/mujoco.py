@@ -299,6 +299,12 @@ class MuJoCo(BaseSimulator):
         self._set_robot_initial_state()
         self._set_object_initial_states()
 
+        # Configured joint properties; the ClassicBackend steps root_model, which randomization writes in place.
+        self.compiled_joint_properties = {
+            name: getattr(self.root_model, name).copy()
+            for name in ("dof_damping", "dof_frictionloss", "dof_armature", "jnt_stiffness")
+        }
+
         # Backend selection based on configuration
         if self.simulator_config.mujoco_backend == MujocoBackend.WARP:
             if not WARP_AVAILABLE:
