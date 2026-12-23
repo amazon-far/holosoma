@@ -26,8 +26,6 @@ from holosoma.simulator.base_simulator.base_simulator import RIGID_BODY_STATE_FI
 from holosoma.simulator.base_simulator.state import DERIVED, STATE, Columns
 from holosoma.simulator.mujoco import light_setup
 from holosoma.simulator.mujoco.articulation_addressing import (
-    apply_initial_joint_angles,
-    build_joint_name_map,
     build_name_maps,
     convert_dof_motors_to_servos,
     read_dof_limits,
@@ -152,7 +150,6 @@ class MuJoCo(BaseSimulator):
         meta = self.scene_manager.robot_spec_meta
         assert meta is not None, "robot_spec_meta must be captured in scene_manager.add_robot"
         configure_robot_names(self, list(meta.dof_joint_names), list(meta.body_names), root_body=meta.root_body)
-        self.joint_name_map = build_joint_name_map(meta, self.robot_config)
         self.body_name_map = {name: f"{meta.prefix}{name}" for name in self.body_names}
         self.clean_to_prefixed_names, self.prefixed_to_clean_names = build_name_maps(meta)
 
@@ -609,20 +606,11 @@ class MuJoCo(BaseSimulator):
             self.root_data.qpos[qpos_addrs] = list(articulated.default_dof_positions().values())
 
     def _set_initial_joint_angles(self) -> None:
-        """Set initial joint angles from robot configuration.
-
-        Applies the default joint positions specified in the robot configuration
-        to the MuJoCo model's initial state, then performs forward kinematics
-        to update body positions.
-        """
+        """Write the robot's default joint positions into ``qpos`` and run forward kinematics."""
         assert self.root_model
         assert self.root_data
-        apply_initial_joint_angles(
-            self.root_model,
-            self.root_data,
-            self.robot_config.default_dof_positions(),
-            self.joint_name_map,
-        )
+        self.root_data.qpos[self.dof_qpos_addrs] = list(self.robot_config.default_dof_positions().values())
+        mujoco.mj_forward(self.root_model, self.root_data)
 
     def create_envs(  # type: ignore[override]
         self, num_envs: int, env_origins: torch.Tensor, base_init_state: torch.Tensor

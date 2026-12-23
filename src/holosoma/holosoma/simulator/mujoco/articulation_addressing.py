@@ -449,66 +449,6 @@ def read_dof_limits(
     return position, velocity, effort
 
 
-def apply_initial_joint_angles(
-    model: mujoco.MjModel,
-    data: mujoco.MjData,
-    default_joint_angles: Mapping[str, float],
-    clean_to_prefixed: Mapping[str, str],
-) -> None:
-    """Write the configured default joint angles into ``data.qpos`` and forward-kinematics.
-
-    Applies each configured angle to its joint's qpos address, then runs ``mj_forward`` so
-    body positions reflect the new angles.
-
-    Raises
-    ------
-    RuntimeError
-        If any configured joint failed to resolve/apply.
-    """
-    logger.info("Setting initial joint angles from robot config")
-
-    joint_angles_set = 0
-    joint_angles_failed = 0
-    for joint_name, angle in default_joint_angles.items():
-        # Add prefix for MuJoCo lookup
-        mujoco_joint_name = clean_to_prefixed.get(joint_name, joint_name)
-        joint_id = None
-        for i in range(model.njnt):
-            if model.joint(i).name == mujoco_joint_name:
-                joint_id = i
-                break
-
-        if joint_id is None:
-            logger.warning(f"Joint '{joint_name}' (MuJoCo name: '{mujoco_joint_name}') not found in model")
-            joint_angles_failed += 1
-            continue
-
-        try:
-            # Get the qpos address for this joint
-            joint_qposadr = model.jnt_qposadr[joint_id]
-            data.qpos[joint_qposadr] = angle
-            joint_angles_set += 1
-            logger.info(
-                f"Set joint '{joint_name}' -> '{mujoco_joint_name}' (ID: {joint_id}, "
-                f"qpos_addr: {joint_qposadr}) to angle {angle}"
-            )
-        except Exception as e:
-            logger.warning(f"Failed to set angle for joint '{joint_name}': {e}")
-            joint_angles_failed += 1
-
-    if joint_angles_failed > 0:
-        raise RuntimeError("Failed to set joint angles")
-
-    logger.info(
-        f"Joint angle setting complete: {joint_angles_set} set, {joint_angles_failed} "
-        f"failed out of {len(default_joint_angles)} total"
-    )
-
-    # Forward kinematics to update body positions based on joint angles
-    mujoco.mj_forward(model, data)
-    logger.info("Applied forward kinematics with initial joint angles")
-
-
 def _resolve_freejoint_addrs(model: mujoco.MjModel, name: str, root_body: str) -> dict[str, int]:
     """Return ``{qpos_addr, qvel_addr}`` for the freejoint under ``root_body``.
 
