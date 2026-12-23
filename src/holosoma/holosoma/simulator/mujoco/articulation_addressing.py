@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import mujoco
 from loguru import logger
 
 from holosoma.config_types.articulation import ArticulationConfig
-from holosoma.utils.dof_properties import resolve_dof_properties
+from holosoma.utils.dof_properties import check_defaults_within_limits, resolve_dof_properties
 
 if TYPE_CHECKING:
     from holosoma.config_types.simulator import JointDriveCfg
@@ -377,6 +378,44 @@ def apply_dof_properties_from_config(
             logger.info(
                 f"MuJoCo {attr}: config overrides the MJCF value on {len(changed)}/{len(values)} DOFs: {preview}{more}"
             )
+
+
+@dataclass(frozen=True)
+class ArticulationIds:
+    """Compiled-model ids of an articulation's DOFs, in its ``dof_names`` order."""
+
+    joint_ids: list[int]
+    qpos_addrs: list[int]
+    qvel_addrs: list[int]
+    actuator_ids: list[int]
+    """The pure torque motor of each DOF."""
+
+
+def setup_articulation(
+    model: mujoco.MjModel,
+    meta: ActorSpecMeta,
+    config: ArticulationConfig,
+    *,
+    label: str | None = None,
+) -> ArticulationIds:
+    """Apply ``config``'s joint properties to a compiled robot or articulated object and resolve its DOF ids.
+
+    Validates distinct DOF addresses, one pure torque motor per DOF and default positions within the compiled
+    joint limits. Call before converting motors to servos and before creating backend model copies.
+    """
+    apply_dof_properties_from_config(model, meta, config, label=label)
+    joint_map = build_joint_name_map(meta, config)
+    joint_ids = dof_joint_ids(model, config.dof_names, joint_map)
+    qpos_addrs, qvel_addrs = resolve_dof_addresses(model, config.dof_names, joint_map)
+    validate_dof_addressing(qpos_addrs, qvel_addrs)
+    limits = {
+        dof: (float(model.jnt_range[j, 0]), float(model.jnt_range[j, 1]))
+        for dof, j in zip(config.dof_names, joint_ids, strict=True)
+        if model.jnt_limited[j]
+    }
+    check_defaults_within_limits(config, limits, label=label)
+    actuator_ids = validate_dof_actuators(model, meta, config.dof_names, joint_map)
+    return ArticulationIds(joint_ids, qpos_addrs, qvel_addrs, actuator_ids)
 
 
 def read_dof_limits(

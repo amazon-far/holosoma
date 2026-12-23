@@ -26,18 +26,14 @@ from holosoma.simulator.base_simulator.base_simulator import RIGID_BODY_STATE_FI
 from holosoma.simulator.base_simulator.state import DERIVED, STATE, Columns
 from holosoma.simulator.mujoco import light_setup
 from holosoma.simulator.mujoco.articulation_addressing import (
-    apply_dof_properties_from_config,
     apply_initial_joint_angles,
     build_joint_name_map,
     build_name_maps,
     convert_dof_motors_to_servos,
-    dof_joint_ids,
     read_dof_limits,
     resolve_actor_addressing,
     resolve_body_ids,
-    resolve_dof_addresses,
-    validate_dof_actuators,
-    validate_dof_addressing,
+    setup_articulation,
 )
 from holosoma.simulator.mujoco.backends import WARP_AVAILABLE, ClassicBackend, IMujocoBackend, WarpBackend
 from holosoma.simulator.mujoco.backends.base import apply_sensor_scene_flags, mj_to_holosoma_quat
@@ -59,7 +55,6 @@ from holosoma.simulator.shared.virtual_gantry import create_virtual_gantry
 from holosoma.simulator.types import ActorIndices, ActorNames, ActorPoses, ActorStates, EnvIds
 from holosoma.utils.adapters import mujoco_draw_adapter
 from holosoma.utils.articulation_names import configure_robot_names, validate_asset_names
-from holosoma.utils.dof_properties import check_defaults_within_limits
 from holosoma.utils.rotations import quat_rotate, quat_rotate_inverse
 
 
@@ -281,13 +276,14 @@ class MuJoCo(BaseSimulator):
         # Runs before backend creation so the WarpBackend's put_model sees the final model.
         self._set_object_addressing()
 
-        # Apply configured position and effort limits, armature, and friction before backend creation.
+        # Apply configured joint properties and resolve the DOFs before backend creation.
         meta = self.scene_manager.robot_spec_meta
         assert meta is not None, "robot_spec_meta must be captured in scene_manager.add_robot"
-        apply_dof_properties_from_config(self.root_model, meta, self.robot_config)
-        joint_map = build_joint_name_map(meta, self.robot_config)
-        self.dof_joint_ids = dof_joint_ids(self.root_model, self.dof_names, joint_map)
-        self._check_defaults_within_limits(self.robot_config, self.dof_joint_ids)
+        robot_ids = setup_articulation(self.root_model, meta, self.robot_config)
+        self.dof_joint_ids = robot_ids.joint_ids
+        self.dof_qpos_addrs, self.dof_qvel_addrs = robot_ids.qpos_addrs, robot_ids.qvel_addrs
+        # One pure torque motor per DOF, resolved by name; joint_drive then turns them into its servos.
+        self.dof_actuator_ids = robot_ids.actuator_ids
         self._set_articulated_object_joints()
         if self.robot_config.dof_armature is not None or any(
             obj.dof_armature is not None for obj in self.scene_config.articulated_objects.values()
@@ -295,8 +291,6 @@ class MuJoCo(BaseSimulator):
             # Armature changes the reference inertia and constraint weights. Rebuild these
             # constants before either backend uses them or Warp copies the model to the GPU.
             mujoco.mj_setConst(self.root_model, self.root_data)
-        # One pure torque motor per DOF, resolved by name; joint_drive then turns them into its servos.
-        self.dof_actuator_ids = validate_dof_actuators(self.root_model, meta, self.dof_names, joint_map)
         if self.joint_drive is not None:
             convert_dof_motors_to_servos(self.root_model, self.dof_names, self.dof_actuator_ids, self.joint_drive)
 
@@ -325,7 +319,8 @@ class MuJoCo(BaseSimulator):
 
         # Setup robot indexes, etc
         self._set_robot_properties()
-        self._set_robot_joint_addressing()
+        self._dof_actuator_ids = self.dof_actuator_ids
+        self._dof_actuator_ids_t = torch.tensor(self._dof_actuator_ids, dtype=torch.long, device=self.sim_device)
         self._set_initial_joint_angles()
 
         # Initialize virtual gantry after the robot using config
@@ -449,26 +444,6 @@ class MuJoCo(BaseSimulator):
         logger.info(f"Body names: {self.body_names}")
         logger.info(f"Robot body ids (mujoco): {self.body_ids}")
 
-    def _set_robot_joint_addressing(self) -> None:
-        """Store qpos/qvel addresses for the robot's actuated DOF joints.
-
-        Root (freejoint) addressing is handled uniformly for all actors in
-        _set_object_addressing; this covers only the robot-specific DOF joints.
-
-        Then enforces the distinct DOF qpos/qvel addresses the state views rely on. The DOF actuators,
-        ``dof_actuator_ids`` (the ctrl columns ``apply_torques_at_dof`` and ``apply_position_targets_at_dof``
-        write), were resolved in ``load_assets``; see ``articulation_addressing``.
-        """
-        logger.info("=== Setting up robot DOF joint addressing ===")
-        assert self.root_model
-        self.dof_qpos_addrs, self.dof_qvel_addrs = resolve_dof_addresses(
-            self.root_model, self.dof_names, self.joint_name_map
-        )
-        validate_dof_addressing(self.dof_qpos_addrs, self.dof_qvel_addrs)
-        self._dof_actuator_ids = self.dof_actuator_ids
-        self._dof_actuator_ids_t = torch.tensor(self._dof_actuator_ids, dtype=torch.long, device=self.sim_device)
-        logger.info("=== Robot joint addressing setup completed ===")
-
     @property
     def scene_file_static_names(self) -> set[str]:
         """Names of scene-file (1->N) bodies the file marked static. Derived from
@@ -527,41 +502,17 @@ class MuJoCo(BaseSimulator):
         self._object_dof_limit_properties: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
         for name, obj in self.scene_config.articulated_objects.items():
             meta = self.scene_manager.articulated_object_meta[name]
-            joint_map = build_joint_name_map(meta, obj)
-            label = object_label(name)
-            qpos_addrs, qvel_addrs = resolve_dof_addresses(self.root_model, obj.dof_names, joint_map)
-            validate_dof_addressing(qpos_addrs, qvel_addrs)
-            apply_dof_properties_from_config(self.root_model, meta, obj, label=label)
-            joint_ids = dof_joint_ids(self.root_model, obj.dof_names, joint_map)
-            self._check_defaults_within_limits(obj, joint_ids, label=label)
+            ids = setup_articulation(self.root_model, meta, obj, label=object_label(name))
             # Every joint's spring, configured or authored, rests at the default position, as Isaac Sim's drives do.
-            self.root_model.qpos_spring[qpos_addrs] = list(obj.default_dof_positions().values())
-            self._object_model_joint_ids[name] = joint_ids
-            self.object_dof_addrs[name] = (qpos_addrs, qvel_addrs)
+            self.root_model.qpos_spring[ids.qpos_addrs] = list(obj.default_dof_positions().values())
+            self._object_model_joint_ids[name] = ids.joint_ids
+            self.object_dof_addrs[name] = (ids.qpos_addrs, ids.qvel_addrs)
             validate_asset_names(obj.body_names, meta.body_names, kind="body")
             self.object_body_ids[name] = resolve_body_ids(self.root_model, obj.body_names, build_name_maps(meta)[0])
-            actuator_ids = validate_dof_actuators(self.root_model, meta, obj.dof_names, joint_map)
             self._object_actuator_ids[name] = (
-                actuator_ids,
-                torch.tensor(actuator_ids, dtype=torch.long, device=self.sim_device),
+                ids.actuator_ids,
+                torch.tensor(ids.actuator_ids, dtype=torch.long, device=self.sim_device),
             )
-
-    def _check_defaults_within_limits(
-        self,
-        config: ArticulationConfig,
-        joint_ids: list[int],
-        *,
-        label: str | None = None,
-    ) -> None:
-        """Reject ``config``'s default positions outside the compiled joint limits of ``joint_ids`` (its DOF order)."""
-        assert self.root_model
-        model = self.root_model
-        limits = {
-            dof: (float(model.jnt_range[j, 0]), float(model.jnt_range[j, 1]))
-            for dof, j in zip(config.dof_names, joint_ids, strict=True)
-            if model.jnt_limited[j]
-        }
-        check_defaults_within_limits(config, limits, label=label)
 
     def _collect_spawned_actors(
         self,
