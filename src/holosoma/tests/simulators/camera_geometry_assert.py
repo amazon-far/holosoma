@@ -30,8 +30,11 @@ from typing import TYPE_CHECKING, cast
 if sys.path and sys.path[0].endswith("simulators"):
     sys.path.pop(0)
 
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
 from tests.simulators._sim_harness import (
+    add_isaaclab3_arguments,
     build_run_sim_config,
+    configure_isaaclab3,
     launch_simulator,
     run_and_hard_exit,
     step,
@@ -123,7 +126,9 @@ def _check_geometry(img, cam, simulator_type: SimulatorType, cam_to_panel_dist, 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
     parser.add_argument("--robot", default="g1-29dof")
     parser.add_argument("--terrain", default="terrain_locomotion_plane")
     parser.add_argument("--num-envs", type=int, default=1)
@@ -138,6 +143,7 @@ def main() -> int:
         default=None,
         help="with --intrinsics on Isaac Sim, give fx != fy and render them with this isaacsim.non_square_pixels",
     )
+    add_isaaclab3_arguments(parser)
     args = parser.parse_args()
 
     from holosoma.config_types.sensor import CameraIntrinsicsConfig
@@ -146,12 +152,12 @@ def main() -> int:
 
     headless = args.headless == "true"
     sim_arg = "mujoco" if args.simulator == "mjwarp" else args.simulator
-    simulator_type = SimulatorType(sim_arg)
+    simulator_type = SimulatorType.ISAACSIM if args.simulator in ISAACLAB_NAMES else SimulatorType(sim_arg)
     sensors = _camera_presets.front_cam
     if args.intrinsics:
         # Isaac Sim renders square pixels, so it gets fx == fy unless --non-square-pixels picks the rendered
         # focal length. On MuJoCo, fx/fy = 0.75 puts a square-pixel render outside the size and aspect tolerances.
-        square = args.simulator == "isaacsim" and args.non_square_pixels is None
+        square = args.simulator in ISAACLAB_NAMES and args.non_square_pixels is None
         intrinsics = CameraIntrinsicsConfig(fx=55.0 if square else 45.0, fy=55.0 if square else 60.0, cx=40.0, cy=26.0)
         cam = dataclasses.replace(sensors["front_cam"], intrinsics=intrinsics)
         if args.non_square_pixels is not None:
@@ -169,6 +175,7 @@ def main() -> int:
     config = build_run_sim_config(sim_arg, "panel-target", args.robot, args.terrain, sensors=sensors)
     if args.simulator == "mjwarp":
         config = _camera_presets.as_mjwarp(config)
+    config = configure_isaaclab3(config, args)
 
     device = "cuda:0" if args.simulator != "mujoco" else "cpu"
     config = dataclasses.replace(
@@ -206,7 +213,7 @@ def main() -> int:
 
     def _hold_dof() -> None:
         # Restore joints to the spawn pose with zero velocity. MuJoCo is unaffected by this flake.
-        if args.simulator == "isaacsim":
+        if args.simulator in ISAACLAB_NAMES:
             sim.dof_pos[_all_ids] = _spawn_dof_pos
             sim.dof_vel[_all_ids] = 0.0
             sim.forward_kinematics()
@@ -276,7 +283,7 @@ def main() -> int:
         # The mean of the twin centroids is the rendered principal point, wherever the panel sits.
         _, _, cx, cy = cam.pinhole_intrinsics()
         # MuJoCo renders the twins exactly; Isaac RTX centroids vary by up to ~0.3 px between runs.
-        tol = 0.4 if args.simulator == "isaacsim" else 0.1
+        tol = 0.4 if args.simulator in ISAACLAB_NAMES else 0.1
         rolled_all = sim.get_camera_data(_ROLLED_CAM, "rgb")
         for e in range(n):
             _, rc_a, cc_a, _, _ = _measure(_red_mask(img_all[e]))

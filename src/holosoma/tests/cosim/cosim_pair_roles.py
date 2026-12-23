@@ -2,7 +2,7 @@
 
 usage: cosim_pair_roles.py head --peer LAUNCH.yaml --output DIR [--frames N] [--num-envs N] [--loopback]
        cosim_pair_roles.py peer --endpoint ipc://... --output DIR [--num-envs N] [--loopback]
-       [--simulator {mjwarp,isaacsim}]
+       [--simulator {mjwarp,isaaclab2}]
 The head starts the peer from its launch file and closes it when done. ``--simulator`` selects the peer's
 backend; the head is always MJWarp.
 
@@ -24,6 +24,8 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+
+from holosoma.config_types.simulator import canonical_simulator_name
 
 _REPO = Path(__file__).resolve().parents[4]
 _TIMEOUT_S = 900
@@ -215,7 +217,7 @@ def main() -> None:
     parser.add_argument("--frames", type=int, default=40)
     parser.add_argument("--num-envs", type=int, default=2)
     parser.add_argument("--loopback", action="store_true")
-    parser.add_argument("--simulator", choices=["mjwarp", "isaacsim"], default="mjwarp")
+    parser.add_argument("--simulator", type=canonical_simulator_name, choices=["mjwarp", "isaaclab2"], default="mjwarp")
     args = parser.parse_args()
     if args.role == "peer":
         peer(args.endpoint, args.output, args.num_envs, args.loopback, args.simulator)

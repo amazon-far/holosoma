@@ -21,8 +21,12 @@ from __future__ import annotations
 
 import argparse
 import sys
+import tempfile
 import traceback
+from functools import partial
 from pathlib import Path
+
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
 
 # tests/simulators/ has an ``isaacsim/`` subpackage that would shadow the real IsaacSim
 # ``isaacsim`` package when run as a script; drop sys.path[0] (mirrors the other harnesses).
@@ -269,29 +273,121 @@ def _check_scene_body_discovery() -> None:
     print("OK: scene-body discovery (authored / collapse / promote) + asset-root resolution verified")
 
 
+def _check_scene_motion_defaults(tmp_path: Path, newton: bool) -> None:
+    """Preserve engine-specific motion classification for authored USD bodies."""
+    from types import SimpleNamespace
+    from typing import Any, cast
+    from unittest.mock import patch
+
+    from pxr import Usd, UsdGeom, UsdPhysics
+
+    from holosoma.config_types.scene import SceneFileConfig
+    from holosoma.simulator.isaacsim import object_spawner
+    from holosoma.simulator.isaacsim.backends.base import IsaacLabBackendAdapter
+
+    usd_path = tmp_path / f"scene_{newton}.usda"
+    stage = Usd.Stage.CreateNew(str(usd_path))
+    root = UsdGeom.Xform.Define(stage, "/Scene").GetPrim()
+    stage.SetDefaultPrim(root)
+    for name in ("dynamic", "kinematic", "disabled", "attached"):
+        prim = UsdGeom.Xform.Define(stage, f"/Scene/{name}").GetPrim()
+        body = UsdPhysics.RigidBodyAPI.Apply(prim)
+        body.CreateRigidBodyEnabledAttr(name != "disabled")
+        body.CreateKinematicEnabledAttr(name == "kinematic")
+        UsdPhysics.CollisionAPI.Apply(UsdGeom.Cube.Define(stage, f"/Scene/{name}/mesh").GetPrim())
+    fixed_link = UsdGeom.Xform.Define(stage, "/Scene/dynamic/FixedLink").GetPrim()
+    UsdPhysics.RigidBodyAPI.Apply(fixed_link).CreateRigidBodyEnabledAttr(False)
+    UsdGeom.Cube.Define(stage, "/Scene/dynamic/FixedLink/mesh")
+    payload_path = tmp_path / f"payload_{newton}.usda"
+    payload = Usd.Stage.CreateNew(str(payload_path))
+    owner = UsdGeom.Xform.Define(payload, "/Compound").GetPrim()
+    payload.SetDefaultPrim(owner)
+    UsdPhysics.RigidBodyAPI.Apply(owner)
+    disabled = UsdGeom.Xform.Define(payload, "/Compound/FixedLink").GetPrim()
+    UsdPhysics.RigidBodyAPI.Apply(disabled).CreateRigidBodyEnabledAttr(False)
+    UsdGeom.Cube.Define(payload, "/Compound/FixedLink/mesh")
+    payload.GetRootLayer().Save()
+    compound = UsdGeom.Xform.Define(stage, "/Scene/compound").GetPrim()
+    compound.GetPayloads().AddPayload(str(payload_path))
+    joint = UsdPhysics.FixedJoint.Define(stage, "/Scene/world_joint")
+    joint.GetBody1Rel().SetTargets(["/Scene/attached"])
+    stage.GetRootLayer().Save()
+    motion = {}
+
+    def record_motion(name: str, *_args: Any, **kwargs: Any) -> object:
+        motion[name] = (kwargs["fixed"], kwargs["kinematic"])
+        return object()
+
+    with patch.object(object_spawner, "build_rigid_object", record_motion):
+        object_spawner.expand_scene_file(
+            "room",
+            SceneFileConfig(usd_path=str(usd_path)),
+            ["usd"],
+            None,
+            backend=cast("IsaacLabBackendAdapter", SimpleNamespace(uses_newton=newton)),
+        )
+    expected = {
+        "room_dynamic": (False, False),
+        "room_compound": (False, False),
+        "room_kinematic": (not newton, newton),
+        "room_attached": (newton, False),
+    }
+    if newton:
+        expected["room_disabled"] = (True, False)
+    assert motion == expected
+
+
+def _check_lidar_owner_schemas() -> None:
+    """Resolve a disabled link through its owner without changing the USD stage."""
+    from pxr import Usd, UsdGeom, UsdPhysics
+
+    from holosoma.simulator.isaacsim.backends.ray_casters import _enabled_owner
+
+    stage = Usd.Stage.CreateInMemory()
+    body = UsdGeom.Xform.Define(stage, "/Body").GetPrim()
+    UsdPhysics.RigidBodyAPI.Apply(body)
+    disabled = UsdGeom.Xform.Define(stage, "/Body/FixedLink").GetPrim()
+    UsdPhysics.RigidBodyAPI.Apply(disabled).CreateRigidBodyEnabledAttr(False)
+    UsdGeom.Xformable(disabled).AddTranslateOp().Set((1.0, 2.0, 3.0))
+    mesh = UsdGeom.Cube.Define(stage, "/Body/FixedLink/Mesh").GetPrim()
+    before = stage.GetRootLayer().ExportToString()
+    assert _enabled_owner(mesh) == body
+    assert _enabled_owner(body) == body
+    assert stage.GetRootLayer().ExportToString() == before
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="IsaacSim spawn-cfg assertion harness.")
+    parser.add_argument("--simulator", type=canonical_simulator_name, choices=ISAACLAB_NAMES, default="isaaclab2")
     parser.add_argument("--result-file", default=None, help="write 'OK' here after all checks pass")
     args = parser.parse_args()
 
     # Boot a minimal headless IsaacSim app so isaaclab.sim (carb) is importable.
-    from isaaclab.app import AppLauncher
+    from holosoma.simulator.isaacsim.backends import get_backend
 
-    app_launcher = AppLauncher(headless=True)
-    simulation_app = app_launcher.app
+    backend = get_backend("isaaclab3" if args.simulator == "isaaclab3" else "isaaclab2")
+    simulation_app = backend.launch_app({"headless": True})
 
     try:
         import isaaclab.sim as sim_utils
 
         from holosoma.simulator.isaacsim.object_spawner import select_spawn_cfg
 
-        _check_format_symmetry(select_spawn_cfg, sim_utils)
-        _check_friction_symmetry(select_spawn_cfg)
+        explicit_spawn_cfg = partial(select_spawn_cfg, backend=backend)
+        _check_format_symmetry(explicit_spawn_cfg, sim_utils)
+        _check_friction_symmetry(explicit_spawn_cfg)
         _check_scene_body_discovery()
+        with tempfile.TemporaryDirectory(prefix="holosoma_scene_motion_") as directory:
+            for newton in (False, True):
+                _check_scene_motion_defaults(Path(directory), newton)
+        _check_lidar_owner_schemas()
         _check_robot_link_physics_cfg()
     except BaseException:
         print("SPAWNER CFG ASSERT FAILED:\n" + traceback.format_exc(), flush=True)
-        simulation_app.close()
+        if backend.is_isaaclab3:
+            simulation_app.close(exit_code=1)
+        else:
+            simulation_app.close()
         return 1
 
     print("SPAWNER CFG OK: all spawn-cfg invariants verified", flush=True)

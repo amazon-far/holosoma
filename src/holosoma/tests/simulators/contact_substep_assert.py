@@ -32,7 +32,7 @@ Usage:
   python contact_substep_assert.py --simulator mujoco                 # ClassicBackend, 1 env, cpu
   python contact_substep_assert.py --simulator mujoco --disable-history
   python contact_substep_assert.py --simulator mjwarp   --num-envs 4  # WarpBackend, cuda
-  python contact_substep_assert.py --simulator isaacsim --num-envs 4  # IsaacSim, cuda
+  python contact_substep_assert.py --simulator isaaclab2 --num-envs 4  # IsaacSim, cuda
 """
 
 from __future__ import annotations
@@ -41,12 +41,14 @@ import argparse
 import dataclasses
 import pathlib
 import sys
+from typing import Literal
 
 # tests/simulators/ has an isaacsim/ subpackage that would shadow the real IsaacSim package if it
 # lands on sys.path[0] when run as a script — drop it (mirrors static_move_assert.py).
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
 from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit, step
 
 SETTLE_CONTROL_STEPS = 60
@@ -54,7 +56,14 @@ ROBOT = "g1-29dof"
 TERRAIN = "terrain_locomotion_plane"
 
 
-def _build(simulator: str, num_envs: int, device: str | None = None, *, disable_history: bool = False):
+def _build(
+    simulator: str,
+    num_envs: int,
+    device: str | None = None,
+    *,
+    disable_history: bool = False,
+    contact_force_mode: Literal["normal", "total"] = "normal",
+):
     """Build and prepare a sim with the robot dropped on flat ground (classic MuJoCo on CPU by default)."""
     import torch
 
@@ -66,6 +75,18 @@ def _build(simulator: str, num_envs: int, device: str | None = None, *, disable_
         config,
         device=device or ("cpu" if simulator == "mujoco" else "cuda:0"),
         training=dataclasses.replace(config.training, num_envs=num_envs, headless=True),
+        simulator=dataclasses.replace(
+            config.simulator,
+            config=dataclasses.replace(
+                config.simulator.config,
+                sim=dataclasses.replace(
+                    config.simulator.config.sim,
+                    isaaclab3=dataclasses.replace(
+                        config.simulator.config.sim.isaaclab3, contact_force_mode=contact_force_mode
+                    ),
+                ),
+            ),
+        ),
     )
 
     sim, device, _ = launch_simulator(config, device=config.device)
@@ -208,7 +229,9 @@ def _check_disabled(sim) -> tuple[list[str], list[str]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
     parser.add_argument("--num-envs", type=int, default=1)
     parser.add_argument("--disable-history", action="store_true")
     parser.add_argument("--result-file", default=None)

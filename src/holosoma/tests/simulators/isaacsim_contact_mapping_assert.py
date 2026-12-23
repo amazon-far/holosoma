@@ -38,7 +38,7 @@ def _build() -> Any:
         ),
         "unfiltered_slow": ContactSensorConfig(sources=[helper], update_decimation=2),
     }
-    config = build_run_sim_config("isaacsim", "empty", "test-arm-fixed", "terrain_locomotion_plane", sensors=sensors)
+    config = build_run_sim_config("isaaclab2", "empty", "test-arm-fixed", "terrain_locomotion_plane", sensors=sensors)
     box = ObjectConfig(
         urdf_file="holosoma/data/scene_objects/boxes/small_box.urdf",
         usd_file="holosoma/data/scene_objects/boxes/small_box.usda",

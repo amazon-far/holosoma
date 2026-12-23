@@ -24,6 +24,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from holosoma.config_types.scene import ObjectConfig, PhysicsConfig  # noqa: E402
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name  # noqa: E402
 from holosoma.hooks import Phase  # noqa: E402
 from tests.simulators import _camera_presets, _lidar_presets  # noqa: E402, F401
 from tests.simulators._sim_harness import (  # noqa: E402
@@ -55,15 +56,15 @@ def _check_exact_downward_return(sim, name: str, expected_ranges) -> list[str]:
 def _check_native_target_contract(sim) -> list[str]:
     """Supplement the return oracles with exact public-config target selection checks."""
     failures = []
-    visual_path = "/World/envs/env_.*/visual_collision_target/Visuals/visible"
-    proxy_path = "/World/envs/env_.*/visual_collision_target/Collisions/proxy"
+    visual_path = f"{sim.backend.env_regex_ns}/visual_collision_target/Visuals/visible"
+    proxy_path = f"{sim.backend.env_regex_ns}/visual_collision_target/Collisions/proxy"
 
     default_targets = {target.prim_expr for target in sim.scene.sensors["visual_target"].cfg.mesh_prim_paths}
     if visual_path not in default_targets:
         failures.append("visual_target: default discovery omitted the visible scene-object surface")
     if proxy_path in default_targets:
         failures.append("visual_target: default discovery included the collision-only proxy")
-    if not any(path.startswith("/World/envs/env_.*/Robot/") for path in default_targets):
+    if not any(path.startswith(f"{sim.backend.env_regex_ns}/Robot/") for path in default_targets):
         failures.append("visual_target: default discovery omitted robot visual geometry")
     if not any(path == "/World/ground" or path.startswith("/World/ground/") for path in default_targets):
         failures.append("visual_target: default discovery omitted ground visual geometry")
@@ -71,7 +72,8 @@ def _check_native_target_contract(sim) -> list[str]:
     explicit_targets = {
         target.prim_expr for target in sim.scene.sensors["explicit_collision_target"].cfg.mesh_prim_paths
     }
-    if explicit_targets != {proxy_path}:
+    # Explicit caller-authored expressions retain their original spelling.
+    if explicit_targets != {"/World/envs/env_.*/visual_collision_target/Collisions/proxy"}:
         failures.append(
             f"explicit_collision_target: caller-provided mesh path was changed (actual={sorted(explicit_targets)})"
         )
@@ -80,6 +82,7 @@ def _check_native_target_contract(sim) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--simulator", type=canonical_simulator_name, choices=ISAACLAB_NAMES, default="isaaclab2")
     parser.add_argument("--num-envs", type=int, default=3)
     parser.add_argument("--result-file", default=None)
     args = parser.parse_args()
@@ -99,7 +102,7 @@ def main() -> int:
         "robot_visual": _lidar_presets.isaacsim_robot_visual_lidar,
     }
     config = build_run_sim_config(
-        "isaacsim",
+        args.simulator,
         "camera-target",
         "g1-29dof",
         "terrain_locomotion_plane",
@@ -200,10 +203,10 @@ def main() -> int:
             result.write("OK" if not failures else "FAIL\n" + "\n".join(failures))
     if failures:
         for failure in failures:
-            print(f"[isaacsim] FAIL: {failure}")
+            print(f"[{args.simulator}] FAIL: {failure}")
         return 1
     print(
-        "[isaacsim] PASS: default discovery returns visual robot/scene/ground surfaces, "
+        f"[{args.simulator}] PASS: default discovery returns visual robot/scene/ground surfaces, "
         "excludes the collision-only proxy, and preserves explicit targets"
     )
     return 0

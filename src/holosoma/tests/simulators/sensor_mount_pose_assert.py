@@ -13,6 +13,7 @@ from pathlib import Path
 if sys.path and sys.path[0].endswith("simulators"):
     sys.path.pop(0)
 
+from holosoma.config_types.simulator import canonical_simulator_name
 from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit, step
 
 
@@ -95,7 +96,9 @@ def _check(sim, offsets, label: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", "isaaclab2"]
+    )
     parser.add_argument("--num-envs", type=int, default=1)
     parser.add_argument("--result-file", required=True)
     args = parser.parse_args()

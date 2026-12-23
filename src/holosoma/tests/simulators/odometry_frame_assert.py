@@ -27,6 +27,7 @@ if sys.path and sys.path[0].endswith("tests/simulators"):
 import numpy as np
 
 from holosoma.config_types.plugin import ROS2OdometryPluginConfig
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
 from holosoma.simulator.shared.ros2_plugins import ROS2OdometryPlugin
 from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit
 
@@ -168,7 +169,9 @@ def _norm(vector: np.ndarray) -> float:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Cross-backend arbitrary-frame odometry regression.")
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
     parser.add_argument("--result-file", type=Path)
     args = parser.parse_args()
 

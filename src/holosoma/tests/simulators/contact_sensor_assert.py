@@ -15,8 +15,13 @@ PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name  # noqa: E402
 from holosoma.hooks import Phase  # noqa: E402
-from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit  # noqa: E402
+from tests.simulators._sim_harness import (  # noqa: E402
+    build_run_sim_config,
+    launch_simulator,
+    run_and_hard_exit,
+)
 
 
 def _build(backend: str, num_envs: int, device: str | None = None, *, configured_contacts: bool = True):
@@ -248,7 +253,9 @@ def _assert_legacy_only(sim):
 
     assert sim.sensor_manager.contact_names == []
     assert sim.get_sensor_names() == []
-    _settle_boxes(sim)
+    # Let the robot reach the ground before checking its per-substep contact forces.
+    for _ in range(220):
+        _control_step(sim)
     sim.hooks.emit(Phase.FRAME_BEGIN)
     for index in range(sim.simulator_config.sim.control_decimation_steps):
         sim.simulate_at_each_physics_step()
@@ -299,7 +306,9 @@ def _assert_isaac_setup_errors(sim):
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--simulator", choices=["mujoco", "mjwarp", "isaacsim"], required=True)
+    parser.add_argument(
+        "--simulator", type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES], required=True
+    )
     parser.add_argument("--num-envs", type=int, default=1)
     parser.add_argument("--device")
     parser.add_argument("--legacy-only", action="store_true")
@@ -311,7 +320,7 @@ def main() -> int:
             _assert_legacy_only(sim)
         else:
             _assert_contract(sim)
-        if args.simulator == "isaacsim" and not args.legacy_only:
+        if args.simulator in ISAACLAB_NAMES and not args.legacy_only:
             _assert_isaac_setup_errors(sim)
         args.result_file.write_text("OK\n")
         print(f"Contact sensor contracts passed: {args.simulator}, {args.num_envs} environments.")

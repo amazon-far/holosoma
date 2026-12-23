@@ -4,7 +4,7 @@ Holosoma (Greek: "whole-body") is a comprehensive humanoid robotics framework fo
 
 ## Features
 
-- **Multi-simulator support**: IsaacSim, MuJoCo Warp (MJWarp), and MuJoCo (inference only)
+- **Multi-simulator support**: Isaac Lab 2 and 3, MuJoCo Warp (MJWarp), and MuJoCo (inference only)
 - **Multiple RL algorithms**: PPO and FastSAC
 - **Robot support**: Unitree G1 and Booster T1 humanoids
 - **Task types**: Locomotion (velocity tracking) and whole-body tracking
@@ -23,7 +23,8 @@ src/
 
 ## Documentation
 
-- **[Training Guide](src/holosoma/README.md)** - Train locomotion and whole-body tracking policies in IsaacSim/MJWarp
+- **[Training Guide](src/holosoma/README.md)** - Train locomotion and whole-body tracking policies in Isaac Lab or MJWarp
+- **[Isaac Lab backends](docs/isaaclab-backends.md)** - Choose `isaaclab2` (Sim 5.1 / Lab 2.3) or the beta `isaaclab3` integration (Sim 6.3 / Lab 3.1)
 - **[Inference & Deployment Guide](src/holosoma_inference/README.md)** - Deploy policies to real robots or evaluate in MuJoCo simulation
 - **[Retargeting Guide](src/holosoma_retargeting/holosoma_retargeting/README.md)** - Convert human motion capture data to robot motions
 - **[Robot SDK Bridges](src/holosoma/holosoma/bridge/README.md)** - Choose a bridge and tune sim-to-sim transport performance
@@ -36,9 +37,12 @@ src/
 Choose the appropriate setup script based on your use case:
 
 ```bash
-# For IsaacSim training
+# For Isaac Sim 5.1 / Isaac Lab 2.3 training
 # Requires Ubuntu 22.04 or later due to IsaacSim dependencies
-bash scripts/setup_isaacsim.sh
+bash scripts/setup_isaaclab2.sh
+
+# For training with the beta Isaac Lab 3.1 integration (Isaac Sim 6.3, Python 3.12)
+bash scripts/setup_isaaclab3.sh
 
 # For MJWarp training and MuJoCo simulation (inference) — conda
 bash scripts/setup_mujoco.sh
@@ -70,13 +74,13 @@ Docker images and CI use the default MuJoCo 4.1 installation.
 
 ### Training
 
-Train a G1 robot with FastSAC on IsaacSim:
+Train a G1 robot with FastSAC on Isaac Lab 2:
 
 ```bash
-source scripts/source_isaacsim_setup.sh
+source scripts/source_isaaclab2_setup.sh
 python src/holosoma/holosoma/train_agent.py \
     exp:g1-29dof-fast-sac \
-    simulator:isaacsim \
+    simulator:isaaclab2 \
     logger:wandb \
     --training.seed 1
 ```

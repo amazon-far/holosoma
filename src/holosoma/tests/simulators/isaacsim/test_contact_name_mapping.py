@@ -13,7 +13,9 @@ if not torch.cuda.is_available():
 from tests.simulators._run_harness import run_harness  # noqa: E402
 
 
-def test_fixed_base_contact_names_and_canonical_order(tmp_path: Path) -> None:
+def test_fixed_base_contact_names_and_canonical_order(tmp_path: Path, isaaclab_backend: str) -> None:
+    if isaaclab_backend == "isaaclab3":
+        pytest.skip("Managed contact sensors currently require isaaclab2 or MuJoCo")
     result = tmp_path / "result.txt"
     run_harness(
         Path(__file__).resolve().parents[1] / "isaacsim_contact_mapping_assert.py",

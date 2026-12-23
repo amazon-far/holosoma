@@ -80,7 +80,7 @@ TREND_WORSE = "🔴"
 TREND_FLAT = "⚪"
 
 # Supported simulator tags emitted by nightly.simulator_tag. Warp uses mjwarp rather than its mujoco config name.
-KNOWN_SIMULATORS = {"isaacsim", "mujoco", "mjwarp"}
+KNOWN_SIMULATORS = {"isaaclab2", "isaaclab3", "isaacsim", "mujoco", "mjwarp"}
 # GPU count for a multi-GPU nightly run; used only as a fallback for legacy runs
 # tagged with "multigpu" but no explicit "gpus-N" tag. Keep in sync with nightly.py.
 MULTIGPU_NUM_GPUS = 4
@@ -151,7 +151,7 @@ def _simulator_from_tags(run_tags: list[str]) -> str:
     """Derives the simulator name from a run's wandb tags, else "unknown-sim"."""
     for tag in run_tags:
         if tag in KNOWN_SIMULATORS:
-            return tag
+            return "isaaclab2" if tag == "isaacsim" else tag
     return "unknown-sim"
 
 
@@ -507,7 +507,7 @@ def _format_trend_block(cell: str) -> str | None:
             return None
 
         # The heading is the only place the block names its cell, so it stays even unlinked.
-        heading = f"{TREND_VIEW_LABEL} - {cell}"
+        heading = f"{TREND_VIEW_LABEL} - {cell.replace(' | isaacsim | ', ' | isaaclab2 | ')}"
         link = _trend_view_url(cell) or project_url
         return "\n".join([f"📈 [{heading}]({link})" if link else f"📈 {heading}", *figures])
     except Exception as e:

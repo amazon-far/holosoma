@@ -64,7 +64,7 @@ def test_cli_rejects_removed_isaacsim_camera_depth_clipping_field(capsys: pytest
         parse_config(
             RunSimConfig,
             args=[
-                "simulator:isaacsim",
+                "simulator:isaaclab2",
                 "sensor.depth:g1-head",
                 "sensor.depth.isaacsim:isaac-sim-camera-config",
                 "--sensor.depth.isaacsim.depth-clipping-behavior=max",
@@ -76,7 +76,11 @@ def test_cli_rejects_removed_isaacsim_camera_depth_clipping_field(capsys: pytest
 def test_cli_switches_the_raycast_preset_to_rtx_with_one_override() -> None:
     config = parse_config(
         RunSimConfig,
-        args=["simulator:isaacsim", "sensor.depth:g1-head-d435i-raycast-depth", "--sensor.depth.isaacsim.renderer=rtx"],
+        args=[
+            "simulator:isaaclab2",
+            "sensor.depth:g1-head-d435i-raycast-depth",
+            "--sensor.depth.isaacsim.renderer=rtx",
+        ],
     )
     camera = config.sensor["depth"]
     assert isinstance(camera, CameraSensorConfig)

@@ -15,14 +15,14 @@ The module docstrings in `holosoma.cosim` document the protocol (`bridge`), shar
 
 ## Render cameras in another Holosoma simulator
 
-Simulate in one backend and render cameras in another, for example MJWarp physics with Isaac Sim images.
+Simulate in one backend and render cameras in another, for example MJWarp physics with Isaac Lab 2 rendering.
 Start the renderer with the scene's `run_sim` arguments, then the head with the `cosim-render` plugin. A
 head camera whose `remote` names the plugin's slot takes its images from the renderer, which configures
 the same camera as an ordinary one:
 
 ```bash
 python -m holosoma.cosim.render --endpoint ipc:///tmp/$USER/cosim.sock \
-  simulator:isaacsim robot:g1-29dof terrain:terrain-locomotion-mix --training.num-envs 4 \
+  simulator:isaaclab2 robot:g1-29dof terrain:terrain-locomotion-mix --training.num-envs 4 \
   sensor.overview:overview
 
 python -m holosoma.run_sim \
@@ -31,21 +31,20 @@ python -m holosoma.run_sim \
   plugin.cosim:cosim-render --plugin.cosim.endpoint ipc:///tmp/$USER/cosim.sock
 ```
 
-`bash demo_scripts/demo_cosim_render.sh [isaacsim|mjwarp]` runs a runnable version, with the head starting the
-renderer from a launch file as below, and writes the remote camera's frames to `logs/cosim_demo/frames`; its
-launch files are in `demo_scripts/cosim/`.
+Run `bash demo_scripts/demo_cosim_render.sh [isaaclab2|mjwarp]` to try the demo. The head starts the
+renderer from a file in `demo_scripts/cosim/` and writes the remote frames to `logs/cosim_demo/frames`.
 
-Or let the head start the renderer: put its command line in a launch file and name the file as the plugin's
-`peer`. The command is any shell command line, here sourcing the Isaac Sim environment first; `{endpoint}` is
-replaced by an endpoint the head picks. The head starts it before connecting, fails as soon as it exits early,
-and waits for it to exit when the head closes:
+To let the head start the renderer, put the shell command in a launch file. Set the plugin's `peer` to that file.
+The example activates the Isaac Lab 2 environment first. The head replaces `{endpoint}` with an address that it picks.
+The head starts the renderer before it connects and reports an error if the renderer exits early.
+When the head closes, it waits for the renderer to exit.
 
 ```yaml
 # renderer.yaml
 command: >-
-  source scripts/source_isaacsim_setup.sh &&
+  source scripts/source_isaaclab2_setup.sh &&
   python -m holosoma.cosim.render --endpoint {endpoint}
-  simulator:isaacsim robot:g1-29dof terrain:terrain-locomotion-mix --training.num-envs 4
+  simulator:isaaclab2 robot:g1-29dof terrain:terrain-locomotion-mix --training.num-envs 4
   sensor.overview:overview > renderer.log 2>&1
 ```
 

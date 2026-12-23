@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from contextlib import nullcontext
 from dataclasses import fields, replace
 from inspect import signature
 from types import SimpleNamespace
@@ -26,14 +27,14 @@ from holosoma.config_values.robot import g1_29dof  # noqa: E402
 from holosoma.config_values.simulator import mjwarp  # noqa: E402
 from holosoma.config_values.simulator import mujoco as preset  # noqa: E402
 from holosoma.hooks import Phase  # noqa: E402
-from holosoma.simulator.mujoco.backends.native_config import (  # noqa: E402
+from holosoma.simulator.mujoco.scene_manager import MujocoSceneManager  # noqa: E402
+from holosoma.simulator.shared.mujoco_options import effective_options  # noqa: E402
+from holosoma.simulator.shared.mujoco_warp_options import (  # noqa: E402
     allocation_kwargs,
     apply_warp_model,
     validate_warp_options,
     warp_option_overrides,
 )
-from holosoma.simulator.mujoco.native_config import effective_options  # noqa: E402
-from holosoma.simulator.mujoco.scene_manager import MujocoSceneManager  # noqa: E402
 from holosoma.utils.config_registry import parse_config  # noqa: E402
 from holosoma.utils.eval_utils import CheckpointConfig, load_saved_experiment_config  # noqa: E402
 from tests.simulators.mujoco._build import build_classic_sim, build_warp_sim  # noqa: E402
@@ -588,13 +589,16 @@ def test_warp_allocation_uses_real_api_and_preserves_default_units():
         naconmax=11,
         extras={"nccdmax": 2, "naccdmax": 4, "njmax_nnz": 120, "nvmax": 3},
     )
-    with wp.ScopedDevice("cpu"):
+    has_nvmax = any(field.name == "nvmax" for field in fields(mjw.Data))
+    nvmax_context = nullcontext() if has_nvmax else pytest.warns(DeprecationWarning, match="nvmax is deprecated")
+    with wp.ScopedDevice("cpu"), nvmax_context:
         data = mjw.make_data(model, **allocation_kwargs(model, cfg, 3))
     assert data.contact.geom.shape == (11,)
     assert data.njmax == 40
     assert data.qpos.shape[0] == 3
     assert data.naccdmax == 4
-    assert data.nvmax == 3
+    if has_nvmax:
+        assert data.nvmax == 3
     assert data.efc.J.shape == (3, 1, 120)
     with wp.ScopedDevice("cpu"):
         zero_ccd = mjw.make_data(model, **allocation_kwargs(model, MujocoWarpConfig(extras={"nccdmax": 0}), 3))
@@ -807,20 +811,6 @@ def test_warp_contact_extra_changes_real_kernel_trajectories(device, integrator)
             r"simulator\.config\.sim\.mujoco\.warp\.extras\.contact_sensor_maxmatch.*nonnegative",
             XML,
         ),
-        pytest.param(
-            MujocoConfig(fricmix="min"),
-            ValueError,
-            r"sim\.mujoco\.fricmix: not implemented by MJWarp",
-            XML,
-            marks=pytest.mark.skipif(not hasattr(mujoco.MjOption, "fricmix"), reason="Requires MuJoCo 4.1 mixing"),
-        ),
-        pytest.param(
-            MujocoConfig(),
-            ValueError,
-            "MJCF <option> attribute 'solmix': not implemented by MJWarp",
-            XML.replace("<option ", '<option solmix="series" '),
-            marks=pytest.mark.skipif(not hasattr(mujoco.MjOption, "solmix"), reason="Requires MuJoCo 4.1 mixing"),
-        ),
     ],
 )
 def test_warp_unsupported_combinations_are_rejected_by_native_conversion(native, error, reason, xml):
@@ -835,6 +825,36 @@ def test_warp_unsupported_combinations_are_rejected_by_native_conversion(native,
 
     with wp.ScopedDevice("cpu"), pytest.raises(error, match=reason):
         convert()
+
+
+@pytest.mark.skipif(not hasattr(mujoco.MjOption, "fricmix"), reason="Requires MuJoCo 4.1 mixing")
+@pytest.mark.parametrize(
+    ("name", "native", "xml", "error"),
+    [
+        ("fricmix", MujocoConfig(fricmix="min"), XML, r"sim\.mujoco\.fricmix"),
+        (
+            "solmix",
+            MujocoConfig(),
+            XML.replace("<option ", '<option solmix="series" '),
+            "MJCF <option> attribute 'solmix'",
+        ),
+    ],
+)
+def test_warp_mixing_rules_follow_the_installed_native_api(name, native, xml, error):
+    mjw = pytest.importorskip("mujoco_warp")
+    wp = pytest.importorskip("warp")
+    model = compiled(native, backend=mjwarp, xml=xml)
+    overrides = effective_options(warp_backend_config(native).simulator)
+    if not any(field.name == name for field in fields(mjw.Option)):
+        with pytest.raises(ValueError, match=f"{error}: not implemented by MJWarp"):
+            validate_warp_options(model, overrides)
+        return
+    validate_warp_options(model, overrides)
+    value = getattr(model.opt, name)
+    assert value != getattr(mujoco.MjOption(), name)
+    with wp.ScopedDevice("cpu"):
+        uploaded = mjw.put_model(model)
+    assert getattr(uploaded.opt, name) == int(value)
 
 
 @pytest.mark.mujoco_warp

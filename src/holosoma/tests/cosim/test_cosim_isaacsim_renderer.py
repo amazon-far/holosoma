@@ -19,7 +19,7 @@ from tests.cosim.cosim_pair_roles import run_pair  # noqa: E402
 
 
 def test_isaacsim_renderer_fills_the_head_remote_camera() -> None:
-    sent, rendered = run_pair(2, "--loopback", renderer="isaacsim")
+    sent, rendered = run_pair(2, "--loopback", renderer="isaaclab2")
 
     assert rendered["frames"] > 1 and rendered["linked"]
     starts = sum(phase == "episode_start" for phase, _ in rendered["episodes"])

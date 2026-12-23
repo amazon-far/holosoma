@@ -227,7 +227,8 @@ class IsaacSimCameraConfig:
     loaded scene geometry selected by :attr:`mesh_prim_paths` at its current poses: depth only,
     pinhole only, mounted on a link in the robot config's ``body_names``, no RTX render pass, and
     with ``sim.num_rerenders_on_reset`` above 0 only the reset or teleported envs are re-cast.
-    Other backends ignore it and render the camera natively. Defaults to ``"rtx"``."""
+    Isaac Lab 3 rejects this option. Other simulators ignore it and render the camera natively.
+    Defaults to ``"rtx"``."""
 
     mesh_prim_paths: list[str] | None = None
     """For ``renderer="raycast"``: USD prim paths or expressions to ray cast against, with the same

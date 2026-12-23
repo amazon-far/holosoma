@@ -12,14 +12,10 @@ if not torch.cuda.is_available():
 
 pytest.importorskip("isaaclab")
 
-from tests.simulators._run_harness import run_harness  # noqa: E402
 
-
-def test_canonical_names_and_order_reach_physics():
-    run_harness(
+def test_canonical_names_and_order_reach_physics(run_isaacsim_harness):
+    run_isaacsim_harness(
         Path(__file__).resolve().parents[1] / "robot_name_mapping_assert.py",
-        "--simulator",
-        "isaacsim",
         label="isaacsim/canonical robot names",
         timeout=900,
     )

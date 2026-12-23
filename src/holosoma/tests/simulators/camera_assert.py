@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, cast
 if sys.path and sys.path[0].endswith("simulators"):
     sys.path.pop(0)
 
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
 from tests.simulators._sim_harness import (
     build_run_sim_config,
     launch_simulator,
@@ -70,7 +71,9 @@ def _check_not_blank(img, label: str) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
     parser.add_argument("--scene", default="camera-target", help="scene preset (front-facing bright object)")
     parser.add_argument("--sensors", default="front-cam", help="sensors preset (one robot-base camera)")
     parser.add_argument("--robot", default="g1-29dof")

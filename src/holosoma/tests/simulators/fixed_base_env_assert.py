@@ -16,6 +16,7 @@ from typing import Any
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
 from holosoma.simulator.shared.root_states import root_pose_changed
 from holosoma.utils.common import seeding
 from holosoma.utils.helpers import get_class
@@ -156,7 +157,9 @@ def _run_checks(env: Any, config: Any, device: str, log_dir: Path) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Cross-backend fixed-base robot env/PPO assertion harness.")
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
     parser.add_argument("--num-envs", type=int, default=1)
     parser.add_argument("--result-file", default=None, help="write 'OK' here after PASS (teardown-robust)")
     args = parser.parse_args()

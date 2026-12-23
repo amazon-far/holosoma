@@ -15,6 +15,7 @@ PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from holosoma.config_types.simulator import canonical_simulator_name  # noqa: E402
 from holosoma.hooks import Phase  # noqa: E402
 from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit  # noqa: E402
 
@@ -424,7 +425,9 @@ def _assert_trace(trace: dict[str, Any]) -> list[dict[str, float]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--simulator", choices=["mujoco", "mjwarp", "isaacsim"], required=True)
+    parser.add_argument(
+        "--simulator", type=canonical_simulator_name, choices=["mujoco", "mjwarp", "isaaclab2"], required=True
+    )
     parser.add_argument("--num-envs", type=int, default=1)
     parser.add_argument("--device")
     parser.add_argument("--result-file", type=Path, required=True)

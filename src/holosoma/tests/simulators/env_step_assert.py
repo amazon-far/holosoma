@@ -22,6 +22,7 @@ from pathlib import Path
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
+from holosoma.config_types.simulator import canonical_simulator_name
 from holosoma.config_values import experiment
 from holosoma.config_values.simulator import SIMULATOR_REGISTRY
 from holosoma.managers.curriculum import CurriculumManager
@@ -56,7 +57,12 @@ def _check_step(failures: list[str], step: int, obs_dict, rewards, dones, infos)
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Environment batch-shape and episode-bookkeeping regression.")
-    parser.add_argument("--simulator", required=True, choices=sorted(SIMULATOR_REGISTRY))
+    parser.add_argument(
+        "--simulator",
+        required=True,
+        type=canonical_simulator_name,
+        choices=sorted({canonical_simulator_name(name) for name in SIMULATOR_REGISTRY}),
+    )
     parser.add_argument("--result-file", type=Path)
     args = parser.parse_args()
 

@@ -19,7 +19,6 @@ from typing import Any
 from loguru import logger
 
 from holosoma.config_types.env import EnvConfig
-from holosoma.config_types.sensor import CameraSensorConfig, is_isaacsim_raycast_camera
 from holosoma.utils.simulator_config import SimulatorType, get_simulator_type, set_simulator_type
 
 
@@ -82,26 +81,6 @@ def setup_simulator_imports(config: EnvConfig) -> None:
     # IsaacSim imports handled in setup_isaaclab_launcher
 
 
-def _ensure_render_pipeline_active() -> None:
-    """Force IsaacLab's offscreen render pipeline on when cameras are enabled.
-
-    ``AppLauncher`` only sets ``/isaaclab/render/offscreen`` when ``enable_cameras AND headless``.
-    ``SimulationContext`` reads that flag at construction and, with no GUI and no offscreen render,
-    latches ``render_mode = NO_GUI_OR_RENDERING`` — a terminal state in which ``sim.render()`` is a
-    no-op, so camera sensors never receive a new frame. A non-headless run with cameras (the
-    ``RunSimConfig`` default) lands exactly there: cameras are enabled but nothing renders.
-
-    Setting the flag after the app exists but before ``SimulationContext`` is built puts the run in
-    ``PARTIAL_RENDERING`` instead, which is what the camera path needs. A real GUI run is unaffected:
-    ``_has_gui`` already selects ``FULL_RENDERING``.
-    """
-    import carb
-
-    settings = carb.settings.get_settings()
-    if not settings.get("/isaaclab/render/offscreen"):
-        settings.set_bool("/isaaclab/render/offscreen", True)
-
-
 def setup_isaaclab_launcher(config: EnvConfig, device: str) -> Any | None:
     """Handle IsaacSim-specific launcher setup.
 
@@ -117,14 +96,15 @@ def setup_isaaclab_launcher(config: EnvConfig, device: str) -> Any | None:
     Any | None
         IsaacSim simulation app instance, or None for other simulators.
     """
-    from isaaclab.app import AppLauncher
+    from holosoma.simulator.isaacsim.backends import get_backend_for_config
 
+    backend = get_backend_for_config(config)
     parser = argparse.ArgumentParser(description="Run simulation with IsaacSim.")
     parser.add_argument("--num_envs", type=int, default=1, help="Number of environments to simulate.")
     parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
     parser.add_argument("--env_spacing", type=int, default=20, help="Distance between environments in simulator.")
     parser.add_argument("--output_dir", type=str, default="logs", help="Directory to store the output.")
-    AppLauncher.add_app_launcher_args(parser)
+    backend.add_launcher_args(parser)
 
     # Parse known arguments to get argparse params
     args_cli, unknown_args = parser.parse_known_args()
@@ -139,15 +119,7 @@ def setup_isaaclab_launcher(config: EnvConfig, device: str) -> Any | None:
     if int(os.environ.get("WORLD_SIZE", "1")) > 1:
         args_cli.distributed = True
 
-    # LiDAR and ray-cast camera queries do not need RTX; only video and RTX cameras enable the renderer.
-    video_enabled = config.logger.video.enabled or config.logger.headless_recording
-    cameras_enabled = any(
-        isinstance(sensor, CameraSensorConfig) and not is_isaacsim_raycast_camera(sensor)
-        for sensor in config.sensors.values()
-    )
-    needs_rendering = video_enabled or cameras_enabled
-    if needs_rendering:
-        args_cli.enable_cameras = True
+    backend.configure_launcher_args(args_cli)
 
     isaacsim_config = config.simulator.config.isaacsim
     for name, value in isaacsim_config.app_launcher_args().items():
@@ -155,11 +127,10 @@ def setup_isaaclab_launcher(config: EnvConfig, device: str) -> Any | None:
 
     simulation_app: Any = None
     try:
-        app_launcher = AppLauncher(args_cli)
-        simulation_app = app_launcher.app
+        simulation_app = backend.launch_app(args_cli, sim_config=config.simulator.config.sim)
 
-        if needs_rendering:
-            _ensure_render_pipeline_active()
+        if backend.needs_camera_rendering:
+            backend.enable_offscreen_rendering()
 
         logger.info(f"IsaacSim args_cli: {args_cli}")
         logger.info(f"IsaacSim unknown_args: {unknown_args}")
@@ -297,63 +268,11 @@ def close_simulation_app(simulation_app: Any) -> None:
 
 
 def _close_simulation_app(simulation_app: Any, failure: BaseException | None) -> None:
-    """Shut down the provider after its owner has reported any active failure."""
+    """Close the selected runtime after reporting any active failure."""
     if simulation_app is not None and get_simulator_type() == SimulatorType.ISAACSIM:
-        # Kit can terminate the process inside close(), before Python reaches the
-        # caller's exception handler. Set its exit status before closing the app.
-        return_code = _simulation_exit_code(failure)
-        if return_code:
-            try:
-                simulation_app.app.post_uncancellable_quit(return_code)
-            except Exception as exc:
-                with suppress(Exception):
-                    logger.warning("Could not set Isaac Sim exit status to {}: {}", return_code, exc)
+        from holosoma.simulator.isaacsim.backends import close_app
 
-        with suppress(Exception):
-            logger.info("Shutting down simulation app...")
-        try:
-            # Work-around for IsaacLab hanging headless.
-            # Patch the close_stage method to avoid hanging
-            import omni.usd
-
-            context = omni.usd.get_context()
-            context_class = context.__class__
-
-            # Replace with a no-op version
-            def noop_close_stage(self: Any, *args: Any, **kwargs: Any) -> bool:
-                with suppress(Exception):
-                    logger.debug("Skipping close_stage() to avoid hanging")
-                return True
-
-            # Apply the patch
-            context_class.close_stage = noop_close_stage
-            with suppress(Exception):
-                logger.debug("Successfully patched close_stage method")
-        except Exception as e:
-            with suppress(Exception):
-                logger.warning(f"Could not patch close_stage method: {e}")
-
-        try:
-            # Work-around for IsaacLab SimulationContext._app_control_on_stop_handle_fn
-            # hanging in an infinite render() loop on shutdown. When simulation_app.close()
-            # triggers a timeline STOP event, the callback spins waiting for the timeline to
-            # start playing again — which never happens. Disabling the callback prevents this.
-            from isaaclab.sim import SimulationContext
-
-            sim_context = SimulationContext.instance()
-            if sim_context is not None:
-                sim_context._disable_app_control_on_stop_handle = True
-                with suppress(Exception):
-                    logger.debug("Disabled SimulationContext app_control_on_stop_handle to prevent shutdown hang")
-        except Exception as e:
-            with suppress(Exception):
-                logger.warning(f"Could not disable app_control_on_stop_handle: {e}")
-
-        # Now close the app
-        _flush_simulation_logs()
-        simulation_app.close(wait_for_replicator=False)
-        with suppress(Exception):
-            logger.info("Simulation app closed.")
+        close_app(simulation_app, _simulation_exit_code(failure))
 
 
 def _close_environment(env: Any) -> None:

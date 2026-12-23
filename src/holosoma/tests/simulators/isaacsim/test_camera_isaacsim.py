@@ -34,19 +34,19 @@ _TIMEOUT = 2400
 
 # Test name -> (harness stem, args); ``{name}`` is filled from the test's parameters.
 _CELLS = {
-    "test_camera_geometry": ("camera_geometry_assert", ["--simulator", "isaacsim"]),
-    "test_camera_intrinsics": ("camera_geometry_assert", ["--simulator", "isaacsim", "--intrinsics"]),
+    "test_camera_geometry": ("camera_geometry_assert", ["--simulator", "isaaclab2"]),
+    "test_camera_intrinsics": ("camera_geometry_assert", ["--simulator", "isaaclab2", "--intrinsics"]),
     "test_camera_intrinsics_non_square_pixels": (
         "camera_geometry_assert",
-        ["--simulator", "isaacsim", "--intrinsics", "--non-square-pixels", "mean"],
+        ["--simulator", "isaaclab2", "--intrinsics", "--non-square-pixels", "mean"],
     ),
-    "test_camera_depth": ("depth_assert", ["--simulator", "isaacsim"]),
-    "test_camera_fisheye_projection": ("camera_projection_assert", ["--simulator", "isaacsim"]),
-    "test_camera_multi": ("camera_multi_assert", ["--simulator", "isaacsim"]),
-    "test_camera_actor_mount": ("camera_actor_mount_assert", ["--simulator", "isaacsim"]),
-    "test_camera_world_mount": ("world_camera_assert", ["--simulator", "isaacsim", "--num-envs", "{num_envs}"]),
-    "test_camera_follow_multi_env": ("camera_follow_assert", ["--simulator", "isaacsim", "--num-envs", "4"]),
-    "test_camera_orientation": ("camera_orientation_assert", ["--simulator", "isaacsim"]),
+    "test_camera_depth": ("depth_assert", ["--simulator", "isaaclab2"]),
+    "test_camera_fisheye_projection": ("camera_projection_assert", ["--simulator", "isaaclab2"]),
+    "test_camera_multi": ("camera_multi_assert", ["--simulator", "isaaclab2"]),
+    "test_camera_actor_mount": ("camera_actor_mount_assert", ["--simulator", "isaaclab2"]),
+    "test_camera_world_mount": ("world_camera_assert", ["--simulator", "isaaclab2", "--num-envs", "{num_envs}"]),
+    "test_camera_follow_multi_env": ("camera_follow_assert", ["--simulator", "isaaclab2", "--num-envs", "4"]),
+    "test_camera_orientation": ("camera_orientation_assert", ["--simulator", "isaaclab2"]),
     "test_camera_renders_at_its_mount_offset": ("camera_mount_fabric_assert", ["--num-envs", "{num_envs}"]),
 }
 
@@ -111,16 +111,14 @@ def test_camera_orientation(request):
     run_batched(request, _cell, label="isaacsim/camera-orientation", timeout=_TIMEOUT)
 
 
-def test_camera_obs_pipeline(tmp_path, monkeypatch):
+def test_camera_obs_pipeline(tmp_path, monkeypatch, run_isaacsim_harness):
     # Drives render_sensors -> camera obs term -> transform -> obs dict; asserts CHW float01 format
     # and that a decimation=3 camera holds while a decimation=1 camera updates.
     # Boots the windowed Kit experience, the one path where the launcher must enable offscreen render.
     monkeypatch.delenv("HEADLESS")
     result_file = tmp_path / "obs_isaacsim.txt"
-    run_harness(
+    run_isaacsim_harness(
         _OBS_HARNESS,
-        "--simulator",
-        "isaacsim",
         "--result-file",
         str(result_file),
         label="isaacsim/camera-obs-pipeline",
@@ -132,7 +130,9 @@ def test_camera_obs_pipeline(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "check", ["frame", "rerender", "scene", "dynamic-scene", "default-selection", "custom-terrain"]
 )
-def test_raycast_camera(tmp_path, check):
+def test_raycast_camera(tmp_path, check, isaaclab_backend):
+    if isaaclab_backend == "isaaclab3":
+        pytest.skip("Ray-cast depth cameras require Isaac Lab 2.")
     # Depth without RTX, partial rerenders, shared scene meshes, physics-driven actor motion, and the
     # default selection (hidden ground kept, mount body left out) beside the G1 preset's explicit paths.
     result_file = tmp_path / f"raycast_{check}_isaacsim.txt"
@@ -149,20 +149,22 @@ def test_raycast_camera(tmp_path, check):
 
 
 @pytest.mark.parametrize("num_envs", [1, 2])
-def test_camera_renders_at_its_mount_offset(request, num_envs):
+def test_camera_renders_at_its_mount_offset(request, num_envs, isaaclab_backend):
+    if isaaclab_backend == "isaaclab3":
+        pytest.skip("This test covers the Lab 2 camera mount synchronization.")
     # Cameras on links that move while Isaac Lab initializes sensors must still render from their
     # authored offset: Fabric camera world == mount body world x USD local, after startup and later.
     run_batched(request, _cell, label=f"isaacsim/camera-mount-fabric (num_envs={num_envs})", timeout=_TIMEOUT)
 
 
-def test_sensor_rerender_on_reset(tmp_path):
+def test_sensor_rerender_on_reset(tmp_path, run_isaacsim_harness):
     # RTX depth camera and LiDAR re-render only the reset envs, and only with num_rerenders_on_reset > 0.
     # This harness launches headless Kit, unlike the shared camera batch.
     result_file = tmp_path / "rerender_isaacsim.txt"
-    run_harness(
+    run_isaacsim_harness(
         _RERENDER_HARNESS,
         "--simulator",
-        "isaacsim",
+        "isaaclab2",
         "--result-file",
         str(result_file),
         label="isaacsim/sensor-rerender-on-reset",

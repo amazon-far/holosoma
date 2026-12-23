@@ -13,19 +13,21 @@ from pathlib import Path
 if sys.path and sys.path[0].endswith("simulators"):
     sys.path.pop(0)
 
+from holosoma.config_types.simulator import canonical_simulator_name
 from tests.simulators._sim_harness import build_run_sim_config, run_and_hard_exit
 from tests.simulators.sensor_mount_pose_assert import _check, _sensors
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--simulator", type=canonical_simulator_name, choices=["isaaclab2"], default="isaaclab2")
     parser.add_argument("--num-envs", type=int, default=1)
     parser.add_argument("--result-file", required=True)
     args = parser.parse_args()
 
     from tests.simulators import _camera_presets
 
-    config = build_run_sim_config("isaacsim", "empty", "g1-29dof", "terrain_locomotion_plane", sensors=_sensors())
+    config = build_run_sim_config(args.simulator, "empty", "g1-29dof", "terrain_locomotion_plane", sensors=_sensors())
     config = dataclasses.replace(
         config,
         scene=_camera_presets.panel_target,

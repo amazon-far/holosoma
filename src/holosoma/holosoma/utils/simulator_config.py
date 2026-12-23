@@ -39,7 +39,11 @@ class SimulatorConfig:
         simulator_type = config._target_
         simulator_type_name = simulator_type.split(".")[-1].lower()
         simulator_config_name = config.config.name
-        if simulator_config_name != simulator_type_name:
+        isaaclab_frontend = (
+            simulator_type_name == SimulatorType.ISAACSIM.value
+            and simulator_config_name in holosoma.config_types.simulator.ISAACLAB_NAMES
+        )
+        if simulator_config_name != simulator_type_name and not isaaclab_frontend:
             raise ValueError(
                 f"Config mismatch: simulator._target_ type '{simulator_type}' inconsistent with "
                 f"config name '{simulator_config_name}'"

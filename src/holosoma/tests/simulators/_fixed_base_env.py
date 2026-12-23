@@ -30,7 +30,8 @@ OBS_DIM = 3 * len(test_arm_fixed.dof_names)
 SIMULATORS = {
     "mujoco": simulator.mujoco,
     "mjwarp": simulator.mjwarp,
-    "isaacsim": simulator.isaacsim,
+    "isaaclab2": simulator.isaaclab2,
+    "isaaclab3": simulator.isaaclab3,
 }
 
 

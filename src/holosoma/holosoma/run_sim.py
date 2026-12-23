@@ -90,7 +90,7 @@ def main() -> None:
         "Examples:\n"
         "  python -m holosoma.run_sim # defaults \n"
         "  python -m holosoma.run_sim simulator:mujoco robot:t1_29dof_waist_wrist terrain:terrain_locomotion_plane\n"
-        "  python -m holosoma.run_sim simulator:isaacsim robot:g1_29dof terrain:terrain_locomotion_mix",
+        "  python -m holosoma.run_sim simulator:isaaclab2 robot:g1_29dof terrain:terrain_locomotion_mix",
     )
 
     # Run simulation directly with parsed config

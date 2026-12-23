@@ -16,8 +16,11 @@ from typing import TYPE_CHECKING, cast
 if sys.path and sys.path[0].endswith("simulators"):
     sys.path.pop(0)
 
+from holosoma.config_types.simulator import ISAACLAB_NAMES, canonical_simulator_name
 from tests.simulators._sim_harness import (
+    add_isaaclab3_arguments,
     build_run_sim_config,
+    configure_isaaclab3,
     launch_simulator,
     run_and_hard_exit,
     step,
@@ -125,11 +128,14 @@ def _check_pinhole_fallback(pinhole_img, configured_img, label: str) -> list[str
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--simulator", required=True, choices=["mujoco", "mjwarp", "isaacsim"])
+    parser.add_argument(
+        "--simulator", required=True, type=canonical_simulator_name, choices=["mujoco", "mjwarp", *ISAACLAB_NAMES]
+    )
     parser.add_argument("--robot", default="g1-29dof")
     parser.add_argument("--terrain", default="terrain_locomotion_plane")
     parser.add_argument("--num-envs", type=int, default=1)
     parser.add_argument("--headless", choices=["true", "false"], default="true")
+    add_isaaclab3_arguments(parser)
     parser.add_argument("--result-file", default=None, help="write OK/FAIL here before teardown")
     args = parser.parse_args()
 
@@ -137,7 +143,7 @@ def main() -> int:
     from tests.simulators import _camera_presets
 
     sim_arg = "mujoco" if args.simulator == "mjwarp" else args.simulator
-    simulator_type = SimulatorType(sim_arg)
+    simulator_type = SimulatorType.ISAACSIM if args.simulator in ISAACLAB_NAMES else SimulatorType(sim_arg)
     config = build_run_sim_config(
         sim_arg,
         "panel-target",
@@ -147,6 +153,7 @@ def main() -> int:
     )
     if args.simulator == "mjwarp":
         config = _camera_presets.as_mjwarp(config)
+    config = configure_isaaclab3(config, args)
 
     device = "cuda:0" if args.simulator != "mujoco" else "cpu"
     config = dataclasses.replace(
@@ -219,7 +226,7 @@ def main() -> int:
             _camera_presets._PANEL_HALF_SIZE,
             f"{args.simulator}/pinhole/env{env_id}",
         )
-        if args.simulator == "isaacsim":
+        if args.simulator in ISAACLAB_NAMES:
             fails += _check_fisheye_geometry(
                 pinhole_img,
                 fisheye_img,
@@ -240,7 +247,7 @@ def main() -> int:
                 f"{args.simulator}/fallback/env{env_id}",
             )
 
-    if args.simulator == "isaacsim":
+    if args.simulator in ISAACLAB_NAMES:
         fails += _check_isaacsim_authored_calibration(sim, fisheye_config.isaacsim)
 
     if args.result_file:

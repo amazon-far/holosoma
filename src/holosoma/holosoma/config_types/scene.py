@@ -21,7 +21,7 @@ import holosoma.config_values.light
 from holosoma.config_types.articulation import ArticulationConfig
 from holosoma.config_types.light import DEFAULT_LIGHT_KEY, DefaultLightConfig, LightConfig
 from holosoma.config_types.mujoco import MujocoGeomPhysicsConfig as MujocoPhysicsConfig
-from holosoma.config_types.value_types import UnitQuaternionWXYZ
+from holosoma.config_types.value_types import Nonnegative, PositiveCount, UnitQuaternionWXYZ
 from holosoma.utils.config_registry import UseRegistry
 
 # Reject unknown fields on the physics configs so a typo'd or misplaced field (e.g. a damping
@@ -105,6 +105,36 @@ class IsaacSimPhysicsConfig:
 
 
 @dataclass(frozen=True, config=_FORBID_EXTRA)
+class NewtonPhysicsConfig:
+    """Newton contact and mesh controls, authored before physics compilation.
+
+    MuJoCo friction and contact solver parameters use ``mujoco``.
+    Mass and density use the existing shared PhysicsConfig fields.
+    """
+
+    contact_stiffness: Nonnegative | None = None
+    """Contact spring stiffness."""
+    contact_damping: Nonnegative | None = None
+    """Contact spring damping."""
+    contact_friction_gain: Nonnegative | None = None
+    """Tangential contact stiffness."""
+    contact_adhesion: Nonnegative | None = None
+    """Contact adhesion force."""
+    max_hull_vertices: PositiveCount | None = None
+    """Maximum convex-hull vertices."""
+    sdf_max_resolution: PositiveCount | None = None
+    """Maximum signed-distance-field resolution."""
+    sdf_target_voxel_size: Nonnegative | None = None
+    """Target signed-distance-field voxel size in metres."""
+    sdf_padding: Nonnegative | None = None
+    """Signed-distance-field padding in metres."""
+    hydroelastic_enabled: bool | None = None
+    """Enable hydroelastic collision for this shape."""
+    hydroelastic_stiffness: Nonnegative | None = None
+    """Hydroelastic contact stiffness."""
+
+
+@dataclass(frozen=True, config=_FORBID_EXTRA)
 class PhysicsConfig:
     """Unified physics configuration shared across simulators.
 
@@ -140,6 +170,9 @@ class PhysicsConfig:
 
     mujoco: MujocoPhysicsConfig | None = None
     """MuJoCo-specific physics configuration. Defaults to None."""
+
+    newton: NewtonPhysicsConfig | None = None
+    """Newton contact and mesh settings. Newton MJWarp also reads ``mujoco``."""
 
 
 @dataclass(frozen=True)

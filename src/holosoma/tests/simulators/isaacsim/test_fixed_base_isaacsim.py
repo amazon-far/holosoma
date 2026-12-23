@@ -21,17 +21,14 @@ torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():
     pytest.skip("IsaacSim requires a CUDA device", allow_module_level=True)
 
-from tests.simulators._run_harness import run_harness  # noqa: E402
 
 _HARNESS = Path(__file__).resolve().parents[1] / "fixed_base_robot_assert.py"
 
 
 @pytest.mark.parametrize("num_envs", ["1", "4"])
-def test_fixed_base_robot(num_envs: str) -> None:
-    run_harness(
+def test_fixed_base_robot(num_envs: str, run_isaacsim_harness) -> None:
+    run_isaacsim_harness(
         _HARNESS,
-        "--simulator",
-        "isaacsim",
         "--num-envs",
         num_envs,
         label=f"isaacsim/fixed-base (num_envs={num_envs})",

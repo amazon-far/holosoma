@@ -10,18 +10,18 @@ torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():
     pytest.skip("Isaac Sim requires a CUDA device", allow_module_level=True)
 
-from tests.simulators._run_harness import run_harness  # noqa: E402
-
 _HARNESS = Path(__file__).resolve().parents[1] / "contact_sensor_assert.py"
 
 
 @pytest.mark.parametrize("legacy_only", [False, True], ids=["configured", "legacy-only"])
-def test_named_contacts_isaacsim(tmp_path: Path, legacy_only: bool) -> None:
+def test_named_contacts_isaacsim(
+    tmp_path: Path, legacy_only: bool, isaaclab_backend: str, run_isaacsim_harness
+) -> None:
+    if isaaclab_backend == "isaaclab3" and not legacy_only:
+        pytest.skip("Managed contact sensors currently require isaaclab2 or MuJoCo")
     result_file = tmp_path / "result.txt"
-    run_harness(
+    run_isaacsim_harness(
         _HARNESS,
-        "--simulator",
-        "isaacsim",
         "--num-envs",
         "2",
         "--result-file",
