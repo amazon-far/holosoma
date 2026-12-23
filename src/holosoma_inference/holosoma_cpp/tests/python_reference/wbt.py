@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import sys
-from typing import Protocol, runtime_checkable
 
 import numpy as np
 import onnx
@@ -26,23 +25,9 @@ from holosoma_inference.utils.math.quat import (
 from .base import BasePolicy
 
 
-@runtime_checkable
-class TargetSource(Protocol):
-    """Supplies the tracking target, replacing the ONNX clip. Always returns a
-    valid ``(motion_command (1, 2*num_dofs), ref_quat_xyzw (4,))``."""
-
-    def get_target(self, num_dofs: int, rl_rate_hz: float, urdf_path: str | None): ...
-
-
 class WholeBodyTrackingPolicy(BasePolicy):
     def __init__(self, config: InferenceConfig):
         self.config = config
-
-        # Injected target source (NPZ / teleop). Unset -> ONNX clip.
-        # Subclasses (e.g. HolosomaWBTPolicy) set this *before* calling
-        # super().__init__(), so don't clobber an already-injected source.
-        if not hasattr(self, "_target_source"):
-            self._target_source: TargetSource | None = None
 
         # initialize motion state
         self.motion_clip_progressing = False
@@ -288,12 +273,6 @@ class WholeBodyTrackingPolicy(BasePolicy):
 
         input_feed = {"time_step": np.array([[self.curr_motion_timestep]], dtype=np.float32), "obs": obs["actor_obs"]}
         policy_action, self.motion_command_t, self.ref_quat_xyzw_t = self.policy(input_feed)
-
-        # Override the ONNX's self-generated clip target with the injected source.
-        if self._target_source is not None:
-            self.motion_command_t, self.ref_quat_xyzw_t = self._target_source.get_target(
-                self.num_dofs, self.config.task.rl_rate, getattr(self.config.robot, "urdf_path", None)
-            )
 
         # clip policy action
         policy_action = np.clip(policy_action, -100, 100)

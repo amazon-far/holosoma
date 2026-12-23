@@ -14,12 +14,13 @@ from loguru import logger
 from holosoma.agents.base_algo.base_algo import BaseAlgo, require_joint_aligned_actions
 from holosoma.agents.fast_sac.fast_sac import Actor, CNNActor, CNNCritic, Critic
 from holosoma.agents.fast_sac.fast_sac_utils import (
-    EmpiricalNormalization,
+    ReplayBuffer,
     SimpleReplayBuffer,
     save_params,
 )
 from holosoma.agents.modules.augmentation_utils import SymmetryUtils
 from holosoma.agents.modules.logging_utils import LoggingHelper
+from holosoma.agents.modules.normalization import EmpiricalNormalization
 from holosoma.config_types.algo import FastSACConfig
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.utils.average_meters import TensorAverageMeterDict
@@ -360,16 +361,7 @@ class FastSACAgent(BaseAlgo):
 
         logger.info(f"actor_obs_dim: {actor_obs_dim}, critic_obs_dim: {critic_obs_dim}")
 
-        self.rb = SimpleReplayBuffer(
-            n_env=env.num_envs,
-            buffer_size=args.buffer_size,
-            n_obs=actor_obs_dim,
-            n_act=n_act,
-            n_critic_obs=critic_obs_dim,
-            n_steps=args.num_steps,
-            gamma=args.gamma,
-            device=device,
-        )
+        self.rb = self._build_replay_buffer(actor_obs_dim, n_act, critic_obs_dim)
 
         if args.use_symmetry:
             # using env._env is not really ideal..
@@ -378,6 +370,19 @@ class FastSACAgent(BaseAlgo):
         # Synchronize model parameters across GPUs for consistent initialization
         if self.is_multi_gpu:
             self._synchronize_model_parameters()
+
+    def _build_replay_buffer(self, n_obs: int, n_act: int, n_critic_obs: int) -> ReplayBuffer:
+        """The replay buffer ``setup`` trains from; a subclass overrides it to store transitions its own way."""
+        return SimpleReplayBuffer(
+            n_env=self.env.num_envs,
+            buffer_size=self.config.buffer_size,
+            n_obs=n_obs,
+            n_act=n_act,
+            n_critic_obs=n_critic_obs,
+            n_steps=self.config.num_steps,
+            gamma=self.config.gamma,
+            device=self.device,
+        )
 
     @contextmanager
     def _maybe_amp(self) -> Iterator[None]:
@@ -1012,9 +1017,7 @@ class FastSACAgent(BaseAlgo):
         was_training = self.actor.training
 
         # Set model to evaluation mode for export so we don't affect gradients mid-rollout
-        self.actor.eval()
-        if self.obs_normalization:
-            self.obs_normalizer.eval()
+        self._eval_mode()
 
         # Create dummy all-zero input for ONNX tracing.
         example_input_list = torch.zeros(1, self.actor_obs_dim, device="cpu")
@@ -1064,14 +1067,17 @@ class FastSACAgent(BaseAlgo):
 
         # Restore original training state
         if was_training:
-            self.actor.train()
-            if self.obs_normalization:
-                self.obs_normalizer.train()
+            self._train_mode()
 
     def _eval_mode(self) -> None:
         self.actor.eval()
         if self.obs_normalization:
             self.obs_normalizer.eval()
+
+    def _train_mode(self) -> None:
+        self.actor.train()
+        if self.obs_normalization:
+            self.obs_normalizer.train()
 
     @torch.no_grad()
     def evaluate_policy(self, max_eval_steps: int | None = None) -> None:

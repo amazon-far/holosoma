@@ -1,0 +1,49 @@
+"""Exports carry the full tracker contract, with the released Holosoma-Local policy's interface."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import onnx
+from _contract import ROBOT_PRESET, local_export, local_export_env, release_metadata
+from _helpers import CONTRACT_FIXTURE
+
+from holosoma_tracker.agents.config import TrackerPPOConfig
+from holosoma_tracker.agents.ppo import TrackerPPO
+from holosoma_tracker.config_values.experiment import holosoma_local
+from holosoma_tracker.contract import parse_tracker_contract
+from holosoma_tracker.networks import local
+
+assert holosoma_local.observation is not None
+OBSERVATION = holosoma_local.observation
+
+
+def test_export_records_the_released_policy_interface(tmp_path: Path) -> None:
+    released = json.loads(CONTRACT_FIXTURE.read_text(encoding="utf-8"))["metadata"]
+    model = onnx.load(str(local_export(tmp_path)))
+    metadata = {entry.key: entry.value for entry in model.metadata_props}
+    contract = parse_tracker_contract(metadata, observation_dim=local.OBS_DIM, action_dim=29)
+    for key in ("dof_names", "kp", "kd", "action_scale"):
+        assert list(getattr(contract, key)) == json.loads(released[key])
+    defaults = dict(zip(json.loads(released["joint_names"]), json.loads(released["default_joint_pos"]), strict=True))
+    assert list(contract.default_joint_pos) == [defaults[name] for name in contract.dof_names]
+    assert (contract.kind, contract.robot, contract.history_initialization) == ("local", ROBOT_PRESET, "repeat_first")
+    assert {value.name for value in model.graph.input} == {"obs"}
+
+
+def test_export_records_the_configured_history_initialization() -> None:
+    groups = dict(OBSERVATION.groups)
+    groups["actor_obs"] = replace(groups["actor_obs"], history_initialization="zero_pad")
+    metadata = release_metadata("local", observation=replace(OBSERVATION, groups=groups))
+    assert metadata["holosoma_tracker_history_initialization"] == "zero"
+
+
+def test_tracker_ppo_exports_the_contract_of_its_environment() -> None:
+    config = holosoma_local.algo.config
+    assert isinstance(config, TrackerPPOConfig)
+    ppo: Any = SimpleNamespace(env=local_export_env(), config=config, actor_obs_keys=config.module_dict.actor.input_dim)
+    assert TrackerPPO._export_metadata(ppo) == release_metadata("local", robot_preset=ROBOT_PRESET)

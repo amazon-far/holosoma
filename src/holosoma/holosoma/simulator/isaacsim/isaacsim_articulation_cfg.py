@@ -222,7 +222,6 @@ def _articulation_spawn_cfg(
     mass_props = physics_to_mass_props(physics)
     articulation_kwargs: dict[str, Any] = {
         "enabled_self_collisions": self_collisions,
-        # NOTE: (4, 0) -> (8, 4) necessary for reproducing FAR-tracking-implementation
         "solver_position_iteration_count": 8,
         "solver_velocity_iteration_count": 4,
     }
