@@ -551,7 +551,7 @@ class MuJoCo(BaseSimulator):
         config: ArticulationConfig,
         joint_ids: list[int],
         *,
-        label: str = "RobotConfig",
+        label: str | None = None,
     ) -> None:
         """Reject ``config``'s default positions outside the compiled joint limits of ``joint_ids`` (its DOF order)."""
         assert self.root_model
@@ -1464,7 +1464,7 @@ class MuJoCo(BaseSimulator):
         return self._object_dof_limit_properties[name]
 
     def _read_dof_limits(
-        self, meta: ActorSpecMeta, config: ArticulationConfig, *, label: str = "RobotConfig"
+        self, meta: ActorSpecMeta, config: ArticulationConfig, *, label: str | None = None
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """``config``'s ``(pos_limits [n, 2], vel_limits [n], effort_limits [n])`` as the compiled model has them."""
         assert self.root_model

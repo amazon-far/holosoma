@@ -28,6 +28,7 @@ from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.simulator_config import SimulatorType, get_simulator_type
 
 if TYPE_CHECKING:
+    from holosoma.config_types.articulation import ArticulationConfig
     from holosoma.simulator.shared.camera_controller import CameraController
     from holosoma.simulator.shared.contact_substep import ContactSubstepRecorder
     from holosoma.simulator.shared.simulator_bridge import SimulatorBridge
@@ -738,14 +739,20 @@ class BaseSimulator:
             velocities,
         )
 
+    def articulation_config(self, target: str) -> ArticulationConfig:
+        """Config of ``target``: ``"robot"`` or an articulated object's name."""
+        if target == "robot":
+            return self.robot_config
+        objects = self.scene_config.articulated_objects
+        if target not in objects:
+            raise ValueError(f"Unknown articulation {target!r}; expected 'robot' or one of {list(objects)}")
+        return objects[target]
+
     def articulation_dof_names(self, target: str) -> list[str]:
         """DOF names of ``target``: ``"robot"`` or an articulated object's name."""
         if target == "robot":
             return list(self.dof_names)
-        object_dof_names = self.object_dof_names
-        if target not in object_dof_names:
-            raise ValueError(f"Unknown articulation {target!r}; expected 'robot' or one of {list(object_dof_names)}")
-        return object_dof_names[target]
+        return list(self.articulation_config(target).dof_names)
 
     def get_object_dof_limits_properties(self, name: str) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Articulated object ``name``'s :meth:`get_dof_limits_properties`, in its ``dof_names`` order."""

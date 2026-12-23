@@ -32,9 +32,7 @@ def _ordered_dof_names(names: Sequence[Any], *, what: str) -> list[str]:
     invalid = [(index, name) for index, name in enumerate(ordered) if not isinstance(name, str)]
     if invalid:
         raise TypeError(f"{what} names must be strings; invalid entries: {invalid}.")
-    duplicates = sorted(name for name, count in Counter(ordered).items() if count > 1)
-    if duplicates:
-        raise ValueError(f"{what} names contain duplicate DOF(s): {duplicates}.")
+    require_unique_names(ordered, what=f"{what} names")
     return ordered
 
 
@@ -60,7 +58,7 @@ def dof_values_from_sequence(
     """Build an exact-name DOF map from parallel ordered sequences.
 
     This validates authoring alignment and numeric conversion only. Field-specific
-    physical constraints remain the responsibility of :class:`RobotConfig`.
+    physical constraints remain the responsibility of :class:`ArticulationConfig`.
     """
     ordered_names = _ordered_dof_names(names, what=what)
     ordered_values = _ordered_values(values, what=what)
@@ -82,7 +80,7 @@ def dof_limits_from_sequences(
     """Build exact-name DOF limits from parallel name, lower, and upper sequences.
 
     This validates authoring alignment and numeric conversion only. Range semantics
-    remain the responsibility of :class:`RobotConfig`.
+    remain the responsibility of :class:`ArticulationConfig`.
     """
     ordered_names = _ordered_dof_names(names, what=what)
     ordered_lower = _ordered_values(lower, what=f"{what} lower")
@@ -104,13 +102,15 @@ def dof_limits_from_sequences(
 def resolve_dof_properties(
     config: ArticulationConfig,
     *,
-    label: str = "RobotConfig",
+    label: str | None = None,
 ) -> DofPropertyOverrides:
     """Resolve sparse physical-property assignments to canonical names.
 
     Reject overlapping keys, invalid values, and defaults outside configured position limits.
-    Unspecified joints retain asset values. ``label`` names the config in error messages.
+    Unspecified joints retain asset values. ``label`` names the config in error messages
+    (default: its class name).
     """
+    label = label or type(config).__name__
 
     def resolve(spec: Sequence[str]) -> list[str]:
         return expand_name_spec(spec, config.joint_tags, config.dof_names, kind="joint")
@@ -154,12 +154,14 @@ def resolve_dof_properties(
 
 
 def check_defaults_within_limits(
-    config: ArticulationConfig, limits: dict[str, tuple[float, float]], *, label: str = "RobotConfig"
+    config: ArticulationConfig, limits: dict[str, tuple[float, float]], *, label: str | None = None
 ) -> None:
     """Raise ``ValueError`` naming every DOF whose default lies outside its effective ``(lower, upper)`` limits.
 
     ``limits`` are the limits the simulation uses, asset or configured; DOFs without limits are omitted.
+    ``label`` names the config in the message (default: its class name).
     """
+    label = label or type(config).__name__
     defaults = config.default_dof_positions()
     outside = [
         f"{name} {defaults[name]:g} not in [{lower:g}, {upper:g}]"

@@ -11,7 +11,7 @@ from typing import Any
 import pathlib
 import trimesh
 
-from holosoma.utils.articulation_names import configure_robot_names, validate_asset_names
+from holosoma.utils.articulation_names import asset_indices, configure_robot_names
 from holosoma.config_types.articulation import ArticulationConfig
 from holosoma.utils.dof_properties import check_defaults_within_limits, resolve_dof_properties
 from holosoma.config_types.full_sim import FullSimConfig
@@ -585,11 +585,10 @@ class IsaacSim(BaseSimulator):
         self._object_dof_limit_properties: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
         for name, obj in self.scene_config.articulated_objects.items():
             articulation = self.articulated_objects[name]
-            joint_names, body_names = list(articulation.joint_names), list(articulation.body_names)
-            validate_asset_names(obj.dof_names, joint_names, kind="joint", require_all=True)
-            self._object_joint_ids[name] = [joint_names.index(dof) for dof in obj.dof_names]
-            validate_asset_names(obj.body_names, body_names, kind="body")
-            self._object_body_ids[name] = [body_names.index(body) for body in obj.body_names]
+            self._object_joint_ids[name] = asset_indices(
+                obj.dof_names, articulation.joint_names, kind="joint", require_all=True
+            )
+            self._object_body_ids[name] = asset_indices(obj.body_names, articulation.body_names, kind="body")
 
         self._contact_to_robot_body_ids = torch.tensor(
             [self.contact_sensor.body_names.index(self.body_name_map[body_name]) for body_name in self.body_names],

@@ -50,8 +50,8 @@ def _randomize_joint_property(
         return
     simulator = env.simulator
     dof_names = simulator.articulation_dof_names(target)
-    config = simulator.robot_config if target == "robot" else simulator.scene_config.objects[target]
-    names = dof_names if joints is None else expand_name_spec(joints, config.joint_tags, dof_names, kind="joint")
+    joint_tags = simulator.articulation_config(target).joint_tags
+    names = dof_names if joints is None else expand_name_spec(joints, joint_tags, dof_names, kind="joint")
     columns = [dof_names.index(name) for name in names]
     writer, by_joint = _PROPERTIES[field]
 

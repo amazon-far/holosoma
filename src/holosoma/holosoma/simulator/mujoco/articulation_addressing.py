@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
 import mujoco
@@ -16,7 +15,7 @@ if TYPE_CHECKING:
     from holosoma.config_types.simulator import JointDriveCfg
     from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta, MujocoSceneManager
 
-# Joint types a robot DOF may have: one qpos and one dof address each.
+# Joint types a DOF may have: one qpos and one dof address each.
 _DOF_JOINT_TYPES = frozenset({mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE})
 
 
@@ -54,10 +53,11 @@ def validate_dof_joint_types(spec: mujoco.MjSpec, name: str) -> None:
         )
 
 
-def add_missing_dof_motors(spec: mujoco.MjSpec, robot_name: str) -> list[str]:
+def add_missing_dof_motors(spec: mujoco.MjSpec, name: str) -> list[str]:
     """Add torque motors for named non-free joints without a same-named actuator; return their joint names.
 
-    Mutates the isolated robot spec before attach. Motor parameters inherit the spec's actuator defaults.
+    Mutates the isolated robot or articulated-object spec before attach. Motor parameters inherit the spec's
+    actuator defaults.
     Authored drives remain active and may exert force at zero selected-motor command.
     """
     present = {actuator.name for actuator in spec.actuators}
@@ -72,7 +72,7 @@ def add_missing_dof_motors(spec: mujoco.MjSpec, robot_name: str) -> list[str]:
         motor.trntype = mujoco.mjtTrn.mjTRN_JOINT
         added.append(joint.name)
     if added:
-        logger.info(f"'{robot_name}': added a torque <motor> for {len(added)} DOF joint(s) without one: {added}")
+        logger.info(f"'{name}': added a torque <motor> for {len(added)} DOF joint(s) without one: {added}")
     return added
 
 
@@ -83,15 +83,6 @@ def validate_dof_addressing(qpos_addrs: Sequence[int], qvel_addrs: Sequence[int]
     for label, addrs in (("qpos", qpos_addrs), ("qvel", qvel_addrs)):
         if len(set(addrs)) != len(addrs) or any(addr < 0 for addr in addrs):
             raise ValueError(f"DOF {label} addresses must be unique and nonnegative: {list(addrs)}.")
-
-
-def dof_address_index(addrs: Sequence[int]) -> slice | list[int]:
-    """Retain a zero-copy slice for ascending runs; otherwise gather in config order."""
-    if not addrs:
-        return slice(0, 0)
-    if all(nxt == cur + 1 for cur, nxt in pairwise(addrs)):
-        return slice(addrs[0], addrs[-1] + 1)
-    return list(addrs)
 
 
 def build_joint_name_map(meta: ActorSpecMeta, config: ArticulationConfig) -> dict[str, str]:
@@ -120,7 +111,7 @@ def validate_dof_actuators(
     outside this selection. Torque commands and force feedback use these IDs.
     """
     hint = "Define one pure torque <motor name=J joint=J/> per DOF."
-    robot = f"{meta.prefix}{meta.root_body}"
+    actor = f"{meta.prefix}{meta.root_body}"
     actuator_ids: list[int] = []
     for i, dof in enumerate(dof_names):
         prefixed = clean_to_prefixed.get(dof, dof)
@@ -128,7 +119,7 @@ def validate_dof_actuators(
         if actuator_id == -1:
             present = [_actuator_name(model, k) for k in range(model.nu)]
             raise ValueError(
-                f"'{robot}' DOF {i} '{dof}' has no actuator named '{prefixed}'; actuators present: {present}. {hint}"
+                f"'{actor}' DOF {i} '{dof}' has no actuator named '{prefixed}'; actuators present: {present}. {hint}"
             )
         joint_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, prefixed)
         trntype, trnid = int(model.actuator_trntype[actuator_id]), int(model.actuator_trnid[actuator_id, 0])
@@ -208,9 +199,9 @@ def convert_dof_motors_to_servos(
 
 
 def build_name_maps(meta: ActorSpecMeta) -> tuple[dict[str, str], dict[str, str]]:
-    """Build the clean<->prefixed name maps for the robot's named elements.
+    """Build the clean<->prefixed name maps for an articulation's named elements.
 
-    Robot joints (named, actuated), bodies, and actuators come from the recorded spec
+    Its joints (named, actuated), bodies, and actuators come from the recorded spec
     metadata (exact membership captured pre-attach), mapped clean<->prefixed by
     construction with ``meta.prefix``.
 
@@ -256,26 +247,14 @@ def resolve_body_ids(
 def resolve_dof_addresses(
     model: mujoco.MjModel, dof_names: Sequence[str], clean_to_prefixed: Mapping[str, str]
 ) -> tuple[list[int], list[int]]:
-    """Return ``(qpos_addrs, qvel_addrs)`` for the robot's actuated DOF joints, in ``dof_names`` order.
+    """Return ``(qpos_addrs, qvel_addrs)`` for an articulation's DOF joints, in ``dof_names`` order.
 
-    Root (freejoint) addressing is handled separately in :func:`resolve_actor_addressing`; this
-    covers only the robot-specific DOF joints.
-
-    Raises
-    ------
-    ValueError
-        If a DOF joint is not present in the compiled model.
+    Root (freejoint) addressing is handled separately in :func:`resolve_actor_addressing`.
+    Raises ``ValueError`` for a joint missing from the model.
     """
-    qpos_addrs: list[int] = []
-    qvel_addrs: list[int] = []
-    for dof_name in dof_names:
-        # dof_names are clean; MuJoCo lookup needs the prefixed name
-        joint_name = clean_to_prefixed.get(dof_name, dof_name)
-        joint_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, joint_name)
-        if joint_id == -1:
-            raise ValueError(f"DOF joint '{joint_name}' (clean name: '{dof_name}') not found in model")
-        qpos_addrs.append(int(model.jnt_qposadr[joint_id]))
-        qvel_addrs.append(int(model.jnt_dofadr[joint_id]))
+    joint_ids = dof_joint_ids(model, dof_names, clean_to_prefixed)
+    qpos_addrs = [int(model.jnt_qposadr[j]) for j in joint_ids]
+    qvel_addrs = [int(model.jnt_dofadr[j]) for j in joint_ids]
     logger.info(f"Setup {len(qpos_addrs)} DOF joint addresses")
     return qpos_addrs, qvel_addrs
 
@@ -324,7 +303,7 @@ def apply_dof_properties_from_config(
     meta: ActorSpecMeta,
     config: ArticulationConfig,
     *,
-    label: str = "RobotConfig",
+    label: str | None = None,
 ) -> None:
     """Apply configured position/effort limits, armature, friction, damping and stiffness to a compiled articulation.
 
@@ -405,7 +384,7 @@ def read_dof_limits(
     meta: ActorSpecMeta,
     config: ArticulationConfig,
     *,
-    label: str = "RobotConfig",
+    label: str | None = None,
 ) -> tuple[list[list[float]], list[float], list[float]]:
     """Return canonical position, velocity, and effective motor/joint effort limits.
 

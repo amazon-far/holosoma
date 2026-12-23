@@ -33,16 +33,22 @@ def validate_asset_names(
         raise ValueError(f"Asset has unconfigured {kind}s: {sorted(available - set(names))}.")
 
 
+def asset_indices(
+    names: Sequence[str], asset_names: Sequence[str], *, kind: str, require_all: bool = False
+) -> list[int]:
+    """Validate ``names`` against the asset's (see :func:`validate_asset_names`) and return their asset indices."""
+    validate_asset_names(names, asset_names, kind=kind, require_all=require_all)
+    return [list(asset_names).index(name) for name in names]
+
+
 def configure_robot_names(
     simulator: BaseSimulator, joint_names: list[str], body_names: list[str], *, root_body: str | None = None
 ) -> None:
     """Resolve canonical robot names, the physical root, and native joint/body indices after loading the asset."""
     robot = simulator.robot_config
-    validate_asset_names(robot.dof_names, joint_names, kind="joint", require_all=True)
-    validate_asset_names(robot.body_names, body_names, kind="body")
+    simulator.dof_ids = asset_indices(robot.dof_names, joint_names, kind="joint", require_all=True)
+    simulator.body_ids = asset_indices(robot.body_names, body_names, kind="body")
     simulator.body_name_map = {name: name for name in robot.body_names}
     # PhysX articulation body 0 is the root; MuJoCo supplies its captured root explicitly.
     physical_root = body_names[0] if root_body is None else root_body
     simulator.root_body_name = physical_root if physical_root in robot.body_names else None
-    simulator.dof_ids = [joint_names.index(name) for name in robot.dof_names]
-    simulator.body_ids = [body_names.index(name) for name in robot.body_names]
