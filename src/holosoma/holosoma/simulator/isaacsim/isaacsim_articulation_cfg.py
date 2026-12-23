@@ -168,10 +168,11 @@ def build_actuator_cfgs(
         key = "all_dofs" if len(groups) == 1 else f"dofs_{index}"
         if joint_drive is None:
             parameters["velocity_limit_sim"] = parameters["velocity_limit"]
+            damped = any(name in overrides.damping for name in names)
             actuators[key] = IdealPDActuatorCfg(
                 joint_names_expr=expressions,
                 stiffness=0.0,
-                damping={re.escape(name): overrides.damping.get(name, 0.0) for name in names},
+                damping={re.escape(name): overrides.damping.get(name, 0.0) for name in names} if damped else 0.0,
                 **parameters,
             )
         else:
