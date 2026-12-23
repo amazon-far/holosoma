@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from holosoma.managers.staged_terms import StagedTerms
+from holosoma.managers.terms import StagedTerms
 
 pytestmark = pytest.mark.no_sim
 

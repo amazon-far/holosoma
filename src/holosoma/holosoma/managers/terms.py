@@ -1,10 +1,14 @@
-"""Setup, episode and step terms shared by the command, randomization and curriculum managers."""
+"""Term collections shared by the managers.
+
+``StagedTerms`` holds the setup, episode and step terms of the command, randomization and curriculum managers;
+``CalledTerms`` holds the terms the reward and termination managers call as ``term(env, **params)``.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Callable, ItemsView, Iterator
+from collections.abc import Callable, ItemsView, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Generic, Literal, TypeVar
+from typing import Any, Generic, Literal, Protocol, TypeVar
 
 from holosoma.managers.utils import resolve_term
 
@@ -126,3 +130,58 @@ class StagedTermsManager(Generic[TermT]):
     def iter_terms(self) -> ItemsView[str, TermT]:
         """Iterate over ``(name, instance)`` for the class terms."""
         return self.staged_terms.instances.items()
+
+
+class _TermCfg(Protocol):
+    @property
+    def func(self) -> Any: ...
+
+    @property
+    def params(self) -> dict[str, Any]: ...
+
+
+CfgT = TypeVar("CfgT", bound=_TermCfg)
+
+
+class CalledTerms(Generic[CfgT]):
+    """Terms configured under one ``terms`` mapping, each a function or a subclass of ``term_base``.
+
+    Class terms are instantiated once with ``(term_cfg, env)``; both kinds are called as
+    ``term(env, **term_cfg.params)``.
+
+    Parameters
+    ----------
+    terms : Mapping[str, CfgT]
+        Term configs by name, in call order.
+    env : Any
+        Task passed to class-term constructors.
+    term_base : type
+        Base class every class term must inherit from.
+    context : str
+        Term kind named in error messages, e.g. ``"reward term"``.
+
+    Raises
+    ------
+    TypeError
+        If a class term does not inherit from ``term_base``.
+    """
+
+    def __init__(self, terms: Mapping[str, CfgT], env: Any, *, term_base: type[Any], context: str) -> None:
+        self.callables: dict[str, Callable[..., Any]] = {}
+        """Every term by name, in call order: the function, or the class term's instance."""
+        self.cfgs: dict[str, CfgT] = {}
+        """Every term's config by name, in call order."""
+        self.instances: dict[str, Any] = {}
+        """Class terms by name."""
+
+        for name, term_cfg in terms.items():
+            resolved = resolve_term(name, term_cfg.func, term_base=term_base, context=context)
+            if isinstance(resolved, type):
+                resolved = self.instances[name] = resolved(term_cfg, env)
+            self.callables[name] = resolved
+            self.cfgs[name] = term_cfg
+
+    def __iter__(self) -> Iterator[tuple[str, Callable[..., Any], CfgT]]:
+        """Yield ``(name, term, term_cfg)`` in call order, reading each term's current config."""
+        for name, term in self.callables.items():
+            yield name, term, self.cfgs[name]

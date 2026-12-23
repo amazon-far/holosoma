@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 from omegaconf import DictConfig, OmegaConf
 
 from holosoma.config_types.command import CommandManagerCfg
-from holosoma.managers.staged_terms import StagedTerms, StagedTermsManager
+from holosoma.managers.terms import StagedTerms, StagedTermsManager
 from holosoma.managers.utils import LegacyResetAlias, warn_get_state_deprecated
 
 from .base import CommandTermBase

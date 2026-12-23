@@ -9,7 +9,7 @@ from loguru import logger
 
 from holosoma.config_types.curriculum import CurriculumManagerCfg
 from holosoma.hooks import HookRef, Phase
-from holosoma.managers.staged_terms import StagedTerms, StagedTermsManager
+from holosoma.managers.terms import StagedTerms, StagedTermsManager
 from holosoma.task_hooks import TASK_SLOT, FrameEnd
 from holosoma.utils.safe_torch_import import torch
 

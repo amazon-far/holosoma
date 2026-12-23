@@ -6,7 +6,7 @@ from collections.abc import ItemsView, Iterable
 from typing import Any
 
 from holosoma.config_types.termination import TerminationManagerCfg
-from holosoma.managers.called_terms import CalledTerms
+from holosoma.managers.terms import CalledTerms
 from holosoma.managers.utils import LegacyResetAlias
 from holosoma.utils.safe_torch_import import torch
 

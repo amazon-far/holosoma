@@ -8,7 +8,7 @@ from typing import Any
 
 from holosoma.config_types.randomization import RandomizationManagerCfg
 from holosoma.managers.randomization.exceptions import RandomizerNotSupportedError
-from holosoma.managers.staged_terms import Stage, StagedTerms, StagedTermsManager
+from holosoma.managers.terms import Stage, StagedTerms, StagedTermsManager
 from holosoma.managers.utils import LegacyResetAlias, warn_get_state_deprecated
 from holosoma.utils.sampler import STAGE_RESET, STAGE_SETUP, STAGE_STEP, TermSampler
 

@@ -8,7 +8,7 @@ from typing import Any
 import torch
 
 from holosoma.config_types.reward import RewardManagerCfg, RewardTermCfg
-from holosoma.managers.called_terms import CalledTerms
+from holosoma.managers.terms import CalledTerms
 from holosoma.managers.utils import LegacyResetAlias
 
 from .base import RewardTermBase
