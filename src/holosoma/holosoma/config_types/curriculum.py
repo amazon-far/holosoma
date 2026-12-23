@@ -8,7 +8,7 @@ from typing import Any
 from pydantic import model_validator
 from pydantic.dataclasses import dataclass
 
-from holosoma.config_types._reset_terms import fold_reset_terms, read_reset_terms
+from holosoma.config_types._reset_terms import fold_reset_terms, warn_reset_terms
 
 
 @dataclass(frozen=True)
@@ -46,4 +46,5 @@ class CurriculumManagerCfg:
     @property
     def reset_terms(self) -> dict[str, CurriculumTermCfg]:
         """Deprecated, removed after 2027-03-01: use ``episode_end_terms``."""
-        return read_reset_terms(self, "episode_end_terms")  # type: ignore[no-any-return]
+        warn_reset_terms(type(self), "episode_end_terms")
+        return self.episode_end_terms

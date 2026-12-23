@@ -8,7 +8,7 @@ from typing import Any, Literal
 from pydantic import model_validator
 from pydantic.dataclasses import dataclass
 
-from holosoma.config_types._reset_terms import fold_reset_terms, read_reset_terms
+from holosoma.config_types._reset_terms import fold_reset_terms, warn_reset_terms
 
 # One randomized scalar's range: a [lo, hi] pair, a {kind, low, high, mean, std} dict, or a
 # DistributionSpec. Defined in the import-light distribution module (no torch), so this config schema
@@ -140,4 +140,5 @@ class RandomizationManagerCfg:
     @property
     def reset_terms(self) -> dict[str, RandomizationTermCfg]:
         """Deprecated, removed after 2027-03-01: use ``episode_start_terms``."""
-        return read_reset_terms(self, "episode_start_terms")  # type: ignore[no-any-return]
+        warn_reset_terms(type(self), "episode_start_terms")
+        return self.episode_start_terms
