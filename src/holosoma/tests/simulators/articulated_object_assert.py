@@ -12,7 +12,8 @@ spring-loaded lid, joints listed in the reverse of the asset's order), then chec
   5. WRITE — joint positions written by name read back after a step; the served links follow them, and the
      joint limits read back.
   6. ASSET DAMPING — the chest drawer, with no configured damping, slows at the rate its asset authors.
-  7. JOINT DR — randomizing the drawer damping, selected by tag, changes its decay to match.
+  7. JOINT DR — randomizing the drawer damping, selected by tag, changes its decay to match. Scaling it, twice as a
+     reset term would, scales the asset's damping once.
   8. SENSE — a ray cast hits the chest lid when it is open and misses it when closed.
   9. DOF STATE DR — randomized joint positions reach the physics within their band.
   10. RESET — after the task's object reset and a step, moving joints are back at their defaults and near rest.
@@ -66,6 +67,7 @@ SETTLE_SECONDS = 2.0
 LID_TORQUE = 0.1  # N m, opening
 LID_VELOCITY_LIMIT = 30.0  # rad/s, well above the lid's speeds in these checks
 RANDOM_DAMPING = 0.1  # N s/m, the drawer damping the joint DR term draws
+DAMPING_SCALE = 3.0  # the factor the scaled joint DR term draws
 
 # Lid: 0.1 kg, centre of mass 0.15 m from the hinge along the lid and 0.005 m above it.
 _LID_MASS, _LID_COM, _LID_LIFT, _GRAVITY = 0.1, 0.15, 0.005, 9.81
@@ -287,6 +289,23 @@ def main() -> int:
     if not bool(((drawer_vel - expected_vel).abs() < 0.004).all()):
         failures.append(
             f"randomized drawer slowed to {drawer_vel.tolist()} m/s; {RANDOM_DAMPING} N s/m predicts {expected_vel:.4f}"
+        )
+    for _ in range(2):
+        randomize_joint_damping_startup(
+            env,
+            None,
+            sampler=_sampler(env),
+            damping_range=[DAMPING_SCALE, DAMPING_SCALE],
+            target="chest",
+            joints=["#drawer"],
+            operation="scale",
+        )
+    drawer_vel, expected_vel = _drawer_decay(sim, DAMPING_SCALE * DRAWER_DAMPING)
+    print(f"  JOINT DR scaled chest drawer {drawer_vel.tolist()} m/s (expected {expected_vel:.4f})")
+    if not bool(((drawer_vel - expected_vel).abs() < 0.004).all()):
+        failures.append(
+            f"scaled drawer slowed to {drawer_vel.tolist()} m/s; {DAMPING_SCALE} x the asset's {DRAWER_DAMPING} N s/m "
+            f"predicts {expected_vel:.4f}"
         )
 
     # 8. SENSE: a ray cast follows the lid link.
