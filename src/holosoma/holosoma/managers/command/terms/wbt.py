@@ -477,10 +477,8 @@ class AdaptiveTimestepsSampler:
             self.num_bins - 1,
         ).long()
         assert failed_bin.min() >= 0 and failed_bin.max() < self.num_bins, "Failed bin is out of range"
-        # Accumulate (not overwrite): reset() may be called more than once per env
-        # step — once for termination-driven resets and again for clip-ended resets
-        # in MotionCommand.step() — before update_bin_failed_count() folds + zeroes
-        # this buffer. Overwriting clobbered the earlier wave's failures.
+        # Accumulate: EPISODE_END can fire more than once before update_bin_failed_count() folds and
+        # clears this buffer.
         self.current_bin_failed_count += torch.bincount(failed_bin, minlength=self.num_bins).float()
 
     def update_bin_failed_count(self) -> None:
@@ -664,8 +662,19 @@ class MotionCommand(CommandTermBase):
         if self._env.viewer and self._env.simulator.get_simulator_type() == SimulatorType.ISAACSIM:
             self._setup_visualization_markers_for_isaacsim()
 
-    def reset(self, env_ids: torch.Tensor | None) -> None:
-        """called per reset_idx, reset timesteps and robot/object poses."""
+    def on_episode_end(self, env_ids: torch.Tensor) -> None:
+        """Record in the adaptive sampler the time steps at which the ended episodes failed.
+
+        Training only, so evaluation episodes don't contaminate the training sampler's failure distribution.
+        """
+        if not self.motion_cfg.use_adaptive_timesteps_sampler or self._env.is_evaluating:
+            return
+        episode_failed = self._env.termination_manager.terminated[env_ids]
+        if torch.any(episode_failed):
+            self.adaptive_timesteps_sampler.update_current_bin_failed_count(self.time_steps[env_ids][episode_failed])
+
+    def on_episode_start(self, env_ids: torch.Tensor | None) -> None:
+        """Start new episodes in ``env_ids``: sample their time steps and write the robot and object poses."""
         env_ids = self._ensure_index_tensor(env_ids)
         if env_ids.numel() == 0:
             return
@@ -676,16 +685,6 @@ class MotionCommand(CommandTermBase):
         # 0. Sample the time steps (and, for the adaptive sampler, the motion id).
         adaptive_global_idx = None
         if self.motion_cfg.use_adaptive_timesteps_sampler:
-            # Match BeyondMimic behavior: update failed bins from environments
-            # that terminated before this reset, then sample new phases.
-            # Gate the failure-stat update on training mode so evaluation episodes
-            # don't contaminate the training sampler's failure distribution
-            # (the is_evaluating phase-zeroing below only affects sampling, not stats).
-            if not self._env.is_evaluating:
-                episode_failed = self._env.termination_manager.terminated[env_ids]
-                if torch.any(episode_failed):
-                    failed_at_time_step = self.time_steps[env_ids][episode_failed]
-                    self.adaptive_timesteps_sampler.update_current_bin_failed_count(failed_at_time_step)
             # The sampler bins failures over the GLOBAL concatenated-motion frame
             # axis, so it must return a global frame index here. The motion id is
             # then derived from that index (NOT chosen independently), keeping the
@@ -823,7 +822,6 @@ class MotionCommand(CommandTermBase):
     def step(self) -> None:
         """Advance the clip once per control frame, after rewards and resets and before observations."""
         self.update_metrics()
-        self._env.log_dict.update(self.metrics)
         # 0. update time steps, all motion joint/body poses are updated automatically with the time steps.
         advance_mask = torch.ones_like(self.time_steps, dtype=torch.bool)
 
@@ -845,7 +843,7 @@ class MotionCommand(CommandTermBase):
         if ended_env_ids.numel() > 0:
             self._stepping = True
             try:
-                self.reset(ended_env_ids)
+                self.on_episode_start(ended_env_ids)
             finally:
                 self._stepping = False
             # Flush the mutated root/dof state into the simulator so that
@@ -857,7 +855,7 @@ class MotionCommand(CommandTermBase):
             simulator = self._env.simulator
             simulator.sensor_manager.reset_contacts(ended_env_ids)
             simulator.render_sensors(ended_env_ids, simulator.simulator_config.sim.num_rerenders_on_reset)
-            self._env.observation_manager.reset(ended_env_ids)
+            self._env.observation_manager.on_episode_start(ended_env_ids)
 
         self.update_relative_body_targets()
 

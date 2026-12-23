@@ -50,7 +50,6 @@ def test_task_builds_plugins_before_state_reads_with_pacing_after_them(monkeypat
     class _Simulator:
         def __init__(self, *, hooks: HookRegistry, **_kwargs: object) -> None:
             self.sim_dt = 0.005
-            self.simulator_config = SimpleNamespace(reset_manager=object())
             self.hooks = hooks
             self.prepared = False
             events.append("simulator")
@@ -87,10 +86,6 @@ def test_task_builds_plugins_before_state_reads_with_pacing_after_them(monkeypat
             events.append("plugins")
             task.hooks.add(Phase.POST_STEP, lambda: None, name="probe.post_step")
 
-    def create_reset_manager(*_args: object) -> object:
-        events.append("reset_manager")
-        return object()
-
     simulator_config = SimpleNamespace(
         _target_="test.Simulator",
         config=SimpleNamespace(name="test", sim=SimpleNamespace(fps=200, control_decimation_steps=4)),
@@ -113,7 +108,6 @@ def test_task_builds_plugins_before_state_reads_with_pacing_after_them(monkeypat
     monkeypatch.setattr(base_task_module, "get_class", lambda _target: _Simulator)
     monkeypatch.setattr(base_task_module, "FullSimConfig", lambda **kwargs: SimpleNamespace(**kwargs))
     monkeypatch.setattr(base_task_module, "TerrainManager", lambda *_args: SimpleNamespace())
-    monkeypatch.setattr(base_task_module, "ResetEventManager", create_reset_manager)
     monkeypatch.setattr(BaseTask, "_load_assets", lambda _task: None)
     monkeypatch.setattr(BaseTask, "_create_envs", lambda _task: None)
     monkeypatch.setattr(BaseTask, "_initialize_task_managers", lambda _task: events.append("managers"))
@@ -125,6 +119,6 @@ def test_task_builds_plugins_before_state_reads_with_pacing_after_them(monkeypat
 
     task = BaseTask(config)  # type: ignore[arg-type]
 
-    order = ["viewer", "mount_poses", "plugins", "capture", "managers", "reset_manager"]
+    order = ["viewer", "mount_poses", "plugins", "capture", "managers"]
     assert [event for event in events if event in order] == order
     assert task.hooks.names(Phase.POST_STEP) == ("probe.post_step", "task.viewer")

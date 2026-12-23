@@ -6,13 +6,14 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, final
 
+from holosoma.managers.utils import LegacyResetAlias
 from holosoma.utils.safe_torch_import import torch
 
 if TYPE_CHECKING:
     from holosoma.config_types.observation import ObsTermCfg
 
 
-class ObservationTermBase(ABC):
+class ObservationTermBase(LegacyResetAlias, ABC):
     """Base class for observation terms.
 
     Subclass it for terms that keep internal state (e.g. latency buffers, filters). A plain function
@@ -34,11 +35,11 @@ class ObservationTermBase(ABC):
         self.cfg = cfg
         self.env = env
 
-    def reset(self, env_ids: torch.Tensor | None = None) -> None:
-        """Reset internal state for specified environments. Does nothing by default.
+    def on_episode_start(self, env_ids: torch.Tensor | None = None) -> None:
+        """Called when episodes start in ``env_ids``; override to reset internal state. Does nothing by default.
 
         Args:
-            env_ids: Environment IDs to reset. If None, reset all environments.
+            env_ids: Environments starting new episodes. If None, all environments.
         """
         del env_ids
 

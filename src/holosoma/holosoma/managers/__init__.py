@@ -1,8 +1,7 @@
 """Managers for various simulation components.
 
-This module provides managers for different aspects of simulation,
-including reset event management, observation management, action management,
-reward management, and other utilities.
+This module provides the action, command, curriculum, observation, randomization, reward,
+termination and terrain managers, and the utilities they share.
 """
 
 from . import action, command, curriculum, observation, randomization, reward, termination, terrain

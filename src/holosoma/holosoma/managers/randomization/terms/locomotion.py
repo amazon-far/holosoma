@@ -96,7 +96,7 @@ class PushRandomizerState(RandomizationTermBase):
         all_ids = torch.arange(num_envs, device=device, dtype=torch.long)
         self._resample_intervals(all_ids, sampler)
 
-    def reset(self, env_ids: torch.Tensor | None, sampler: TermSampler) -> None:
+    def on_episode_start(self, env_ids: torch.Tensor | None, sampler: TermSampler) -> None:
         if self.push_robot_counter is None or self.push_robot_plot_counter is None:
             return
         idx = _ensure_env_ids_tensor(self.env, env_ids)
@@ -236,9 +236,9 @@ class ActuatorRandomizerState(RandomizationTermBase):
                 "the term will attach shared actuator scales once its setup() runs."
             )
 
-    def reset(self, env_ids: torch.Tensor | None, sampler: TermSampler) -> None:
+    def on_episode_start(self, env_ids: torch.Tensor | None, sampler: TermSampler) -> None:
         if self.kp_scale is None or self.kd_scale is None or self.rfi_lim_scale is None:
-            raise RuntimeError("ActuatorRandomizerState.setup() must be called before reset().")
+            raise RuntimeError("ActuatorRandomizerState.setup() must be called before on_episode_start().")
 
         idx = _ensure_env_ids_tensor(self.env, env_ids)
         if idx.numel() == 0:
@@ -377,7 +377,7 @@ def randomize_spawn(
     if idx.numel() == 0 or env.robot_config.asset.fix_base_link:
         return
     root_states = env.simulator.robot_root_states
-    terrain_state = env.terrain_manager.get_state("locomotion_terrain")
+    terrain_state = env.terrain_manager.get_term("locomotion_terrain")
     if terrain_state.custom_origins:
         spawn_cfg = env.terrain_manager.cfg.terrain_term.spawn
         xy_range = [-spawn_cfg.xy_offset_range, spawn_cfg.xy_offset_range]
@@ -420,7 +420,7 @@ def randomize_push_schedule(
     **_: Any,
 ) -> None:
     """Resample push intervals for selected environments."""
-    state = env.randomization_manager.get_state("push_randomizer_state")
+    state = env.randomization_manager.get_term("push_randomizer_state")
     if state is None:
         raise AttributeError("PushRandomizerState is not registered with the randomization manager.")
 
@@ -454,7 +454,7 @@ def randomize_pd_gains(
     the bound sampler. When the actuator state is registered this delegates to it (passing the
     sampler through); otherwise it draws directly.
     """
-    state = env.randomization_manager.get_state("actuator_randomizer_state")
+    state = env.randomization_manager.get_term("actuator_randomizer_state")
     term = _get_joint_action_term(env, "PD-gain randomization" if enabled else None)
     if state is None:
         if term is None:
@@ -479,7 +479,7 @@ def randomize_pd_gains(
     state.enable_pd_gain = bool(enabled)
     state.kp_range = kp_range
     state.kd_range = kd_range
-    state.reset(env_ids, sampler)
+    state.on_episode_start(env_ids, sampler)
 
 
 def randomize_rfi_limits(
@@ -496,7 +496,7 @@ def randomize_rfi_limits(
     ``rfi_lim_range`` is a config range value — a ``[lo, hi]`` pair (uniform) or a spec dict, drawn via the
     bound sampler.
     """
-    state = env.randomization_manager.get_state("actuator_randomizer_state")
+    state = env.randomization_manager.get_term("actuator_randomizer_state")
     term = _get_joint_action_term(env, "RFI randomization" if enabled else None)
     if state is None:
         if term is None:
@@ -518,7 +518,7 @@ def randomize_rfi_limits(
 
     state.enable_rfi_lim = bool(enabled)
     state.rfi_lim_range = rfi_lim_range
-    state.reset(env_ids, sampler)
+    state.on_episode_start(env_ids, sampler)
 
 
 def randomize_action_delay(
@@ -1009,7 +1009,7 @@ def configure_torque_rfi(
     rfi_limit = prev_lim if rfi_lim is None else float(rfi_lim)
     env._pending_torque_rfi = (enabled_flag, rfi_limit)
 
-    state = env.randomization_manager.get_state("actuator_randomizer_state")
+    state = env.randomization_manager.get_term("actuator_randomizer_state")
     if state is not None:
         state.enable_rfi_lim = enabled_flag
     term = _get_joint_action_term(env, "Torque RFI" if enabled_flag else None)
@@ -1027,7 +1027,7 @@ def apply_pushes(
     **_: Any,
 ) -> None:
     """Apply random pushes based on the current schedule."""
-    state = env.randomization_manager.get_state("push_randomizer_state")
+    state = env.randomization_manager.get_term("push_randomizer_state")
     if state is None:
         raise AttributeError("PushRandomizerState is not registered with the randomization manager.")
 

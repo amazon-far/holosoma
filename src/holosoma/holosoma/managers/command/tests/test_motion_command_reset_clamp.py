@@ -1,4 +1,4 @@
-"""``MotionCommand.reset`` clamps the noised initial DOF pose to soft limits it derives itself (no sim).
+"""``MotionCommand.on_episode_start`` clamps the noised initial DOF pose to soft limits it derives itself (no sim).
 
 ``simulator.dof_pos_limits`` is the hard range on every backend; the term applies
 ``soft_limits(hard, init_pose_cfg.soft_dof_pos_limit)`` (default 0.95) on its first reset and caches the
@@ -95,7 +95,7 @@ def test_dof_targets_are_clipped_to_the_soft_range_and_cached() -> None:
     torch.manual_seed(0)
     term, simulator = _term(soft_factor=0.95, dof_pos_noise=10.0)  # noise far beyond every hard range
 
-    term.reset(ENV_IDS)
+    term.on_episode_start(ENV_IDS)
 
     assert torch.allclose(term._soft_dof_pos_limits, SOFT_95)
     assert torch.equal(term._soft_dof_pos_limits, soft_limits(HARD_LIMITS, 0.95))
@@ -115,7 +115,7 @@ def test_dof_targets_are_clipped_to_the_soft_range_and_cached() -> None:
     # Cached: the soft range is built once; a later change to the simulator's limits is not re-read.
     cached = term._soft_dof_pos_limits
     simulator.dof_pos_limits = HARD_LIMITS * 100.0
-    term.reset(ENV_IDS)
+    term.on_episode_start(ENV_IDS)
     assert term._soft_dof_pos_limits is cached
     written = simulator.dof_pos[ENV_IDS]
     assert bool((written >= lower - 1e-6).all()) and bool((written <= upper + 1e-6).all())
@@ -125,7 +125,7 @@ def test_soft_factor_one_is_the_hard_range() -> None:
     torch.manual_seed(0)
     term, simulator = _term(soft_factor=1.0, dof_pos_noise=10.0)
 
-    term.reset(ENV_IDS)
+    term.on_episode_start(ENV_IDS)
 
     assert torch.equal(term._soft_dof_pos_limits, HARD_LIMITS)
     written = simulator.dof_pos[ENV_IDS]
@@ -137,7 +137,7 @@ def test_zero_noise_writes_the_clip_pose_unclipped() -> None:
     term, simulator = _term(soft_factor=0.95, dof_pos_noise=0.0)
     term.motion.joint_pos[:] = torch.tensor([0.5, -1.5, 3.0, 0.2])  # inside the soft range
 
-    term.reset(None)  # None -> every env
+    term.on_episode_start(None)  # None -> every env
 
     assert torch.allclose(simulator.dof_pos, torch.tensor([[0.5, -1.5, 3.0, 0.2]] * NUM_ENVS))
 
@@ -146,7 +146,7 @@ def test_zero_noise_writes_the_clip_pose_unclipped() -> None:
 def test_reset_of_no_or_all_envs_touches_only_those_rows(env_ids: torch.Tensor | None) -> None:
     term, simulator = _term(soft_factor=0.95, dof_pos_noise=0.0)
 
-    term.reset(env_ids)
+    term.on_episode_start(env_ids)
 
     touched = simulator.dof_pos != 7.0
     assert bool(touched.all()) if env_ids is None else not bool(touched.any())

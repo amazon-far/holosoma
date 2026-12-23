@@ -26,7 +26,7 @@ What it demonstrates, in order:
      AND initial velocity (so a body set to start moving re-starts moving). Static bodies untouched.
 
   4. POSE JITTER ON RESET — ``jitter_object_pose_on_reset`` is wired into the env's REAL
-     ``RandomizationManager`` as a *reset* term, so step 3's reset already ran it: each free body's
+     ``RandomizationManager`` as an *episode-start* term, so step 3's reset already ran it: each free body's
      XY/yaw is perturbed per env (around the baseline reset pose) while its velocity is preserved.
      Omitting the term gives a clean deterministic reset; eval disables the manager, so eval is clean.
 
@@ -84,7 +84,7 @@ _BACKENDS = {
 # "all registered free bodies", so the group is object-count- and scene-agnostic; the manager
 # measures the resulting k*N dimension at init.
 _OBJ_OBS_TERMS = "holosoma.managers.observation.terms.objects"
-# The pose-jitter randomization reset term.
+# The pose-jitter randomization term, run when episodes start.
 _OBJ_RAND = "holosoma.managers.randomization.terms.objects"
 
 
@@ -97,7 +97,7 @@ def _experiment_config(backend: str, num_envs: int, headless: bool) -> Experimen
       group, not actor/critic, so it doesn't perturb the policy's fixed obs dimension);
     - object physics-DR terms (mass / material / inertia) -> the RandomizationManager's
       ``setup_terms`` (the manager applies them once at env build, like any startup randomizer);
-    - the pose-jitter term -> the RandomizationManager's ``reset_terms`` (runs on every reset).
+    - the pose-jitter term -> the RandomizationManager's ``episode_start_terms`` (runs when each episode starts).
 
     The demo never calls a randomization term directly — it sets config knobs and lets the
     managers drive, then reads the results back.
@@ -163,9 +163,9 @@ def _experiment_config(backend: str, num_envs: int, headless: bool) -> Experimen
         },
     )
 
-    # Pose-jitter as a reset randomizer (runs on every reset).
-    reset_terms = dict(base.randomization.reset_terms)
-    reset_terms["jitter_object_pose"] = RandomizationTermCfg(
+    # Pose-jitter as an episode-start randomizer (runs when each episode starts).
+    episode_start_terms = dict(base.randomization.episode_start_terms)
+    episode_start_terms["jitter_object_pose"] = RandomizationTermCfg(
         func=f"{_OBJ_RAND}:jitter_object_pose_on_reset",
         params={"xy_range": 0.1, "yaw_range": 0.3, "enabled": True},
     )
@@ -173,7 +173,7 @@ def _experiment_config(backend: str, num_envs: int, headless: bool) -> Experimen
     # in the manager's _failed_randomizers) rather than crashing the build. The object DR terms
     # are cross-backend, so nothing is skipped here today — this just keeps the demo robust.
     randomization = dataclasses.replace(
-        base.randomization, setup_terms=setup_terms, reset_terms=reset_terms, ignore_unsupported=True
+        base.randomization, setup_terms=setup_terms, episode_start_terms=episode_start_terms, ignore_unsupported=True
     )
 
     return dataclasses.replace(
@@ -248,7 +248,7 @@ def run_demo(backend: str, num_envs: int, headless: bool = True) -> int:
 
         # ---- 3. EPISODE RESET (pose + velocity restore) + 4. POSE JITTER -----------------
         # reset_envs_idx runs the real per-env reset chain: baseline _reset_objects_callback
-        # (restore pose + configured velocity) THEN the randomization manager's reset terms
+        # (restore pose + configured velocity) THEN the randomization manager's episode-start terms
         # (our jitter term perturbs the pose). We snapshot before/after one reset and check both.
         _section("3. EPISODE RESET — reset_envs_idx restores pose + configured velocity (real chain)")
         moving = "moving_box"
@@ -265,7 +265,7 @@ def run_demo(backend: str, num_envs: int, headless: bool = True) -> int:
             print("FAIL: reset did not restore the configured initial velocity")
             return 1
 
-        _section("4. POSE JITTER ON RESET — jitter term (a real reset randomizer) perturbed XY/yaw")
+        _section("4. POSE JITTER ON RESET — jitter term (a real episode-start randomizer) perturbed XY/yaw")
         max_dxy = 0.0
         for nm in free_names:
             st = sim.get_actor_states([nm], env_ids)
@@ -291,7 +291,7 @@ def run_demo(backend: str, num_envs: int, headless: bool = True) -> int:
         # configured [5,6] band is unambiguous proof the manager's startup DR ran.
         _section("5. PHYSICS DR — object mass/material/inertia applied by the RandomizationManager at build")
         rm = env.randomization_manager
-        ran = [n for n in rm._setup_names if n not in rm._failed_randomizers and n.startswith("randomize_object_")]
+        ran = [n for n in rm.cfg.setup_terms if n not in rm._failed_randomizers and n.startswith("randomize_object_")]
         skipped = [n for n in rm._failed_randomizers if n.startswith("randomize_object_")]
         print(f"manager setup DR terms applied: {ran}")
         if skipped:

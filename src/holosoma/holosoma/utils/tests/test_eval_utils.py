@@ -568,6 +568,7 @@ def test_previous_schema_configs_load_with_backend_settings_intact(
     assert (loaded_cfg.simulator._target_, loaded_cfg.simulator.config.name) == (preset._target_, preset.config.name)
     saved_simulator = copy.deepcopy(saved["simulator"])
     saved_simulator["config"].pop("contact_sensor_history_length")
+    saved_simulator["config"].pop("reset_manager")
     saved_warp = saved_simulator["config"].pop("mujoco_warp")
     saved_simulator["config"]["record_contact_history"] = True
     loaded_simulator = copy.deepcopy(loaded["simulator"])
@@ -619,7 +620,7 @@ def test_saved_task_subclass_configs_load_onto_policy_task_with_the_terms_that_r
 
     assert loaded.env_class == "holosoma.envs.policy_task.PolicyTask"
     assert loaded.randomization is not None
-    assert (next(iter(loaded.randomization.reset_terms), None) == "randomize_spawn") is locomotion
+    assert (next(iter(loaded.randomization.episode_start_terms), None) == "randomize_spawn") is locomotion
     assert loaded.curriculum is not None
     tracker = loaded.curriculum.setup_terms["average_episode_tracker"]
     assert ("base_num_envs" in tracker.params) is locomotion

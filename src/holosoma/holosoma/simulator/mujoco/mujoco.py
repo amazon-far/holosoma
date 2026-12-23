@@ -72,8 +72,12 @@ class MuJoCo(BaseSimulator):
         ----------
         tyro_config : FullSimConfig
             Tyro configuration containing simulator, robot, and terrain settings.
+        terrain_manager : TerrainManager
+            Terrain manager for the simulation.
         device : str
             Device type for simulation ('cpu' or 'cuda').
+        hooks : HookRegistry
+            The owning task's hook registry; the simulator registers its own callbacks on it.
 
         Raises
         ------
@@ -355,7 +359,7 @@ class MuJoCo(BaseSimulator):
         then lighting and materials, and finally the robot. This ensures proper
         collision configuration and scene element integration.
         """
-        terrain_state = self.terrain_manager.get_state("locomotion_terrain")
+        terrain_state = self.terrain_manager.get_term("locomotion_terrain")
         if terrain_state.mesh_type not in ["none", "fake"]:
             # For now, use mesh type to decide whether to programmatically
             # setup scene, terrain, etc. Cannot use "none" since env code relies on none

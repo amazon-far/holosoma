@@ -274,7 +274,7 @@ def _migrate_robot_control(
 
 def _migrate_motion_root(out: dict[str, Any], robot: Mapping[str, Any]) -> None:
     """Preserve the old WBT column-zero choice only when its body identity is known."""
-    for term in _iter_terms(out.get("command"), ("setup_terms", "reset_terms", "step_terms")):
+    for term in _iter_terms(out.get("command"), _TERM_STAGES):
         if term.get("func") not in _MOTION_COMMAND_FUNCS:
             continue
         motion = _get_path(term, "params.motion_config")
@@ -323,6 +323,24 @@ def _migrate_saved_simulator(out: dict[str, Any]) -> None:
         extra["gravity"] = gravity
 
 
+_TERM_STAGES = ("setup_terms", "episode_start_terms", "step_terms")
+_RENAMED_TERM_STAGES = {
+    "command": "episode_start_terms",
+    "randomization": "episode_start_terms",
+    "curriculum": "episode_end_terms",
+}
+
+
+def _migrate_reset_terms(out: dict[str, Any]) -> None:
+    """Move each staged-term manager's ``reset_terms`` onto the key that replaced it, unless that key is set."""
+    for manager, key in _RENAMED_TERM_STAGES.items():
+        section = out.get(manager)
+        if isinstance(section, dict) and "reset_terms" in section and not (section["reset_terms"] and section.get(key)):
+            terms = section.pop("reset_terms")
+            if terms:
+                section[key] = terms
+
+
 def migrate_legacy_experiment_config(raw: Mapping[str, Any]) -> dict[str, Any]:
     """Return a deep copy of ``raw`` rewritten to the current schema.
 
@@ -336,6 +354,7 @@ def migrate_legacy_experiment_config(raw: Mapping[str, Any]) -> dict[str, Any]:
         coverage, or the saved simulator does not establish the identity of motion column zero.
     """
     out = copy.deepcopy(dict(raw))
+    _migrate_reset_terms(out)
     _migrate_saved_simulator(out)
     robot = out.get("robot")
     if not isinstance(robot, dict):
@@ -493,7 +512,7 @@ def migrate_legacy_experiment_config(raw: Mapping[str, Any]) -> dict[str, Any]:
                     )
         has_base = "#base" in body_tags
         unset_base_params: list[str] = []
-        for term in _iter_terms(out.get("randomization"), ("setup_terms", "reset_terms", "step_terms")):
+        for term in _iter_terms(out.get("randomization"), _TERM_STAGES):
             func = str(term.get("func", ""))
             if func.endswith(":randomize_mass_startup"):
                 params = term.setdefault("params", {})
@@ -535,7 +554,7 @@ def migrate_legacy_experiment_config(raw: Mapping[str, Any]) -> dict[str, Any]:
     if soft is not None and abs(float(soft) - _DEFAULT_SOFT_DOF_POS_LIMIT) > 1e-9:
         # Carry the initial-pose clamp into each motion term without replacing an explicit term value.
         carried = 0
-        for term in _iter_terms(out.get("command"), ("setup_terms", "reset_terms", "step_terms")):
+        for term in _iter_terms(out.get("command"), _TERM_STAGES):
             # Preserve legacy extension matching; the builtin dotted spelling is also recognized.
             func = str(term.get("func", ""))
             if not func.endswith(":MotionCommand") and func not in _MOTION_COMMAND_FUNCS:

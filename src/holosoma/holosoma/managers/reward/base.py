@@ -5,13 +5,14 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
+from holosoma.managers.utils import LegacyResetAlias
 from holosoma.utils.safe_torch_import import torch
 
 if TYPE_CHECKING:
     from holosoma.config_types.reward import RewardTermCfg
 
 
-class RewardTermBase(ABC):
+class RewardTermBase(LegacyResetAlias, ABC):
     """Base class for stateful reward terms.
 
     This class provides the interface for reward terms that need to maintain
@@ -33,11 +34,11 @@ class RewardTermBase(ABC):
         self.env = env
 
     @abstractmethod
-    def reset(self, env_ids: torch.Tensor | None = None) -> None:
-        """Reset internal state for specified environments.
+    def on_episode_start(self, env_ids: torch.Tensor | None = None) -> None:
+        """Called when episodes start in ``env_ids``; resets internal state.
 
         Args:
-            env_ids: Environment IDs to reset. If None, reset all environments.
+            env_ids: Environments starting new episodes. If None, all environments.
         """
 
     @abstractmethod

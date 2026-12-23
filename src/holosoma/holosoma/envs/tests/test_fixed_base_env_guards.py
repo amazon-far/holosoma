@@ -54,7 +54,7 @@ def _env_stub(*, floating_base: bool, push_dim: int) -> Any:
     terrain.custom_origins = False
     spawn = SimpleNamespace(xy_offset_range=1.0, query_terrain_height=False)
     stub.terrain_manager = SimpleNamespace(
-        get_state=lambda _name: terrain, cfg=SimpleNamespace(terrain_term=SimpleNamespace(spawn=spawn))
+        get_term=lambda _name: terrain, cfg=SimpleNamespace(terrain_term=SimpleNamespace(spawn=spawn))
     )
     stub._get_env_origins = lambda: terrain.env_origins
     return stub
@@ -69,7 +69,7 @@ def test_reset_root_states_writes_spawn_pose(floating_base: bool) -> None:
     torch.manual_seed(0)
     env = _env_stub(floating_base=floating_base, push_dim=2)
     before = env.simulator.robot_root_states.clone()
-    origins = env.terrain_manager.get_state("locomotion_terrain").env_origins
+    origins = env.terrain_manager.get_term("locomotion_terrain").env_origins
 
     env._reset_robot_states_callback(_ENV_IDS)
     randomize_spawn(env, _ENV_IDS, sampler=_sampler())
@@ -92,8 +92,8 @@ def test_reset_root_states_spawn_jitter_is_floating_base_only() -> None:
     torch.manual_seed(0)
     for floating_base in (True, False):
         env = _env_stub(floating_base=floating_base, push_dim=2)
-        env.terrain_manager.get_state("locomotion_terrain").custom_origins = True
-        spawn_xy = (env.base_init_state[:3] + env.terrain_manager.get_state("locomotion_terrain").env_origins)[
+        env.terrain_manager.get_term("locomotion_terrain").custom_origins = True
+        spawn_xy = (env.base_init_state[:3] + env.terrain_manager.get_term("locomotion_terrain").env_origins)[
             _ENV_IDS, :2
         ]
 
@@ -142,7 +142,7 @@ def _push_env(*, floating_base: bool, enabled: bool) -> tuple[Any, PushRandomize
     )
     state = PushRandomizerState(cfg, env)
     state.setup(_sampler())
-    env.randomization_manager = SimpleNamespace(get_state=lambda _name: state)
+    env.randomization_manager = SimpleNamespace(get_term=lambda _name: state)
     return env, state
 
 

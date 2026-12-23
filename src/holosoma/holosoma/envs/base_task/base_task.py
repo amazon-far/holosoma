@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
-from typing import Any
+import datetime
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any, TypeVar
 
 import numpy as np
 from loguru import logger
@@ -10,16 +11,16 @@ from holosoma.config_types.env import EnvConfig
 from holosoma.config_types.full_sim import FullSimConfig
 from holosoma.config_types.randomization import RandomizationManagerCfg
 from holosoma.config_types.termination import TerminationManagerCfg
-from holosoma.hooks import HookRegistry, Phase, frame_base_rates
+from holosoma.hooks import HookHandle, HookRegistry, Phase, frame_base_rates
 from holosoma.managers.action.terms.joint_control import native_joint_drive
 from holosoma.managers.randomization import RandomizationManager
-from holosoma.managers.reset_events.manager import ResetEventManager
 from holosoma.managers.termination import TerminationManager
 from holosoma.managers.termination.base import TIMEOUT_REASON
 from holosoma.managers.terrain import TerrainManager
 from holosoma.simulator.base_simulator.base_simulator import BaseSimulator, _warn_deprecated
 from holosoma.simulator.session import get_local_rank, get_process_seed, resolve_simulation_device
 from holosoma.simulator.shared.object_registry import ObjectType
+from holosoma.task_hooks import TASK_SLOT, EpisodeEnd, EpisodeStart, FrameEnd, PreStep
 from holosoma.utils.common import seeding
 from holosoma.utils.experiment_paths import get_experiment_dir, get_timestamp
 from holosoma.utils.helpers import get_class
@@ -34,6 +35,27 @@ def _dr_base_seed(config: EnvConfig) -> int:
     return get_process_seed(config) if config.training.dr_seed_per_rank else config.training.seed
 
 
+_Step = TypeVar("_Step")
+_Key = TypeVar("_Key", PreStep, FrameEnd, EpisodeEnd, EpisodeStart)
+
+_STEP_PHASES = {
+    PreStep: Phase.PRE_STEP,
+    FrameEnd: Phase.FRAME_END,
+    EpisodeEnd: Phase.EPISODE_END,
+    EpisodeStart: Phase.EPISODE_START,
+}
+
+# Methods BaseTask does not call; a subclass defining one raises. Delete the check after this date.
+_REMOVED_OVERRIDES_CHECK_REMOVAL_DATE = datetime.date(2027, 3, 1)
+_REMOVED_OVERRIDES = {
+    "_prepare_reset": "hook Phase.EPISODE_END",
+    "_reset_task_managers": "hook Phase.EPISODE_START, or replace a step in _episode_start_steps()",
+    "_after_reset_synchronization": "hook Phase.EPISODE_START after EpisodeStart.FORWARD_KINEMATICS",
+    "_evaluate_frame": "hook Phase.FRAME_END before HookRef(TASK_SLOT, FrameEnd.RESET_COMPLETED_ENVS)",
+    "_step_managers": "hook Phase.FRAME_END after HookRef(TASK_SLOT, FrameEnd.RESET_COMPLETED_ENVS)",
+}
+
+
 # Base class for manager-based simulation tasks.
 class BaseTask:
     p_gains: torch.Tensor
@@ -41,6 +63,14 @@ class BaseTask:
     action_scales: torch.Tensor
     all_envs_reset_together = False
     """``sim.all_envs_reset_together``, read when the managers are built."""
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        for name in sorted(_REMOVED_OVERRIDES.keys() & vars(cls).keys()):
+            raise TypeError(
+                f"{cls.__name__}.{name}: BaseTask does not call it; {_REMOVED_OVERRIDES[name]}. "
+                f"This check is removed after {_REMOVED_OVERRIDES_CHECK_REMOVAL_DATE}."
+            )
 
     def __init__(self, tyro_config: EnvConfig) -> None:
         self._closed = False
@@ -128,13 +158,14 @@ class BaseTask:
         self.device = resolve_simulation_device(tyro_config, get_local_rank())
         self.robot_names = RobotNameResolver(robot_config, self.device)
 
-        # Episodes each environment has started, incremented on reset before the reset DR runs. With
+        # Episodes each environment has started, incremented when one starts, before its randomization draws. With
         # dr_base_seed it keys every DR draw as f(seed, term, env, episode), so async per-env resets
         # reproduce. Set before any manager is constructed so setup-stage DR already sees them.
         self.dr_base_seed = _dr_base_seed(tyro_config)
         self.episode_count = torch.zeros(self.num_envs, dtype=torch.long, device="cpu")
 
         self.hooks = HookRegistry(base_rates=frame_base_rates(simulator_config.config.sim))
+        self._register_early_steps()
         self.terrain_manager = TerrainManager(terrain_config, self, self.device)
         self.simulator: BaseSimulator = SimulatorClass(
             tyro_config=full_sim_config, terrain_manager=self.terrain_manager, device=self.device, hooks=self.hooks
@@ -172,6 +203,9 @@ class BaseTask:
         self._initialize_task_managers()
 
         self._episode_open = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
+        # reset_envs_idx's target states and buffers for the WRITE_STATE step, set only while it emits
+        # EPISODE_START; an EPISODE_START emitted elsewhere writes the default state.
+        self._reset_targets: tuple[dict[str, Any] | None, dict[str, Any] | None] = (None, None)
         self._init_buffers()
 
         # Prepare fields required by managers (BEFORE setup calls)
@@ -181,17 +215,68 @@ class BaseTask:
         # Call setup for managers that need it
         self._setup_task_managers()
 
-        # Initialize reset manager from simulator config
-        self.reset_manager = ResetEventManager(
-            self.simulator.simulator_config.reset_manager, self.simulator, self.device
-        )
-
+        self._register_step_hooks()
         self._add_pacing_hooks()
         self.hooks.validate()
+
+    def _register_early_steps(self) -> None:
+        """Register the ``PRE_STEP`` and ``EPISODE_START`` steps before the simulator and plugins add their hooks.
+
+        So actions are applied first in every substep, and an ``EPISODE_START`` hook that declares no order sees
+        the reset state.
+        """
+        with self.hooks.installing(TASK_SLOT):
+            self._add_steps({PreStep.APPLY_ACTIONS: lambda: self._apply_force_in_physics_step()}, PreStep)
+            self._add_steps(self._episode_start_steps(), EpisodeStart)
+
+    def _register_step_hooks(self) -> None:
+        """Register the ``FRAME_END`` and ``EPISODE_END`` steps.
+
+        Registered after the plugins are installed, so plugin hooks that declare no order run first.
+        """
+        with self.hooks.installing(TASK_SLOT):
+            self._add_steps(self._frame_end_steps(), FrameEnd)
+            self._add_steps(self._episode_end_steps(), EpisodeEnd)
+
+    def _add_steps(self, steps: Mapping[_Key, Callable[..., None]], keys: type[_Key]) -> None:
+        """Register ``steps`` on the phase of ``keys``, in its declaration order, each after the one before it."""
+        add: Callable[..., HookHandle] = self.hooks.add
+        previous: HookHandle | None = None
+        for key, step in _in_run_order(steps, keys):
+            previous = add(_STEP_PHASES[keys], step, name=_step_name(key), key=key, after=previous or ())
+
+    def _frame_end_steps(self) -> dict[FrameEnd, Callable[[], None]]:
+        """The task's ``FRAME_END`` steps by key; they run in ``FrameEnd`` order and look up their methods when run."""
+        return {
+            FrameEnd.EPISODE_LENGTH: lambda: self._count_frame(),
+            FrameEnd.TERMINATION: lambda: self._check_termination(),
+            FrameEnd.RESET_COMPLETED_ENVS: lambda: self._reset_completed_envs(self._get_reset_env_ids()),
+            FrameEnd.RANDOMIZATION: lambda: self.randomization_manager.step(),
+        }
+
+    def _episode_end_steps(self) -> dict[EpisodeEnd, Callable[[torch.Tensor], None]]:
+        """The task's ``EPISODE_END`` steps by key, run in ``EpisodeEnd`` order."""
+        return {}
+
+    def _episode_start_steps(self) -> dict[EpisodeStart, Callable[[torch.Tensor], None]]:
+        """The task's ``EPISODE_START`` steps by key, run in ``EpisodeStart`` order."""
+        return {
+            EpisodeStart.WRITE_STATE: lambda env_ids: self._reset_envs_idx_impl(env_ids, *self._reset_targets),
+            EpisodeStart.COUNT_EPISODE: lambda env_ids: self._count_episode(env_ids),
+            EpisodeStart.RANDOMIZATION: lambda env_ids: self.randomization_manager.on_episode_start(env_ids),
+            EpisodeStart.TERMINATION: lambda env_ids: self.termination_manager.on_episode_start(env_ids),
+            EpisodeStart.FORWARD_KINEMATICS: lambda env_ids: self._refresh_envs_after_reset(env_ids),
+            EpisodeStart.CONTACTS: lambda env_ids: self.simulator.sensor_manager.reset_contacts(env_ids),
+            EpisodeStart.RERENDER_SENSORS: lambda env_ids: self.simulator.render_sensors(
+                env_ids, self.simulator.simulator_config.sim.num_rerenders_on_reset
+            ),
+        }
 
     def _install_plugins(self) -> None:
         """Construct each configured plugin as ``cls(cfg, task)`` once the simulator is ready, before managers."""
         self.installed_plugins: dict[str, Any] = {}
+        if TASK_SLOT in self.config.plugin:
+            raise ValueError(f"Plugin slot {TASK_SLOT!r} is reserved for the task's own hooks; use another key.")
         for key, plugin_config in self.config.plugin.items():
             # Scoped so the plugin's published keys belong to its slot, for HookRef to resolve.
             with self.hooks.installing(key):
@@ -227,7 +312,6 @@ class BaseTask:
         self._terminated_buf = torch.zeros_like(self._requested_episode_ends)
         self._held_terminations = torch.zeros_like(self._requested_episode_ends)
         self._episode_end_requested = False
-        self._ended_episode_length = torch.zeros_like(self.episode_length_buf)
         self._held_reasons: dict[str, torch.Tensor] = {}
 
         default_joint_angles = self.robot_config.default_dof_positions()
@@ -320,8 +404,6 @@ class BaseTask:
         else:
             env_ids = self._ensure_long_tensor(env_ids)
         if env_ids.numel() == 0:
-            # Managers' reset hooks run every control frame, resets or not; there is no state to apply.
-            self._reset_task_managers(env_ids)
             return
 
         # A request made before this reset belongs to the episode it ends.
@@ -335,24 +417,16 @@ class BaseTask:
 
         # Initial reset starts an episode without inventing a preceding episode end.
         self._end_episodes(env_ids[self._episode_open[env_ids]])
+        self._reset_targets = (target_states, target_buf)
+        try:
+            self._start_episodes(env_ids)
+        finally:
+            self._reset_targets = (None, None)
 
-        self._prepare_reset(env_ids)
-
-        self._reset_envs_idx_impl(env_ids, target_states, target_buf)
-
-        # Reset all managers AFTER state changes
-        # Advance the per-env episode counter BEFORE reset DR draws, so each env's k-th reset is
-        # keyed by episode == k (independent of when, or alongside whom, it reset).
+    def _count_episode(self, env_ids: torch.Tensor) -> None:
+        # Before the reset randomization draws, so each env's k-th reset is keyed by episode == k
+        # (independent of when, or alongside whom, it reset).
         self.episode_count[env_ids.to("cpu")] += 1
-        self._reset_task_managers(env_ids)
-
-        # Call manager-based reset events
-        self.reset_manager.reset_scene(env_ids)
-
-        self._refresh_envs_after_reset(env_ids)
-        self._after_reset_synchronization(env_ids)
-
-        self._start_episodes(env_ids)
 
     def _reset_envs_idx_impl(
         self,
@@ -435,16 +509,13 @@ class BaseTask:
 
     def _get_env_origins(self) -> torch.Tensor:
         """Return environment origins used when creating simulator environments."""
-        terrain_state = self.terrain_manager.get_state("locomotion_terrain")
+        terrain_state = self.terrain_manager.get_term("locomotion_terrain")
         if terrain_state is None or not hasattr(terrain_state, "env_origins"):  # type: ignore[redundant-expr]
             raise RuntimeError("Terrain manager state 'locomotion_terrain' must provide env_origins.")
         return terrain_state.env_origins
 
     # ------------------------------------------------------------------
     # Reset hooks
-
-    def _prepare_reset(self, env_ids: torch.Tensor) -> None:
-        """Prepare task-specific state before reset callbacks mutate simulator state."""
 
     def _reset_buffers_callback(self, env_ids: torch.Tensor, target_buf: dict[str, Any] | None = None) -> None:
         """Reset environment-specific buffers prior to manager resets.
@@ -496,14 +567,6 @@ class BaseTask:
             self.simulator.object_dof_pos(name)[env_ids] = self.simulator.object_default_dof_pos(name)
             self.simulator.object_dof_vel(name)[env_ids] = 0.0
 
-    def _reset_task_managers(self, env_ids: torch.Tensor) -> None:
-        """Reset the task's managers; specializations extend it to reset their own."""
-        self.randomization_manager.reset(env_ids)
-        self.termination_manager.reset(env_ids)
-
-    def _after_reset_synchronization(self, env_ids: torch.Tensor) -> None:
-        """Update task state after reset writes have been synchronized."""
-
     ###########################################################################
     # Simulation loop helpers
 
@@ -516,58 +579,42 @@ class BaseTask:
         decimation = self.config.simulator.config.sim.control_decimation_steps
         self.hooks.emit(Phase.FRAME_BEGIN)
         for _ in range(decimation):
-            self._apply_force_in_physics_step()
             self.simulator.simulate_at_each_physics_step()
 
     def _apply_force_in_physics_step(self) -> None:
-        """Apply task-specific controls during each physics substep."""
+        """Apply task-specific controls during each physics substep, as the first ``PRE_STEP`` hook."""
 
     def _post_physics_step(self) -> Any:
-        # Cameras render and egress consumers publish here, as FRAME_END plugins (consumers
-        # declare `after` the sensor render hook, so buffers are fresh on read).
+        # Cameras render and egress consumers publish on FRAME_END (consumers declare `after` the
+        # sensor render hook), before the task's own steps there.
         self.hooks.emit(Phase.FRAME_END)
+
+    def _count_frame(self) -> None:
         self.episode_length_buf += 1
-        self._check_termination()
-        env_ids = self._get_reset_env_ids()
-        self._evaluate_frame(env_ids)
-        self._reset_completed_envs(env_ids)
-        self._step_managers()
 
     def _get_reset_env_ids(self) -> torch.Tensor:
         """Return ids of environments whose episodes ended this frame."""
         return self.reset_buf.nonzero(as_tuple=False).flatten()
 
     def _reset_completed_envs(self, env_ids: torch.Tensor) -> None:
-        """Reset completed rows after evaluation, including the ordinary empty-row manager reset.
+        """Reset completed rows after evaluation.
 
         Tasks with externally controlled episodes can override this operation to end
         episodes without changing their native state. Explicit resets still use
-        reset_envs_idx(). With ``sim.all_envs_reset_together``, ended episodes are held, still
-        reporting done, until none is open; then every env resets with its episode length recorded
-        at its end.
+        reset_envs_idx(). With ``sim.all_envs_reset_together``, an episode ends, emitting
+        ``EPISODE_END``, on the frame it completes, and its env is held, still reporting done, until
+        none is open; then every env resets together.
         """
         if not self.all_envs_reset_together:
             self.reset_envs_idx(env_ids)
             return
-        ended = env_ids[self._episode_open[env_ids]]
-        self._ended_episode_length[ended] = self.episode_length_buf[ended]
-        self._end_episodes(ended)
-        if not self._all_episodes_ended():
-            self.reset_envs_idx(env_ids[:0])
-            return
-        self.episode_length_buf.copy_(self._ended_episode_length)
-        self.reset_envs_idx(torch.arange(self.num_envs, device=self.device))
+        self._end_episodes(env_ids[self._episode_open[env_ids]])
+        if self._all_episodes_ended():
+            self.reset_envs_idx(torch.arange(self.num_envs, device=self.device))
 
     def _all_episodes_ended(self) -> bool:
         """Whether no episode stays open past this frame's reset boundary."""
         return not bool((self._episode_open & ~self.reset_buf.bool()).any())
-
-    def _evaluate_frame(self, env_ids: torch.Tensor) -> None:
-        """Evaluate the frame on the state ``env_ids``' episodes ended in, before they reset."""
-
-    def _step_managers(self) -> None:
-        """Step managers once per control frame, after resets."""
-        self.randomization_manager.step()
 
     def _check_termination(self) -> None:
         self.reset_buf[:] = 0
@@ -586,3 +633,12 @@ class BaseTask:
     def _refresh_sim_tensors(self) -> None:
         """Deprecated no-op: simulator state tensors are current at every read."""
         _warn_deprecated("_refresh_sim_tensors", "drop the call; state is current at every read")
+
+
+def _in_run_order(steps: Mapping[_Key, _Step], keys: type[_Key]) -> list[tuple[_Key, _Step]]:
+    """``steps`` in the declaration order of ``keys``, their phase's enum."""
+    return [(key, steps[key]) for key in keys if key in steps]
+
+
+def _step_name(key: PreStep | FrameEnd | EpisodeEnd | EpisodeStart) -> str:
+    return f"task.{_STEP_PHASES[type(key)].value}.{key.name.lower()}"

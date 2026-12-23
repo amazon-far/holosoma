@@ -9,12 +9,12 @@ from typing import Any
 import torch
 
 from holosoma.config_types.observation import ObservationManagerCfg, ObsGroupCfg
-from holosoma.managers.utils import resolve_callable
+from holosoma.managers.utils import LegacyResetAlias, resolve_callable
 
 from .base import FunctionTerm, ObservationTermBase
 
 
-class ObservationManager:
+class ObservationManager(LegacyResetAlias):
     """Manages observation computation with groups, terms, and processing.
 
     Each term reads, adds noise, scales and clips its own observation
@@ -333,16 +333,16 @@ class ObservationManager:
         while len(buffer) < history_length:
             buffer.appendleft(torch.where(rows, obs, torch.zeros_like(obs)))
 
-    def reset(self, env_ids: torch.Tensor | None = None) -> None:
-        """Reset observation history and stateful terms.
+    def on_episode_start(self, env_ids: torch.Tensor | None = None) -> None:
+        """Reset observation history and stateful terms when episodes start in ``env_ids``.
 
-        Call on episode resets and teleports, after the new state is written and its sensors are
-        re-rendered, so stateful terms reset against that state.
+        Also call it after a teleport. In both cases, call it once the new state is written and its sensors
+        are re-rendered, so stateful terms reset against that state.
 
         Parameters
         ----------
         env_ids : torch.Tensor or None, optional
-            Environment IDs to reset. If ``None``, reset all environments.
+            Environments starting new episodes. If ``None``, all environments.
         """
         # Normalize environment ids
         env_ids_tensor: torch.Tensor | None
@@ -378,7 +378,7 @@ class ObservationManager:
 
         for group_terms in self._terms.values():
             for term in group_terms.values():
-                term.reset(env_ids_tensor)
+                term.on_episode_start(env_ids_tensor)
 
     def term_shape(self, group_name: str, term_name: str) -> tuple[int, ...]:
         """Per-env output shape of one term, measured without advancing it.

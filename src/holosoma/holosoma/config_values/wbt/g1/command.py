@@ -52,7 +52,7 @@ g1_29dof_wbt_command = CommandManagerCfg(
             },
         ),
     },
-    reset_terms={
+    episode_start_terms={
         "motion_command": CommandTermCfg(
             func="holosoma.managers.command.terms.wbt:MotionCommand",
         )

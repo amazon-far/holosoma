@@ -15,7 +15,7 @@ from holosoma.config_types.robot import RobotConfig
 from holosoma.config_types.scene import SceneConfig
 from holosoma.config_types.sensor import ContactSensorConfig
 from holosoma.config_types.simulator import SimulatorInitConfig
-from holosoma.hooks import HookHandle, HookRegistry, Phase
+from holosoma.hooks import HookHandle, HookRef, HookRegistry, Phase, if_present
 from holosoma.managers.terrain import TerrainManager
 from holosoma.simulator.base_simulator.state import DERIVED, STATE, SimState, StateTensor
 from holosoma.simulator.shared.external_wrench import ExternalWrenchAccumulator, WrenchTarget
@@ -23,6 +23,7 @@ from holosoma.simulator.shared.object_registry import ObjectRegistry, ObjectType
 from holosoma.simulator.shared.scene_types import SceneInterface
 from holosoma.simulator.shared.sensor_manager import SensorManager
 from holosoma.simulator.types import ActorIndices, ActorNames, ActorPoses, ActorStates, EnvIds
+from holosoma.task_hooks import TASK_SLOT, EpisodeStart
 from holosoma.utils.experiment_paths import get_video_dir
 from holosoma.utils.safe_torch_import import torch
 from holosoma.utils.simulator_config import SimulatorType, get_simulator_type
@@ -273,13 +274,6 @@ class BaseSimulator:
         self.sensor_render_hook: HookHandle = self.hooks.add(
             Phase.FRAME_END, self._sensors_rendered, name="sensors.render", after=self.sensor_capture_hook
         )
-        # Re-renders the starting envs. Episode-start hooks that change what sensors see (poses,
-        # lighting, materials) declare ``before=`` this handle, so those frames show their changes.
-        self.sensor_rerender_hook: HookHandle = self.hooks.add(
-            Phase.EPISODE_START,
-            lambda env_ids: self.render_sensors(env_ids, self.simulator_config.sim.num_rerenders_on_reset),
-            name="sensors.rerender",
-        )
         # Cooperative shutdown flag: set via request_shutdown(), polled by the SimulationTask run loop.
         self.shutdown_requested = False
         self._shutdown_reason = ""
@@ -307,12 +301,6 @@ class BaseSimulator:
         )
         self.sensor_contact_hook: HookHandle = self.hooks.add(
             Phase.POST_STEP, self._publish_contact_sensors, name="sensors.contact"
-        )
-        self.hooks.add(
-            Phase.EPISODE_START,
-            self.sensor_manager.reset_contacts,
-            name="sensors.reset_contacts",
-            before=self.sensor_rerender_hook,
         )
 
         # To be overridden by subclasses
@@ -1240,6 +1228,19 @@ class BaseSimulator:
             if record.config.remote and record.name in due and not record.written
         }:
             raise RuntimeError(f"Remote cameras are due but their plugins did not fill them: {unserved}")
+
+    @property
+    def sensor_rerender_hook(self) -> Any:
+        """Deprecated, removed after 2027-03-01: order against ``HookRef(TASK_SLOT, EpisodeStart.RERENDER_SENSORS)``.
+
+        Resolves to the task's re-render step, which runs on ``EPISODE_START``, so ``before=`` it still orders a
+        hook before the reset re-render; it is optional, so a simulator without a task orders nothing.
+        """
+        _warn_deprecated(
+            "sim.sensor_rerender_hook",
+            "order against HookRef(TASK_SLOT, EpisodeStart.RERENDER_SENSORS); removed after 2027-03-01",
+        )
+        return if_present(HookRef(TASK_SLOT, EpisodeStart.RERENDER_SENSORS))
 
     def render_sensors(self, env_ids: torch.Tensor | None = None, num_renders: int | None = None) -> None:
         """Capture all due mounted sensors at control frequency into their cached buffers.

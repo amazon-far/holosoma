@@ -27,7 +27,7 @@ g1_29dof_command = CommandManagerCfg(
             },
         ),
     },
-    reset_terms={
+    episode_start_terms={
         "locomotion_gait": CommandTermCfg(func="holosoma.managers.command.terms.locomotion:LocomotionGait"),
         "locomotion_command": CommandTermCfg(func="holosoma.managers.command.terms.locomotion:LocomotionCommand"),
     },

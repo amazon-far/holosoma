@@ -127,7 +127,7 @@ def _assert_mapping(sim: Any) -> None:
     # Episode reset clears owned measurements. Rendering preserves legacy forces without a solver step.
     untouched = unfiltered[1].clone()
     legacy = sim.contact_forces[:].clone()
-    sim.hooks.emit(Phase.EPISODE_START, ids[:1])
+    sim.sensor_manager.reset_contacts(ids[:1])
     sim.render_sensors(ids[:1], 1)
     torch.testing.assert_close(sim.contact_forces[:], legacy)
     assert sim.get_contact_data("unfiltered")[0].count_nonzero() == 0

@@ -120,7 +120,7 @@ Current configurations can omit `root_body` to retain runtime discovery.
 | `_setup_robot_body_indices` override | Resolve body selections in the terms that consume them. The unused task hook is removed. |
 | A generator emitting the old schema | Emit exact names, tags, and the new init-state fields. Physical-property maps may be sparse or `None`. |
 
-Simulator limit tensors contain hard limits. Reward and reset terms use `soft_limits` to derive their soft intervals.
+Simulator limit tensors contain hard limits. Reward and episode-start terms use `soft_limits` to derive their soft intervals.
 Unbounded limits remain infinite. These tensors describe setup values, which runtime randomization can change in the native model.
 
 ## 5. Rewrite CLI and YAML overrides
