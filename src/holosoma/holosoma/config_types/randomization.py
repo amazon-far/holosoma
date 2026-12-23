@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import field
-from typing import Any, ClassVar, Literal
+from typing import Any, Literal
 
+from pydantic import model_validator
 from pydantic.dataclasses import dataclass
 
-from holosoma.config_types._reset_terms import RenamedResetTerms
+from holosoma.config_types._reset_terms import fold_reset_terms, read_reset_terms
 
 # One randomized scalar's range: a [lo, hi] pair, a {kind, low, high, mean, std} dict, or a
 # DistributionSpec. Defined in the import-light distribution module (no torch), so this config schema
@@ -116,10 +117,8 @@ class RandomizationTermCfg:
 
 
 @dataclass(frozen=True)
-class RandomizationManagerCfg(RenamedResetTerms):
+class RandomizationManagerCfg:
     """Configuration for the randomization manager."""
-
-    _reset_terms_field: ClassVar[str] = "episode_start_terms"
 
     setup_terms: dict[str, RandomizationTermCfg] = field(default_factory=dict)
     """Hooks invoked during environment setup."""
@@ -132,3 +131,13 @@ class RandomizationManagerCfg(RenamedResetTerms):
 
     ignore_unsupported: bool = False
     """Flag to ignore errors when randomizers are not implemented by a simulator."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fold_reset_terms(cls, data: Any) -> Any:
+        return fold_reset_terms(cls, data, "episode_start_terms")
+
+    @property
+    def reset_terms(self) -> dict[str, RandomizationTermCfg]:
+        """Deprecated, removed after 2027-03-01: use ``episode_start_terms``."""
+        return read_reset_terms(self, "episode_start_terms")  # type: ignore[no-any-return]
