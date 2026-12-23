@@ -104,8 +104,8 @@ def build_terrain_fixtures(
             terrain_type="plane",
             collision_group=-1,
             physics_material=sim_utils.RigidBodyMaterialCfg(
-                friction_combine_mode="multiply",
-                restitution_combine_mode="multiply",
+                friction_combine_mode=terrain_manager.cfg.terrain_term.friction_combine_mode,
+                restitution_combine_mode=terrain_manager.cfg.terrain_term.restitution_combine_mode,
                 static_friction=terrain_state.static_friction,
                 dynamic_friction=terrain_state.dynamic_friction,
                 restitution=0.0,
@@ -124,6 +124,8 @@ def build_terrain_fixtures(
         terrain = terrain_state.terrain
         visual_material = sim_utils.PreviewSurfaceCfg(diffuse_color=(0.0, 0.0, 0.0))
         physics_material = sim_utils.RigidBodyMaterialCfg(
+            friction_combine_mode=terrain_manager.cfg.terrain_term.friction_combine_mode,
+            restitution_combine_mode=terrain_manager.cfg.terrain_term.restitution_combine_mode,
             static_friction=terrain_state.static_friction,
             dynamic_friction=terrain_state.dynamic_friction,
             restitution=terrain_state.restitution,

@@ -20,12 +20,17 @@ class PPOActor(nn.Module):
         num_actions: int,
         init_noise_std: float,
         history_length: dict[str, int],
+        actor_module: nn.Module | None = None,
     ) -> None:
+        """``actor_module``, when given, is the policy network in place of the one ``module_config_dict`` describes
+        (``obs_dim_dict`` and ``history_length`` are then unused)."""
         super().__init__()
 
         module_config_dict = self._process_module_config(module_config_dict, num_actions)
 
-        self.actor_module = BaseModule(obs_dim_dict, module_config_dict, history_length)
+        self.actor_module = (
+            BaseModule(obs_dim_dict, module_config_dict, history_length) if actor_module is None else actor_module
+        )
 
         self.std = nn.Parameter(init_noise_std * torch.ones(num_actions))
         self.min_noise_std = module_config_dict.min_noise_std
@@ -33,7 +38,7 @@ class PPOActor(nn.Module):
         self.distribution: Normal | None = None
         # disable args validation for speedup
         Normal.set_default_validate_args(False)
-        print(f"Actor Module: {self.actor_module.module}")
+        print(f"Actor Module: {getattr(self.actor_module, 'module', self.actor_module)}")
 
     def _process_module_config(self, module_config_dict: ModuleConfig, num_actions: int) -> ModuleConfig:
         for idx, output_dim in enumerate(module_config_dict.output_dim):
@@ -42,7 +47,7 @@ class PPOActor(nn.Module):
         return module_config_dict
 
     @property
-    def actor(self) -> BaseModule:
+    def actor(self) -> nn.Module:
         return self.actor_module
 
     @staticmethod
@@ -113,13 +118,18 @@ class PPOCritic(nn.Module):
         obs_dim_dict: dict[str, Any],
         module_config_dict: ModuleConfig,
         history_length: dict[str, int],
+        critic_module: nn.Module | None = None,
     ) -> None:
+        """``critic_module``, when given, is the value network in place of the one ``module_config_dict`` describes
+        (the other arguments are then unused)."""
         super().__init__()
-        self.critic_module = BaseModule(obs_dim_dict, module_config_dict, history_length)
-        print(f"Critic Module: {self.critic_module.module}")
+        self.critic_module = (
+            BaseModule(obs_dim_dict, module_config_dict, history_length) if critic_module is None else critic_module
+        )
+        print(f"Critic Module: {getattr(self.critic_module, 'module', self.critic_module)}")
 
     @property
-    def critic(self) -> BaseModule:
+    def critic(self) -> nn.Module:
         return self.critic_module
 
     def reset(self, dones: torch.Tensor | None = None) -> None:
