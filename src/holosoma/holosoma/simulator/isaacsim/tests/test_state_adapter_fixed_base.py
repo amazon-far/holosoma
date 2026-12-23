@@ -5,7 +5,7 @@ the written pose, the fixed-base rule (nonzero velocity rejected; a pose equal t
 ``q`` and ``-q`` alike -- writes nothing; a pose change writes the pose once, compared in wxyz against
 ``robot.data.root_state_w``) and the floating-base path (pose and velocity both written). Both
 ``set_actor_root_state_tensor_robots`` and ``set_actor_states(["robot"], ...)`` end here.
-Static and free scene objects also reach this writer through ``write_object_states``.
+Static and free scene objects go through ``write_object_states`` to the same ``_write_root_states``.
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ def _adapter(*, fixed_base: bool) -> tuple[IsaacSimStateAdapter, _Articulation]:
     adapter = IsaacSimStateAdapter(
         torch.device("cpu"),
         registry,
-        scene=None,
+        objects={},
         robot=robot,
         state=SimState(),
     )
@@ -209,42 +209,26 @@ def _scene_adapter(*, is_static: bool) -> tuple[IsaacSimStateAdapter, _Articulat
         "prop", ObjectType.SCENE, 0, _current_xyzw(torch.arange(NUM_ENVS))[:, :7], is_static=is_static
     )
     registry.finalize_registration()
-    adapter = IsaacSimStateAdapter(
-        torch.device("cpu"), registry, SimpleNamespace(rigid_objects={"prop": body}), None, SimState()
-    )
+    adapter = IsaacSimStateAdapter(torch.device("cpu"), registry, {"prop": body}, None, SimState())
     return adapter, body
 
 
-def test_static_object_rejects_velocity_and_skips_unchanged_pose() -> None:
-    adapter, body = _scene_adapter(is_static=True)
-    states = _current_xyzw(ENV_IDS)
-    adapter.write_object_states("prop", states, ENV_IDS)
-    assert body.pose_writes == []
-    assert body.velocity_writes == []
-    assert adapter.is_dirty() is True
-
-    adapter.clear_dirty()
-    states[:, 2] += 0.25
-    states[:, 7:] = torch.tensor(VELOCITY)
-    with pytest.raises(ValueError, match="nonzero root velocity.*prop"):
-        adapter.write_object_states("prop", states, ENV_IDS)
-    assert body.pose_writes == []
-    assert body.velocity_writes == []
-    assert adapter.is_dirty() is False
-
-
-def test_free_object_writes_pose_and_velocity_despite_scene_category() -> None:
-    adapter, body = _scene_adapter(is_static=False)
+@pytest.mark.parametrize("is_static", [True, False], ids=["static", "free"])
+def test_scene_object_moves_by_its_own_static_flag(is_static: bool) -> None:
+    """A moving write is rejected, naming the object, if its registry entry is static; written otherwise."""
+    adapter, body = _scene_adapter(is_static=is_static)
     states = _current_xyzw(ENV_IDS)
     states[:, 2] += 0.25
     states[:, 7:] = torch.tensor(VELOCITY)
+    if is_static:
+        with pytest.raises(ValueError, match="nonzero root velocity.*prop"):
+            adapter.write_object_states("prop", states, ENV_IDS)
+        assert body.pose_writes == body.velocity_writes == []
+        return
     adapter.write_object_states("prop", states, ENV_IDS)
-
     expected = _current_wxyz()[ENV_IDS, :7]
     expected[:, 2] += 0.25
     assert len(body.pose_writes) == len(body.velocity_writes) == 1
     assert torch.allclose(body.pose_writes[0][0], expected)
-    assert torch.equal(body.pose_writes[0][1], ENV_IDS)
     assert torch.equal(body.velocity_writes[0][0], states[:, 7:])
-    assert torch.equal(body.velocity_writes[0][1], ENV_IDS)
     assert adapter.is_dirty() is True

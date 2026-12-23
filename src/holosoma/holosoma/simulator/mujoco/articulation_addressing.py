@@ -3,20 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from itertools import pairwise
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import mujoco
 from loguru import logger
 
-from holosoma.utils.robot_properties import resolve_dof_properties
+from holosoma.config_types.articulation import ArticulationConfig
+from holosoma.utils.dof_properties import check_defaults_within_limits, resolve_dof_properties
 
 if TYPE_CHECKING:
-    from holosoma.config_types.robot import RobotConfig
     from holosoma.config_types.simulator import JointDriveCfg
     from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta, MujocoSceneManager
 
-# Joint types a robot DOF may have: one qpos and one dof address each.
+# Joint types a DOF may have: one qpos and one dof address each.
 _DOF_JOINT_TYPES = frozenset({mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE})
 
 
@@ -30,10 +30,10 @@ def _joint_type_label(jnt_type: mujoco.mjtJoint) -> str:
     return str(jnt_type.name).split("_", 1)[-1].lower()
 
 
-def validate_robot_joint_types(spec: mujoco.MjSpec, robot_name: str) -> None:
-    """Require every non-free joint of the isolated robot spec to be a named hinge or slide.
+def validate_dof_joint_types(spec: mujoco.MjSpec, name: str) -> None:
+    """Require every non-free joint of an isolated robot or articulated-object spec to be a named hinge or slide.
 
-    Runs on the robot's own ``MjSpec`` before attach. Freejoints are skipped first: t1's root
+    Runs on the actor's own ``MjSpec`` before attach. Freejoints are skipped first: t1's root
     freejoint is unnamed and ``_ensure_single_root_body`` adds an unnamed one when absent.
 
     Raises
@@ -49,15 +49,16 @@ def validate_robot_joint_types(spec: mujoco.MjSpec, robot_name: str) -> None:
             offenders.append((joint.name or "<unnamed>", str(joint.parent.name), _joint_type_label(joint.type)))
     if offenders:
         raise ValueError(
-            f"Robot '{robot_name}' has joints that cannot be robot DOFs; every non-free joint must be a named "
+            f"'{name}' has joints that cannot be DOFs; every non-free joint must be a named "
             f"1-DOF hinge or slide joint. Offenders (name, parent body, type): {offenders}"
         )
 
 
-def add_missing_dof_motors(spec: mujoco.MjSpec, robot_name: str) -> list[str]:
+def add_missing_dof_motors(spec: mujoco.MjSpec, name: str) -> list[str]:
     """Add torque motors for named non-free joints without a same-named actuator; return their joint names.
 
-    Mutates the isolated robot spec before attach. Motor parameters inherit the spec's actuator defaults.
+    Mutates the isolated robot or articulated-object spec before attach. Motor parameters inherit the spec's
+    actuator defaults.
     Authored drives remain active and may exert force at zero selected-motor command.
     """
     present = {actuator.name for actuator in spec.actuators}
@@ -72,39 +73,30 @@ def add_missing_dof_motors(spec: mujoco.MjSpec, robot_name: str) -> list[str]:
         motor.trntype = mujoco.mjtTrn.mjTRN_JOINT
         added.append(joint.name)
     if added:
-        logger.info(f"Robot '{robot_name}': added a torque <motor> for {len(added)} DOF joint(s) without one: {added}")
+        logger.info(f"'{name}': added a torque <motor> for {len(added)} DOF joint(s) without one: {added}")
     return added
 
 
 def validate_dof_addressing(qpos_addrs: Sequence[int], qvel_addrs: Sequence[int]) -> None:
     """Every canonical DOF must address one distinct scalar position and velocity."""
     if len(qpos_addrs) != len(qvel_addrs):
-        raise ValueError("Robot DOF qpos and qvel address counts differ.")
+        raise ValueError("DOF qpos and qvel address counts differ.")
     for label, addrs in (("qpos", qpos_addrs), ("qvel", qvel_addrs)):
         if len(set(addrs)) != len(addrs) or any(addr < 0 for addr in addrs):
-            raise ValueError(f"Robot DOF {label} addresses must be unique and nonnegative: {list(addrs)}.")
+            raise ValueError(f"DOF {label} addresses must be unique and nonnegative: {list(addrs)}.")
 
 
-def dof_address_index(addrs: Sequence[int]) -> slice | list[int]:
-    """Retain a zero-copy slice for ascending runs; otherwise gather in config order."""
-    if not addrs:
-        return slice(0, 0)
-    if all(nxt == cur + 1 for cur, nxt in pairwise(addrs)):
-        return slice(addrs[0], addrs[-1] + 1)
-    return list(addrs)
-
-
-def build_joint_name_map(meta: ActorSpecMeta, robot_config: RobotConfig) -> dict[str, str]:
+def build_joint_name_map(meta: ActorSpecMeta, config: ArticulationConfig) -> dict[str, str]:
     """Canonical joint -> prefixed asset joint, independently of the body namespace."""
-    from holosoma.utils.robot_names import validate_asset_names
+    from holosoma.utils.articulation_names import validate_asset_names
 
     validate_asset_names(
-        robot_config.dof_names,
+        config.dof_names,
         meta.dof_joint_names,
         kind="joint",
         require_all=True,
     )
-    return {name: f"{meta.prefix}{name}" for name in robot_config.dof_names}
+    return {name: f"{meta.prefix}{name}" for name in config.dof_names}
 
 
 def validate_dof_actuators(
@@ -120,7 +112,7 @@ def validate_dof_actuators(
     outside this selection. Torque commands and force feedback use these IDs.
     """
     hint = "Define one pure torque <motor name=J joint=J/> per DOF."
-    robot = f"{meta.prefix}{meta.root_body}"
+    actor = f"{meta.prefix}{meta.root_body}"
     actuator_ids: list[int] = []
     for i, dof in enumerate(dof_names):
         prefixed = clean_to_prefixed.get(dof, dof)
@@ -128,8 +120,7 @@ def validate_dof_actuators(
         if actuator_id == -1:
             present = [_actuator_name(model, k) for k in range(model.nu)]
             raise ValueError(
-                f"Robot '{robot}' DOF {i} '{dof}' has no actuator named '{prefixed}'; actuators present: {present}. "
-                f"{hint}"
+                f"'{actor}' DOF {i} '{dof}' has no actuator named '{prefixed}'; actuators present: {present}. {hint}"
             )
         joint_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, prefixed)
         trntype, trnid = int(model.actuator_trntype[actuator_id]), int(model.actuator_trnid[actuator_id, 0])
@@ -209,9 +200,9 @@ def convert_dof_motors_to_servos(
 
 
 def build_name_maps(meta: ActorSpecMeta) -> tuple[dict[str, str], dict[str, str]]:
-    """Build the clean<->prefixed name maps for the robot's named elements.
+    """Build the clean<->prefixed name maps for an articulation's named elements.
 
-    Robot joints (named, actuated), bodies, and actuators come from the recorded spec
+    Its joints (named, actuated), bodies, and actuators come from the recorded spec
     metadata (exact membership captured pre-attach), mapped clean<->prefixed by
     construction with ``meta.prefix``.
 
@@ -231,25 +222,25 @@ def build_name_maps(meta: ActorSpecMeta) -> tuple[dict[str, str], dict[str, str]
     return clean_to_prefixed, prefixed_to_clean
 
 
-def resolve_robot_body_ids(
+def resolve_body_ids(
     model: mujoco.MjModel, body_names: Sequence[str], clean_to_prefixed: Mapping[str, str]
 ) -> list[int]:
-    """Map each robot body (clean name) to its compiled MuJoCo body id, in ``body_names`` order.
+    """Map each body of a robot or articulated object (clean name) to its compiled MuJoCo body id, in order.
 
     This is the cross-backend ``body_ids`` mapping (``body_ids[holosoma_idx] -> backend body
-    id``) used to gather robot rows out of the full, ``model.nbody``-wide physics tensors.
+    id``) used to gather link rows out of the full, ``model.nbody``-wide physics tensors.
 
     Raises
     ------
     ValueError
-        If a robot body is not present in the compiled model.
+        If a body is not present in the compiled model.
     """
     body_ids: list[int] = []
     for clean_name in body_names:
         prefixed_name = clean_to_prefixed.get(clean_name, clean_name)
         body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, prefixed_name)
         if body_id == -1:
-            raise ValueError(f"Robot body '{clean_name}' ('{prefixed_name}') not found in compiled model.")
+            raise ValueError(f"Body '{clean_name}' ('{prefixed_name}') not found in compiled model.")
         body_ids.append(body_id)
     return body_ids
 
@@ -257,31 +248,20 @@ def resolve_robot_body_ids(
 def resolve_dof_addresses(
     model: mujoco.MjModel, dof_names: Sequence[str], clean_to_prefixed: Mapping[str, str]
 ) -> tuple[list[int], list[int]]:
-    """Return ``(qpos_addrs, qvel_addrs)`` for the robot's actuated DOF joints, in ``dof_names`` order.
+    """Return ``(qpos_addrs, qvel_addrs)`` for an articulation's DOF joints, in ``dof_names`` order.
 
-    Root (freejoint) addressing is handled separately in :func:`resolve_actor_addressing`; this
-    covers only the robot-specific DOF joints.
-
-    Raises
-    ------
-    ValueError
-        If a DOF joint is not present in the compiled model.
+    Root (freejoint) addressing is handled separately in :func:`resolve_actor_addressing`.
+    Raises ``ValueError`` for a joint missing from the model.
     """
-    qpos_addrs: list[int] = []
-    qvel_addrs: list[int] = []
-    for dof_name in dof_names:
-        # dof_names are clean; MuJoCo lookup needs the prefixed name
-        joint_name = clean_to_prefixed.get(dof_name, dof_name)
-        joint_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, joint_name)
-        if joint_id == -1:
-            raise ValueError(f"DOF joint '{joint_name}' (clean name: '{dof_name}') not found in model")
-        qpos_addrs.append(int(model.jnt_qposadr[joint_id]))
-        qvel_addrs.append(int(model.jnt_dofadr[joint_id]))
+    joint_ids = dof_joint_ids(model, dof_names, clean_to_prefixed)
+    qpos_addrs = [int(model.jnt_qposadr[j]) for j in joint_ids]
+    qvel_addrs = [int(model.jnt_dofadr[j]) for j in joint_ids]
     logger.info(f"Setup {len(qpos_addrs)} DOF joint addresses")
     return qpos_addrs, qvel_addrs
 
 
-def _dof_joint_ids(model: mujoco.MjModel, dof_names: Sequence[str], clean_to_prefixed: Mapping[str, str]) -> list[int]:
+def dof_joint_ids(model: mujoco.MjModel, dof_names: Sequence[str], clean_to_prefixed: Mapping[str, str]) -> list[int]:
+    """Compiled joint ids in ``dof_names`` order; raises ``ValueError`` for a joint missing from the model."""
     ids: list[int] = []
     for dof_name in dof_names:
         joint_name = clean_to_prefixed.get(dof_name, dof_name)
@@ -319,19 +299,25 @@ def _effective_effort(model: mujoco.MjModel, actuator_id: int, joint_id: int) ->
     return min(limits) if limits else float("inf")
 
 
-def apply_dof_properties_from_config(model: mujoco.MjModel, meta: ActorSpecMeta, robot_config: RobotConfig) -> None:
-    """Apply configured position/effort limits, armature and friction to the compiled robot.
+def apply_dof_properties_from_config(
+    model: mujoco.MjModel,
+    meta: ActorSpecMeta,
+    config: ArticulationConfig,
+    *,
+    label: str | None = None,
+) -> None:
+    """Apply configured position/effort limits, armature, friction, damping and stiffness to a compiled articulation.
 
     ``None`` preserves asset values. Effort limits clamp each selected motor and combined actuator
     effort at its joint; other drives keep their parameters. Velocity limits are reported only.
     Call before creating backend model copies. Changed authored values are logged.
     """
-    overrides = resolve_dof_properties(robot_config)
-    dof_names = robot_config.dof_names
+    overrides = resolve_dof_properties(config, label=label)
+    dof_names = config.dof_names
     if not dof_names:
         return
-    clean_to_prefixed = build_joint_name_map(meta, robot_config)
-    joint_ids = _dof_joint_ids(model, dof_names, clean_to_prefixed)
+    clean_to_prefixed = build_joint_name_map(meta, config)
+    joint_ids = dof_joint_ids(model, dof_names, clean_to_prefixed)
     dof_addrs = [int(model.jnt_dofadr[j]) for j in joint_ids]
     actuator_ids = _dof_actuator_ids(model, dof_names, clean_to_prefixed)
     inf = float("inf")
@@ -362,10 +348,10 @@ def apply_dof_properties_from_config(model: mujoco.MjModel, meta: ActorSpecMeta,
         model.jnt_actfrclimited[j] = 1
         return authored
 
-    def _set_dof_array(array: Any) -> Callable[[int, float], float]:
+    def _set_array(array: Any, ids: list[int]) -> Callable[[int, float], float]:
         def write(i: int, value: float) -> float:
-            authored = float(array[dof_addrs[i]])
-            array[dof_addrs[i]] = value
+            authored = float(array[ids[i]])
+            array[ids[i]] = value
             return authored
 
         return write
@@ -374,8 +360,10 @@ def apply_dof_properties_from_config(model: mujoco.MjModel, meta: ActorSpecMeta,
         ("jnt_range lower", {n: v[0] for n, v in overrides.position.items()}, _set_range(0, -1.0)),
         ("jnt_range upper", {n: v[1] for n, v in overrides.position.items()}, _set_range(1, 1.0)),
         ("actuator_ctrlrange (effort)", overrides.effort, _set_effort),
-        ("dof_armature", overrides.armature, _set_dof_array(model.dof_armature)),
-        ("dof_frictionloss", overrides.friction, _set_dof_array(model.dof_frictionloss)),
+        ("dof_armature", overrides.armature, _set_array(model.dof_armature, dof_addrs)),
+        ("dof_frictionloss", overrides.friction, _set_array(model.dof_frictionloss, dof_addrs)),
+        ("dof_damping", overrides.damping, _set_array(model.dof_damping, dof_addrs)),
+        ("jnt_stiffness", overrides.stiffness, _set_array(model.jnt_stiffness, joint_ids)),
     )
     for attr, values, write in writes:
         changed = []
@@ -392,21 +380,63 @@ def apply_dof_properties_from_config(model: mujoco.MjModel, meta: ActorSpecMeta,
             )
 
 
+@dataclass(frozen=True)
+class ArticulationIds:
+    """Compiled-model ids of an articulation's DOFs, in its ``dof_names`` order."""
+
+    joint_ids: list[int]
+    qpos_addrs: list[int]
+    qvel_addrs: list[int]
+    actuator_ids: list[int]
+    """The pure torque motor of each DOF."""
+
+
+def setup_articulation(
+    model: mujoco.MjModel,
+    meta: ActorSpecMeta,
+    config: ArticulationConfig,
+    *,
+    label: str | None = None,
+) -> ArticulationIds:
+    """Apply ``config``'s joint properties to a compiled robot or articulated object and resolve its DOF ids.
+
+    Validates distinct DOF addresses, one pure torque motor per DOF and default positions within the compiled
+    joint limits. Call before converting motors to servos and before creating backend model copies.
+    """
+    apply_dof_properties_from_config(model, meta, config, label=label)
+    joint_map = build_joint_name_map(meta, config)
+    joint_ids = dof_joint_ids(model, config.dof_names, joint_map)
+    qpos_addrs, qvel_addrs = resolve_dof_addresses(model, config.dof_names, joint_map)
+    validate_dof_addressing(qpos_addrs, qvel_addrs)
+    limits = {
+        dof: (float(model.jnt_range[j, 0]), float(model.jnt_range[j, 1]))
+        for dof, j in zip(config.dof_names, joint_ids, strict=True)
+        if model.jnt_limited[j]
+    }
+    check_defaults_within_limits(config, limits, label=label)
+    actuator_ids = validate_dof_actuators(model, meta, config.dof_names, joint_map)
+    return ArticulationIds(joint_ids, qpos_addrs, qvel_addrs, actuator_ids)
+
+
 def read_dof_limits(
-    model: mujoco.MjModel, meta: ActorSpecMeta, robot_config: RobotConfig
+    model: mujoco.MjModel,
+    meta: ActorSpecMeta,
+    config: ArticulationConfig,
+    *,
+    label: str | None = None,
 ) -> tuple[list[list[float]], list[float], list[float]]:
     """Return canonical position, velocity, and effective motor/joint effort limits.
 
     Unbounded limits are infinite. MuJoCo reports configured velocity limits without enforcing them.
     Other drives' individual limits are excluded.
     """
-    overrides = resolve_dof_properties(robot_config)
-    dof_names = robot_config.dof_names
+    overrides = resolve_dof_properties(config, label=label)
+    dof_names = config.dof_names
     if not dof_names:
         return [], [], []
-    clean_to_prefixed = build_joint_name_map(meta, robot_config)
+    clean_to_prefixed = build_joint_name_map(meta, config)
     inf = float("inf")
-    joint_ids = _dof_joint_ids(model, dof_names, clean_to_prefixed)
+    joint_ids = dof_joint_ids(model, dof_names, clean_to_prefixed)
     position = [
         [float(model.jnt_range[j, 0]), float(model.jnt_range[j, 1])] if model.jnt_limited[j] else [-inf, inf]
         for j in joint_ids
@@ -417,66 +447,6 @@ def read_dof_limits(
     ]
     velocity = [overrides.velocity.get(name, inf) for name in dof_names]
     return position, velocity, effort
-
-
-def apply_initial_joint_angles(
-    model: mujoco.MjModel,
-    data: mujoco.MjData,
-    default_joint_angles: Mapping[str, float],
-    clean_to_prefixed: Mapping[str, str],
-) -> None:
-    """Write the configured default joint angles into ``data.qpos`` and forward-kinematics.
-
-    Applies each configured angle to its joint's qpos address, then runs ``mj_forward`` so
-    body positions reflect the new angles.
-
-    Raises
-    ------
-    RuntimeError
-        If any configured joint failed to resolve/apply.
-    """
-    logger.info("Setting initial joint angles from robot config")
-
-    joint_angles_set = 0
-    joint_angles_failed = 0
-    for joint_name, angle in default_joint_angles.items():
-        # Add prefix for MuJoCo lookup
-        mujoco_joint_name = clean_to_prefixed.get(joint_name, joint_name)
-        joint_id = None
-        for i in range(model.njnt):
-            if model.joint(i).name == mujoco_joint_name:
-                joint_id = i
-                break
-
-        if joint_id is None:
-            logger.warning(f"Joint '{joint_name}' (MuJoCo name: '{mujoco_joint_name}') not found in model")
-            joint_angles_failed += 1
-            continue
-
-        try:
-            # Get the qpos address for this joint
-            joint_qposadr = model.jnt_qposadr[joint_id]
-            data.qpos[joint_qposadr] = angle
-            joint_angles_set += 1
-            logger.info(
-                f"Set joint '{joint_name}' -> '{mujoco_joint_name}' (ID: {joint_id}, "
-                f"qpos_addr: {joint_qposadr}) to angle {angle}"
-            )
-        except Exception as e:
-            logger.warning(f"Failed to set angle for joint '{joint_name}': {e}")
-            joint_angles_failed += 1
-
-    if joint_angles_failed > 0:
-        raise RuntimeError("Failed to set joint angles")
-
-    logger.info(
-        f"Joint angle setting complete: {joint_angles_set} set, {joint_angles_failed} "
-        f"failed out of {len(default_joint_angles)} total"
-    )
-
-    # Forward kinematics to update body positions based on joint angles
-    mujoco.mj_forward(model, data)
-    logger.info("Applied forward kinematics with initial joint angles")
 
 
 def _resolve_freejoint_addrs(model: mujoco.MjModel, name: str, root_body: str) -> dict[str, int]:

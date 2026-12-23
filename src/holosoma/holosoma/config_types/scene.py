@@ -1,20 +1,24 @@
 """Scene-asset configuration types.
 
-Declarative description of what is spawned into a scene — standalone rigid
-objects, scene files (USD/URDF), and their physics.
+Declarative description of what is spawned into a scene — standalone objects,
+rigid or with joints, scene files (USD/URDF), and their physics.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import warnings
+from collections.abc import Mapping
 from dataclasses import field
-from typing import Annotated
+from typing import Annotated, Any, ClassVar
 
 import tyro
 from pydantic import ConfigDict, model_validator
 from pydantic.dataclasses import dataclass
+from pydantic_core import ArgsKwargs
 
 import holosoma.config_values.light
+from holosoma.config_types.articulation import ArticulationConfig
 from holosoma.config_types.light import DEFAULT_LIGHT_KEY, DefaultLightConfig, LightConfig
 from holosoma.config_types.mujoco import MujocoGeomPhysicsConfig as MujocoPhysicsConfig
 from holosoma.config_types.value_types import UnitQuaternionWXYZ
@@ -167,7 +171,7 @@ class SceneFileConfig:
     jointless / fixed-to-world / kinematic => static), unless an ``object_configs`` entry
     overrides it with ``fixed``. Inter-body relative poses authored in the file are
     preserved; the whole file is placed at ``position``/``orientation`` (world pose).
-    Tri-format like RigidObjectConfig.
+    Tri-format like ObjectConfig.
 
     Two distinct, complementary controls:
 
@@ -178,7 +182,7 @@ class SceneFileConfig:
       pattern still loads, keeping the file's own structural ``fixed`` and its authored physics.
     """
 
-    # --- asset format (tri-format sibling fields, like RigidObjectConfig) ---
+    # --- asset format (tri-format sibling fields, like ObjectConfig) ---
     usd_path: str | None = None
     """Path to USD scene file. Defaults to None."""
 
@@ -290,12 +294,19 @@ class SceneFileConfig:
         return None
 
 
-@dataclass(frozen=True)
-class RigidObjectConfig:
-    """Configuration for an individual rigid object (a free body / manipuland).
+@dataclass(frozen=True, kw_only=True)
+class ObjectConfig(ArticulationConfig):
+    """A standalone scene object, keyed in :attr:`SceneConfig.objects` by its actor name (the ObjectRegistry key).
 
-    Keyed in :attr:`SceneConfig.rigid_objects` by its actor name (the ObjectRegistry key).
+    An object without ``dof_names`` is one rigid body. With them it is links joined by hinge/slide joints in a tree
+    (a lid, flap or drawer): ``fixed`` welds the root link while the joints still move, ``physics`` applies to
+    every link and cannot carry mass, and links collide with each other except across a joint. Joint state is
+    served as ``object_dof_pos/<name>`` and ``object_dof_vel/<name>`` in ``dof_names`` order; joints are passive
+    except for springs, damping and the torques applied with ``BaseSimulator.apply_object_torques``. The joint and body
+    tables come from :class:`ArticulationConfig` and override the asset only for the joints they name.
     """
+
+    DEFAULTS_FIELD: ClassVar[str] = "default_joint_positions"
 
     # --- asset format (tri-format sibling fields) ---
     # what format is used depends on the simulator preference
@@ -308,42 +319,97 @@ class RigidObjectConfig:
 
     # --- placement & physics ---
     position: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
-    """Position [x, y, z] of the object. Defaults to [0.0, 0.0, 0.0]."""
+    """Position [x, y, z] of the object's root body. Defaults to [0.0, 0.0, 0.0]."""
 
     orientation: UnitQuaternionWXYZ = field(
         default_factory=lambda: [1.0, 0.0, 0.0, 0.0], metadata={"validate_default": True}
     )
-    """Object unit quaternion [w, x, y, z]. Norm deviations up to 1e-4 are normalized."""
+    """Root unit quaternion [w, x, y, z]. Norm deviations up to 1e-4 are normalized."""
 
     fixed: bool = False
-    """If True the object is static — attached to the world with no joint, so it holds
+    """If True the root body is static — attached to the world with no joint, so it holds
     its pose and never moves; registered as ObjectType.SCENE with a read-only pose. If
     False (default) it is a free body (ObjectType.INDIVIDUAL) with a free joint."""
 
     linear_velocity: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
-    """Initial world-frame linear velocity [vx, vy, vz] of the free body. Defaults to [0, 0, 0].
+    """Initial world-frame linear velocity [vx, vy, vz] of the free root. Defaults to [0, 0, 0].
     A non-zero value on a ``fixed`` object is rejected by ``validate_velocity_requires_free``."""
 
     angular_velocity: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
-    """Initial angular velocity [wx, wy, wz] of the free body. Defaults to [0, 0, 0].
+    """Initial angular velocity [wx, wy, wz] of the free root. Defaults to [0, 0, 0].
     A non-zero value on a ``fixed`` object is rejected by ``validate_velocity_requires_free``."""
 
     physics: PhysicsConfig | None = None
     """Physics configuration for the object. Defaults to None."""
 
+    # --- joints (an object without dof_names is one rigid body; see ArticulationConfig for the rest) ---
+    default_joint_positions: dict[str, float] = field(default_factory=dict)
+    """Joint positions at spawn and reset (rad for hinges, m for slides) by ``dof_names`` entry or joint tag.
+    Unspecified joints start at zero. Also the rest position of every joint's spring, configured or authored."""
+
+    dof_stiffness: dict[str, float] | None = None
+    """Name/tag -> passive spring stiffness (N m/rad for hinges, N/m for slides). Unspecified joints keep asset
+    values."""
+
     @model_validator(mode="after")
-    def validate_velocity_requires_free(self) -> RigidObjectConfig:
+    def validate_velocity_requires_free(self) -> ObjectConfig:
         """A static (``fixed=True``) object is welded to the world and cannot move, so an
         initial velocity on it can never take effect."""
         if self.fixed and (any(self.linear_velocity) or any(self.angular_velocity)):
             raise ValueError(
-                f"A fixed=True (static) RigidObjectConfig sets a non-zero "
+                f"A fixed=True (static) ObjectConfig sets a non-zero "
                 f"initial velocity (linear_velocity={self.linear_velocity}, "
                 f"angular_velocity={self.angular_velocity}). A static object is welded to the "
                 f"world and cannot move; set fixed=False for a moving body, or leave the "
                 f"velocities at zero."
             )
         return self
+
+    @model_validator(mode="after")
+    def _validate_dofs(self) -> ObjectConfig:
+        joint_fields = {
+            "body_names": self.body_names,
+            "default_joint_positions": self.default_joint_positions,
+            "dof_pos_limits": self.dof_pos_limits,
+            "dof_vel_limits": self.dof_vel_limits,
+            "dof_armature": self.dof_armature,
+            "dof_joint_friction": self.dof_joint_friction,
+            "dof_damping": self.dof_damping,
+            "dof_stiffness": self.dof_stiffness,
+            "joint_tags": self.joint_tags,
+            "body_tags": self.body_tags,
+        }
+        if not self.dof_names:
+            if set_fields := sorted(name for name, value in joint_fields.items() if value):
+                raise ValueError(f"ObjectConfig sets {set_fields} without dof_names; a rigid object has no joints.")
+            return self
+        if self.physics is not None and self.physics.mass is not None:
+            raise ValueError(
+                "ObjectConfig.physics applies to every link of an object with joints and cannot carry mass; set link "
+                "masses in the asset or use density."
+            )
+        self._validate_joints_and_bodies()
+        return self
+
+
+RigidObjectConfig = ObjectConfig
+"""Deprecated name of :class:`ObjectConfig`."""
+
+
+_RIGID_OBJECTS_DEPRECATED = "SceneConfig.rigid_objects is deprecated and will be removed: use SceneConfig.objects."
+
+
+def _merge_rigid_objects(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    merged = dict(arguments)
+    if rigid_objects := merged.pop("rigid_objects"):  # saved configs carry an empty one
+        warnings.warn(_RIGID_OBJECTS_DEPRECATED, FutureWarning, stacklevel=4)
+        merged["objects"] = {**(merged.get("objects") or {}), **rigid_objects}
+    return merged
+
+
+def object_label(name: str) -> str:
+    """How error messages name standalone object ``name``."""
+    return f"objects[{name!r}]"
 
 
 @dataclass(frozen=True)
@@ -359,10 +425,10 @@ class SceneConfig:
 
     scene_files: dict[str, SceneFileConfig] = field(default_factory=dict)
     """Scene files (USD/URDF) to load, keyed by file-scope namespace; registered bodies
-    are ``{key}_{body}``. The key must not collide with any rigid_objects key."""
+    are ``{key}_{body}``. The key must not collide with any object key."""
 
-    rigid_objects: dict[str, RigidObjectConfig] = field(default_factory=dict)
-    """Standalone rigid objects to instantiate, keyed by actor name (the ObjectRegistry key)."""
+    objects: dict[str, ObjectConfig] = field(default_factory=dict)
+    """Standalone objects, rigid or with joints, keyed by actor name (the ObjectRegistry key)."""
 
     env_spacing: float = 20.0
     """Distance between parallel environments in the grid layout."""
@@ -377,19 +443,51 @@ class SceneConfig:
         default_factory=lambda: {DEFAULT_LIGHT_KEY: DefaultLightConfig()}
     )
 
+    @property
+    def rigid_objects(self) -> dict[str, ObjectConfig]:
+        """Deprecated synonym of :attr:`objects`."""
+        warnings.warn(_RIGID_OBJECTS_DEPRECATED, FutureWarning, stacklevel=2)
+        return self.objects
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_rigid_objects(cls, data: Any) -> Any:
+        """Merge a deprecated ``rigid_objects`` argument or saved-config key into ``objects``; its entries win."""
+        if isinstance(data, ArgsKwargs):
+            if data.kwargs is None or "rigid_objects" not in data.kwargs:
+                return data
+            return ArgsKwargs(data.args, _merge_rigid_objects(data.kwargs))
+        if isinstance(data, dict) and "rigid_objects" in data:
+            return _merge_rigid_objects(data)
+        return data
+
+    @property
+    def articulated_objects(self) -> dict[str, ObjectConfig]:
+        """The standalone objects with joints."""
+        return {name: obj for name, obj in self.objects.items() if obj.dof_names}
+
+    @property
+    def single_body_objects(self) -> dict[str, ObjectConfig]:
+        """The standalone objects without joints, each one rigid body."""
+        return {name: obj for name, obj in self.objects.items() if not obj.dof_names}
+
+    def static_object_names(self, scene_file_static_names: set[str]) -> set[str]:
+        """Names of every static actor: fixed standalone objects plus the given static scene-file bodies."""
+        return {name for name, obj in self.objects.items() if obj.fixed} | scene_file_static_names
+
     @model_validator(mode="after")
     def validate_unique_names(self) -> SceneConfig:
         """Names are ObjectRegistry keys and must be unique across the whole scene.
 
         Keys are unique within each dict by construction; the remaining hazard is a key
-        shared between ``rigid_objects`` and ``scene_files`` (their namespaces are one
-        space), which would let a file body (``{file}_{body}``) silently shadow a
-        standalone object, so reject overlaps up front (the registry is the final backstop).
+        shared between ``objects`` and ``scene_files`` (their namespaces are one space), which
+        would let a file body (``{file}_{body}``) silently shadow a standalone object, so reject
+        overlaps up front (the registry is the final backstop).
         """
-        dupes = set(self.rigid_objects) & set(self.scene_files)
+        dupes = set(self.objects) & set(self.scene_files)
         if dupes:
             raise ValueError(
-                f"Duplicate names across scene rigid_objects/scene_files: {sorted(dupes)}. "
-                f"Each rigid_objects name and each scene_files name must be unique."
+                f"Duplicate names across scene objects/scene_files: {sorted(dupes)}. "
+                f"Each objects and scene_files name must be unique."
             )
         return self

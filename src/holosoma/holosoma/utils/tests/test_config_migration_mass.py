@@ -14,10 +14,10 @@ from holosoma.config_types.experiment import ExperimentConfig
 from holosoma.envs.base_task.base_task import BaseTask
 from holosoma.managers.randomization.terms.locomotion import randomize_mass_startup
 from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
+from holosoma.utils.articulation_names import configure_robot_names
 from holosoma.utils.config_migration import migrate_legacy_experiment_config
 from holosoma.utils.eval_utils import CheckpointConfig, load_saved_experiment_config
 from holosoma.utils.robot_name_resolver import RobotNameResolver
-from holosoma.utils.robot_names import configure_robot_names
 from holosoma.utils.sampler import STAGE_SETUP, TermSampler
 from holosoma.utils.simulator_config import SimulatorType
 

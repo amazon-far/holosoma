@@ -2,7 +2,7 @@
 
 Builds the real single-env sim for g1_29dof and t1_29dof_waist_wrist through ``load_assets`` (scene
 manager -> compile -> ``_set_robot_properties`` -> ``_set_robot_joint_addressing``), so every
-``robot_addressing.validate_*`` check runs against the shipped MJCF + ``RobotConfig`` pair, and asserts
+``articulation_addressing.validate_*`` check runs against the shipped MJCF + ``RobotConfig`` pair, and asserts
 the config armature/friction lists landed on the compiled model.
 The shared robot mapping harness exercises canonical name permutations.
 
@@ -23,7 +23,7 @@ pytestmark = pytest.mark.mujoco_classic
 import holosoma.config_values.robot as robot_values  # noqa: E402
 from holosoma.config_types.robot import RobotConfig  # noqa: E402
 from holosoma.hooks import Phase  # noqa: E402
-from holosoma.utils.robot_properties import resolve_dof_properties  # noqa: E402
+from holosoma.utils.dof_properties import resolve_dof_properties  # noqa: E402
 from tests.simulators.mujoco._build import build_classic_sim  # noqa: E402
 
 

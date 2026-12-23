@@ -12,13 +12,13 @@ import numpy.typing as npt
 from loguru import logger
 
 from holosoma.config_types.robot import RobotConfig
-from holosoma.config_types.scene import PhysicsConfig, RigidObjectConfig, SceneFileConfig
+from holosoma.config_types.scene import ObjectConfig, PhysicsConfig, SceneFileConfig
 from holosoma.config_types.sensor import CameraSensorConfig, LidarSensorConfig
 from holosoma.config_types.simulator import MujocoXMLFilterCfg, SimulatorInitConfig
 from holosoma.managers.terrain.base import TerrainTermBase
+from holosoma.simulator.mujoco.articulation_addressing import add_missing_dof_motors, validate_dof_joint_types
 from holosoma.simulator.mujoco.geom_groups import tag_compiled_robot_geom_groups
 from holosoma.simulator.mujoco.native_config import apply_fields, apply_world_config
-from holosoma.simulator.mujoco.robot_addressing import add_missing_dof_motors, validate_robot_joint_types
 from holosoma.simulator.shared.asset_format import select_asset_format
 from holosoma.utils.path import resolve_asset_path
 
@@ -79,7 +79,10 @@ class MujocoSceneManager:
         # Actor name -> prefixed root-body name, for resolving each actor's freejoint
         # by exact body (avoids prefix-startswith collisions like "a_" vs "a_b_").
         self.robot_root_body: str | None = None  # Set when adding robot
-        self.rigid_object_root_bodies: dict[str, str] = {}  # name -> prefixed root body name
+        # Standalone (rigid or articulated) object name -> prefixed root body name.
+        self.rigid_object_root_bodies: dict[str, str] = {}
+        # Per articulated object, its element inventory captured pre-attach (see ActorSpecMeta).
+        self.articulated_object_meta: dict[str, ActorSpecMeta] = {}
         # Scene-file (1->N) bodies: registered name -> (prefixed root body, is_static).
         # A multi-body file is attached once (preserving inter-body relative poses); each
         # top-level body becomes its own actor, free (has freejoint) or static (jointless).
@@ -380,13 +383,13 @@ class MujocoSceneManager:
         root_body = self._ensure_single_root_body(robot_spec, robot_config.asset.robot_type, free=not fixed)
         # Every non-free joint must be a named hinge/slide (one qpos/dof address per DOF); a DOF joint
         # without a motor of its name gets one.
-        validate_robot_joint_types(robot_spec, robot_config.asset.robot_type)
+        validate_dof_joint_types(robot_spec, robot_config.asset.robot_type)
         add_missing_dof_motors(robot_spec, robot_config.asset.robot_type)
 
         # Apply the robot's shared link_physics (geom material/density) to every link body via the
         # same seam objects use, before attach/compile so it lands in root_model before put_model.
         # No-op unless link_physics/overrides are configured.
-        self._apply_link_physics_to_robot(robot_spec, robot_config)
+        self._apply_physics_to_links(robot_spec, robot_config.asset.link_physics, robot_config.asset.robot_type)
 
         # Capture the robot's element inventory before attach (see ActorSpecMeta).
         self.robot_spec_meta = self._capture_spec_meta(robot_spec, prefix, root_body)
@@ -405,15 +408,15 @@ class MujocoSceneManager:
         # element membership / name maps come from robot_spec_meta, captured above, not a prefix.)
         self.robot_root_body = f"{prefix}{root_body}"
 
-    def add_rigid_object(
+    def add_object(
         self,
         name: str,
-        obj_config: RigidObjectConfig,
+        obj_config: ObjectConfig,
         supported_formats: list[str],
         xml_filter: MujocoXMLFilterCfg | None = None,
         scene_asset_root: str | None = None,
     ) -> None:
-        """Add a rigid object to the world (before compile).
+        """Add a standalone rigid or articulated object to the world (before compile).
 
         A free object (``fixed=False``) gets a free joint so it can move and is
         addressed via its qpos slice. A static object (``fixed=True``) is attached to
@@ -421,11 +424,16 @@ class MujocoSceneManager:
         pose; it has no qpos slice and its pose is read from xpos. The asset format is
         chosen by ``supported_formats`` preference order via ``select_asset_format``.
 
+        An articulated object keeps the joints below its root: each must be a named hinge or slide and gets a
+        torque motor as a robot DOF does, its physics applies to every link, and its element inventory is recorded in
+        :attr:`articulated_object_meta` for joint addressing after compile. Its links collide with each
+        other except across a joint.
+
         Parameters
         ----------
         name : str
             Actor name (the ObjectRegistry key); used as the attach prefix.
-        obj_config : RigidObjectConfig
+        obj_config : ObjectConfig
             Object configuration: asset file(s), pose, and ``fixed`` flag.
         supported_formats : list[str]
             Asset formats this backend loads, in preference order (the simulator's
@@ -440,7 +448,7 @@ class MujocoSceneManager:
         asset_path = resolve_asset_path(asset_rel, obj_config.asset_root or scene_asset_root)
         prefix = f"{name}_"
 
-        logger.info(f"Adding rigid object '{name}' from: {asset_path} with prefix: {prefix}")
+        logger.info(f"Adding object '{name}' from: {asset_path} with prefix: {prefix}")
         obj_spec = mujoco.MjSpec.from_file(asset_path)
 
         if xml_filter and getattr(xml_filter, "enable", False):
@@ -450,10 +458,31 @@ class MujocoSceneManager:
         # Resolve one physical root with mobility matching the object configuration.
         root_body = self._ensure_single_root_body(obj_spec, name, free=not obj_config.fixed)
 
-        # Apply the per-object physics override (shared PhysicsConfig) to the body before attach,
-        # while the spec still holds only this object's elements.
+        # Apply the per-object physics override (shared PhysicsConfig) before attach, while the spec
+        # still holds only this object's elements.
         root = obj_spec.worldbody.bodies[0]
-        self._apply_physics_to_body(root, obj_config.physics, name)
+        articulated = bool(obj_config.dof_names)
+        if articulated:
+            validate_dof_joint_types(obj_spec, name)
+            add_missing_dof_motors(obj_spec, name)
+            self._apply_physics_to_links(obj_spec, obj_config.physics, name)
+            if obj_config.fixed:
+                for index, body in enumerate(obj_spec.worldbody.find_all(mujoco.mjtObj.mjOBJ_BODY)):
+                    if not body.name:
+                        body.name = f"link_{index}"  # contact excludes name their bodies
+                # MuJoCo filters parent-child contacts except where the parent is welded to the world: the
+                # root and its jointless descendants. Exclude those pairs so connected links never collide,
+                # as in PhysX.
+                welded = [root]
+                while welded:
+                    parent = welded.pop()
+                    for child in parent.bodies:
+                        exclude = obj_spec.add_exclude()
+                        exclude.bodyname1, exclude.bodyname2 = parent.name, child.name
+                        if not child.joints:
+                            welded.append(child)
+        else:
+            self._apply_physics_to_body(root, obj_config.physics, name)
         if not obj_config.fixed:
             # A free object's configured pose is its root body's world pose (what its freejoint qpos
             # holds), so an authored root offset is cleared and qpos0 equals the configured pose.
@@ -466,6 +495,8 @@ class MujocoSceneManager:
         frame = self.world_spec.worldbody.add_frame()
         frame.pos = list(obj_config.position)
         frame.quat = list(obj_config.orientation)  # [w, x, y, z]
+        if articulated:
+            self.articulated_object_meta[name] = self._capture_spec_meta(obj_spec, prefix, root_body)
         self.world_spec.attach(obj_spec, frame=frame, prefix=prefix)
 
         # Store the prefixed root-body name for addressing (freejoint or static pose).
@@ -691,7 +722,7 @@ class MujocoSceneManager:
             meta = self.robot_spec_meta
             if meta is None:
                 raise ValueError(f"Sensor mount target_kind='robot_link' (link '{target}') but no robot was added.")
-            from holosoma.utils.robot_names import validate_asset_names
+            from holosoma.utils.articulation_names import validate_asset_names
 
             validate_asset_names([target], meta.body_names, kind="body")
             return f"{meta.prefix}{target}"
@@ -742,27 +773,15 @@ class MujocoSceneManager:
             if mj is not None:
                 apply_fields(geom, mj, f"physics.{name}.mujoco")
 
-    def _apply_link_physics_to_robot(self, robot_spec: mujoco.MjSpec, robot_config: RobotConfig) -> None:
-        """Apply the robot's ``link_physics`` to every robot link body, before attach/compile.
+    def _apply_physics_to_links(self, spec: mujoco.MjSpec, physics: PhysicsConfig | None, label: str) -> None:
+        """Apply ``physics`` to every link body of an articulation's spec (a robot or an object), before attach.
 
-        Walks the robot spec's bodies (the same all-links traversal ``_configure_robot_collisions``
-        uses) and routes each through the shared :meth:`_apply_physics_to_body`, giving robot links
-        the same MuJoCo geom-material path scene objects get.
-
-        ``link_physics`` is the whole-robot ``body_names='.*'`` default, so it is applied with
-        ``apply_mass=False``: one mass on every link is meaningless (the config validator forbids
-        ``mass`` here; this is the matching guard at the apply site). No-op when ``link_physics`` is
-        unset.
-
-        Runs pre-compile, so this is baked into ``root_model`` before ``WarpBackend.put_model`` and
-        the captured CUDA step graph, avoiding the graph-orphan concern that affects runtime DR.
+        ``physics`` applies to all links, so it is applied with ``apply_mass=False``: one mass on every link is
+        meaningless (the configs reject ``mass`` here; this is the matching guard at the apply site). Runs
+        pre-compile, so it is baked into ``root_model`` before ``WarpBackend.put_model`` and the captured step graph.
         """
-        asset = robot_config.asset
-        worldbody_name = robot_spec.worldbody.name
-        for body in robot_spec.bodies:
-            if not body.name or body.name == worldbody_name:
-                continue
-            self._apply_physics_to_body(body, asset.link_physics, f"{asset.robot_type}/{body.name}", apply_mass=False)
+        for body in spec.worldbody.find_all(mujoco.mjtObj.mjOBJ_BODY):
+            self._apply_physics_to_body(body, physics, f"{label}/{body.name or '<unnamed>'}", apply_mass=False)
 
     def _validate_robot_collision_masks(self, model: mujoco.MjModel, root_body_id: int) -> None:
         """Reject mask overrides that permit self-contact after native body filtering."""

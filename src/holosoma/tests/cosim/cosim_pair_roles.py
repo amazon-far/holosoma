@@ -6,6 +6,7 @@ usage: cosim_pair_roles.py head --peer LAUNCH.yaml --output DIR [--frames N] [--
 The head starts the peer from its launch file and closes it when done. ``--simulator`` selects the peer's
 backend; the head is always MJWarp.
 
+The scene holds a welded hinged chest whose lid falls shut during the run, between the robot and ``overview``.
 The head resets every environment at the start, and the last one halfway through; both sides re-render
 starting environments (``sim.num_rerenders_on_reset=1``). With ``--loopback`` both sides add rgb + depth
 cameras ``loopback`` and ``still`` at ``overview``'s pose; the head's ``loopback`` is remote, and halfway
@@ -32,6 +33,7 @@ def config(num_envs: int, loopback: bool = False, *, peer: Path | None = None, b
     """The scene both sides run on ``backend``; with ``peer``, the head's, starting the peer from that file."""
     from holosoma.config_types.plugin import CosimRenderPluginConfig, PluginConfig
     from holosoma.config_types.run_sim import RunSimConfig
+    from holosoma.config_types.scene import ObjectConfig, SceneConfig
     from holosoma.config_values import sensor, simulator
     from holosoma.utils.simulator_config import set_simulator_type
 
@@ -51,7 +53,22 @@ def config(num_envs: int, loopback: bool = False, *, peer: Path | None = None, b
         remote = replace(camera, remote=None if peer is None else "cosim")
         cameras = {"overview": camera, "loopback": remote, "still": camera}
     plugins: dict[str, PluginConfig] = {} if peer is None else {"cosim": CosimRenderPluginConfig(peer=str(peer))}
-    run = replace(run, training=replace(run.training, num_envs=num_envs, headless=True), sensor=cameras, plugin=plugins)
+    asset = "holosoma/data/scene_objects/hinged_box/hinged_box"
+    chest = ObjectConfig(
+        dof_names=["lid_hinge", "drawer_slide"],
+        xml_file=f"{asset}.xml",
+        urdf_file=f"{asset}.urdf",
+        position=[0.6, -0.6, 0.3],
+        fixed=True,
+        default_joint_positions={"lid_hinge": 1.0, "drawer_slide": 0.08},
+    )
+    run = replace(
+        run,
+        training=replace(run.training, num_envs=num_envs, headless=True),
+        sensor=cameras,
+        plugin=plugins,
+        scene=SceneConfig(objects={"chest": chest}),
+    )
     set_simulator_type(run.simulator)
     return run
 
@@ -61,6 +78,7 @@ def capture(sim: Any, saved: dict[str, Any]) -> None:
     latest: dict[str, Any] = cameras(sim)
     latest["robot_root_states"] = sim.robot_root_states.clone().cpu()
     latest["dof_pos"] = sim.dof_pos.clone().cpu()
+    latest["object_dof_pos"] = sim.object_dof_pos("chest").clone().cpu()
     latest["body_pos"] = sim.rigid_body_pos_w.clone().cpu()
     latest["body_rot"] = sim.rigid_body_quat_w.clone().cpu()
     latest["body_names"] = list(sim.body_names)

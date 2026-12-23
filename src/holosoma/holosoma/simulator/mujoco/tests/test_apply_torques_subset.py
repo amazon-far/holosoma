@@ -22,8 +22,8 @@ if TYPE_CHECKING:
 else:
     mujoco = pytest.importorskip("mujoco")
 
+from holosoma.simulator.mujoco.articulation_addressing import validate_dof_actuators
 from holosoma.simulator.mujoco.mujoco import MuJoCo
-from holosoma.simulator.mujoco.robot_addressing import validate_dof_actuators
 from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta
 from holosoma.utils.safe_torch_import import torch
 
@@ -71,6 +71,7 @@ class _ClassicStub:
 
     joint_drive = None
     _write_dof_ctrl = MuJoCo._write_dof_ctrl
+    _write_ctrl = MuJoCo._write_ctrl
 
     def __init__(self, mjcf: str = _MJCF) -> None:
         self.root_model = mujoco.MjModel.from_xml_string(mjcf)
@@ -78,6 +79,7 @@ class _ClassicStub:
         self.dof_names = list(_DOFS)
         self.num_dof = len(_DOFS)
         self._dof_actuator_ids = _actuator_ids(self.root_model)
+        self._dof_actuator_ids_t = torch.tensor(self._dof_actuator_ids)
         self.backend = type("B", (), {"get_ctrl_tensor": staticmethod(lambda: None)})()
 
     def apply_torques_at_dof(self, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
@@ -85,24 +87,13 @@ class _ClassicStub:
         MuJoCo.apply_torques_at_dof(cast("MuJoCo", self), torques, dof_indices)
 
 
-class _WarpStub:
+class _WarpStub(_ClassicStub):
     """Attributes for the WarpBackend fast path — a fake zero-copy [num_envs, nu] ctrl tensor."""
 
-    joint_drive = None
-    _write_dof_ctrl = MuJoCo._write_dof_ctrl
-
     def __init__(self, num_envs: int = 2, mjcf: str = _MJCF) -> None:
-        self.root_model = mujoco.MjModel.from_xml_string(mjcf)
-        self.root_data = mujoco.MjData(self.root_model)
-        self.dof_names = list(_DOFS)
-        self.num_dof = len(_DOFS)
-        self._dof_actuator_ids_t = torch.tensor(_actuator_ids(self.root_model))
+        super().__init__(mjcf)
         self._ctrl = torch.zeros(num_envs, len(_DOFS))
         self.backend = type("B", (), {"get_ctrl_tensor": staticmethod(lambda: self._ctrl)})()
-
-    def apply_torques_at_dof(self, torques: torch.Tensor, dof_indices: list[int] | None = None) -> None:
-        # Run the REAL method body against this stub (it reads only the attributes above).
-        MuJoCo.apply_torques_at_dof(cast("MuJoCo", self), torques, dof_indices)
 
 
 def test_classic_subset_writes_only_owned_slots() -> None:

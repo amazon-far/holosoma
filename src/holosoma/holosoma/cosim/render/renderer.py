@@ -124,13 +124,13 @@ class RenderHandler(PeerHandler):
         self._linked: tuple[str, ...] = ()
 
     def accept(self, handshake: Mapping[str, Any]) -> None:
-        """Adopt the head's origins; reject a different joint or object order or reset re-render count."""
+        """Adopt the head's origins; reject a different joint, object or object-joint order or reset re-render count."""
         origins = self.simulator.scene.env_origins
         self.simulator.match_env_origins(
             torch.tensor(handshake["env_origins"], dtype=torch.float32, device=origins.device)
         )
         own = scene_layout(self.simulator)
-        keys = ("dof_names", "object_names", "env_origins", "num_rerenders_on_reset")
+        keys = ("dof_names", "object_names", "object_dof_names", "env_origins", "num_rerenders_on_reset")
         if differing := [key for key in keys if handshake.get(key) != own[key]]:
             raise ValueError(f"Scene {differing} differs between simulators")
 

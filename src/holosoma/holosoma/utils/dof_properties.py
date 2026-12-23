@@ -1,4 +1,4 @@
-"""Resolve sparse physical-property overrides without changing the authored robot config."""
+"""Resolve sparse per-DOF physical-property overrides of a robot or articulated object without changing its config."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from holosoma.utils.name_tags import expand_name_assignments, expand_name_spec
 
 if TYPE_CHECKING:
-    from holosoma.config_types.robot import RobotConfig
+    from holosoma.config_types.articulation import ArticulationConfig
 
 
 @dataclass(frozen=True)
@@ -21,6 +21,8 @@ class DofPropertyOverrides:
     effort: dict[str, float]
     armature: dict[str, float]
     friction: dict[str, float]
+    damping: dict[str, float]
+    stiffness: dict[str, float]
 
 
 def _ordered_dof_names(names: Sequence[Any], *, what: str) -> list[str]:
@@ -30,9 +32,7 @@ def _ordered_dof_names(names: Sequence[Any], *, what: str) -> list[str]:
     invalid = [(index, name) for index, name in enumerate(ordered) if not isinstance(name, str)]
     if invalid:
         raise TypeError(f"{what} names must be strings; invalid entries: {invalid}.")
-    duplicates = sorted(name for name, count in Counter(ordered).items() if count > 1)
-    if duplicates:
-        raise ValueError(f"{what} names contain duplicate DOF(s): {duplicates}.")
+    require_unique_names(ordered, what=f"{what} names")
     return ordered
 
 
@@ -58,7 +58,7 @@ def dof_values_from_sequence(
     """Build an exact-name DOF map from parallel ordered sequences.
 
     This validates authoring alignment and numeric conversion only. Field-specific
-    physical constraints remain the responsibility of :class:`RobotConfig`.
+    physical constraints remain the responsibility of :class:`ArticulationConfig`.
     """
     ordered_names = _ordered_dof_names(names, what=what)
     ordered_values = _ordered_values(values, what=what)
@@ -80,7 +80,7 @@ def dof_limits_from_sequences(
     """Build exact-name DOF limits from parallel name, lower, and upper sequences.
 
     This validates authoring alignment and numeric conversion only. Range semantics
-    remain the responsibility of :class:`RobotConfig`.
+    remain the responsibility of :class:`ArticulationConfig`.
     """
     ordered_names = _ordered_dof_names(names, what=what)
     ordered_lower = _ordered_values(lower, what=f"{what} lower")
@@ -99,41 +99,83 @@ def dof_limits_from_sequences(
     }
 
 
-def resolve_dof_properties(robot: RobotConfig) -> DofPropertyOverrides:
+def resolve_dof_properties(
+    config: ArticulationConfig,
+    *,
+    label: str | None = None,
+) -> DofPropertyOverrides:
     """Resolve sparse physical-property assignments to canonical names.
 
     Reject overlapping keys, invalid values, and defaults outside configured position limits.
-    Unspecified joints retain asset values.
+    Unspecified joints retain asset values. ``label`` names the config in error messages
+    (default: its class name).
     """
+    label = label or type(config).__name__
 
     def resolve(spec: Sequence[str]) -> list[str]:
-        return expand_name_spec(spec, robot.joint_tags, robot.dof_names, kind="joint")
+        return expand_name_spec(spec, config.joint_tags, config.dof_names, kind="joint")
 
     positions = expand_name_assignments(
-        robot.dof_pos_limits or {}, resolve, what="RobotConfig.dof_pos_limits", kind="DOF"
+        config.dof_pos_limits or {}, resolve, what=f"{label}.dof_pos_limits", kind="DOF"
     )
     for name, (lower, upper) in positions.items():
         if math.isnan(lower) or math.isnan(upper) or lower > upper or lower == math.inf or upper == -math.inf:
-            raise ValueError(f"RobotConfig.dof_pos_limits: DOF {name!r} has invalid range [{lower}, {upper}].")
+            raise ValueError(f"{label}.dof_pos_limits: DOF {name!r} has invalid range [{lower}, {upper}].")
 
-    defaults = robot.default_dof_positions()
+    defaults = config.default_dof_positions()
     for name, (lower, upper) in positions.items():
         default = defaults[name]
         if not lower <= default <= upper:
             raise ValueError(
-                "RobotConfig.init_state.default_joint_positions: "
+                f"{label}.{config.DEFAULTS_FIELD}: "
                 f"DOF {name!r} default {default} is outside configured position range [{lower}, {upper}]."
             )
 
+    tables = {
+        "dof_vel_limits": config.dof_vel_limits,
+        "dof_effort_limits": config.dof_effort_limits,
+        "dof_armature": config.dof_armature,
+        "dof_joint_friction": config.dof_joint_friction,
+        "dof_damping": config.dof_damping,
+        "dof_stiffness": config.dof_stiffness,
+    }
     scalar_maps = []
-    for field in ("dof_vel_limits", "dof_effort_limits", "dof_armature", "dof_joint_friction"):
-        values = expand_name_assignments(getattr(robot, field) or {}, resolve, what=f"RobotConfig.{field}", kind="DOF")
+    for field, table in tables.items():
+        values = expand_name_assignments(table or {}, resolve, what=f"{label}.{field}", kind="DOF")
         for name, value in values.items():
-            finite_required = field in ("dof_armature", "dof_joint_friction")
+            finite_required = field not in ("dof_vel_limits", "dof_effort_limits")
             if math.isnan(value) or value < 0 or (finite_required and not math.isfinite(value)):
                 raise ValueError(
-                    f"RobotConfig.{field}: DOF {name!r} needs a nonnegative "
+                    f"{label}.{field}: DOF {name!r} needs a nonnegative "
                     f"{'finite ' if finite_required else ''}value, got {value}."
                 )
         scalar_maps.append(values)
     return DofPropertyOverrides(positions, *scalar_maps)
+
+
+def check_defaults_within_limits(
+    config: ArticulationConfig, limits: dict[str, tuple[float, float]], *, label: str | None = None
+) -> None:
+    """Raise ``ValueError`` naming every DOF whose default lies outside its effective ``(lower, upper)`` limits.
+
+    ``limits`` are the limits the simulation uses, asset or configured; DOFs without limits are omitted.
+    ``label`` names the config in the message (default: its class name).
+    """
+    label = label or type(config).__name__
+    defaults = config.default_dof_positions()
+    outside = [
+        f"{name} {defaults[name]:g} not in [{lower:g}, {upper:g}]"
+        for name, (lower, upper) in limits.items()
+        if not lower - 1e-6 <= defaults[name] <= upper + 1e-6
+    ]
+    if outside:
+        raise ValueError(
+            f"{label}.{config.DEFAULTS_FIELD}: defaults outside the joint position limits: {', '.join(outside)}."
+        )
+
+
+def require_unique_names(names: Sequence[str], *, what: str) -> None:
+    """Raise ``ValueError`` if ``names`` repeats an entry."""
+    duplicates = sorted(name for name, count in Counter(names).items() if count > 1)
+    if duplicates:
+        raise ValueError(f"{what} has duplicate entries: {duplicates}")

@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 import pytest
 
-from holosoma.utils.robot_properties import dof_limits_from_sequences, dof_values_from_sequence
+from holosoma.utils.dof_properties import dof_limits_from_sequences, dof_values_from_sequence
 
 pytestmark = pytest.mark.no_sim
 
@@ -36,7 +36,7 @@ def test_dof_limits_from_sequences_pairs_bounds_in_name_order() -> None:
         ),
         (lambda: dof_values_from_sequence("ab", [1.0, 2.0], what="values"), "names must be a sequence"),
         (lambda: dof_values_from_sequence(["a"], "1", what="values"), "values must be a sequence"),
-        (lambda: dof_values_from_sequence(["a", "a"], [1.0, 2.0], what="values"), "duplicate DOF"),
+        (lambda: dof_values_from_sequence(["a", "a"], [1.0, 2.0], what="values"), "duplicate entries"),
         (lambda: dof_values_from_sequence(["a"], [object()], what="values"), "must be numeric"),
     ],
 )

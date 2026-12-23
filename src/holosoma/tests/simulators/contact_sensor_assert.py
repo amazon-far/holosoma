@@ -22,7 +22,7 @@ from tests.simulators._sim_harness import build_run_sim_config, launch_simulator
 def _build(backend: str, num_envs: int, device: str | None = None, *, configured_contacts: bool = True):
     import torch
 
-    from holosoma.config_types.scene import PhysicsConfig, RigidObjectConfig, SceneConfig
+    from holosoma.config_types.scene import ObjectConfig, PhysicsConfig, SceneConfig
     from holosoma.config_types.sensor import ContactSensorConfig, ContactTargetConfig
 
     def actor(name: str):
@@ -79,12 +79,12 @@ def _build(backend: str, num_envs: int, device: str | None = None, *, configured
     config = build_run_sim_config(
         backend, "empty", "g1-29dof", "terrain_locomotion_plane", sensors=sensors if configured_contacts else {}
     )
-    asset = RigidObjectConfig(
+    asset = ObjectConfig(
         urdf_file="holosoma/data/scene_objects/boxes/small_box.urdf",
         usd_file="holosoma/data/scene_objects/boxes/small_box.usda",
     )
     scene = SceneConfig(
-        rigid_objects={
+        objects={
             "pedestal": dataclasses.replace(asset, position=[2, 0, 0.3], fixed=True),
             "top": dataclasses.replace(asset, position=[2, 0, 0.6], physics=PhysicsConfig(mass=2)),
             "floor_box": dataclasses.replace(asset, position=[2.5, 0, 0.3], physics=PhysicsConfig(mass=3)),

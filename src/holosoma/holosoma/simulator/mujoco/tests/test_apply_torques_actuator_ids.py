@@ -21,8 +21,8 @@ import pytest
 # needs the real mjModel/mjData for the classic path, so skip when unavailable.
 mujoco = pytest.importorskip("mujoco")
 
+from holosoma.simulator.mujoco.articulation_addressing import validate_dof_actuators  # noqa: E402
 from holosoma.simulator.mujoco.mujoco import MuJoCo  # noqa: E402  (needs mujoco importable)
-from holosoma.simulator.mujoco.robot_addressing import validate_dof_actuators  # noqa: E402
 from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta  # noqa: E402
 from holosoma.utils.safe_torch_import import torch  # noqa: E402
 
@@ -56,6 +56,8 @@ class _Stub:
 
     joint_drive = None
     _write_dof_ctrl = MuJoCo._write_dof_ctrl
+    _write_ctrl = MuJoCo._write_ctrl
+    _actuator_forces = MuJoCo._actuator_forces
 
     def __init__(self, ctrl: torch.Tensor | None) -> None:
         self.root_model = mujoco.MjModel.from_xml_string(_MJCF)
