@@ -12,7 +12,8 @@ import pathlib
 import trimesh
 
 from holosoma.utils.articulation_names import configure_robot_names, validate_asset_names
-from holosoma.utils.dof_properties import DofPropertySource, check_defaults_within_limits, resolve_dof_properties
+from holosoma.config_types.articulation import ArticulationConfig
+from holosoma.utils.dof_properties import check_defaults_within_limits, resolve_dof_properties
 from holosoma.config_types.full_sim import FullSimConfig
 import isaaclab.sim as sim_utils
 import isaaclab.terrains as terrain_gen
@@ -153,7 +154,7 @@ def _articulation_root_link(prim_path: str) -> str:
     return roots[0][len(prim_path) + 1 :]
 
 
-def _author_joint_limits(prim_path: str, config: DofPropertySource, *, label: str) -> None:
+def _author_joint_limits(prim_path: str, config: ArticulationConfig, *, label: str) -> None:
     """Author ``config``'s configured position limits on the joint prims under ``prim_path`` and check its defaults.
 
     The defaults are checked against the resulting limits.

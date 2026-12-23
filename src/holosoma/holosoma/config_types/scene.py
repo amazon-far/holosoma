@@ -13,16 +13,16 @@ from dataclasses import field
 from typing import Annotated, Any, ClassVar
 
 import tyro
-from pydantic import ConfigDict, field_serializer, model_validator
+from pydantic import ConfigDict, model_validator
 from pydantic.dataclasses import dataclass
 from pydantic_core import ArgsKwargs
 
 import holosoma.config_values.light
+from holosoma.config_types.articulation import ArticulationConfig
 from holosoma.config_types.light import DEFAULT_LIGHT_KEY, DefaultLightConfig, LightConfig
 from holosoma.config_types.mujoco import MujocoGeomPhysicsConfig as MujocoPhysicsConfig
 from holosoma.config_types.value_types import UnitQuaternionWXYZ
 from holosoma.utils.config_registry import UseRegistry
-from holosoma.utils.dof_properties import expand_default_dof_positions, validate_articulation_names
 
 # Reject unknown fields on the physics configs so a typo'd or misplaced field (e.g. a damping
 # field that belongs on ``physx``) fails loud at construction instead of being ignored.
@@ -294,16 +294,16 @@ class SceneFileConfig:
         return None
 
 
-@dataclass(frozen=True)
-class ObjectConfig:
+@dataclass(frozen=True, kw_only=True)
+class ObjectConfig(ArticulationConfig):
     """A standalone scene object, keyed in :attr:`SceneConfig.objects` by its actor name (the ObjectRegistry key).
 
     An object without ``dof_names`` is one rigid body. With them it is links joined by hinge/slide joints in a tree
     (a lid, flap or drawer): ``fixed`` welds the root link while the joints still move, ``physics`` applies to
     every link and cannot carry mass, and links collide with each other except across a joint. Joint state is
     served as ``object_dof_pos/<name>`` and ``object_dof_vel/<name>`` in ``dof_names`` order; joints are passive
-    except for springs, damping and the torques applied with ``BaseSimulator.apply_object_torques``. Per-DOF tables
-    follow :class:`RobotConfig`'s and override the asset only for the joints they name.
+    except for springs, damping and the torques applied with ``BaseSimulator.apply_object_torques``. The joint and body
+    tables come from :class:`ArticulationConfig` and override the asset only for the joints they name.
     """
 
     DEFAULTS_FIELD: ClassVar[str] = "default_joint_positions"
@@ -342,56 +342,14 @@ class ObjectConfig:
     physics: PhysicsConfig | None = None
     """Physics configuration for the object. Defaults to None."""
 
-    # --- joints (an object without them is one rigid body) ---
-    dof_names: list[str] = field(default_factory=list)
-    """Every non-fixed joint of the asset, each a named hinge/revolute or slide/prismatic joint. This order
-    is the column order of the joint state on every backend. Empty for a rigid object."""
-
-    body_names: list[str] = field(default_factory=list)
-    """Links whose world poses and velocities are served as ``rigid_body_*_w/<name>``, in this order, as
-    :attr:`RobotConfig.body_names` are for the robot. Defaults to none."""
-
+    # --- joints (an object without dof_names is one rigid body; see ArticulationConfig for the rest) ---
     default_joint_positions: dict[str, float] = field(default_factory=dict)
-    """Joint positions at spawn and reset (rad for hinges, m for slides) by exact ``dof_names`` entry.
+    """Joint positions at spawn and reset (rad for hinges, m for slides) by ``dof_names`` entry or joint tag.
     Unspecified joints start at zero. Also the rest position of every joint's spring, configured or authored."""
 
-    dof_pos_limits: dict[str, tuple[float, float]] | None = None
-    """Name -> (lower, upper) position bounds (rad / m). Unspecified joints keep asset limits."""
-    dof_vel_limits: dict[str, float] | None = None
-    """Name -> velocity limit (rad/s or m/s), as :attr:`RobotConfig.dof_vel_limits`: Isaac Sim enforces it as the
-    joint's maximum velocity, MuJoCo reports it without enforcing it. Unspecified joints keep asset limits."""
-    dof_armature: dict[str, float] | None = None
-    """Name -> armature. Unspecified joints keep asset values."""
-    dof_joint_friction: dict[str, float] | None = None
-    """Name -> joint friction, as :attr:`RobotConfig.dof_joint_friction`. Unspecified joints keep asset values."""
-    dof_damping: dict[str, float] | None = None
-    """Name -> passive damping (N m s/rad for hinges, N s/m for slides). Unspecified joints keep asset values."""
     dof_stiffness: dict[str, float] | None = None
-    """Name -> passive spring stiffness (N m/rad for hinges, N/m for slides). Unspecified joints keep asset
+    """Name/tag -> passive spring stiffness (N m/rad for hinges, N/m for slides). Unspecified joints keep asset
     values."""
-
-    joint_tags: dict[str, set[str]] = field(default_factory=dict)
-    """Named groups of ``dof_names``, declared and referenced with a leading ``#``, as
-    :attr:`RobotConfig.joint_tags`. Usable as keys of ``default_joint_positions`` and the ``dof_*`` tables, and in
-    the joint randomization terms' ``joints``."""
-
-    body_tags: dict[str, set[str]] = field(default_factory=dict)
-    """Named groups of ``body_names``, declared and referenced with a leading ``#``, as
-    :attr:`RobotConfig.body_tags`."""
-
-    @field_serializer("body_tags", "joint_tags")
-    def _serialize_tags(self, tags: dict[str, set[str]]) -> dict[str, list[str]]:
-        """Serialize set membership as sorted arrays for saved configurations."""
-        return {tag: sorted(members) for tag, members in sorted(tags.items())}
-
-    @property
-    def dof_effort_limits(self) -> dict[str, float] | None:
-        """Passive joints take no effort limits."""
-        return None
-
-    def default_dof_positions(self) -> dict[str, float]:
-        """Exact DOF names to default joint positions, in ``dof_names`` order; unspecified joints get zero."""
-        return expand_default_dof_positions(self, self.default_joint_positions, label="ObjectConfig")
 
     @model_validator(mode="after")
     def validate_velocity_requires_free(self) -> ObjectConfig:
@@ -430,7 +388,7 @@ class ObjectConfig:
                 "ObjectConfig.physics applies to every link of an object with joints and cannot carry mass; set link "
                 "masses in the asset or use density."
             )
-        validate_articulation_names(self, label="ObjectConfig")
+        self._validate_joints_and_bodies()
         return self
 
 

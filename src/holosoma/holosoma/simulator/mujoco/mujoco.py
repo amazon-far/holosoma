@@ -15,6 +15,7 @@ import mujoco.viewer
 import torch
 from loguru import logger
 
+from holosoma.config_types.articulation import ArticulationConfig
 from holosoma.config_types.full_sim import FullSimConfig
 from holosoma.config_types.scene import object_label
 from holosoma.config_types.sensor import CameraSensorConfig, LidarSensorConfig
@@ -58,7 +59,7 @@ from holosoma.simulator.shared.virtual_gantry import create_virtual_gantry
 from holosoma.simulator.types import ActorIndices, ActorNames, ActorPoses, ActorStates, EnvIds
 from holosoma.utils.adapters import mujoco_draw_adapter
 from holosoma.utils.articulation_names import configure_robot_names, validate_asset_names
-from holosoma.utils.dof_properties import DofPropertySource, check_defaults_within_limits
+from holosoma.utils.dof_properties import check_defaults_within_limits
 from holosoma.utils.rotations import quat_rotate, quat_rotate_inverse
 
 
@@ -547,7 +548,7 @@ class MuJoCo(BaseSimulator):
 
     def _check_defaults_within_limits(
         self,
-        config: DofPropertySource,
+        config: ArticulationConfig,
         joint_ids: list[int],
         *,
         label: str = "RobotConfig",
@@ -1463,7 +1464,7 @@ class MuJoCo(BaseSimulator):
         return self._object_dof_limit_properties[name]
 
     def _read_dof_limits(
-        self, meta: ActorSpecMeta, config: DofPropertySource, *, label: str = "RobotConfig"
+        self, meta: ActorSpecMeta, config: ArticulationConfig, *, label: str = "RobotConfig"
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """``config``'s ``(pos_limits [n, 2], vel_limits [n], effort_limits [n])`` as the compiled model has them."""
         assert self.root_model

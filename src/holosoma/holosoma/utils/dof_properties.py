@@ -4,48 +4,14 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, Any
 
-from holosoma.utils.name_tags import (
-    expand_joint_value_map,
-    expand_name_assignments,
-    expand_name_spec,
-    validate_tag_table,
-)
+from holosoma.utils.name_tags import expand_name_assignments, expand_name_spec
 
-
-class DofPropertySource(Protocol):
-    """An articulation config with sparse per-DOF property tables: a robot or an articulated object."""
-
-    DEFAULTS_FIELD: ClassVar[str]
-    """The config field holding its default joint positions, for error messages."""
-
-    @property
-    def dof_names(self) -> list[str]: ...
-    @property
-    def body_names(self) -> list[str]: ...
-    @property
-    def joint_tags(self) -> dict[str, set[str]]: ...
-    @property
-    def body_tags(self) -> dict[str, set[str]]: ...
-    @property
-    def dof_pos_limits(self) -> dict[str, tuple[float, float]] | None: ...
-    @property
-    def dof_vel_limits(self) -> dict[str, float] | None: ...
-    @property
-    def dof_effort_limits(self) -> dict[str, float] | None: ...
-    @property
-    def dof_armature(self) -> dict[str, float] | None: ...
-    @property
-    def dof_joint_friction(self) -> dict[str, float] | None: ...
-    @property
-    def dof_damping(self) -> dict[str, float] | None: ...
-    @property
-    def dof_stiffness(self) -> dict[str, float] | None: ...
-
-    def default_dof_positions(self) -> dict[str, float]: ...
+if TYPE_CHECKING:
+    from holosoma.config_types.articulation import ArticulationConfig
 
 
 @dataclass(frozen=True)
@@ -136,7 +102,7 @@ def dof_limits_from_sequences(
 
 
 def resolve_dof_properties(
-    config: DofPropertySource,
+    config: ArticulationConfig,
     *,
     label: str = "RobotConfig",
 ) -> DofPropertyOverrides:
@@ -188,7 +154,7 @@ def resolve_dof_properties(
 
 
 def check_defaults_within_limits(
-    config: DofPropertySource, limits: dict[str, tuple[float, float]], *, label: str = "RobotConfig"
+    config: ArticulationConfig, limits: dict[str, tuple[float, float]], *, label: str = "RobotConfig"
 ) -> None:
     """Raise ``ValueError`` naming every DOF whose default lies outside its effective ``(lower, upper)`` limits.
 
@@ -211,22 +177,3 @@ def require_unique_names(names: Sequence[str], *, what: str) -> None:
     duplicates = sorted(name for name, count in Counter(names).items() if count > 1)
     if duplicates:
         raise ValueError(f"{what} has duplicate entries: {duplicates}")
-
-
-def validate_articulation_names(config: DofPropertySource, *, label: str) -> None:
-    """Check unique DOF and body names, the joint and body tag tables, and every per-DOF property table."""
-    require_unique_names(config.dof_names, what=f"{label}.dof_names")
-    require_unique_names(config.body_names, what=f"{label}.body_names")
-    validate_tag_table(config.joint_tags, config.dof_names, kind="joint")
-    validate_tag_table(config.body_tags, config.body_names, kind="body")
-    resolve_dof_properties(config, label=label)
-
-
-def expand_default_dof_positions(
-    config: DofPropertySource, defaults: Mapping[str, float], *, label: str
-) -> dict[str, float]:
-    """Expand a name/tag -> default position table to exact DOF names in ``dof_names`` order; unspecified get zero."""
-    supplied = expand_joint_value_map(
-        defaults, config.joint_tags, config.dof_names, what=f"{label}.{config.DEFAULTS_FIELD}", required=False
-    )
-    return {name: supplied.get(name, 0.0) for name in config.dof_names}

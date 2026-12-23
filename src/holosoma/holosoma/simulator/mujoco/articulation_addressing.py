@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING, Any
 import mujoco
 from loguru import logger
 
-from holosoma.utils.dof_properties import DofPropertySource, resolve_dof_properties
+from holosoma.config_types.articulation import ArticulationConfig
+from holosoma.utils.dof_properties import resolve_dof_properties
 
 if TYPE_CHECKING:
     from holosoma.config_types.simulator import JointDriveCfg
@@ -93,7 +94,7 @@ def dof_address_index(addrs: Sequence[int]) -> slice | list[int]:
     return list(addrs)
 
 
-def build_joint_name_map(meta: ActorSpecMeta, config: DofPropertySource) -> dict[str, str]:
+def build_joint_name_map(meta: ActorSpecMeta, config: ArticulationConfig) -> dict[str, str]:
     """Canonical joint -> prefixed asset joint, independently of the body namespace."""
     from holosoma.utils.articulation_names import validate_asset_names
 
@@ -321,7 +322,7 @@ def _effective_effort(model: mujoco.MjModel, actuator_id: int, joint_id: int) ->
 def apply_dof_properties_from_config(
     model: mujoco.MjModel,
     meta: ActorSpecMeta,
-    config: DofPropertySource,
+    config: ArticulationConfig,
     *,
     label: str = "RobotConfig",
 ) -> None:
@@ -402,7 +403,7 @@ def apply_dof_properties_from_config(
 def read_dof_limits(
     model: mujoco.MjModel,
     meta: ActorSpecMeta,
-    config: DofPropertySource,
+    config: ArticulationConfig,
     *,
     label: str = "RobotConfig",
 ) -> tuple[list[list[float]], list[float], list[float]]:
