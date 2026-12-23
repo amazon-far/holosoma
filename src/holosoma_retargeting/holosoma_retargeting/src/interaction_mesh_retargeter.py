@@ -877,7 +877,7 @@ class InteractionMeshRetargeter:
         previous_foot_positions = None
         if self.object_name == "ground" and self.q_a_init_idx < 12 and self.activate_foot_sticking:
             positions = self._get_robot_link_positions(q_t_last, self.foot_links.values())
-            previous_foot_positions = dict(zip(self.foot_links, positions))
+            previous_foot_positions = dict(zip(self.foot_links, positions, strict=False))
 
         last_cost = np.inf
         for _ in range(n_iter):
