@@ -414,6 +414,7 @@ def test_reset_terms_move_to_the_key_that_replaced_them_unless_it_is_set(manager
     old, new = {"old": {"func": "m:f"}}, {"new": {"func": "m:g"}}
 
     assert migrate_legacy_experiment_config({manager: {"reset_terms": old}}) == {manager: {key: old}}
+    assert migrate_legacy_experiment_config({manager: {"reset_terms": {}, key: new}}) == {manager: {key: new}}
     both = {manager: {"reset_terms": old, key: new}}
     assert migrate_legacy_experiment_config(both) == both
 

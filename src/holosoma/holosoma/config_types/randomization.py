@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import field
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic.dataclasses import dataclass
 
-from holosoma.config_types._reset_terms import fold_reset_terms
+from holosoma.config_types._reset_terms import RenamedResetTerms
 
 # One randomized scalar's range: a [lo, hi] pair, a {kind, low, high, mean, std} dict, or a
 # DistributionSpec. Defined in the import-light distribution module (no torch), so this config schema
@@ -116,8 +116,10 @@ class RandomizationTermCfg:
 
 
 @dataclass(frozen=True)
-class RandomizationManagerCfg:
+class RandomizationManagerCfg(RenamedResetTerms):
     """Configuration for the randomization manager."""
+
+    _reset_terms_field: ClassVar[str] = "episode_start_terms"
 
     setup_terms: dict[str, RandomizationTermCfg] = field(default_factory=dict)
     """Hooks invoked during environment setup."""
@@ -130,9 +132,3 @@ class RandomizationManagerCfg:
 
     ignore_unsupported: bool = False
     """Flag to ignore errors when randomizers are not implemented by a simulator."""
-
-    reset_terms: dict[str, RandomizationTermCfg] = field(default_factory=dict)
-    """Deprecated, removed after 2027-03-01: use ``episode_start_terms``."""
-
-    def __post_init__(self) -> None:
-        fold_reset_terms(self, "episode_start_terms")

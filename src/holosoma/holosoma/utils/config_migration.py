@@ -335,8 +335,10 @@ def _migrate_reset_terms(out: dict[str, Any]) -> None:
     """Move each staged-term manager's ``reset_terms`` onto the key that replaced it, unless that key is set."""
     for manager, key in _RENAMED_TERM_STAGES.items():
         section = out.get(manager)
-        if isinstance(section, dict) and section.get("reset_terms") and not section.get(key):
-            section[key] = section.pop("reset_terms")
+        if isinstance(section, dict) and "reset_terms" in section and not (section["reset_terms"] and section.get(key)):
+            terms = section.pop("reset_terms")
+            if terms:
+                section[key] = terms
 
 
 def migrate_legacy_experiment_config(raw: Mapping[str, Any]) -> dict[str, Any]:

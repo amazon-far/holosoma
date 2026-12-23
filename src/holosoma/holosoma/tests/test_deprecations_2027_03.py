@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import torch
+from pydantic import TypeAdapter
 
 from holosoma.config_types.command import CommandManagerCfg, CommandTermCfg
 from holosoma.config_types.curriculum import CurriculumManagerCfg, CurriculumTermCfg
+from holosoma.config_types.randomization import RandomizationManagerCfg, RandomizationTermCfg
 from holosoma.envs.base_task.base_task import BaseTask
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.managers.command.base import CommandTermBase
@@ -62,14 +65,26 @@ def _call_reset() -> None:
 
 def _command_reset_terms() -> None:
     term = CommandTermCfg(func="m:f")
-    cfg = CommandManagerCfg(reset_terms={"t": term})
-    assert (cfg.episode_start_terms, cfg.reset_terms) == ({"t": term}, {})
+    cfg = dataclasses.replace(CommandManagerCfg(), reset_terms={"t": term})  # type: ignore[call-arg]
+    assert cfg.episode_start_terms == {"t": term}
+    assert "reset_terms" not in {f.name for f in dataclasses.fields(cfg)}
 
 
 def _curriculum_reset_terms() -> None:
     term = CurriculumTermCfg(func="m:g")
-    cfg = CurriculumManagerCfg(reset_terms={"t": term})
-    assert (cfg.episode_end_terms, cfg.reset_terms) == ({"t": term}, {})
+    cfg = CurriculumManagerCfg(reset_terms={"t": term})  # type: ignore[call-arg]
+    assert cfg.episode_end_terms == {"t": term}
+
+
+def _saved_randomization_reset_terms() -> None:
+    saved = {"reset_terms": {"t": {"func": "m:h"}}, "setup_terms": {}}
+    cfg: RandomizationManagerCfg = TypeAdapter(RandomizationManagerCfg).validate_python(saved)
+    assert cfg.episode_start_terms == {"t": RandomizationTermCfg(func="m:h")}
+
+
+def _read_reset_terms() -> None:
+    cfg = CommandManagerCfg(episode_start_terms={"t": CommandTermCfg(func="m:f")})
+    assert cfg.reset_terms is cfg.episode_start_terms
 
 
 def _task_with_curriculum() -> tuple[PolicyTask, CurriculumManager]:
@@ -98,6 +113,8 @@ def _synchronize_curriculum_state() -> None:
         (_call_reset, r"_RewardTerm\.reset is deprecated; call on_episode_start"),
         (_command_reset_terms, r"CommandManagerCfg\.reset_terms is deprecated; use episode_start_terms"),
         (_curriculum_reset_terms, r"CurriculumManagerCfg\.reset_terms is deprecated; use episode_end_terms"),
+        (_saved_randomization_reset_terms, r"RandomizationManagerCfg\.reset_terms is deprecated"),
+        (_read_reset_terms, r"CommandManagerCfg\.reset_terms is deprecated"),
         (_curriculum_manager, r"PolicyTask\.curriculum_manager is deprecated"),
         (_synchronize_curriculum_state, r"synchronize_curriculum_state is deprecated"),
     ],
@@ -133,7 +150,7 @@ def test_a_reset_override_runs_as_on_episode_start_and_reaches_its_parent() -> N
 
 def _both_term_names() -> None:
     term = CommandTermCfg(func="m:f")
-    CommandManagerCfg(reset_terms={"a": term}, episode_start_terms={"b": term})
+    CommandManagerCfg(reset_terms={"a": term}, episode_start_terms={"b": term})  # type: ignore[call-arg]
 
 
 def _curriculum_term_with_reset_and_step() -> None:

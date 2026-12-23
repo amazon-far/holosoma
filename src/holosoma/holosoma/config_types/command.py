@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import field
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic.dataclasses import dataclass
 
-from holosoma.config_types._reset_terms import fold_reset_terms
+from holosoma.config_types._reset_terms import RenamedResetTerms
 
 
 @dataclass(frozen=True)
@@ -22,8 +22,10 @@ class CommandTermCfg:
 
 
 @dataclass(frozen=True)
-class CommandManagerCfg:
+class CommandManagerCfg(RenamedResetTerms):
     """Configuration for the command manager."""
+
+    _reset_terms_field: ClassVar[str] = "episode_start_terms"
 
     params: dict[str, Any] = field(default_factory=dict)
     """Global parameters shared across command hooks."""
@@ -35,12 +37,6 @@ class CommandManagerCfg:
     """Terms run when episodes start: class terms' ``on_episode_start``, and functions with ``(env, env_ids)``."""
 
     step_terms: dict[str, CommandTermCfg] = field(default_factory=dict)
-
-    reset_terms: dict[str, CommandTermCfg] = field(default_factory=dict)
-    """Deprecated, removed after 2027-03-01: use ``episode_start_terms``."""
-
-    def __post_init__(self) -> None:
-        fold_reset_terms(self, "episode_start_terms")
 
 
 ########################################################################################################################

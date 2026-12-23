@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import field
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic.dataclasses import dataclass
 
-from holosoma.config_types._reset_terms import fold_reset_terms
+from holosoma.config_types._reset_terms import RenamedResetTerms
 
 
 @dataclass(frozen=True)
@@ -22,8 +22,10 @@ class CurriculumTermCfg:
 
 
 @dataclass(frozen=True)
-class CurriculumManagerCfg:
+class CurriculumManagerCfg(RenamedResetTerms):
     """Configuration for the curriculum manager."""
+
+    _reset_terms_field: ClassVar[str] = "episode_end_terms"
 
     params: dict[str, Any] = field(default_factory=dict)
     """Global parameters shared across curriculum hooks."""
@@ -36,9 +38,3 @@ class CurriculumManagerCfg:
 
     step_terms: dict[str, CurriculumTermCfg] = field(default_factory=dict)
     """Functions called once per control frame."""
-
-    reset_terms: dict[str, CurriculumTermCfg] = field(default_factory=dict)
-    """Deprecated, removed after 2027-03-01: use ``episode_end_terms``."""
-
-    def __post_init__(self) -> None:
-        fold_reset_terms(self, "episode_end_terms")
