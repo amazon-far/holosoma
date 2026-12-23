@@ -213,45 +213,59 @@ def _all(t):
 
 
 def assert_collide_into_fixed(ctx):
+    from holosoma.utils.rotations import quaternion_to_matrix
+
+    half_edge = 0.05
     wall0 = ctx.states("wall")[:, :3].clone()
-    hammer0_x = ctx.states("hammer")[:, 0].clone()  # spawn x = 1.4
-    wall_x = wall0[:, 0]
-    face_x = wall_x - 0.10  # hammer center flush against the near face (two 0.05 half-extents)
-    # Step the full window manually so we can track the hammer's CLOSEST APPROACH to the wall (peak
-    # +x) separately from where it ENDS UP. The two together tell the collision story without pinning
-    # a specific stopping position: backends differ on the post-contact settle (a flush rest vs. a
-    # small rebound), so we assert the hammer reached the wall and came back, not where it parked.
-    n = steps_for_seconds(ctx.sim, 1.5)
-    peak_x = hammer0_x.clone()
-    for _ in range(n):
+    hammer0 = ctx.states("hammer")[:, :3].clone()
+    wall_face_x = wall0[:, 0] - half_edge
+    flat_box_center_x = wall_face_x - half_edge
+    peak_x = hammer0[:, 0].clone()
+    closest_gap = flat_box_center_x - peak_x
+    floor_z = hammer0[:, 2] - half_edge
+    max_startup_clearance = ctx.torch.zeros_like(peak_x)
+    startup_steps = steps_for_seconds(ctx.sim, 0.03)
+
+    for step_index in range(steps_for_seconds(ctx.sim, 1.5)):
         ctx.sim.simulate_at_each_physics_step()
         _render(ctx.sim)
-        peak_x = ctx.torch.maximum(peak_x, ctx.states("hammer")[:, 0])
+        hammer = ctx.states("hammer")
+        peak_x = ctx.torch.maximum(peak_x, hammer[:, 0])
+
+        # Project the rotated cube's half-edges onto the wall normal.
+        rotation = quaternion_to_matrix(hammer[:, 3:7], w_last=True)
+        leading_x = hammer[:, 0] + half_edge * rotation[:, 0, :].abs().sum(dim=1)
+        gap = wall_face_x - leading_x
+        closest_gap = ctx.torch.minimum(closest_gap, gap)
+
+        # At launch the striker is far from the wall. Measure its lowest
+        # corner so it can tip without being classified as airborne.
+        if step_index < startup_steps:
+            lowest_z = hammer[:, 2] - half_edge * rotation[:, 2, :].abs().sum(dim=1)
+            max_startup_clearance = ctx.torch.maximum(max_startup_clearance, lowest_z - floor_z)
+
     hammer = ctx.states("hammer")
     wall = ctx.states("wall")
     hammer_x = hammer[:, 0]
-    rebound = peak_x - hammer_x  # how far it retreated from its closest approach
-    # Require arrival, no tunneling at any sampled step, and a stopped or rebounding hammer.
-    # A valid rebound can retreat more than 10 cm during this window; its final position alone
-    # cannot distinguish a collision from an unchanged forward velocity.
-    reached = (peak_x > hammer0_x + 0.15) & (peak_x > face_x - 3e-2)
-    contained = peak_x < face_x + 2e-2
+    rebound = peak_x - hammer_x
+    reached = (peak_x > hammer0[:, 0] + 0.15) & (closest_gap <= 8e-3)
+    contained = closest_gap > -2e-2
+    grounded = max_startup_clearance < 8e-3
     hammer_vx = hammer[:, 7]
     stopped_or_rebounding = ctx.torch.isfinite(hammer_vx) & (hammer_vx <= 0.1)
-    reached_wall = _all(reached)
-    bounced_or_rests = _all(contained & stopped_or_rebounding)
-    # Wall (static) must not move on any axis.
     fixed = (wall[:, :3] - wall0).abs().amax(dim=1) < 1e-3
-    wall_fixed = _all(fixed)
     for env_id in range(ctx.n):
         print(
             f"  collide env{env_id}: hammer_x {float(hammer_x[env_id]):.3f} "
-            f"peak {float(peak_x[env_id]):.3f} face {float(face_x[env_id]):.3f} "
+            f"peak {float(peak_x[env_id]):.3f} face {float(flat_box_center_x[env_id]):.3f} "
             f"rebound {float(rebound[env_id]):+.3f} vx {float(hammer_vx[env_id]):+.3f} "
             f"reached={bool(reached[env_id])} contained={bool(contained[env_id])} "
-            f"stopped_or_rebounding={bool(stopped_or_rebounding[env_id])} fixed={bool(fixed[env_id])}"
+            f"stopped_or_rebounding={bool(stopped_or_rebounding[env_id])} fixed={bool(fixed[env_id])} "
+            f"closest_surface_gap={float(closest_gap[env_id]):+.5f} "
+            f"max_startup_clearance={float(max_startup_clearance[env_id]):.5f} "
+            f"grounded_at_start={bool(grounded[env_id])}"
         )
-    return reached_wall and bounced_or_rests and wall_fixed
+    return _all(reached & contained & grounded & stopped_or_rebounding & fixed)
 
 
 def assert_momentum_transfer(ctx):
@@ -1674,10 +1688,12 @@ def main() -> int:
 
     sim.prepare_sim()
     if args.simulator == "isaaclab3" and args.physics_backend == "newton":
-        from isaaclab.utils.string import string_to_callable
-        from isaaclab_newton.physics import NewtonMJWarpManager
+        from isaaclab_newton.physics.newton_manager import NewtonManager
+        from newton.solvers import SolverMuJoCo
 
-        assert issubclass(string_to_callable(sim.sim.cfg.physics.class_type), NewtonMJWarpManager)
+        manager = sim.sim.backend_manager
+        assert isinstance(manager, NewtonManager)
+        assert isinstance(manager.backend.solver, SolverMuJoCo)
     if args.simulator == "isaaclab3" and headless and args.record is None:
         from tests.simulators._native_runtime_assertions import assert_native_runtime
 

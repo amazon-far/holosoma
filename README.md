@@ -24,7 +24,7 @@ src/
 ## Documentation
 
 - **[Training Guide](src/holosoma/README.md)** - Train locomotion and whole-body tracking policies in Isaac Lab or MJWarp
-- **[Isaac Lab backends](docs/isaaclab-backends.md)** - Choose `isaaclab2` (Sim 5.1 / Lab 2.3) or `isaaclab3` (Sim 6.3 / Lab 3.1)
+- **[Isaac Lab backends](docs/isaaclab-backends.md)** - Choose `isaaclab2` (Sim 5.1 / Lab 2.3) or the beta `isaaclab3` integration (Sim 6.3 / Lab 3.1)
 - **[Inference & Deployment Guide](src/holosoma_inference/README.md)** - Deploy policies to real robots or evaluate in MuJoCo simulation
 - **[Retargeting Guide](src/holosoma_retargeting/holosoma_retargeting/README.md)** - Convert human motion capture data to robot motions
 - **[Robot SDK Bridges](src/holosoma/holosoma/bridge/README.md)** - Choose a bridge and tune sim-to-sim transport performance
@@ -41,7 +41,7 @@ Choose the appropriate setup script based on your use case:
 # Requires Ubuntu 22.04 or later due to IsaacSim dependencies
 bash scripts/setup_isaaclab2.sh
 
-# For Isaac Sim 6.3 / Isaac Lab 3.1 training (Python 3.12)
+# For training with the beta Isaac Lab 3.1 integration (Isaac Sim 6.3, Python 3.12)
 bash scripts/setup_isaaclab3.sh
 
 # For MJWarp training and MuJoCo simulation (inference) — conda

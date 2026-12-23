@@ -488,6 +488,11 @@ class IsaacLab3Backend(IsaacLabBackendAdapter):
         if self.options.renderer == "newton_warp":
             from isaaclab_newton.renderers import NewtonWarpRendererCfg
 
+            if self.uses_newton:
+                return NewtonWarpRendererCfg(
+                    class_type="holosoma.simulator.isaacsim.backends.newton_warp_renderer:HolosomaNewtonWarpRenderer",
+                    **settings,
+                )
             return NewtonWarpRendererCfg(**settings)
         from isaaclab_isaacsim.renderers import IsaacRtxRendererCfg
 

@@ -1,5 +1,7 @@
 # Isaac Lab backends
 
+Holosoma's Isaac Lab 3 integration is still in beta.
+
 Backend names identify the Isaac Lab version.
 
 | Preset | Runtime |
@@ -62,6 +64,10 @@ python src/holosoma/holosoma/train_agent.py \
 Keep solver configuration in `sim.mujoco` and `sim.mujoco.warp` for Newton MJWarp.
 PhysX uses `sim.physx`, and both engines use `sim.substeps`.
 Newton collision controls use `sim.isaaclab3.newton`.
+
+Newton uses a zero collision margin by default. With MJWarp, positive shape margins can keep surfaces apart at rest.
+Set `default_shape_margin` explicitly if a scene needs more clearance, for example on rough triangle-mesh terrain.
+Use `PhysicsConfig.mujoco.margin` for an individual object or for robot links.
 
 Objects and robot links use `PhysicsConfig` and `robot.asset.link_physics`.
 Newton reads friction and contact parameters from `PhysicsConfig.mujoco`.

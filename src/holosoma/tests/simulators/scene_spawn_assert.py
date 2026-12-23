@@ -217,6 +217,11 @@ def _check_video_freshness(sim, advance_frame: Callable[[], None], *, memory_sta
 
     pose_probe_frames = 4
     assert len(recorder.video_frames) == pose_probe_frames, "Each pose probe must capture one frame."
+    if sim.backend.is_isaaclab3 and sim.backend.uses_newton and sim.backend.options.renderer == "newton_warp":
+        # In the +X view the bottom strip sees only the checkerboard floor.
+        # A camera that traces the cyan collision plane returns a uniform strip.
+        floor = recorder.video_frames[pose_probe_frames - 2][-8:, 8:-8]
+        assert np.ptp(floor, axis=(0, 1)).min() >= 20, "Warp video did not show the floor's checkerboard texture."
 
     def _capture_at_y(y, *, camera_y=0.0):
         position = [origin_xyz[0], origin_xyz[1] + camera_y, origin_xyz[2] + 0.79]

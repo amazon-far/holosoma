@@ -175,8 +175,11 @@ class IsaacLab3NewtonConfig:
     use_cuda_graph: bool = True
     """Capture physics execution on CUDA rather than launching every kernel from Python."""
 
-    default_shape_margin: Nonnegative = 0.01
-    """Default collision margin in meters; individual shape settings can override it."""
+    default_shape_margin: Nonnegative = 0.0
+    """Default collision margin in meters. Positive margins can produce contact before surfaces touch.
+
+    Individual shape settings can override this value.
+    """
 
     collision_source: Literal["mujoco", "newton"] = "mujoco"
     """Select MuJoCo collision detection or Newton's independent pipeline."""

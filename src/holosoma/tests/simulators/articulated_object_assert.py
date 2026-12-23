@@ -156,9 +156,6 @@ def _build(simulator: str, num_envs: int, physics: Literal["physx", "newton"]):
         sensors.pop("crate_contact")
         init_config = config.simulator.config
         native = dataclasses.replace(init_config.sim.isaaclab3, physics_backend=physics)
-        if physics == "newton":
-            # The test compares resting height to the asset geometry with zero contact clearance.
-            native = dataclasses.replace(native, newton=dataclasses.replace(native.newton, default_shape_margin=0.0))
         sim_config = dataclasses.replace(init_config.sim, isaaclab3=native)
         if physics == "newton":
             # A 1 ms step keeps the lightweight lid stable when it hits its joint limit.

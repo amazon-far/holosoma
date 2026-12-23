@@ -63,6 +63,8 @@ def main() -> int:
             else NewtonCollisionConfig(),
             use_cuda_graph=not args.disable_cuda_graph,
         )
+        if args.collision_source == "newton":
+            newton = dataclasses.replace(newton, default_shape_margin=0.003)
     native = IsaacLab3Config(
         physics_backend=args.physics,
         renderer=args.renderer,
@@ -149,6 +151,8 @@ def main() -> int:
         np.testing.assert_allclose(model.body_mass.numpy()[pelvis_ids], authored_masses, atol=1e-6)
         shapes = model.shape_label
         flags = model.shape_flags.numpy()
+        expected_margin = 0.003 if args.collision_source == "newton" else 0.0
+        shape_margins = model.shape_margin.numpy()
         for side in ("left", "right"):
             ids = [
                 index
@@ -156,6 +160,7 @@ def main() -> int:
                 if f"{side}_ankle_roll_link/" in label and flags[index] & int(ShapeFlags.COLLIDE_SHAPES)
             ]
             assert ids, shapes
+            np.testing.assert_allclose(shape_margins[ids], expected_margin, atol=1e-6)
             np.testing.assert_allclose(model.shape_material_mu.numpy()[ids], 0.7, atol=1e-6)
             np.testing.assert_allclose(model.shape_material_mu_torsional.numpy()[ids], 0.07, atol=1e-6)
             np.testing.assert_allclose(model.shape_material_mu_rolling.numpy()[ids], 0.03, atol=1e-6)
