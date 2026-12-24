@@ -7,6 +7,7 @@ import time
 import torch
 from loguru import logger
 
+from holosoma.config_types.terrain import MeshType
 from holosoma.envs.base_task.base_task import BaseTask
 from holosoma.hooks import HookRegistry, Phase
 from holosoma.utils.sim_utils import format_simulation_performance
@@ -95,7 +96,11 @@ class SimulationTask(BaseTask):
         logger.info("Starting Holosoma simulation task...")
         logger.info(f"Robot: {self.config.robot.asset.robot_type}")
         logger.info(f"Simulator: {self.config.simulator._target_}")
-        logger.info(f"Terrain: {self.config.terrain.terrain_term.mesh_type} ({self.config.terrain.terrain_term.func})")
+        terrain = self.config.terrain.terrain_term
+        if terrain.mesh_type == MeshType.NONE:
+            logger.info("Terrain: off")
+        else:
+            logger.info(f"Terrain: {terrain.mesh_type} ({terrain.func})")
         self.reset_envs_idx()
 
         # A simulation run is one open-ended episode; record it regardless of the episode interval.

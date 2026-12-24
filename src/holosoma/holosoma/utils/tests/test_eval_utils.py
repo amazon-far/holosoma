@@ -14,7 +14,18 @@ from pydantic.dataclasses import dataclass
 
 from holosoma.config_types.experiment import CONFIG_CLASS_KEY, ExperimentConfig
 from holosoma.config_types.mujoco import MujocoConfig, MujocoWarpConfig
+from holosoma.config_types.plugin import SceneHeightSensorConfig
+from holosoma.config_types.sensor import (
+    IsaacSimRaycastTargetsConfig,
+    LidarSensorConfig,
+    MujocoRaycastTargetsConfig,
+    RaycastTargetsConfig,
+)
+from holosoma.config_values.loco.g1.experiment import g1_29dof
+from holosoma.config_values.sensor import custom_lidar, g1_pelvis_lidar
 from holosoma.config_values.simulator import SIMULATOR_REGISTRY
+from holosoma.config_values.terrain import terrain_off
+from holosoma.config_values.wbt.g1.sensor import g1_head_d435i_raycast_depth
 from holosoma.utils.config_utils import CONFIG_NAME
 from holosoma.utils.eval_utils import (
     CheckpointConfig,
@@ -534,6 +545,58 @@ def _load_through(boundary: str, data: dict[str, Any], tmp_path: Path) -> Experi
     return loaded_cfg
 
 
+@pytest.mark.parametrize("sensor", [custom_lidar, g1_pelvis_lidar])
+@pytest.mark.parametrize("pattern_class_saved", [True, False])
+def test_saved_lidar_restores_ray_targets_and_pattern(
+    sensor: LidarSensorConfig, pattern_class_saved: bool, tmp_path: Path
+) -> None:
+    targets = RaycastTargetsConfig(
+        include=("actor:ground",),
+        exclude=("mount",),
+        geometry="collision",
+        mujoco=MujocoRaycastTargetsConfig(geom_groups=(True, False, False, True, False, False)),
+        isaacsim=IsaacSimRaycastTargetsConfig(
+            include_prim_paths=("{ENV_REGEX_NS}/room/mesh",), exclude_prim_paths=("/World/ground",)
+        ),
+    )
+    filtered = replace(sensor, targets=targets)
+    saved = replace(g1_29dof, sensor={"scan": filtered}).to_serializable_dict()
+    if not pattern_class_saved:
+        saved["sensor"]["scan"]["pattern"].pop(CONFIG_CLASS_KEY)
+    assert _load_through("checkpoint", saved, tmp_path).sensor["scan"] == filtered
+
+
+@pytest.mark.parametrize("legacy_location", [False, True])
+def test_saved_camera_restores_isaacsim_ray_targets(legacy_location: bool, tmp_path: Path) -> None:
+    camera = g1_head_d435i_raycast_depth
+    saved = replace(g1_29dof, sensor={"depth": camera}).to_serializable_dict()
+    if legacy_location:
+        sensor = saved["sensor"]["depth"]
+        sensor["targets"] = sensor["isaacsim"].pop("targets")
+
+    assert _load_through("checkpoint", saved, tmp_path).sensor["depth"] == camera
+
+
+@pytest.mark.parametrize("boundary", ["checkpoint", "wandb"])
+def test_saved_height_sensors_restore_reward_plugin_slots(boundary: str, tmp_path: Path) -> None:
+    sensor = SceneHeightSensorConfig()
+    config = replace(g1_29dof, terrain=terrain_off, plugin={"default": sensor, "selected": sensor})
+    saved = config.to_serializable_dict()
+    saved["plugin"]["default"]["state_prefix"] = "scene_height"
+    saved["plugin"]["selected"]["state_prefix"] = "floor"
+    saved["reward"]["terms"]["base_height"] = {
+        "func": "holosoma.managers.reward.terms.locomotion:base_height",
+        "params": {"height_key": "floor/base"},
+    }
+
+    restored = _load_through(boundary, saved, tmp_path)
+
+    assert restored.plugin == {"default": sensor, "selected": sensor}
+    assert restored.reward is not None
+    assert restored.reward.terms["base_height"].params == {"height_plugin": "selected"}
+    assert restored.reward.terms["feet_phase"].params["height_plugin"] == "default"
+
+
 @pytest.mark.parametrize("boundary", ["checkpoint", "wandb"])
 def test_saved_all_membership_is_discarded_and_resolved_from_current_names(boundary: str, tmp_path: Path) -> None:
     saved = ExperimentConfig().to_serializable_dict()
@@ -584,8 +647,9 @@ def test_previous_schema_configs_load_with_backend_settings_intact(
         assert loaded_sensor.pop("intrinsics") is None
         loaded_isaacsim = loaded_sensor["isaacsim"]
         assert loaded_isaacsim.pop("renderer") == "rtx"
-        assert loaded_isaacsim.pop("mesh_prim_paths") is None
+        assert "mesh_prim_paths" not in loaded_isaacsim
         assert loaded_isaacsim.pop("non_square_pixels") == "raise"
+        assert loaded_isaacsim.pop("targets") is None
         assert loaded_sensor.pop("remote") is None
         assert loaded_sensor == sensor
     saved_material_term = saved["randomization"]["setup_terms"].get(_MATERIAL_TERM)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict, replace
+
 import pytest
 
 from holosoma.config_types.plugin import ROS2PointCloudPluginConfig
@@ -81,6 +83,19 @@ def test_cli_switches_the_raycast_preset_to_rtx_with_one_override() -> None:
     camera = config.sensor["depth"]
     assert isinstance(camera, CameraSensorConfig)
     assert camera.isaacsim.renderer == "rtx"
+
+
+def test_python_keeps_the_original_mesh_path_override_for_the_raycast_preset() -> None:
+    camera = SENSOR_REGISTRY["g1-head-d435i-raycast-depth"]
+    assert isinstance(camera, CameraSensorConfig)
+    assert camera.isaacsim.targets is not None and camera.isaacsim.targets.include == ("terrain",)
+
+    isaacsim = replace(camera.isaacsim, mesh_prim_paths=["/World/replacement"])
+    assert "mesh_prim_paths" not in asdict(isaacsim)
+    targets = isaacsim.ray_targets()
+    assert targets.include is None
+    assert targets.isaacsim is not None
+    assert targets.isaacsim.include_prim_paths == ("/World/replacement",)
 
 
 def test_cli_composes_contact_sensors_with_source_and_counterpart_overrides() -> None:

@@ -8,6 +8,7 @@ from loguru import logger
 
 from holosoma.managers.terrain.base import TerrainTermBase
 from holosoma.simulator.base_simulator.state import DERIVED
+from holosoma.simulator.shared.heightfield import HEIGHT_RAY_OFFSET, height_grid, interquartile_mean, sampling_grid
 from holosoma.simulator.shared.terrain import Terrain
 from holosoma.utils import draw, warp_utils
 from holosoma.utils.rotations import quat_apply_yaw
@@ -16,28 +17,7 @@ from holosoma.utils.safe_torch_import import torch
 if TYPE_CHECKING:
     import trimesh
 
-ATTACHMENT_POS = (0.0, 0.0, 0.25)
-
-
-def interquartile_mean(x: torch.Tensor, dim: int = -1) -> torch.Tensor:
-    """Compute interquartile mean (mean of values between 25th and 75th percentile)"""
-    sorted_x, _ = torch.sort(x, dim=dim)
-    n = sorted_x.shape[dim]
-
-    # Calculate quartile indices
-    q1_idx = max(1, n // 4)  # 25th percentile index
-    q3_idx = min(n - 1, 3 * n // 4)  # 75th percentile index
-
-    # Extract interquartile range and compute mean
-    if dim == -1 or dim == sorted_x.dim() - 1:
-        iqr_values = sorted_x[..., q1_idx : q3_idx + 1]
-    else:
-        # Handle arbitrary dimension
-        indices = [slice(None)] * sorted_x.dim()
-        indices[dim] = slice(q1_idx, q3_idx + 1)
-        iqr_values = sorted_x[tuple(indices)]
-
-    return torch.mean(iqr_values, dim=dim)
+ATTACHMENT_POS = HEIGHT_RAY_OFFSET
 
 
 class TerrainLocomotion(TerrainTermBase):
@@ -141,42 +121,11 @@ class TerrainLocomotion(TerrainTermBase):
         Returns:
             [torch.Tensor]: Tensor of shape (num_envs, self.num_base_height_points, 3)
         """
-        # Sampling spacing should match terrain resolution for meaningful measurements
-        terrain_res = self._cfg.horizontal_scale
-        base_spacing = terrain_res  # Match terrain grid resolution
-
-        # Create sampling range: use terrain resolution as spacing
-        # For 0.05m terrain: sample at [..., -0.10, -0.05, 0.0, 0.05, 0.10, ...]
-        # For 0.10m terrain: sample at [..., -0.10, 0.0, 0.10, ...]
-        max_range = 0.15  # 15cm radius around robot
-        num_points = int(2 * max_range / base_spacing) + 1
-
-        # Ensure odd number for symmetric sampling around center
-        if num_points % 2 == 0:
-            num_points += 1
-
-        # Create symmetric range aligned with terrain grid
-        half_range = (num_points - 1) * base_spacing / 2
-        points_1d = torch.linspace(-half_range, half_range, num_points, device=self.device, requires_grad=False)
-
-        y = points_1d
-        x = points_1d
-
-        grid_x, grid_y = torch.meshgrid(x, y, indexing="ij")
-
-        num_base_height_points = grid_x.numel()
-        points = torch.zeros(
-            self.num_envs,
-            num_base_height_points,
-            3,
-            device=self.device,
-            requires_grad=False,
-        )
-        points[:, :, 0] = grid_x.flatten()
-        points[:, :, 1] = grid_y.flatten()
-        ray_directions = torch.zeros((self.num_envs, num_base_height_points, 3), device=self.device)
-        ray_directions[..., :] = torch.tensor([0.0, 0.0, -1.0], device=self.device)
-        return points, ray_directions, num_base_height_points
+        grid = height_grid(self._cfg.horizontal_scale, radius=0.15, device=self.device)
+        points = grid.repeat(self.num_envs, 1, 1)
+        directions = torch.zeros_like(points)
+        directions[..., 2] = -1.0
+        return points, directions, grid.shape[0]
 
     def _get_base_heights(self, env_ids: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """Get base heights from the terrain."""
@@ -236,13 +185,7 @@ class TerrainLocomotion(TerrainTermBase):
         num_robots = xy_positions.shape[0]
 
         if use_grid_sampling:
-            # Generate grid offsets centered at origin
-            # For grid_size=3, spacing=0.3: offsets = [-0.3, 0.0, 0.3]
-            half_extent = (grid_size - 1) * grid_spacing / 2.0
-            offsets_1d = torch.linspace(-half_extent, half_extent, grid_size, device=self.device)
-            grid_x, grid_y = torch.meshgrid(offsets_1d, offsets_1d, indexing="ij")
-            grid_offsets = torch.stack([grid_x.flatten(), grid_y.flatten()], dim=1)
-            # Shape: (grid_size^2, 2) e.g., (9, 2) for 3x3
+            grid_offsets = sampling_grid(grid_size, grid_spacing, self.device)[:, :2]
 
             # Expand positions to include all grid points
             # xy_positions: (N, 2) -> (N, 1, 2)

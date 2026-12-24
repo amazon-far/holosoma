@@ -16,7 +16,9 @@ from holosoma.config_types.sensor import (
     LidarSensorConfig,
     SensorMountConfig,
 )
+from holosoma.config_values.terrain import terrain_off
 from holosoma.hooks import HookRegistry, Phase
+from holosoma.managers.terrain.manager import TerrainManager
 from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
 from holosoma.simulator.shared.sensor_manager import SensorManager
 from holosoma.utils.safe_torch_import import torch
@@ -79,7 +81,8 @@ def test_simulator_accepts_explicit_contact_sensor_name_without_creating_implici
         logger=defaults.logger,
         sensors={"contact_sensor": ContactSensorConfig()},
     )
-    sim = BaseSimulator(config, None, "cpu", HookRegistry())  # type: ignore[arg-type]
+    terrain_manager = TerrainManager(terrain_off, env=None, device="cpu")
+    sim = BaseSimulator(config, terrain_manager, "cpu", HookRegistry())
     assert "contact_sensor" in sim.sensor_config
     assert sim.sensor_manager.contacts == []
     sim.sensor_manager.register_contact("contact_sensor", ContactSensorConfig(), lambda: torch.zeros(1, 1, 1, 3))
@@ -88,7 +91,7 @@ def test_simulator_accepts_explicit_contact_sensor_name_without_creating_implici
     with pytest.raises(TypeError, match="name"):
         sim.get_contact_data()  # type: ignore[call-arg]
     config = dataclasses.replace(config, sensors={"__holosoma_contact_custom": ContactSensorConfig()})
-    sim = BaseSimulator(config, None, "cpu", HookRegistry())  # type: ignore[arg-type]
+    sim = BaseSimulator(config, terrain_manager, "cpu", HookRegistry())
     assert "__holosoma_contact_custom" in sim.sensor_config
 
 
@@ -120,8 +123,9 @@ def test_optical_sensor_name_cannot_replace_the_legacy_native_contact_view(
         logger=defaults.logger,
         sensors={"contact_sensor": optical},
     )
+    terrain_manager = TerrainManager(terrain_off, env=None, device="cpu")
     with pytest.raises(ValueError, match="native robot contact view"):
-        BaseSimulator(config, None, "cpu", HookRegistry())  # type: ignore[arg-type]
+        BaseSimulator(config, terrain_manager, "cpu", HookRegistry())
 
 
 def test_contacts_publish_at_independent_completed_physics_intervals() -> None:

@@ -11,7 +11,7 @@ renderers, and each ray keeps the nearest scene-mesh hit.
 
 from __future__ import annotations
 
-import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -21,6 +21,7 @@ import warp as wp
 from holosoma.config_types.sensor import CameraSensorConfig
 from holosoma.utils.rotations import quat_apply, quat_mul
 from holosoma.utils.safe_torch_import import torch
+from holosoma.utils.warp_utils import nearest_mesh_hit
 
 if TYPE_CHECKING:
     from holosoma.simulator.base_simulator.base_simulator import BaseSimulator
@@ -53,8 +54,6 @@ class RaycastScene(Protocol):
 # casts in (+Z forward, +Y down): a half turn about X, as an xyzw quaternion.
 _OPTICAL_TO_PINHOLE_XYZW = (1.0, 0.0, 0.0, 0.0)
 
-_NO_HIT = wp.constant(math.inf)
-
 
 @wp.kernel(enable_backward=False)
 def _render_depth_kernel(
@@ -62,7 +61,6 @@ def _render_depth_kernel(
     mesh_ids: wp.array(dtype=wp.uint64, ndim=2),  # type: ignore[valid-type]
     mesh_pos: wp.array(dtype=wp.vec3, ndim=2),  # type: ignore[valid-type]
     mesh_quat: wp.array(dtype=wp.quat, ndim=2),  # type: ignore[valid-type]
-    num_meshes: int,
     cam_pos: wp.array(dtype=wp.vec3),  # type: ignore[valid-type]
     cam_quat: wp.array(dtype=wp.quat),  # type: ignore[valid-type]
     k_inv: wp.mat44,
@@ -86,35 +84,8 @@ def _render_depth_kernel(
     # Rays start on the near plane, so geometry in front of it is clipped as by RTX.
     start = near / cosine
     near_origin = origin + ray * start
-    best = wp.float32(_NO_HIT)
-    bound = wp.float32(far)
-    # mesh_query_ray output arguments, typed as the Warp builtin expects.
-    distance = wp.float32(0.0)
-    u = wp.float32(0.0)
-    v = wp.float32(0.0)
-    sign = wp.float32(0.0)
-    normal = wp.vec3()
-    face = wp.int32(0)
-    for b in range(num_meshes):
-        q = mesh_quat[env, b]
-        local_origin = wp.quat_rotate_inv(q, near_origin - mesh_pos[env, b])
-        local_ray = wp.quat_rotate_inv(q, ray)
-        if wp.mesh_query_ray(  # type: ignore[call-arg]
-            mesh_ids[env, b],
-            wp.vec3(local_origin),
-            wp.vec3(local_ray),
-            bound / cosine - start,
-            distance,
-            u,
-            v,
-            sign,
-            normal,
-            face,
-        ):
-            # The query is bounded by the nearest hit so far, so any hit is nearer.
-            best = cosine * (distance + start)
-            bound = best
-    depth[env, y, x] = best
+    distance = nearest_mesh_hit(near_origin, ray, env, mesh_ids, mesh_pos, mesh_quat, far / cosine - start)
+    depth[env, y, x] = cosine * (distance + start)
 
 
 class RayCastDepthCamera:
@@ -124,11 +95,13 @@ class RayCastDepthCamera:
     places the camera at its record's ``mount_poses``, which ``SensorManager.set_mount_pose`` updates.
     """
 
-    def __init__(self, sim: BaseSimulator, config: CameraSensorConfig, mesh_provider: RaycastScene) -> None:
+    def __init__(
+        self, sim: BaseSimulator, config: CameraSensorConfig, mesh_provider: RaycastScene | Callable[[], RaycastScene]
+    ) -> None:
         self.sim = sim
         self.config = config
         self.device = sim.sim_device
-        self.mesh_provider = mesh_provider
+        self._mesh_provider = mesh_provider
         self._ready = False
 
     def write_mount_pose(self, env_ids: torch.Tensor, poses: torch.Tensor) -> None:
@@ -151,6 +124,8 @@ class RayCastDepthCamera:
                 f"{sorted(sim.body_names)}; ray-cast cameras follow a configured robot body."
             )
         self._mount_body = sim.find_rigid_body_indice(cfg.mount.target)
+        source = self._mesh_provider
+        self.mesh_provider = source() if callable(source) else source
         self._meshes = self.mesh_provider.prepare_meshes()
 
         fx, fy, cx, cy = cfg.pinhole_intrinsics()
@@ -215,7 +190,6 @@ class RayCastDepthCamera:
                 self._meshes.mesh_ids,
                 self._meshes.positions,
                 self._meshes.orientations,
-                self._meshes.num_meshes,
                 self._wp_cam_pos,
                 self._wp_cam_quat,
                 self._k_inv,

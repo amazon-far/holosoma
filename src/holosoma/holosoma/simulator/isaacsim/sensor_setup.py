@@ -18,10 +18,12 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partial
+from hashlib import blake2b
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
 import carb
+import numpy as np
 import torch
 import isaaclab.sim as sim_utils
 import warp as wp
@@ -32,9 +34,8 @@ from holosoma.config_types.frequency import resolve_decimation
 from holosoma.config_types.sensor import (
     CameraSensorConfig,
     ContactSensorConfig,
-    IsaacSimLidarConfig,
-    LidarBodyFilterConfig,
     LidarSensorConfig,
+    RaycastTargetsConfig,
     is_isaacsim_raycast_camera,
 )
 from holosoma.simulator.isaacsim.camera_projection import camera_spawn_cfg_for
@@ -75,6 +76,8 @@ def build_cameras(sim: IsaacSim) -> None:
         if isinstance(cam, CameraSensorConfig) and cam.remote:
             continue
         if is_isaacsim_raycast_camera(cam):
+            if cam.isaacsim.targets is not None:
+                continue
             from isaaclab.sensors import MultiMeshRayCasterCfg
 
             # The native sensor participates in the scene's initialization/reset lifecycle, sharing
@@ -140,7 +143,11 @@ def register_cameras(sim: IsaacSim, manager: SensorManager) -> None:
         if config.remote:
             continue
         if is_isaacsim_raycast_camera(config):
-            scene = cast(RaycastScene, sim.scene.sensors[name])
+            scene = (
+                cast(RaycastScene, sim.scene.sensors[name])
+                if config.isaacsim.targets is None
+                else partial(sim._scene_rays.view, sim, config.isaacsim.ray_targets().for_mount(config.mount))
+            )
             sim.raycast_cameras[name] = RayCastDepthCamera(sim, config, scene)
             record.write_mount_pose = sim.raycast_cameras[name].write_mount_pose
             continue
@@ -261,15 +268,19 @@ def _mesh_view_pattern(_native_config: Any, device: str) -> tuple[torch.Tensor, 
     return torch.zeros(1, 3, device=device), torch.tensor([[0.0, 0.0, -1.0]], device=device)
 
 
-def _mesh_targets(paths: list[str]) -> list[Any]:
+def _mesh_targets(sim: IsaacSim, paths: list[str]) -> list[Any]:
     """Configure scene geometry once for both LiDAR and depth views."""
     from isaaclab.sensors import MultiMeshRayCasterCfg
 
+    env_root = "/World/envs/env_.*"
+    paths = [path.replace("{ENV_REGEX_NS}", env_root) for path in paths]
+    variant_roots = tuple(
+        f"{env_root}/{name}" for name, cfg in sim.scene_config.heightfields.items() if cfg.per_environment
+    )
     return [
         MultiMeshRayCasterCfg.RaycastTargetCfg(
             prim_expr=path,
-            # Holosoma clones geometry from env_0, so every env shares env_0's cached mesh.
-            is_shared=True,
+            is_shared=not any(_is_path_at_or_below(path, root) for root in variant_roots),
             track_mesh_transforms=not _is_path_at_or_below(path, TERRAIN_PRIM_PATH),
         )
         for path in paths
@@ -279,9 +290,50 @@ def _mesh_targets(paths: list[str]) -> list[Any]:
 class MutableMultiMeshRayCaster(MultiMeshRayCaster):
     """Multi-mesh ray caster with fixed-shape directions and per-environment mount offsets."""
 
-    def __init__(self, cfg: Any) -> None:
+    def __init__(self, cfg: Any, *, sim: IsaacSim | None = None, targets: RaycastTargetsConfig | None = None) -> None:
+        self._cast_scene = partial(sim.raycast, targets=targets) if sim is not None else None
         self._mesh_owner_paths: dict[str, str] = {}
         super().__init__(cfg)
+
+    def _initialize_warp_meshes(self) -> None:
+        if self._raycast_targets_cfg:
+            self._cache_heightfield_variants()
+            super()._initialize_warp_meshes()
+            return
+
+        # A scene without terrain can have no targets after applying the body filter.
+        self._num_meshes_per_env.clear()
+        self._mesh_views: list[Any] = []
+        self._mesh_positions_w = torch.empty(self._num_envs, 0, 3, device=self.device)
+        self._mesh_orientations_w = torch.empty(self._num_envs, 0, 4, device=self.device)
+        self._mesh_ids_wp = wp.empty((self._num_envs, 0), dtype=wp.uint64, device=self.device)
+
+    def _cache_heightfield_variants(self) -> None:
+        """Register generated meshes in linear time before IsaacLab compares duplicate meshes."""
+        from pxr import UsdGeom
+
+        from holosoma.utils.warp_utils import convert_to_wp_mesh
+
+        for target in self._raycast_targets_cfg:
+            if target.is_shared:
+                continue
+            shapes = {}
+            for prim in sim_utils.find_matching_prims(target.prim_expr):
+                path = str(prim.GetPath())
+                if path in self.meshes:
+                    continue
+                # These targets are generated heightfields. Their mesh is at the actor origin.
+                surface = UsdGeom.Mesh(prim)
+                if not surface:
+                    surface = UsdGeom.Mesh(prim.GetChild("mesh"))
+                if not surface:
+                    continue
+                points = np.ascontiguousarray(surface.GetPointsAttr().Get(), dtype=np.float32)
+                key = blake2b(points, digest_size=16).digest()
+                if key not in shapes:
+                    triangles = np.asarray(surface.GetFaceVertexIndicesAttr().Get(), dtype=np.int32).reshape(-1, 3)
+                    shapes[key] = convert_to_wp_mesh(points, triangles, device=self.device)
+                self.meshes[path] = shapes[key]
 
     def _initialize_rays_impl(self) -> None:
         # A native context reset rebuilds rays from cfg; retain runtime offsets across it.
@@ -388,15 +440,37 @@ class MutableMultiMeshRayCaster(MultiMeshRayCaster):
             mesh_idx += view_count
 
     def _update_buffers_impl(self, env_ids: Any) -> None:
-        """Update LiDAR rays against the shared cached scene geometry."""
+        """Update LiDAR rays against the cached scene geometry."""
         from isaaclab.utils.warp import raycast_dynamic_meshes
 
         self._update_ray_infos(env_ids)
+        if self._cast_scene is not None:
+            ids = (
+                env_ids.to(device=self.device, dtype=torch.long)
+                if isinstance(env_ids, torch.Tensor)
+                else torch.arange(self._num_envs, device=self.device)[env_ids]
+            )
+            origins = self._ray_starts_w[ids]
+            directions = self._ray_directions_w[ids]
+            distances = self._cast_scene(origins, directions, env_ids=ids, max_distance=self.cfg.max_distance)
+            hits = origins + distances.nan_to_num(posinf=0.0).unsqueeze(-1) * directions
+            self._data.ray_hits_w[ids] = hits.masked_fill(~distances.isfinite().unsqueeze(-1), float("inf"))
+            return
+        if not self._raycast_targets_cfg:
+            self._data.ray_hits_w[env_ids] = float("inf")
+            if self.cfg.update_mesh_ids:
+                self._data.ray_mesh_ids[env_ids] = -1
+            return
+
         self._update_mesh_transforms()
+        target_mesh_ids = self._mesh_ids_wp
+        if any(not target.is_shared for target in self._raycast_targets_cfg):
+            id_rows = wp.to_torch(target_mesh_ids).view(torch.int64)[env_ids].contiguous()
+            target_mesh_ids = wp.from_torch(id_rows, dtype=wp.uint64)
         self._data.ray_hits_w[env_ids], _, _, _, mesh_ids = raycast_dynamic_meshes(
             self._ray_starts_w[env_ids],
             self._ray_directions_w[env_ids],
-            mesh_ids_wp=self._mesh_ids_wp,
+            mesh_ids_wp=target_mesh_ids,
             max_dist=self.cfg.max_distance,
             mesh_positions_w=self._mesh_positions_w[env_ids],
             mesh_orientations_w=self._mesh_orientations_w[env_ids],
@@ -419,7 +493,7 @@ class SceneMeshRayCaster(MutableMultiMeshRayCaster):
     def _initialize_warp_meshes(self) -> None:
         # Physics starts after all Holosoma assets have loaded and environments have cloned,
         # so selection resolves against the complete scene here.
-        targets = _mesh_targets(self._resolve_paths())
+        targets = _mesh_targets(self._sim, self._resolve_paths())
         self.cfg.mesh_prim_paths = targets
         self._raycast_targets_cfg = targets
         self._depth_meshes = None
@@ -572,14 +646,6 @@ def _visual_mesh_prim_paths(
     return sorted(mesh_paths)
 
 
-def _body_filter_target(body_filter: LidarBodyFilterConfig, mount: SensorMountConfig) -> tuple[str, str] | None:
-    if body_filter.target_kind == "none":
-        return None
-    if body_filter.target_kind == "mount":
-        return None if mount.target_kind == "world" else (mount.target_kind, mount.target)
-    return body_filter.target_kind, body_filter.target
-
-
 def _robot_mesh_prim_paths(excluded_link: str | None) -> list[str]:
     """Return robot visual-geometry expressions, omitting one native body owner."""
     source_root = "/World/envs/env_0/Robot"
@@ -596,8 +662,12 @@ def _robot_mesh_prim_paths(excluded_link: str | None) -> list[str]:
     )
 
 
-def _default_mesh_prim_paths(sim: IsaacSim, body_filter: LidarBodyFilterConfig, mount: SensorMountConfig) -> list[str]:
-    excluded_target = _body_filter_target(body_filter, mount)
+def _native_mesh_prim_paths(sim: IsaacSim, targets: RaycastTargetsConfig) -> list[str]:
+    """Discover geometry for the native visual ray caster."""
+    excluded_target = None
+    if targets.exclude:
+        kind, _, name = targets.exclude[0].partition(":")
+        excluded_target = (kind, name)
     if excluded_target is not None and excluded_target[0] == "actor":
         actor_name = excluded_target[1]
         if actor_name not in sim.object_handles:
@@ -607,6 +677,7 @@ def _default_mesh_prim_paths(sim: IsaacSim, body_filter: LidarBodyFilterConfig, 
             )
     return assemble_default_mesh_prim_paths(
         excluded_target=excluded_target,
+        has_terrain=sim.terrain_manager.get_term("locomotion_terrain") is not None,
         robot_mesh_prim_paths=_robot_mesh_prim_paths,
         # Every non-robot actor: standalone rigid and articulated objects and every static or dynamic
         # body expanded from scene files, so this covers all Holosoma scene-object meshes.
@@ -616,10 +687,8 @@ def _default_mesh_prim_paths(sim: IsaacSim, body_filter: LidarBodyFilterConfig, 
 
 
 def _camera_mesh_prim_paths(sim: IsaacSim, camera: CameraSensorConfig) -> list[str]:
-    """Return the camera's explicit mesh paths, or discover the whole scene."""
-    if camera.isaacsim.mesh_prim_paths is not None:
-        return list(camera.isaacsim.mesh_prim_paths)
-    return _default_mesh_prim_paths(sim, LidarBodyFilterConfig(target_kind="none"), camera.mount)
+    """Discover the whole scene for a camera without a target filter."""
+    return _native_mesh_prim_paths(sim, camera.isaacsim.ray_targets())
 
 
 def build_lidars(sim: IsaacSim) -> None:
@@ -661,11 +730,15 @@ def build_lidars(sim: IsaacSim) -> None:
                 publish_hz=publish_hz,
             )
         )
-        isaacsim_config = lidar.isaacsim or IsaacSimLidarConfig()
-        if isaacsim_config.mesh_prim_paths is None:
-            mesh_paths = _default_mesh_prim_paths(sim, lidar.body_filter, lidar.mount)
-        else:
-            mesh_paths = isaacsim_config.mesh_prim_paths
+        targets = lidar.ray_targets("isaacsim").for_mount(lidar.mount)
+        use_native = (
+            targets.geometry == "visual"
+            and targets.include is None
+            and targets.isaacsim is None
+            and len(targets.exclude) <= 1
+            and all(selector.partition(":")[0] in ("actor", "robot", "robot_link") for selector in targets.exclude)
+        )
+        mesh_paths = _native_mesh_prim_paths(sim, targets) if use_native else []
         cfg = MultiMeshRayCasterCfg(
             prim_path=mount_path,
             offset=offset,
@@ -673,10 +746,12 @@ def build_lidars(sim: IsaacSim) -> None:
             ray_alignment="base",
             pattern_cfg=native_pattern,
             debug_vis=sim.debug_viz_enabled,
-            mesh_prim_paths=_mesh_targets(mesh_paths),
+            mesh_prim_paths=_mesh_targets(sim, mesh_paths),
             max_distance=lidar.far,
         )
-        sensor = MutableMultiMeshRayCaster(cfg)
+        sensor = (
+            MutableMultiMeshRayCaster(cfg) if use_native else MutableMultiMeshRayCaster(cfg, sim=sim, targets=targets)
+        )
         sim.scene.sensors[name] = sensor
 
 

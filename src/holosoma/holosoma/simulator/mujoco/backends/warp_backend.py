@@ -32,6 +32,7 @@ to ClassicBackend (CPU-only simulation).
 
 from __future__ import annotations
 
+from copy import copy
 from typing import TYPE_CHECKING, Any
 
 import mujoco
@@ -179,6 +180,45 @@ def _accumulate_contact_forces(
             wp.atomic_add(body_forces, world_id, geom_bodyid[geoms[1]], axis, force[axis])  # type: ignore[index]
 
 
+def _put_model_with_heightfield_variants(model: mujoco.MjModel, variants: dict[int, npt.NDArray[np.int32]]) -> Any:
+    """Upload the native model and select one heightfield asset per world."""
+    if not variants:
+        return mjw.put_model(model)
+    world_count = len(next(iter(variants.values())))
+    warp_model = mjw.put_model(model, batch_sizes={"geom_dataid": world_count})
+    data_ids = np.broadcast_to(model.geom_dataid, (world_count, model.ngeom)).copy()
+    for geom, assets in variants.items():
+        data_ids[:, geom] = assets
+    warp_model.geom_dataid.assign(data_ids)
+    return warp_model
+
+
+def _populate_render_heightfields(
+    model: mujoco.MjModel,
+    context: Any,
+    variants: dict[int, npt.NDArray[np.int32]],
+    enabled_groups: list[int],
+) -> None:
+    """Supply BVHs for batched IDs that the render context cannot infer from the host model."""
+    from mujoco_warp._src.bvh import build_hfield_bvh
+
+    mesh_ids = context.hfield_bvh_id.numpy()
+    bounds = context.hfield_bounds_size.numpy()
+    for geom, assets in variants.items():
+        if model.geom_group[geom] not in enabled_groups:
+            continue
+        for asset_id in set(assets.tolist()):
+            if mesh_ids[asset_id] == 0:
+                mesh, _ = build_hfield_bvh(model, asset_id, constructor="cubql")
+                context.hfield_registry[mesh.id] = mesh
+                mesh_ids[asset_id] = mesh.id
+            # The BVH uses a box that starts at the geom's Z origin. Individual tiles can start
+            # above that origin because all the terrain variants use the same height range.
+            bounds[asset_id] = model.hfield_size[asset_id, :3] / (1.0, 1.0, 2.0)
+    context.hfield_bvh_id.assign(mesh_ids)
+    context.hfield_bounds_size.assign(bounds)
+
+
 class WarpBackend(IMujocoBackend):
     """GPU-accelerated batched MuJoCo backend using mujoco_warp.
 
@@ -199,7 +239,15 @@ class WarpBackend(IMujocoBackend):
     - CUDA-capable GPU
     """
 
-    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, config: FullSimConfig, device: str):
+    def __init__(
+        self,
+        model: mujoco.MjModel,
+        data: mujoco.MjData,
+        config: FullSimConfig,
+        device: str,
+        *,
+        heightfield_variants: dict[int, npt.NDArray[np.int32]] | None = None,
+    ):
         """Initialize WarpBackend with GPU context and batched data.
 
         Parameters
@@ -224,6 +272,7 @@ class WarpBackend(IMujocoBackend):
         """
         # Contiguous canonical addresses alias native tensors; reordered addresses need gathered views.
         self._dof_views_need_gather = False
+        self._heightfield_variants = heightfield_variants or {}
         super().__init__(model, data, config, device)
         warp_config = config.simulator.sim.mujoco
         overrides = effective_options(config.simulator)
@@ -257,7 +306,7 @@ class WarpBackend(IMujocoBackend):
         with wp.ScopedDevice(self.mjw_device):
             # Upload model to GPU
             try:
-                self.mjw_model = mjw.put_model(model)
+                self.mjw_model = _put_model_with_heightfield_variants(model, self._heightfield_variants)
             except (ValueError, NotImplementedError) as exc:
                 raise ValueError(f"simulator.config.sim.mujoco / model attributes: {exc}") from exc
             apply_warp_model(self.mjw_model, warp_config, options)
@@ -499,6 +548,14 @@ class WarpBackend(IMujocoBackend):
         """Return the logical time of the simulation steps enqueued on the GPU."""
         return self._physics_time
 
+    def model_for_viewer(self) -> mujoco.MjModel:
+        """Give the interactive viewer its own asset selection when worlds use different shapes."""
+        return copy(self.model) if self._heightfield_variants else self.model
+
+    def select_viewer_world(self, model: mujoco.MjModel, world_id: int) -> None:
+        for geom, assets in self._heightfield_variants.items():
+            model.geom_dataid[geom] = assets[world_id]
+
     def get_render_data(self, world_id: int = 0) -> mujoco.MjData:
         """Sync GPU data to CPU for rendering.
 
@@ -551,9 +608,7 @@ class WarpBackend(IMujocoBackend):
                 context = camera_context
             else:
                 if self._lidar_render_context is None:
-                    self._lidar_render_context = mjw.create_render_context(
-                        self.model,
-                        nworld=self.num_envs,
+                    self._lidar_render_context = self._create_render_context(
                         enabled_geom_groups=list(groups),
                         cam_active=[False] * self.model.ncam,
                         use_textures=False,
@@ -575,6 +630,14 @@ class WarpBackend(IMujocoBackend):
                 self._sensor_refit_graphs[context_id] = graph
             wp.capture_launch(graph)
             self._sensor_refit_contexts.add(context_id)
+        return context
+
+    def _create_render_context(self, *, enabled_geom_groups: list[int], **options: Any) -> Any:
+        context = mjw.create_render_context(
+            self.model, nworld=self.num_envs, enabled_geom_groups=enabled_geom_groups, **options
+        )
+        if self._heightfield_variants:
+            _populate_render_heightfields(self.model, context, self._heightfield_variants, enabled_geom_groups)
         return context
 
     def create_renderers(self, cameras: list[CameraRecord]) -> None:
@@ -618,9 +681,7 @@ class WarpBackend(IMujocoBackend):
                 depth_flags[cam_id] = True
 
         with wp.ScopedDevice(self.mjw_device):
-            self._render_context = mjw.create_render_context(
-                self.model,
-                nworld=self.num_envs,
+            self._render_context = self._create_render_context(
                 render_rgb=rgb_flags,
                 render_depth=depth_flags,
                 render_seg=False,

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast
 
 from isaaclab.sensors import ContactSensor, ContactSensorCfg
-from pxr import Usd, UsdPhysics
+from pxr import Usd
 
 from holosoma.config_types.sensor import ContactSensorConfig, ContactTargetConfig
 from holosoma.simulator.isaacsim.prim_utils import (
@@ -18,6 +18,7 @@ from holosoma.simulator.isaacsim.prim_utils import (
     resolve_robot_link_rigid_body_prim_expression,
     set_instanceable,
 )
+from holosoma.simulator.isaacsim.raycast_targets import enabled_collision_prims
 from holosoma.utils.safe_torch_import import torch
 
 if TYPE_CHECKING:
@@ -64,14 +65,11 @@ def _counterpart_paths(sim: IsaacSim, target: ContactTargetConfig) -> list[str]:
     # GPU contact filters use rigid bodies. The terrain has static collider paths.
     if target.target_kind != "terrain":
         return _source_bodies(sim, target)
-    colliders = []
-    for prim in _prims(sim, target):
-        if not prim.HasAPI(UsdPhysics.CollisionAPI):
-            continue
-        enabled = UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr()
-        if enabled and enabled.HasAuthoredValue() and not enabled.Get():
-            continue
-        colliders.append(str(prim.GetPath()))
+    path = _root(sim, target)
+    root = get_current_stage().GetPrimAtPath(path)
+    if not root.IsValid():
+        raise ValueError(f"Contact selector '{target.label}' has no prim '{path}' in the scene.")
+    colliders = [str(prim.GetPath()) for prim in enabled_collision_prims(root)]
     if not colliders:
         raise ValueError(f"Contact counterpart '{target.label}' has no enabled collision geometry.")
     return colliders

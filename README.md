@@ -97,6 +97,19 @@ bash demo_scripts/demo_omomo_wb_tracking.sh
 bash demo_scripts/demo_lafan_wb_tracking.sh
 ```
 
+### Ground as a scene actor
+
+The standard locomotion presets generate a ground actor for each environment.
+
+```bash
+python -m holosoma.train_agent exp:g1-29dof
+```
+
+Whole-body tracking presets include a flat floor. Select `scene:slope-ground` with `motion_crawl_slope.npz` to train on the authored slope.
+Add `-legacy-terrain` to the experiment name to use the terrain manager, for example `exp:g1-29dof-legacy-terrain`.
+
+See the [scene ground migration guide](docs/scene-ground.md).
+
 ### Deployment & Evaluation
 
 After training, deploy your policies:

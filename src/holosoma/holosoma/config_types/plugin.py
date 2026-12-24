@@ -25,11 +25,13 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Any, Literal
 
-from pydantic import ConfigDict, field_validator, model_validator
+from pydantic import ConfigDict, TypeAdapter, field_validator, model_validator
 from pydantic.dataclasses import dataclass as pydantic_dataclass
+from pydantic_core import ArgsKwargs
 
 from holosoma.config_types.action import JointControllerCfg
 from holosoma.config_types.frequency import DecimationLike, validate_decimation_like
+from holosoma.config_types.sensor import RaycastTargetsConfig
 from holosoma.config_types.value_types import UnitQuaternionWXYZ
 
 # Reject unknown fields on Pydantic plugin configs.
@@ -55,6 +57,98 @@ class PluginConfig(abc.ABC):
         not pull the (possibly heavy) runtime module at import time.
         """
         raise NotImplementedError
+
+
+@pydantic_dataclass(frozen=True, config=_FORBID_EXTRA)
+class SceneHeightSensorConfig(PluginConfig):
+    """Measure base and foot height above selected geometry on demand."""
+
+    targets: RaycastTargetsConfig = RaycastTargetsConfig(exclude=("robot",), geometry="collision")
+    """Geometry to measure. By default, rays use collision shapes and ignore the robot."""
+    feet_bodies: list[str] | None = None
+    """Body names or tags in output order. None uses the robot's #feet_height tag."""
+    base_grid_spacing: float = 0.1
+    base_grid_radius: float = 0.15
+    max_distance: float = 5.0
+    """Maximum ray length in meters. A base miss counts as this distance."""
+
+    def get_cls(self) -> Callable[..., Any]:
+        from holosoma.simulator.plugins.scene_ground import SceneHeightSensor
+
+        return SceneHeightSensor
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_support_actors(cls, value: Any) -> Any:
+        data = value.kwargs if isinstance(value, ArgsKwargs) else value
+        if not isinstance(data, dict) or "support_actors" not in data:
+            return value
+        if "targets" in data or (isinstance(value, ArgsKwargs) and value.args):
+            raise ValueError("Set either targets or support_actors for the scene height sensor.")
+        fields = dict(data)
+        actors = TypeAdapter(list[str]).validate_python(fields.pop("support_actors"))
+        fields["targets"] = RaycastTargetsConfig(
+            include=tuple(f"actor:{name}" for name in actors), geometry="collision"
+        )
+        return ArgsKwargs((), fields) if isinstance(value, ArgsKwargs) else fields
+
+    @model_validator(mode="after")
+    def validate_heights(self) -> SceneHeightSensorConfig:
+        if not math.isfinite(self.base_grid_spacing) or self.base_grid_spacing <= 0:
+            raise ValueError("Scene height sensor base_grid_spacing must be finite and positive.")
+        if not math.isfinite(self.base_grid_radius) or self.base_grid_radius < 0:
+            raise ValueError("Scene height sensor base_grid_radius must be finite and nonnegative.")
+        if not math.isfinite(self.max_distance) or self.max_distance <= 0.25:
+            raise ValueError("Scene height sensor max_distance must be finite and greater than 0.25 m.")
+        return self
+
+
+@pydantic_dataclass(frozen=True, config=_FORBID_EXTRA)
+class RobotInitializationConfig(PluginConfig):
+    """Place a floating robot on selected geometry when an episode starts."""
+
+    support_actors: list[str] = field(default_factory=list)
+    """Actor origins to try at reset. For old configurations, also supplies the collision targets."""
+    xy_jitter: float = 0.0
+    """Maximum XY offset from the configured pose in meters during training."""
+    velocity_jitter: float = 0.0
+    """Maximum initial linear and angular velocity drawn on each axis during training."""
+    search_actor_origins: bool = True
+    """Try actor origins if the configured pose has no support.
+    If you omit ``support_actors``, use actor names from the target include list.
+    """
+    grid_size: int = 3
+    grid_spacing: float = 0.2
+    ray_start_offset: float = 3.0
+    """Start this many meters above the reset root position."""
+    ray_length: float = 10.0
+    clearance: float | None = None
+    """Root height above the sampled support. None uses the robot's configured initial Z."""
+    targets: RaycastTargetsConfig | None = None
+    """Geometry to ray cast against. If omitted, use the colliders of ``support_actors``."""
+
+    def get_cls(self) -> Callable[..., Any]:
+        from holosoma.simulator.plugins.scene_ground import RobotInitialization
+
+        return RobotInitialization
+
+    @model_validator(mode="after")
+    def validate_placement(self) -> RobotInitializationConfig:
+        for name in ("xy_jitter", "velocity_jitter"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"Robot initialization {name} must be finite and nonnegative.")
+        for name in ("grid_spacing", "ray_length"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"Robot initialization {name} must be finite and positive.")
+        if self.grid_size < 1:
+            raise ValueError("Robot initialization grid_size must be at least one.")
+        if not math.isfinite(self.ray_start_offset):
+            raise ValueError("Robot initialization ray_start_offset must be finite.")
+        if self.clearance is not None and not math.isfinite(self.clearance):
+            raise ValueError("Robot initialization clearance must be finite.")
+        return self
 
 
 @dataclass(frozen=True)

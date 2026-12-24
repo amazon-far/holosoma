@@ -5,8 +5,8 @@ Each backend loads a different subset of the tri-format sibling fields on
 
     backend     supported formats (in preference order)
     --------    ----------------------------------------
-    MuJoCo      xml, urdf            (MjSpec cannot load USD)
-        IsaacSim    usd, urdf            (UrdfFileCfg converts URDF->USD)
+    MuJoCo      xml, urdf
+    IsaacSim    usd, urdf
 
 ``select_asset_format`` is the single place that turns "what the object provides"
 plus "what this backend supports" into the chosen ``(format, path)`` — so all three

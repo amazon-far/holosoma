@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from holosoma.config_values.terrain import terrain_locomotion_plane
 from holosoma.envs.base_task import base_task as base_task_module
 from holosoma.envs.base_task.base_task import BaseTask
 from holosoma.hooks import HookRegistry, Phase
@@ -92,7 +93,7 @@ def test_task_builds_plugins_before_state_reads_with_pacing_after_them(monkeypat
     )
     config = SimpleNamespace(
         simulator=simulator_config,
-        terrain=object(),
+        terrain=terrain_locomotion_plane,
         robot=SimpleNamespace(dof_names=["j0"], body_names=["base"], body_tags={}, joint_tags={}),
         action=None,
         training=SimpleNamespace(num_envs=1, seed=0, headless=False, torch_deterministic=False, dr_seed_per_rank=False),

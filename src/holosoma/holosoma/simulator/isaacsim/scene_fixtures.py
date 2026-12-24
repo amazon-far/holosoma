@@ -81,6 +81,8 @@ def build_terrain_fixtures(
         If the terrain mesh type is unsupported.
     """
     terrain_state = terrain_manager.get_term("locomotion_terrain")
+    if terrain_state is None:
+        return TerrainFixtures([], None, None)
 
     height_scanner_cfg: RayCasterCfg | None = None
     if terrain_manager.cfg.terrain_term.height_scanner and terrain_state.mesh_type not in ["fake", None]:
@@ -152,6 +154,8 @@ def register_terrain_mesh_cache(terrain_manager: TerrainManager, scene: Interact
     ``RayCaster.meshes``, and before they initialize.
     """
     terrain_state = terrain_manager.get_term("locomotion_terrain")
+    if terrain_state is None:
+        return
     if terrain_state.mesh_type in ["trimesh", "load_obj"]:
         mesh = terrain_state.warp_mesh
     elif terrain_state.mesh_type == "plane":

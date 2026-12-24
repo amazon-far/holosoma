@@ -68,9 +68,8 @@ def _check_native_target_contract(sim) -> list[str]:
     if not any(path == "/World/ground" or path.startswith("/World/ground/") for path in default_targets):
         failures.append("visual_target: default discovery omitted ground visual geometry")
 
-    explicit_targets = {
-        target.prim_expr for target in sim.scene.sensors["explicit_collision_target"].cfg.mesh_prim_paths
-    }
+    targets = sim.sensor_config["explicit_collision_target"].ray_targets("isaacsim")
+    explicit_targets = set(targets.isaacsim.include_prim_paths or ()) if targets.isaacsim else set()
     if explicit_targets != {proxy_path}:
         failures.append(
             f"explicit_collision_target: caller-provided mesh path was changed (actual={sorted(explicit_targets)})"

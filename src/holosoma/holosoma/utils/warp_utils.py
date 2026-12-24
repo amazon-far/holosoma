@@ -5,6 +5,7 @@ From: https://github.com/escontra/gauss_gym/blob/main/gauss_gym/utils/warp_utils
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import numpy as np
@@ -160,3 +161,100 @@ def convert_to_wp_mesh(
         # Built once and ray cast every step: favour query speed over build time.
         bvh_constructor="sah",
     )
+
+
+_MISS = wp.constant(math.inf)
+
+
+@wp.func
+def nearest_mesh_hit(
+    origin: wp.vec3,
+    direction: wp.vec3,
+    env: int,
+    mesh_ids: wp.array(dtype=wp.uint64, ndim=2),  # type: ignore[valid-type]
+    positions: wp.array(dtype=wp.vec3, ndim=2),  # type: ignore[valid-type]
+    orientations: wp.array(dtype=wp.quat, ndim=2),  # type: ignore[valid-type]
+    max_distance: float,
+) -> float:
+    """Intersect one ray with the selected environment's positioned meshes."""
+    nearest = float(max_distance)
+    hit_distance = float(_MISS)
+    for mesh in range(mesh_ids.shape[1]):
+        mesh_id = mesh_ids[env % mesh_ids.shape[0], mesh]
+        if mesh_id == wp.uint64(0):
+            continue
+        orientation = orientations[env, mesh]
+        local_origin = wp.vec3(wp.quat_rotate_inv(orientation, origin - positions[env, mesh]))
+        local_direction = wp.vec3(wp.quat_rotate_inv(orientation, direction))
+        # Warp's mutable mesh-query out-parameters cannot use inferred constants.
+        t = float(0.0)
+        u = float(0.0)
+        v = float(0.0)
+        sign = float(0.0)
+        normal = wp.vec3()
+        face = wp.int32(0)
+        if wp.mesh_query_ray(  # type: ignore[call-arg]
+            mesh_id, local_origin, local_direction, nearest, t, u, v, sign, normal, face
+        ):
+            nearest = t
+            hit_distance = t
+    return hit_distance
+
+
+@wp.kernel(enable_backward=False)
+def _cast_distances(
+    origins: wp.array(dtype=wp.vec3, ndim=2),  # type: ignore[valid-type]
+    directions: wp.array(dtype=wp.vec3, ndim=2),  # type: ignore[valid-type]
+    env_ids: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
+    mesh_ids: wp.array(dtype=wp.uint64, ndim=2),  # type: ignore[valid-type]
+    positions: wp.array(dtype=wp.vec3, ndim=2),  # type: ignore[valid-type]
+    orientations: wp.array(dtype=wp.quat, ndim=2),  # type: ignore[valid-type]
+    max_distance: float,
+    distances: wp.array(dtype=wp.float32, ndim=2),  # type: ignore[valid-type]
+) -> None:
+    # The Warp stub also permits 1D launches. These variables are int32 in our 2D launch.
+    row = wp.int32(0)
+    ray = wp.int32(0)
+    row, ray = wp.tid()  # type: ignore[misc]
+    env = env_ids[row]
+    distances[row, ray] = nearest_mesh_hit(
+        origins[row, ray], directions[row, ray], env, mesh_ids, positions, orientations, max_distance
+    )
+
+
+def mesh_ray_distances(
+    origins: torch.Tensor,
+    directions: torch.Tensor,
+    env_ids: torch.Tensor,
+    mesh_ids: Any,
+    positions: torch.Tensor,
+    orientations_xyzw: torch.Tensor,
+    max_distance: float,
+) -> torch.Tensor:
+    """Cast world-space rays against the meshes and poses for each selected environment."""
+    device = positions.device
+    lengths = directions.shape[:2]
+    if not lengths.numel() or not mesh_ids.shape[1]:
+        return torch.full(lengths, math.inf, dtype=torch.float32, device=device)
+    origins = origins.to(device=device, dtype=torch.float32).expand(directions.shape).contiguous()
+    directions = directions.to(device=device, dtype=torch.float32).contiguous()
+    env_ids = env_ids.to(device=device, dtype=torch.int32).contiguous()
+    distances = torch.empty(lengths, dtype=torch.float32, device=device)
+    stream = wp.stream_from_torch(torch.cuda.current_stream(device)) if device.type == "cuda" else None
+    wp.launch(
+        _cast_distances,
+        dim=distances.shape,
+        inputs=[
+            from_torch_vec3(origins, mesh_ids.device),
+            from_torch_vec3(directions, mesh_ids.device),
+            wp.from_torch(env_ids),
+            mesh_ids,
+            from_torch_vec3(positions, mesh_ids.device),
+            wp.from_torch(orientations_xyzw, dtype=wp.quat),
+            max_distance,
+        ],
+        outputs=[wp.from_torch(distances)],
+        device=mesh_ids.device,
+        stream=stream,
+    )
+    return distances

@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from holosoma.config_values.terrain import terrain_locomotion_plane
 from holosoma.envs.base_task import base_task as base_task_module
 from holosoma.envs.base_task.base_task import BaseTask
 
@@ -95,7 +96,7 @@ def _constructor_config(robot_dof_names: list[str]) -> Any:
                 ),
             ),
         ),
-        terrain=object(),
+        terrain=terrain_locomotion_plane,
         robot=SimpleNamespace(
             dof_names=robot_dof_names,
             body_names=BODY_NAMES,
