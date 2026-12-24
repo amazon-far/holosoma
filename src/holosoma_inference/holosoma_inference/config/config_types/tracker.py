@@ -37,10 +37,6 @@ class TrackerTaskConfig(TaskConfig):
     """A root source keeps its newest sample; while tracking, a sample older than this is a fault (<= 0 disables the
     check)."""
 
-    damping_kd: float = 5.0
-    """Derivative gain of the damping command (kp = 0 at the measured pose) the runner holds for 0.5 s whenever it
-    exits: a normal end, an exception, SIGINT or SIGTERM. The C++ runner's ``runtime.damping_kd``."""
-
     init_ramp_steps: int = 500
     """Control ticks the init command takes to ramp to its target pose (500 = 10 s at 50 Hz)."""
 
@@ -52,7 +48,5 @@ class TrackerTaskConfig(TaskConfig):
 
     def __post_init__(self):
         super().__post_init__()
-        if not self.damping_kd >= 0.0:
-            raise ValueError("--task.damping-kd must be a non-negative gain")
         if self.init_ramp_steps < 1:
             raise ValueError("--task.init-ramp-steps must be at least 1")

@@ -5,8 +5,6 @@ observation and runs inference; this runner plays the clip at the contract's loo
 
 from __future__ import annotations
 
-import signal
-import threading
 import time
 
 import numpy as np
@@ -17,9 +15,7 @@ from holosoma_inference.inputs.api.commands import StateCommand
 from holosoma_inference.policies.native_runner import NativeWbtRunner
 from holosoma_inference.tracking.reference import ReferenceMotion
 from holosoma_inference.tracking.root_source import RootPose, RootSource, build_root_source, validate_root_pose
-from holosoma_inference.utils.rate import RateLimiter
 
-EXIT_DAMPING_S = 0.5
 # Bridged sim2sim: warn when the simulation clock advances slower than real time.
 REAL_TIME_MIN_FACTOR = 0.9
 REAL_TIME_WARN_AFTER_S = 2.0
@@ -101,8 +97,7 @@ class NativeTrackerRunner(NativeWbtRunner):
 
     Every control tick the engine gets the reference frames at the lookahead offsets from the frame cursor,
     which advances after each policy tick while the clip plays; the final frame is held with zero joint
-    velocity. Holosoma-Global's states carry the root source's world pose. On exit the runner holds damping
-    (kp = 0, kd = ``task.damping_kd``) for 0.5 s, as the C++ runner does. ``root_pose_source`` replaces the
+    velocity. Holosoma-Global's states carry the root source's world pose. ``root_pose_source`` replaces the
     root source ``task.root_source`` would build (tests, replays).
     """
 
@@ -116,8 +111,6 @@ class NativeTrackerRunner(NativeWbtRunner):
         self._frame = 0
         self._progressing = False
         self._terminal_reached = False
-        self._closed = False
-        self._previous_sigterm = None
         self._root: RootSource | None = None
         # Yaw from a motion-capture world frame into the IMU's, captured once per engagement.
         self._mocap_yaw: float | None = None
@@ -143,9 +136,6 @@ class NativeTrackerRunner(NativeWbtRunner):
         # After the reference checks, which can raise: a motion-capture source starts its node here.
         self._configure_root(root_pose_source)
         self._restart_clip()
-        # SIGTERM ends the process without unwinding; turn it into SystemExit so the exit damping runs.
-        if _main_thread() and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
-            self._previous_sigterm = signal.signal(signal.SIGTERM, _exit_on_sigterm)
         self.logger.info(
             "Holosoma tracker ({}): {}-D observation, lookahead {}; root source {}; reference {} ({} frames)",
             self._contract["kind"],
@@ -292,47 +282,13 @@ class NativeTrackerRunner(NativeWbtRunner):
             self._mocap_yaw = None
             self.logger.info("Reference motion restarted from frame {}", self._frame)
 
-    def send_damping(self):
-        """One damping command: kp = 0 and kd = ``task.damping_kd`` at the measured joint positions."""
-        n = self.num_dofs
-        q = np.zeros(n)
-        try:
-            joints = np.asarray(self.interface.get_low_state(), dtype=np.float64).reshape(-1)[7 : 7 + n]
-            if joints.shape == (n,):
-                q = np.where(np.isfinite(joints), joints, 0.0)
-        except Exception as exc:  # a broken state read must not prevent damping
-            self.logger.error("Damping without a robot state: {}", exc)
-        zeros = np.zeros(n)
-        kd = np.full(n, float(self.config.task.damping_kd))
-        self.interface.send_low_command(q, zeros, zeros, q, kp_override=zeros, kd_override=kd)
-
     def close(self):
-        if not self._closed:
-            self._closed = True
-            # A second Ctrl-C or SIGTERM must not cut the damping short.
-            held = (
-                {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGTERM)}
-                if _main_thread()
-                else {}
-            )
-            try:
-                if self._commands_sent:
-                    self.logger.info("Holding damping for {:g} s before exit", EXIT_DAMPING_S)
-                    rate = RateLimiter(self.rl_rate)
-                    for _ in range(max(1, int(EXIT_DAMPING_S * self.rl_rate))):
-                        self.send_damping()
-                        rate.sleep()
-            except Exception as exc:
-                self.logger.error("Exit damping failed: {}", exc)
-            finally:
-                for sig, handler in held.items():
-                    signal.signal(sig, handler)
-                if self._previous_sigterm is not None:
-                    signal.signal(signal.SIGTERM, self._previous_sigterm)
-                    self._previous_sigterm = None
-                if self._root is not None:
-                    self._root.close()
-        super().close()
+        root, self._root = self._root, None
+        try:
+            super().close()
+        finally:
+            if root is not None:
+                root.close()
 
     def _on_policy_switched(self, model_path):
         contract = self._active_contract()
@@ -352,11 +308,3 @@ class NativeTrackerRunner(NativeWbtRunner):
 def _yaw(quat_wxyz: np.ndarray) -> float:
     w, x, y, z = quat_wxyz
     return float(np.arctan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)))
-
-
-def _exit_on_sigterm(signum, _frame):
-    raise SystemExit(128 + signum)
-
-
-def _main_thread() -> bool:
-    return threading.current_thread() is threading.main_thread()
