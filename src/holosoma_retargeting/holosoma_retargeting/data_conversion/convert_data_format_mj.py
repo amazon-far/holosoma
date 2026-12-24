@@ -97,6 +97,10 @@ def quat_mul(a, b):  # Hamilton product, (...,4)
     )
 
 
+def quat_rotate_inverse(q, v):  # world -> body frame, q (...,4) [w,x,y,z], v (...,3)
+    return quat_mul(quat_mul(quat_conjugate(q), F.pad(v, (1, 0))), q)[..., 1:]
+
+
 def quat_to_rotvec(q, eps=1e-8):  # axis-angle vector (rotvec), (...,3)
     q = F.normalize(q, dim=-1)
     # shortest path: flip if needed
@@ -280,7 +284,7 @@ class MotionLoader:
             self.motion_object_ang_vels = self._so3_derivative(self.motion_object_rots, self.output_dt)
 
     def _so3_derivative(self, rotations: torch.Tensor, dt: float) -> torch.Tensor:
-        """Computes the derivative of a sequence of SO3 rotations.
+        """Computes the world-frame angular velocity of a sequence of SO3 rotations.
 
         Args:
             rotations: shape (B, 4).
@@ -519,6 +523,9 @@ def run_simulator(args_cli: DataConversionConfig):
                 result,
             )
 
+        # The motion's angular velocities are world-frame, but a free joint's qvel takes them in the body frame.
+        motion_base_ang_vel_b = quat_rotate_inverse(motion_base_rot, motion_base_ang_vel)
+
         if has_dynamic_object:
             # set root state
             robot_data.qpos[:] = torch.cat(
@@ -534,10 +541,10 @@ def run_simulator(args_cli: DataConversionConfig):
             robot_data.qvel[:] = torch.cat(
                 [
                     motion_base_lin_vel,
-                    motion_base_ang_vel,
+                    motion_base_ang_vel_b,
                     motion_dof_vel[:, dof_index_list],
                     motion_object_lin_vel,
-                    motion_object_ang_vel,
+                    quat_rotate_inverse(motion_object_rot, motion_object_ang_vel),
                 ],
                 dim=1,
             )
@@ -546,7 +553,7 @@ def run_simulator(args_cli: DataConversionConfig):
             # set root state
             robot_data.qpos[:] = torch.cat([motion_base_pos, motion_base_rot, motion_dof_pos[:, dof_index_list]], dim=1)
             robot_data.qvel[:] = torch.cat(
-                [motion_base_lin_vel, motion_base_ang_vel, motion_dof_vel[:, dof_index_list]], dim=1
+                [motion_base_lin_vel, motion_base_ang_vel_b, motion_dof_vel[:, dof_index_list]], dim=1
             )
 
         mujoco.mj_forward(robot, robot_data)
@@ -561,7 +568,7 @@ def run_simulator(args_cli: DataConversionConfig):
                 log["object_pos_w"].append(robot_data.qpos[-7:-4].copy())
                 log["object_quat_w"].append(robot_data.qpos[-4:].copy())
                 log["object_lin_vel_w"].append(robot_data.qvel[-6:-3].copy())
-                log["object_ang_vel_w"].append(robot_data.qvel[-3:].copy())
+                log["object_ang_vel_w"].append(motion_object_ang_vel[0].double().numpy())
 
                 # Remove object field from qpos and qvel
                 log["joint_pos"].append(robot_data.qpos[:-7].copy())
