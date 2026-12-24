@@ -29,6 +29,7 @@ from holosoma.config_types.action import ActionManagerCfg
 from holosoma.config_types.algo import AlgoConfig, JointSymmetryConfig
 from holosoma.config_types.command import CommandManagerCfg
 from holosoma.config_types.curriculum import CurriculumManagerCfg
+from holosoma.config_types.heightfield import serialize_heightfield_generator
 from holosoma.config_types.logger import LoggerConfig
 from holosoma.config_types.observation import ObservationManagerCfg
 from holosoma.config_types.plugin import PluginConfig
@@ -36,17 +37,17 @@ from holosoma.config_types.randomization import RandomizationManagerCfg
 from holosoma.config_types.reward import RewardManagerCfg
 from holosoma.config_types.robot import RobotConfig
 from holosoma.config_types.scene import SceneConfig
-from holosoma.config_types.sensor import SensorConfig
+from holosoma.config_types.sensor import LidarSensorConfig, SensorConfig
 from holosoma.config_types.simulator import SimulatorConfig
 from holosoma.config_types.termination import TerminationManagerCfg
 from holosoma.config_types.terrain import TerrainManagerCfg
+from holosoma.utils import config_utils
 from holosoma.utils.config_registry import UseRegistry
 
 if TYPE_CHECKING:
     from holosoma.envs.policy_task import PolicyTask
 
-CONFIG_CLASS_KEY = "__config_class__"
-"""Saved-config key holding the experiment config's class path, so reloading restores subclasses."""
+CONFIG_CLASS_KEY = config_utils.CONFIG_CLASS_KEY
 
 
 def now_timestamp() -> str:
@@ -302,7 +303,19 @@ class ExperimentConfig:
         """Return a JSON-friendly representation of the config."""
         # Directly using yaml.safe_dump does not handle string enums properly,
         # so round-trip through JSON to coerce typing objects into primitives.
-        data = {**dataclasses.asdict(self), CONFIG_CLASS_KEY: f"{type(self).__module__}.{type(self).__qualname__}"}
+        data = dataclasses.asdict(self)
+        data[CONFIG_CLASS_KEY] = f"{type(self).__module__}.{type(self).__qualname__}"
+        for name, plugin in self.plugin.items():
+            cls = type(plugin)
+            data["plugin"][name][CONFIG_CLASS_KEY] = f"{cls.__module__}.{cls.__qualname__}"
+        for name, sensor in self.sensor.items():
+            if isinstance(sensor, LidarSensorConfig):
+                pattern_cls = type(sensor.pattern)
+                data["sensor"][name]["pattern"][CONFIG_CLASS_KEY] = (
+                    f"{pattern_cls.__module__}.{pattern_cls.__qualname__}"
+                )
+        for name, heightfield in self.scene.heightfields.items():
+            data["scene"]["heightfields"][name]["generator"] = serialize_heightfield_generator(heightfield.generator)
         return cast("dict[str, Any]", json.loads(json.dumps(data, default=_serialize_set)))
 
 

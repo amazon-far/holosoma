@@ -8,7 +8,7 @@ and no-ops cleanly on a robot-only scene.
   ``..._inertia_startup`` — startup physics DR on free bodies, cross-backend (IsaacSim /
   MuJoCo), each branch addressing the object's own bodies/geoms (mirrors the robot
   mass/friction DR in ``locomotion.py``).
-- ``jitter_object_pose_on_reset`` — opt-in reset-time pose jitter on free bodies.
+- ``jitter_object_pose_on_reset`` — opt-in reset-time pose jitter on scene actors.
 - ``randomize_object_dof_state`` — reset-time joint positions and velocities of objects with joints, drawn as
   ``randomize_dof_state`` draws the robot's.
 """
@@ -716,49 +716,53 @@ def jitter_object_pose_on_reset(
     sampler: TermSampler,
     xy_range: float | DistributionLike = 0.0,
     yaw_range: float | DistributionLike = 0.0,
+    z_range: float | DistributionLike = 0.0,
     object_names: Sequence[str] | None = None,
     enabled: bool = True,
+    include_static: bool = False,
     **_: Any,
 ) -> None:
-    """Jitter free-body XY position and yaw around the baseline reset pose, per env.
+    """Jitter scene actor position and yaw around the initial pose, per environment.
 
-    The random yaw is COMPOSED onto the initial orientation (which may be non-identity).
-    Only the pose is jittered; each body keeps its configured initial velocity
-    (``ObjectConfig.linear_velocity``/``angular_velocity``, zero by default), matching
-    the baseline reset (``BaseTask._reset_objects_callback``) this term overwrites. Static
-    (SCENE) bodies are never jittered. No-ops on a robot-only scene or when both ranges are
-    zero.
+    Compose yaw with the original orientation. Free actors keep their initial velocities.
+    Opt in with ``include_static=True`` to move fixed scene actors such as platforms.
+    Each reset samples from the initial pose, so offsets never accumulate.
 
     Parameters
     ----------
     xy_range : float | [lo, hi] | spec dict
         XY offset (metres). A FLOAT ``r`` is the symmetric uniform half-width ``[-r, r]``; a
         ``[lo, hi]`` pair (uniform) or ``{kind, low, high, mean, std}`` spec dict is taken directly.
+    z_range : float | [lo, hi] | spec dict
+        Vertical offset (metres), in the same forms as ``xy_range``.
     yaw_range : float | [lo, hi] | spec dict
         Yaw delta (radians); same forms as ``xy_range``.
     object_names : Sequence[str] | None
-        Free bodies to jitter. ``None`` (default) jitters every registered free body.
+        Scene actors to jitter. ``None`` selects all free actors and, with ``include_static``, all fixed actors.
     """
     if not enabled:
         return
 
     xy_spec = _jitter_spec(xy_range)
     yaw_spec = _jitter_spec(yaw_range)
-    if xy_spec is None and yaw_spec is None:
+    z_spec = _jitter_spec(z_range)
+    if xy_spec is None and yaw_spec is None and z_spec is None:
         return
 
     idx = _ensure_env_ids_tensor(env, env_ids)
     if idx.numel() == 0:
         return
 
-    # Only INDIVIDUAL (free) bodies are jitterable; never write a static body's pose. An explicitly
-    # requested static name is a config mistake — warn instead of silently skipping it.
-    static = set(env.simulator.object_registry.get_names_by_type(ObjectType.SCENE))
+    static = env.simulator.object_registry.get_names_by_type(ObjectType.SCENE)
     resolved = _resolve_object_names(env, object_names)
-    dropped_static = [n for n in resolved if n in static]
-    if dropped_static and object_names is not None:
-        logger.warning(f"pose jitter skips static (SCENE) bodies: {dropped_static}")
-    names = [n for n in resolved if n not in static]
+    if include_static:
+        names = resolved + static if object_names is None else resolved
+    else:
+        static_names = set(static)
+        dropped_static = [name for name in resolved if name in static_names]
+        if dropped_static:
+            logger.warning(f"pose jitter skips static (SCENE) bodies: {dropped_static}")
+        names = [name for name in resolved if name not in static_names]
     if not names:
         return
 
@@ -794,6 +798,9 @@ def jitter_object_pose_on_reset(
         yaw_quat = quat_from_angle_axis(yaw, z_axis, w_last=True)  # xyzw
         # Compose the yaw delta onto the baseline orientation (world-frame yaw): q = dq * q0.
         states[:, 3:7] = quat_mul(yaw_quat, base[:, 3:7].clone(), w_last=True)
+
+    if z_spec is not None:
+        states[:, 2] += _draw_object_major(z_spec, axis=3)
 
     env.simulator.set_actor_states(names, idx, states)
 

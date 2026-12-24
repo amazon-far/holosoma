@@ -20,6 +20,7 @@ from holosoma.config_types.sensor import (  # noqa: E402
     MujocoLidarConfig,
     SensorMountConfig,
 )
+from holosoma.config_values.robot import g1_29dof  # noqa: E402
 from holosoma.config_values.simulator import mujoco as mujoco_config  # noqa: E402
 from holosoma.simulator.mujoco import sensor_setup  # noqa: E402
 from holosoma.simulator.mujoco.backends.classic_backend import ClassicBackend  # noqa: E402
@@ -28,9 +29,9 @@ from holosoma.simulator.mujoco.geom_groups import (  # noqa: E402
     ROBOT_VISUAL_GEOM_GROUP,
 )
 from holosoma.simulator.mujoco.mujoco import MuJoCo  # noqa: E402
+from holosoma.simulator.mujoco.raycast import _target_geoms, cast_cpu  # noqa: E402
 from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta, MujocoSceneManager  # noqa: E402
 from holosoma.simulator.mujoco.sensor_setup import (  # noqa: E402
-    _cast_cpu,
     _effective_geom_groups,
     _render_warp,
     _resolve_body_exclude,
@@ -138,6 +139,25 @@ def test_effective_geom_groups_compact_robot_categories_and_preserve_all_false()
     assert _effective_geom_groups(all_false) == (False,) * 6
 
 
+def test_actor_root_selector_omits_geometry_on_child_bodies() -> None:
+    model = mujoco.MjModel.from_xml_string("""
+        <mujoco>
+          <worldbody>
+            <body name="fixture">
+              <geom name="base" type="sphere" size="0.2"/>
+              <body name="arm" pos="1 0 0">
+                <geom name="tip" type="sphere" size="0.2"/>
+              </body>
+            </body>
+          </worldbody>
+        </mujoco>
+    """)
+    sim = SimpleNamespace(root_model=model, _object_root_body_ids={"fixture": model.body("fixture").id})
+
+    assert _target_geoms(sim, "actor_root:fixture") == (model.geom("base").id,)
+    assert _target_geoms(sim, "actor:fixture") == (model.geom("base").id, model.geom("tip").id)
+
+
 def test_scene_manager_compile_tags_robot_groups_after_inertia_compilation() -> None:
     def build_spec() -> mujoco.MjSpec:
         spec = mujoco.MjSpec()
@@ -215,6 +235,7 @@ def test_mjwarp_shares_one_refitted_context_across_all_due_lidars(monkeypatch: p
     backend = _FakeWarpBackend()
     first = SimpleNamespace(
         name="first",
+        backend_cache={},
         config=LidarSensorConfig(
             mount=SensorMountConfig(target_kind="world"),
             body_filter=LidarBodyFilterConfig(target_kind="robot"),
@@ -223,6 +244,7 @@ def test_mjwarp_shares_one_refitted_context_across_all_due_lidars(monkeypatch: p
     )
     second = SimpleNamespace(
         name="second",
+        backend_cache={},
         config=LidarSensorConfig(
             mount=SensorMountConfig(target_kind="world"),
             body_filter=LidarBodyFilterConfig(target_kind="none"),
@@ -637,7 +659,7 @@ def test_mjwarp_replayed_graph_reads_current_directions_and_updates_cloud(
 
 def test_multi_ray_hit_miss_and_cutoff() -> None:
     model, data = _box_model()
-    distances, geom_ids = _cast_cpu(
+    distances, geom_ids = cast_cpu(
         model,
         data,
         np.zeros(3),
@@ -652,7 +674,7 @@ def test_multi_ray_hit_miss_and_cutoff() -> None:
     assert distances[1] == -1.0
     assert geom_ids[1] == -1
 
-    clipped, _ = _cast_cpu(
+    clipped, _ = cast_cpu(
         model,
         data,
         np.zeros(3),
@@ -667,7 +689,7 @@ def test_multi_ray_hit_miss_and_cutoff() -> None:
 
 def test_geom_group_filter_excludes_matching_geometry() -> None:
     model, data = _box_model(group=1)
-    distances, geom_ids = _cast_cpu(
+    distances, geom_ids = cast_cpu(
         model,
         data,
         np.zeros(3),
@@ -706,7 +728,7 @@ def test_body_filter_recovers_return_behind_enclosing_body() -> None:
         "far": 10.0,
     }
 
-    unfiltered_distances, unfiltered_geom_ids = _cast_cpu(
+    unfiltered_distances, unfiltered_geom_ids = cast_cpu(
         model,
         data,
         np.zeros(3),
@@ -714,7 +736,7 @@ def test_body_filter_recovers_return_behind_enclosing_body() -> None:
         body_exclude=-1,
         **kwargs,
     )
-    filtered_distances, filtered_geom_ids = _cast_cpu(
+    filtered_distances, filtered_geom_ids = cast_cpu(
         model,
         data,
         np.zeros(3),
@@ -1119,16 +1141,18 @@ def test_filter_marker_follows_fixed_child_fused_into_dynamic_owner() -> None:
     scene_manager.scene_file_bodies = {}
 
     scene_manager.add_lidar_sites({"scan": lidar})
-    model = scene_manager.world_spec.compile()
+    scene_manager.robot_config = g1_29dof
+    model = scene_manager.compile()
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
     mount_site_id = model.site("holosoma_lidar_mount_scan").id
-    sim = SimpleNamespace(root_model=model)
+    sim = SimpleNamespace(root_model=model, scene_manager=scene_manager)
     body_exclude = _resolve_body_exclude(sim, "scan", lidar, mount_site_id)
 
     assert mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "unit_head_link") == -1
     assert body_exclude == model.body("unit_torso_link").id
-    distances, geom_ids = _cast_cpu(
+    assert _target_geoms(sim, "robot_link:head_link") == (model.geom("shell").id,)
+    distances, geom_ids = cast_cpu(
         model,
         data,
         np.zeros(3),

@@ -11,6 +11,9 @@ separate suites / the tests/simulators/scene_spawn_assert.py harness.
 
 from __future__ import annotations
 
+from dataclasses import replace
+from unittest.mock import patch
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -19,7 +22,17 @@ mujoco = pytest.importorskip("mujoco")
 # MuJoCo ClassicBackend (CPU) only.
 pytestmark = pytest.mark.mujoco_classic
 
+from holosoma.config_types.heightfield import (  # noqa: E402
+    ChoiceHeightfieldGeneratorConfig,
+    RoughHeightfieldGeneratorConfig,
+    SmoothStairsHeightfieldGeneratorConfig,
+    WeightedHeightfieldChoice,
+)
+from holosoma.config_types.plugin import RobotInitializationConfig, SceneHeightSensorConfig  # noqa: E402
+from holosoma.config_types.randomization import RandomizationManagerCfg, RandomizationTermCfg  # noqa: E402
+from holosoma.config_types.reward import RewardTermCfg  # noqa: E402
 from holosoma.config_types.scene import (  # noqa: E402
+    HeightfieldConfig,
     MujocoPhysicsConfig,
     ObjectConfig,
     ObjectPatternConfig,
@@ -27,6 +40,22 @@ from holosoma.config_types.scene import (  # noqa: E402
     SceneConfig,
     SceneFileConfig,
 )
+from holosoma.config_types.sensor import (  # noqa: E402
+    ContactSensorConfig,
+    ContactTargetConfig,
+    CustomLidarRayPatternConfig,
+    LidarBodyFilterConfig,
+    LidarSensorConfig,
+    MujocoRaycastTargetsConfig,
+    RaycastTargetsConfig,
+    SensorMountConfig,
+)
+from holosoma.config_values.loco.g1.experiment import g1_29dof  # noqa: E402
+from holosoma.config_values.scene import slope_ground  # noqa: E402
+from holosoma.config_values.terrain import terrain_off  # noqa: E402
+from holosoma.config_values.wbt.g1.sensor import g1_head_d435i_raycast_depth  # noqa: E402
+from holosoma.simulator.mujoco.mujoco import MuJoCo  # noqa: E402
+from holosoma.simulator.shared.heightfield import sample_heightfield  # noqa: E402
 from holosoma.simulator.shared.object_registry import ObjectType  # noqa: E402
 from tests.simulators.mujoco._build import build_classic_sim, classic_run_sim_config  # noqa: E402
 
@@ -274,3 +303,306 @@ def test_multibody_object_config_overrides_static_dynamic():
         sim.simulate_at_each_physics_step()
     assert abs(_z(sim, "scene_free_box") - z_free) < 1e-3  # forced static: held
     assert _z(sim, "scene_static_post") < z_static - 1e-3  # forced free: fell
+
+
+def test_scene_ray_query_matches_legacy_foot_heights_on_a_plane():
+    with classic_run_sim_config().create_task() as task:
+        from holosoma.managers.terrain.terms.locomotion import ATTACHMENT_POS
+
+        sim = task.simulator
+        feet = task.robot_names.resolve_body_indices(["#feet_height"])
+        starts = sim.rigid_body_pos_w[:, feet] + torch.tensor(ATTACHMENT_POS)
+        directions = torch.tensor([[[0.0, 0.0, -1.0]]]).expand_as(starts)
+        targets = RaycastTargetsConfig(exclude=("robot",))
+        scene_heights = sim.raycast(starts, directions, max_distance=2.0, targets=targets) - ATTACHMENT_POS[2]
+
+        terrain = task.terrain_manager.get_term("locomotion_terrain")
+        assert terrain is not None
+        torch.testing.assert_close(scene_heights, terrain.feet_heights, atol=1e-5, rtol=0.0)
+
+
+def test_terrain_off_with_empty_scene():
+    config = replace(classic_run_sim_config(), terrain=terrain_off)
+    with config.create_task() as task:
+        sim = task.simulator
+        assert task.terrain_manager.get_term("locomotion_terrain") is None
+        assert "terrain_base_heights" not in sim.state.names()
+        assert sim.scene_manager.terrain_geom_name is None
+        assert sim.root_model.npair == 0  # G1's floor-dependent pairs must not prevent this model compiling.
+        assert sim.root_model.vis.headlight.active
+        root_z = float(sim.robot_root_states[0, 2])
+        for _ in range(50):
+            task.step()
+        assert float(sim.robot_root_states[0, 2]) < root_z - 0.01
+
+
+def test_terrain_off_with_scene_heightfield(tmp_path):
+    field_path = tmp_path / "field.xml"
+    field_path.write_text(
+        """<mujoco>
+  <asset>
+    <hfield name="profile" size="1 1 0.25 0.05" nrow="3" ncol="3"
+            elevation="0 1 1 0 1 1 0 1 1"/>
+  </asset>
+  <worldbody>
+    <body name="platform">
+      <geom name="surface" type="hfield" hfield="profile"/>
+    </body>
+  </worldbody>
+</mujoco>"""
+    )
+    scene = SceneConfig(
+        scene_files={"room": SceneFileConfig(xml_path=str(field_path), position=[2.0, 0.0, 0.0])},
+        objects={"box": ObjectConfig(xml_file=SMALL_BOX_XML, position=[2.5, 0.0, 0.6])},
+    )
+    config = replace(
+        classic_run_sim_config(scene),
+        terrain=terrain_off,
+        randomization=RandomizationManagerCfg(
+            episode_start_terms={
+                "raise_platform": RandomizationTermCfg(
+                    func="holosoma.managers.randomization.terms.objects:jitter_object_pose_on_reset",
+                    params={"object_names": ["room_platform"], "include_static": True, "z_range": [0.1, 0.1]},
+                ),
+            }
+        ),
+        sensor={
+            "down": LidarSensorConfig(
+                mount=SensorMountConfig(target_kind="world", position=[2.0, 0.0, 1.0]),
+                body_filter=LidarBodyFilterConfig(target_kind="robot"),
+                pattern=CustomLidarRayPatternConfig(ray_directions=[[0.0, 0.0, -1.0]]),
+            ),
+            "support": ContactSensorConfig(
+                sources=[ContactTargetConfig(target_kind="actor", target="box")],
+                counterparts=[ContactTargetConfig(target_kind="actor", target="room_platform")],
+            ),
+        },
+    )
+
+    with config.create_task() as task:
+        sim = task.simulator
+        assert sim.root_model.nhfield == 1
+        assert sim.get_lidar_data("down", "ranges").item() == pytest.approx(0.75, abs=1e-4)
+        origins = torch.tensor([[[2.0, 0.0, 1.0], [2.0, 0.0, 1.5], [4.0, 0.0, 1.0]]])
+        directions = torch.tensor([[[0.0, 0.0, -1.0]]]).expand_as(origins)
+        targets = RaycastTargetsConfig(exclude=("robot",))
+        rays = sim.raycast(origins, directions, max_distance=2.0, targets=targets)
+        torch.testing.assert_close(rays, torch.tensor([[0.75, 1.25, torch.inf]]), atol=1e-4, rtol=0.0)
+        clipped = sim.raycast(origins, directions, max_distance=1.0, env_ids=torch.tensor([0]), targets=targets)
+        torch.testing.assert_close(clipped, torch.tensor([[0.75, torch.inf, torch.inf]]), atol=1e-4, rtol=0.0)
+        for _ in range(2):
+            task.reset_envs_idx()
+            shifted = sim.raycast(origins[:, :1], directions[:, :1], max_distance=2.0, targets=targets)
+            assert shifted.item() == pytest.approx(0.65, abs=1e-4)
+            sim.render_sensors(num_renders=1)
+            torch.testing.assert_close(shifted, sim.get_lidar_data("down", "ranges"), atol=1e-4, rtol=0.0)
+        for _ in range(400):
+            task.step()
+        assert _z(sim, "box") == pytest.approx(0.40, abs=0.005)
+        support_forces = []
+        for _ in range(100):
+            task.step()
+            support_forces.append(sim.get_contact_data("support", "force_matrix")[0, 0, 0, 2].item())
+        assert sum(support_forces) / len(support_forces) == pytest.approx(0.981, abs=0.05)
+
+
+def test_d435i_raycast_preset_uses_native_mujoco_camera():
+    config = replace(classic_run_sim_config(), sensor={"depth": g1_head_d435i_raycast_depth})
+    with config.create_task() as task:
+        depth = task.simulator.get_camera_data("depth", "depth")
+        assert depth.shape == (1, 60, 106, 1)
+        assert torch.isfinite(depth).all()
+
+
+def test_collision_rays_select_invisible_geometry_by_actor(tmp_path):
+    floor = tmp_path / "floor.xml"
+    floor.write_text(
+        """<mujoco>
+  <worldbody>
+    <body name="floor">
+      <geom name="visual" type="box" pos="0 0 0.2" size="1 1 0.02" contype="0" conaffinity="0"/>
+      <geom name="support" type="box" pos="0 0 -0.05" size="1 1 0.05" rgba="0 0 0 0" group="3"/>
+    </body>
+  </worldbody>
+</mujoco>"""
+    )
+    scene = SceneConfig(
+        scene_files={"room": SceneFileConfig(xml_path=str(floor), position=[2.0, 0.0, 0.0])},
+        objects={"decoy": ObjectConfig(xml_file=SMALL_BOX_XML, position=[2.0, 0.0, 0.5], fixed=True)},
+    )
+    selected = RaycastTargetsConfig(include=("actor:decoy", "actor:room_floor"), exclude=("actor:decoy",))
+    lidar = LidarSensorConfig(
+        mount=SensorMountConfig(target_kind="world", position=[2.0, 0.0, 1.0]),
+        pattern=CustomLidarRayPatternConfig(ray_directions=[[0.0, 0.0, -1.0]]),
+        targets=selected,
+    )
+    config = replace(classic_run_sim_config(scene), terrain=terrain_off, sensor={"filtered": lidar})
+    with config.create_task() as task:
+        sim = task.simulator
+        origins = torch.tensor([[[2.0, 0.0, 1.0], [5.0, 0.0, 1.0]]])
+        directions = torch.tensor([[[0.0, 0.0, -1.0]]]).expand_as(origins)
+        visible_targets = RaycastTargetsConfig(exclude=("robot",))
+        visible = sim.raycast(origins, directions, max_distance=2.0, targets=visible_targets)
+        assert visible[0, 0].item() == pytest.approx(0.45, abs=1e-5)
+        filtered = sim.raycast(origins, directions, max_distance=2.0, targets=selected)
+        torch.testing.assert_close(filtered, torch.tensor([[0.78, torch.inf]]), atol=1e-5, rtol=0.0)
+        torch.testing.assert_close(sim.get_lidar_data("filtered", "ranges"), filtered[:, :1], atol=1e-5, rtol=0.0)
+        empty = sim.raycast(origins, directions, max_distance=2.0, targets=RaycastTargetsConfig(include=()))
+        assert torch.isinf(empty).all()
+        support = sim.raycast(origins, directions, max_distance=2.0, targets=replace(selected, geometry="collision"))
+        torch.testing.assert_close(support, torch.tensor([[1.0, torch.inf]]), atol=1e-5, rtol=0.0)
+        mask = MujocoRaycastTargetsConfig(geom_groups=(True, False, False, False, False, False))
+        masked = sim.raycast(
+            origins, directions, max_distance=2.0, targets=replace(selected, geometry="collision", mujoco=mask)
+        )
+        torch.testing.assert_close(masked, filtered)
+        missing = RaycastTargetsConfig(include=("actor:missing",), geometry="collision")
+        with pytest.raises(ValueError, match=r"Unknown ray target actor 'missing'"):
+            sim.raycast(origins, directions, max_distance=2.0, targets=missing)
+
+
+def test_locomotion_reset_and_rewards_use_scene_support_with_terrain_off(tmp_path):
+    floor = tmp_path / "floor.xml"
+    floor.write_text(
+        """<mujoco>
+  <worldbody>
+    <body name="floor">
+      <geom type="box" pos="0 0 0.10" size="2 2 0.10" rgba="0 0 0 0" group="3"/>
+    </body>
+  </worldbody>
+</mujoco>"""
+    )
+    scene = SceneConfig(scene_files={"room": SceneFileConfig(xml_path=str(floor), position=[3.0, 0.0, 0.0])})
+    support = ["room_floor"]
+    preset = g1_29dof
+    base = classic_run_sim_config(scene)
+    reward_terms = dict(preset.reward.terms)
+    reward_terms["base_height"] = RewardTermCfg(
+        func="holosoma.managers.reward.terms.locomotion:base_height",
+        params={"desired_base_height": 0.81, "height_plugin": "height"},
+        weight=-1.0,
+    )
+    config = replace(
+        preset,
+        simulator=base.simulator,
+        training=base.training,
+        device="cpu",
+        terrain=terrain_off,
+        scene=scene,
+        reward=replace(preset.reward, terms=reward_terms),
+        plugin={
+            "height": SceneHeightSensorConfig(
+                targets=RaycastTargetsConfig(
+                    include=("actor:room_floor", "robot"), exclude=("robot",), geometry="collision"
+                ),
+                base_grid_spacing=1.0,
+            ),
+            "placement": RobotInitializationConfig(
+                targets=RaycastTargetsConfig(include=("actor:room_floor",), geometry="collision"), clearance=0.81
+            ),
+        },
+        randomization=RandomizationManagerCfg(
+            episode_start_terms={
+                "raise_floor": RandomizationTermCfg(
+                    func="holosoma.managers.randomization.terms.objects:jitter_object_pose_on_reset",
+                    params={"object_names": support, "include_static": True, "z_range": [0.05, 0.05]},
+                )
+            }
+        ),
+    )
+
+    with config.create_task() as task:
+        task.reset_envs_idx()
+        task.compute_reset_observations()
+        sim = task.simulator
+        assert sim.robot_root_states[0, 0].item() == pytest.approx(3.0, abs=1e-5)
+        assert sim.robot_root_states[0, 2].item() == pytest.approx(1.06, abs=1e-5)
+        sensor = task.installed_plugins["height"]
+        base_sample = sensor.read_base()
+        assert base_sample[0].item() == pytest.approx(0.81, abs=1e-5)
+        torch.testing.assert_close(base_sample[1][..., 2], torch.full_like(base_sample[1][..., 2], 0.25))
+        with patch.object(sim, "raycast", wraps=sim.raycast) as raycast:
+            torch.testing.assert_close(sensor.read_base(), base_sample)
+            raycast.assert_called_once()
+        assert not any(name.startswith("scene_height/") for name in sim.state.names())
+        feet = task.robot_names.resolve_body_indices(["#feet_height"])
+        feet_heights, feet_hits = sensor.read_feet()
+        torch.testing.assert_close(feet_heights, sim.rigid_body_pos_w[:, feet, 2] - 0.25, atol=1e-5, rtol=0.0)
+        torch.testing.assert_close(feet_hits[..., 2], torch.full_like(feet_hits[..., 2], 0.25))
+        _, reward, _, _ = task.step({"actions": torch.zeros(1, task.dim_actions)})
+        assert torch.isfinite(reward).all()
+
+        # A reset to explicit replay state bypasses support placement.
+        root = sim.robot_root_states.clone()
+        root[:, 2] = 1.3
+        joints = torch.stack((sim.dof_pos, sim.dof_vel), dim=-1)
+        task.reset_envs_idx(target_states={"root_states": root, "dof_states": joints})
+        assert sim.robot_root_states[0, 2].item() == pytest.approx(1.3, abs=1e-5)
+        assert sensor.read_base()[0].item() == pytest.approx(1.05, abs=1e-5)
+
+        sim.robot_root_states[:, 2] = 1.4
+        sim.forward_kinematics()
+        assert sensor.read_base()[0].item() == pytest.approx(1.15, abs=1e-5)
+
+
+def test_generated_heightfield_is_a_native_scene_actor(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("holosoma.envs.base_task.base_task.get_process_seed", lambda config: config.training.seed + 1)
+    field = HeightfieldConfig(
+        size=2.0, horizontal_scale=0.25, generator=RoughHeightfieldGeneratorConfig(), position=(2.0, 1.0, 0.3)
+    )
+    scene = SceneConfig(heightfields={"ground": field})
+    base = classic_run_sim_config(scene)
+    config = replace(base, terrain=terrain_off, training=replace(base.training, seed=2))
+
+    with config.create_task() as task:
+        sim = task.simulator
+        assert isinstance(sim, MuJoCo)
+        assert sim.object_registry.get_names_by_type(ObjectType.SCENE) == ["ground"]
+        assert sim.root_model is not None
+        assert sim.root_model.nhfield == 1
+        tile = sample_heightfield(field, "ground", config.training.seed, 0)
+        # Check interior sample vertices against the source heightfield. This catches an
+        # axis reversal or a transpose even when the tile is square.
+        i, j = torch.meshgrid(torch.arange(1, 8), torch.arange(1, 8), indexing="ij")
+        xy = torch.stack((i.flatten(), j.flatten()), dim=-1) * 0.25 + torch.tensor([1.0, 0.0])
+        origins = torch.cat((xy, torch.ones(len(xy), 1)), dim=-1).unsqueeze(0)
+        directions = torch.tensor([[[0.0, 0.0, -1.0]]]).expand_as(origins)
+        targets = RaycastTargetsConfig(include=("actor:ground",), geometry="collision")
+        distances = sim.raycast(origins, directions, max_distance=2.0, targets=targets)
+        heights = torch.from_numpy(tile.height_field_raw[1:-1, 1:-1]).flatten().float() * field.vertical_scale
+        torch.testing.assert_close(1.0 - distances[0], field.position[2] + heights, atol=1e-5, rtol=0.0)
+
+
+def test_authored_slope_is_an_ordinary_scene_actor() -> None:
+    config = replace(classic_run_sim_config(slope_ground), terrain=terrain_off)
+    with config.create_task() as task:
+        sim = task.simulator
+        assert sim.object_registry.get_names_by_type(ObjectType.SCENE) == ["ground"]
+        points = torch.tensor([[[0.0, 1.5, 1.0], [4.0, 0.0, 1.0], [9.0, 0.0, 1.0]]])
+        rays = torch.tensor([[[0.0, 0.0, -1.0]]]).expand_as(points)
+        targets = RaycastTargetsConfig(include=("actor:ground",), geometry="collision")
+        distance = sim.raycast(points, rays, max_distance=2.0, targets=targets)
+        torch.testing.assert_close(distance, torch.tensor([[1.0 - 0.41157303, 1.0, torch.inf]]), atol=1e-5, rtol=0.0)
+
+
+@pytest.mark.parametrize(("seed", "surface_z"), [(3, 2.31), (1, -2.31)])
+def test_robot_initialization_handles_high_and_low_stair_platforms(seed: int, surface_z: float) -> None:
+    field = HeightfieldConfig(
+        generator=ChoiceHeightfieldGeneratorConfig(
+            choices=(WeightedHeightfieldChoice(SmoothStairsHeightfieldGeneratorConfig()),),
+            difficulties=(0.9,),
+        )
+    )
+    scene = SceneConfig(heightfields={"ground": field})
+    base = classic_run_sim_config(scene)
+    config = replace(
+        base,
+        training=replace(base.training, seed=seed),
+        terrain=terrain_off,
+        plugin={"placement": RobotInitializationConfig(support_actors=["ground"])},
+    )
+
+    with config.create_task() as task:
+        task.reset_envs_idx()
+        root_z = task.simulator.robot_root_states[0, 2].item()
+        assert root_z == pytest.approx(surface_z + task.robot_config.init_state.position[2], abs=1e-5)

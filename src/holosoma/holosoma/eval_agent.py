@@ -9,7 +9,7 @@ from loguru import logger
 from holosoma.agents.base_algo.base_algo import BaseAlgo
 from holosoma.config_types.eval_callback import EvalCallbacksConfig
 from holosoma.config_types.experiment import ExperimentConfig
-from holosoma.utils.config_registry import parse_config
+from holosoma.utils.config_registry import load_plugins, parse_config
 from holosoma.utils.config_utils import CONFIG_NAME
 from holosoma.utils.eval_utils import (
     CheckpointConfig,
@@ -19,6 +19,7 @@ from holosoma.utils.eval_utils import (
 )
 from holosoma.utils.experiment_paths import get_experiment_dir, get_timestamp
 from holosoma.utils.helpers import get_class
+from holosoma.utils.tyro_utils import split_import_file_args
 
 
 def run_eval_with_tyro(
@@ -113,6 +114,8 @@ def main() -> None:
     eval_cbs_cfg, remaining_args = tyro.cli(
         EvalCallbacksConfig, return_unknown_args=True, add_help=False, args=remaining_args
     )
+    import_paths, remaining_args = split_import_file_args(remaining_args)
+    load_plugins(import_paths)
     saved_cfg, saved_wandb_path = load_saved_experiment_config(checkpoint_cfg)
     eval_cfg = saved_cfg.get_eval_config()
     overwritten_tyro_config = parse_config(

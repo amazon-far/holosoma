@@ -12,8 +12,14 @@ imports from ``tests/``). ``SCENE_REGISTRY`` is a dict, so tests append to it vi
 ``register()``.
 """
 
+from dataclasses import replace
+
+from holosoma.config_types.heightfield import FlatHeightfieldGeneratorConfig
 from holosoma.config_types.scene import (
+    HeightfieldConfig,
+    IsaacSimPhysicsConfig,
     ObjectConfig,
+    PhysicsConfig,
     SceneConfig,
     SceneFileConfig,
 )
@@ -62,6 +68,45 @@ object_managers_demo = SceneConfig(
 # Production scene presets only. Test-only scenes are added at test time by
 # tests/simulators/_scene_presets.register() (see this module's docstring).
 SCENE_REGISTRY.add("empty", empty)
+generated_heightfield = SCENE_REGISTRY.add(
+    "generated-heightfield",
+    SceneConfig(
+        heightfields={
+            "ground": HeightfieldConfig(
+                physics=PhysicsConfig(
+                    isaacsim=IsaacSimPhysicsConfig(friction_combine_mode="average", restitution_combine_mode="average")
+                )
+            ),
+        }
+    ),
+)
+_flat_floor = HeightfieldConfig(
+    size=19.0,
+    horizontal_scale=19.0,
+    generator=FlatHeightfieldGeneratorConfig(),
+    physics=PhysicsConfig(isaacsim=IsaacSimPhysicsConfig()),
+    per_environment=False,
+)
+flat_ground = SCENE_REGISTRY.add("flat-ground", SceneConfig(heightfields={"ground": _flat_floor}))
+wbt_object_ground = SCENE_REGISTRY.add(
+    "g1-29dof-wbt-object-ground",
+    replace(
+        g1_29dof_wbt_object_scene,
+        heightfields={**g1_29dof_wbt_object_scene.heightfields, "ground": _flat_floor},
+    ),
+)
+slope_ground = SCENE_REGISTRY.add(
+    "slope-ground",
+    SceneConfig(
+        objects={
+            "ground": ObjectConfig(
+                xml_file="holosoma/data/scene_objects/ground/slope.xml",
+                usd_file="holosoma/data/scene_objects/ground/slope.usda",
+                fixed=True,
+            )
+        }
+    ),
+)
 SCENE_REGISTRY.add("object-managers-demo", object_managers_demo)
 SCENE_REGISTRY.add("g1_29dof_wbt_object", g1_29dof_wbt_object_scene)
 

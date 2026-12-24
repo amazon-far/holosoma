@@ -5,9 +5,10 @@ Default target-list assembly and batched robot mesh poses.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import torch
 
@@ -24,23 +25,63 @@ def _is_path_at_or_below(path: str, root: str) -> bool:
     return path == root or path.startswith(f"{root.rstrip('/')}/")
 
 
+def matching_geometry_paths(stage: Any, expression: str, geometry_types: set[str]) -> set[str]:
+    """Expand an absolute USD path or expression, including instance proxies."""
+    from pxr import Usd
+
+    # Preserve the legacy '*' wildcard spelling accepted by IsaacLab.
+    expression = re.sub(r"(?<![\\.])\*", ".*", expression)
+    predicate = Usd.TraverseInstanceProxies()
+    roots = [stage.GetPseudoRoot()]
+    for component in expression.strip("/").split("/") if expression != "/" else ():
+        pattern = re.compile(component)
+        roots = [
+            child
+            for root in roots
+            for child in root.GetFilteredChildren(predicate)
+            if pattern.fullmatch(child.GetName())
+        ]
+        if not roots:
+            return set()
+    return {
+        str(prim.GetPath())
+        for root in roots
+        for prim in Usd.PrimRange(root, predicate)
+        if prim.GetTypeName() in geometry_types
+    }
+
+
+def enabled_collision_prims(root: Any) -> Iterable[Any]:
+    """Traverse authored colliders, including invisible geometry and instance proxies."""
+    from pxr import Usd, UsdPhysics
+
+    for prim in Usd.PrimRange(root, Usd.TraverseInstanceProxies()):
+        if not prim.HasAPI(UsdPhysics.CollisionAPI):
+            continue
+        enabled = UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr()
+        if not enabled or not enabled.HasAuthoredValue() or enabled.Get():
+            yield prim
+
+
 def assemble_default_mesh_prim_paths(
     *,
     excluded_target: tuple[str, str] | None,
+    has_terrain: bool,
     robot_mesh_prim_paths: Callable[[str | None], list[str]],
     actor_names: Iterable[str],
     discover_mesh_prim_paths: Callable[[str, str], Iterable[str]],
 ) -> list[str]:
     """Combine visual robot, ground, and scene-object targets after applying the body filter.
 
-    The ground is always the cached terrain mesh at :data:`TERRAIN_PRIM_PATH`.
+    If legacy terrain is enabled, include its cached mesh at :data:`TERRAIN_PRIM_PATH`.
     """
     exclude_robot = excluded_target is not None and excluded_target[0] == "robot"
     excluded_robot_link = (
         excluded_target[1] if excluded_target is not None and excluded_target[0] == "robot_link" else None
     )
     paths = [] if exclude_robot else list(robot_mesh_prim_paths(excluded_robot_link))
-    paths.append(TERRAIN_PRIM_PATH)
+    if has_terrain:
+        paths.append(TERRAIN_PRIM_PATH)
     for actor_name in actor_names:
         if excluded_target != ("actor", actor_name):
             paths.extend(

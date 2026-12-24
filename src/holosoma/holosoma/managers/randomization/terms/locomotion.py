@@ -377,9 +377,10 @@ def randomize_spawn(
     if idx.numel() == 0 or env.robot_config.asset.fix_base_link:
         return
     root_states = env.simulator.robot_root_states
-    terrain_state = env.terrain_manager.get_term("locomotion_terrain")
-    if terrain_state.custom_origins:
-        spawn_cfg = env.terrain_manager.cfg.terrain_term.spawn
+    terrain_manager = env.terrain_manager
+    terrain_state = terrain_manager.get_term("locomotion_terrain")
+    if terrain_state is not None and terrain_state.custom_origins:
+        spawn_cfg = terrain_manager.cfg.terrain_term.spawn
         xy_range = [-spawn_cfg.xy_offset_range, spawn_cfg.xy_offset_range]
         xy_offsets = sampler.draw(xy_range, env_ids=idx, coords=(0, torch.arange(2)[None, :]), device=env.device)
         if spawn_cfg.query_terrain_height:

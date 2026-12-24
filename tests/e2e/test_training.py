@@ -98,7 +98,10 @@ def teed_call(cmd_args, stdout=None, stderr=None, timeout: float | None = None, 
 
 
 def assert_training_and_eval_workflow(
-    workflow_name: str, multi_gpu: bool = False, extra_config: list[str] | None = None
+    workflow_name: str,
+    multi_gpu: bool = False,
+    *,
+    terrain: str | None = None,
 ) -> None:
     """Run evaluation after training and assert whether return code is 0."""
     executable = (
@@ -116,12 +119,12 @@ def assert_training_and_eval_workflow(
         *executable,
         f"{REPO_ROOT}/src/holosoma/holosoma/train_agent.py",
         f"exp:{workflow_name}",
-        "terrain:terrain-locomotion-plane",
         "--algo.config.num-learning-iterations=2",
         "--training.num-envs=128",
         "--logger.video.enabled=False",
     ]
-    train_cmd.extend(extra_config or [])
+    if terrain is not None:
+        train_cmd.append(f"terrain:{terrain}")
 
     print("Train command: ", subprocess.list2cmdline(train_cmd))
 
@@ -151,14 +154,11 @@ def assert_training_and_eval_workflow(
     subprocess.check_call(eval_cmd, timeout=EVAL_TIMEOUT_S)
 
 
-WORKFLOWS = [
+SCENE_WORKFLOWS = [
     "t1-29dof",
     "g1-29dof",
     "t1-29dof-fast-sac",
     "g1-29dof-fast-sac",
-]
-
-ISAACSIM_ONLY_WORKFLOWS = [
     "g1-29dof-wbt",
     "g1-29dof-wbt-fast-sac",
     "g1-29dof-wbt-w-object",
@@ -167,13 +167,14 @@ ISAACSIM_ONLY_WORKFLOWS = [
 
 
 @pytest.mark.isaacsim
-@pytest.mark.parametrize(
-    "workflow_name",
-    WORKFLOWS + ISAACSIM_ONLY_WORKFLOWS,
-)
-@pytest.mark.parametrize("multi_gpu", [False])
-def test_training_and_eval_workflow_isaacsim(workflow_name: str, multi_gpu: bool):
-    assert_training_and_eval_workflow(workflow_name, multi_gpu=multi_gpu, extra_config=["simulator:isaacsim"])
+@pytest.mark.parametrize("workflow_name", SCENE_WORKFLOWS)
+def test_training_and_eval_workflow_isaacsim(workflow_name: str) -> None:
+    assert_training_and_eval_workflow(workflow_name)
+
+
+@pytest.mark.isaacsim
+def test_training_and_eval_with_legacy_terrain() -> None:
+    assert_training_and_eval_workflow("g1-29dof-legacy-terrain", terrain="terrain-locomotion-plane")
 
 
 # Distributed smoke test for the PR gate: one PPO and one FastSAC workflow under torch.distributed.run
@@ -181,5 +182,5 @@ def test_training_and_eval_workflow_isaacsim(workflow_name: str, multi_gpu: bool
 @pytest.mark.isaacsim
 @pytest.mark.multi_gpu
 @pytest.mark.parametrize("workflow_name", ["g1-29dof", "g1-29dof-fast-sac"])
-def test_distributed_training_and_eval_workflow_isaacsim(workflow_name: str):
-    assert_training_and_eval_workflow(workflow_name, multi_gpu=True, extra_config=["simulator:isaacsim"])
+def test_distributed_training_and_eval_workflow_isaacsim(workflow_name: str) -> None:
+    assert_training_and_eval_workflow(workflow_name, multi_gpu=True)

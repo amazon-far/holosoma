@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from holosoma.config_types.terrain import MeshType, TerrainManagerCfg, TerrainTermCfg
 from holosoma.utils.config_registry import ConfigRegistry
 
@@ -26,6 +28,11 @@ terrain_locomotion_plane = TERRAIN_REGISTRY.add(
             slope_treshold=0.75,
         )
     ),
+)
+
+terrain_off = TERRAIN_REGISTRY.add(
+    "off",
+    TerrainManagerCfg(terrain_term=replace(terrain_locomotion_plane.terrain_term, mesh_type=MeshType.NONE)),
 )
 
 terrain_locomotion_mix = TERRAIN_REGISTRY.add(

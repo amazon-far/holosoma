@@ -198,7 +198,7 @@ _INFERENCE_EVIDENCE = ("Received first valid robot state", "Sent first native co
 @pytest.fixture(scope="module")
 def g1_checkpoint() -> str:
     """Train and export a mini G1 policy once, and install inference once, for this module."""
-    checkpoint = run_mini_training("g1-29dof")
+    checkpoint = run_mini_training("g1-29dof-legacy-terrain")
     setup_hsinference()
     return checkpoint
 

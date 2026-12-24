@@ -7,6 +7,7 @@ rigid or with joints, scene files (USD/URDF), and their physics.
 from __future__ import annotations
 
 import fnmatch
+import math
 import warnings
 from collections.abc import Mapping
 from dataclasses import field
@@ -19,6 +20,7 @@ from pydantic_core import ArgsKwargs
 
 import holosoma.config_values.light
 from holosoma.config_types.articulation import ArticulationConfig
+from holosoma.config_types.heightfield import HeightfieldGenerator, default_heightfield_generator
 from holosoma.config_types.light import DEFAULT_LIGHT_KEY, DefaultLightConfig, LightConfig
 from holosoma.config_types.mujoco import MujocoGeomPhysicsConfig as MujocoPhysicsConfig
 from holosoma.config_types.value_types import UnitQuaternionWXYZ
@@ -412,6 +414,41 @@ def object_label(name: str) -> str:
     return f"objects[{name!r}]"
 
 
+@dataclass(frozen=True, config=ConfigDict(extra="forbid", arbitrary_types_allowed=True))
+class HeightfieldConfig:
+    """Sample a square heightfield and register it as a fixed scene actor."""
+
+    size: float = 8.0
+    horizontal_scale: float = 0.1
+    vertical_scale: float = 0.005
+    generator: HeightfieldGenerator = field(default_factory=default_heightfield_generator)
+    """Provider for the heights on this grid."""
+    slope_threshold: float = 0.75
+    """Convert steeper triangle-mesh edges to walls on triangle-mesh backends."""
+    position: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    physics: PhysicsConfig | None = None
+    visible: bool = True
+    """Include the surface in the rendered scene and optical ray queries."""
+    per_environment: bool = True
+    """Sample a separate shape for each environment. False reuses one shape across environments."""
+
+    @model_validator(mode="after")
+    def validate_heightfield(self) -> HeightfieldConfig:
+        for name in ("size", "horizontal_scale", "vertical_scale"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"Heightfield {name} must be finite and positive.")
+        if self.size < self.horizontal_scale:
+            raise ValueError("Heightfield size must be at least one horizontal sample interval.")
+        if not math.isfinite(self.slope_threshold) or self.slope_threshold < 0:
+            raise ValueError("Heightfield slope_threshold must be finite and non-negative.")
+        if not all(math.isfinite(value) for value in self.position):
+            raise ValueError("Heightfield position must contain finite values.")
+        intervals = round(self.size / self.horizontal_scale)
+        self.generator.validate_grid(self.size / intervals, intervals + 1)
+        return self
+
+
 @dataclass(frozen=True)
 class SceneConfig:
     """Composition of scene assets for the simulator."""
@@ -443,6 +480,9 @@ class SceneConfig:
         default_factory=lambda: {DEFAULT_LIGHT_KEY: DefaultLightConfig()}
     )
 
+    heightfields: dict[str, HeightfieldConfig] = field(default_factory=dict)
+    """Procedural heightfields, keyed by actor name."""
+
     @property
     def rigid_objects(self) -> dict[str, ObjectConfig]:
         """Deprecated synonym of :attr:`objects`."""
@@ -472,22 +512,25 @@ class SceneConfig:
         return {name: obj for name, obj in self.objects.items() if not obj.dof_names}
 
     def static_object_names(self, scene_file_static_names: set[str]) -> set[str]:
-        """Names of every static actor: fixed standalone objects plus the given static scene-file bodies."""
-        return {name for name, obj in self.objects.items() if obj.fixed} | scene_file_static_names
+        """Names of fixed objects, heightfields, and the given static scene-file bodies."""
+        fixed = {name for name, obj in self.objects.items() if obj.fixed}
+        return fixed | scene_file_static_names | self.heightfields.keys()
 
     @model_validator(mode="after")
     def validate_unique_names(self) -> SceneConfig:
         """Names are ObjectRegistry keys and must be unique across the whole scene.
 
-        Keys are unique within each dict by construction; the remaining hazard is a key
-        shared between ``objects`` and ``scene_files`` (their namespaces are one space), which
-        would let a file body (``{file}_{body}``) silently shadow a standalone object, so reject
-        overlaps up front (the registry is the final backstop).
+        The registry also checks names that scene files produce when they load.
         """
-        dupes = set(self.objects) & set(self.scene_files)
+        objects = self.objects.keys()
+        files = self.scene_files.keys()
+        fields = self.heightfields.keys()
+        if fields & {"robot", "Robot"}:
+            raise ValueError("The robot name is reserved and cannot name a heightfield actor.")
+        dupes = (objects & files) | (fields & (objects | files))
         if dupes:
             raise ValueError(
-                f"Duplicate names across scene objects/scene_files: {sorted(dupes)}. "
-                f"Each objects and scene_files name must be unique."
+                f"Duplicate names across scene objects/scene_files/heightfields: {sorted(dupes)}. "
+                "Each scene asset name must be unique."
             )
         return self

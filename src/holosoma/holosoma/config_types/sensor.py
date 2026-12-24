@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
-from dataclasses import field
-from typing import TYPE_CHECKING, Literal, TypeGuard, cast, get_args
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import InitVar, field, replace
+from typing import TYPE_CHECKING, Literal, TypeGuard, TypeVar, cast, get_args
 
 import tyro
 from pydantic import ConfigDict, model_validator
@@ -224,18 +224,13 @@ class IsaacSimCameraConfig:
 
     renderer: IsaacSimCameraRenderer = "rtx"
     """``"rtx"`` renders with an RTX ``TiledCamera``. ``"raycast"`` ray casts depth with Warp against
-    loaded scene geometry selected by :attr:`mesh_prim_paths` at its current poses: depth only,
+    loaded scene geometry selected by :meth:`ray_targets` at its current poses: depth only,
     pinhole only, mounted on a link in the robot config's ``body_names``, no RTX render pass, and
     with ``sim.num_rerenders_on_reset`` above 0 only the reset or teleported envs are re-cast.
     Other backends ignore it and render the camera natively. Defaults to ``"rtx"``."""
 
-    mesh_prim_paths: list[str] | None = None
-    """For ``renderer="raycast"``: USD prim paths or expressions to ray cast against, with the same
-    meaning as :attr:`IsaacSimLidarConfig.mesh_prim_paths`. ``None`` discovers the ground, every
-    spawned scene object and the whole robot; :attr:`CameraSensorConfig.near` clips the mount body
-    around the camera, as for RTX. Each explicit path merges every mesh below it, colliders included, so
-    list visual subtrees rather than whole links. ``"/World/ground"`` is the terrain's ray-cast mesh
-    for every terrain type, and is hit even with ``hide_visual``. Ignored by other renderers."""
+    # Legacy Python constructor argument for an exact path selection.
+    mesh_prim_paths: InitVar[tyro.conf.Suppress[list[str] | None]] = None
 
     projection_type: IsaacSimCameraProjectionType = "pinhole"
     """Native USD/RTX camera projection. Defaults to ``"pinhole"``."""
@@ -261,6 +256,22 @@ class IsaacSimCameraConfig:
     within 0.1% of it and rejects the camera otherwise. The principal point is exact in every mode, and
     ``CameraIntrinsics.pinhole`` reports the rendered focal length for both. Applies to RTX pinholes only."""
 
+    targets: RaycastTargetsConfig | None = None
+    """Select geometry for the local ray-cast depth renderer.
+
+    Without a selection, the camera discovers the ground, spawned scene objects, and the whole robot.
+    The camera's :attr:`CameraSensorConfig.near` clips geometry close to the mount, as for RTX.
+    """
+
+    def __post_init__(self, mesh_prim_paths: list[str] | None) -> None:
+        _validate_mesh_prim_paths(mesh_prim_paths, "IsaacSimCameraConfig")
+        if mesh_prim_paths is not None:
+            paths = IsaacSimRaycastTargetsConfig(include_prim_paths=tuple(mesh_prim_paths))
+            object.__setattr__(self, "targets", RaycastTargetsConfig(isaacsim=paths))
+
+    def ray_targets(self) -> RaycastTargetsConfig:
+        return self.targets or RaycastTargetsConfig()
+
     @model_validator(mode="after")
     def validate_lens(self) -> IsaacSimCameraConfig:
         """Validate native lens values."""
@@ -278,7 +289,6 @@ class IsaacSimCameraConfig:
                 )
             if self.f_stop != 0.0:
                 raise ValueError("IsaacSimCameraConfig.renderer='raycast' has no depth of field; set f_stop=0.")
-        _validate_mesh_prim_paths(self.mesh_prim_paths, "IsaacSimCameraConfig")
         return self
 
 
@@ -381,8 +391,8 @@ class LidarBodyFilterConfig:
     ``robot_link`` or registered scene ``actor`` explicitly, or use ``"none"`` to include every
     query target. Backends resolve a selected link to the native rigid body that owns it after
     import or compilation; fixed or fused links therefore follow their owning body. An ``actor``
-    selects that registered actor's root body. The filter only affects ray queries and does not
-    remove visual or collision geometry.
+    selects the actor's root body on MuJoCo and its subtree on Isaac Sim. The filter only affects
+    ray queries and does not remove visual or collision geometry.
     """
 
     target_kind: Literal["mount", "robot", "robot_link", "actor", "none"] = "mount"
@@ -598,11 +608,7 @@ class CustomLidarRayPatternConfig(LidarRayPatternConfig):
 
 @dataclass(frozen=True, config=_FORBID_EXTRA)
 class IsaacSimLidarConfig:
-    """IsaacLab MultiMeshRayCaster options.
-
-    Explicit expressions identify USD prims or prim-path expressions. The ray caster can include
-    arbitrary supported geometry and tracks non-ground transforms as the scene changes.
-    """
+    """Legacy Python LiDAR options for Isaac Sim. New configurations use ``targets.isaacsim``."""
 
     mesh_prim_paths: list[str] | None = None
     """USD prim paths or expressions to ray cast against.
@@ -613,15 +619,156 @@ class IsaacSimLidarConfig:
     inherited-invisible geometry. USD material opacity is not interpreted, so transparent helper
     geometry must instead be hidden, assigned non-render purpose, or removed from the asset. A
     non-empty list is authoritative in Isaac Sim and bypasses discovery and ``body_filter``
-    unchanged. Other backends still apply the shared body filter normally. Each expression must
-    identify at most one target below each native rigid-body owner per environment, as required by
-    IsaacLab 2.3.2 transform tracking; list exact mesh paths when siblings share one owner.
+    unchanged. Other backends still apply the shared body filter normally.
     """
 
     @model_validator(mode="after")
     def validate_mesh_paths(self) -> IsaacSimLidarConfig:
         _validate_mesh_prim_paths(self.mesh_prim_paths, "IsaacSimLidarConfig")
         return self
+
+
+_RayTarget = TypeVar("_RayTarget", str, int)
+
+
+@dataclass(frozen=True, config=_FORBID_EXTRA)
+class MujocoRaycastTargetsConfig:
+    """Override geometry selection on MuJoCo."""
+
+    geom_groups: tuple[bool, ...] | None = None
+    """Six flags for groups 0 through 5. The mask replaces the shared geometry mode."""
+
+    exclude: tuple[str, ...] | None = None
+    """Replace the shared exclude list on MuJoCo when set."""
+
+    @model_validator(mode="after")
+    def validate_geom_groups(self) -> MujocoRaycastTargetsConfig:
+        if self.geom_groups is not None and len(self.geom_groups) != len(DEFAULT_MUJOCO_LIDAR_GEOM_GROUPS):
+            raise ValueError("MujocoRaycastTargetsConfig.geom_groups must contain exactly six group flags.")
+        return self
+
+
+@dataclass(frozen=True, config=_FORBID_EXTRA)
+class IsaacSimRaycastTargetsConfig:
+    """Include or exclude supported Isaac Sim geometry by USD prim path."""
+
+    include_prim_paths: tuple[str, ...] | None = None
+    """Add the geometry at these absolute paths or path expressions to the shared includes."""
+
+    exclude_prim_paths: tuple[str, ...] = ()
+    """Remove the geometry at these absolute paths or path expressions before casting."""
+
+    @model_validator(mode="after")
+    def validate_paths(self) -> IsaacSimRaycastTargetsConfig:
+        for path in (*(self.include_prim_paths or ()), *self.exclude_prim_paths):
+            if not path.startswith(("/", "{ENV_REGEX_NS}/")) or path.strip() != path:
+                raise ValueError(f"Invalid USD ray target {path!r}. Use an absolute prim path or expression.")
+        return self
+
+
+@dataclass(frozen=True, config=_FORBID_EXTRA)
+class RaycastTargetsConfig:
+    """Select scene geometry before finding the nearest ray hit.
+
+    Use ``actor:<name>`` for an actor and its descendants.
+    Use ``actor_root:<name>`` or ``robot_link:<name>`` for one rigid body.
+    Use ``robot`` for the whole robot, ``terrain`` for the legacy ground, or
+    ``mount`` for a sensor's attachment.
+
+    If you omit the include lists for the active backend, the query uses normal discovery.
+    If you supply either include list, the query uses the union of the listed matches.
+    An empty list contributes no geometry. Include ``"all"`` to add normal discovery.
+    The query removes every excluded match before it finds the nearest hit.
+
+    ``geometry`` controls discovery and named includes. An explicit MuJoCo group mask
+    replaces it on MuJoCo. Isaac Sim paths can select any supported geometry in a subtree,
+    including invisible colliders. Select one mesh with its exact path. Use ``.*`` in a
+    path component to match multiple prims. ``{ENV_REGEX_NS}`` matches the environment
+    namespace. Explicit includes must match supported geometry. Exclusions can match
+    nothing. Named exclusions also remove geometry that an explicit path includes.
+    If both modes select the same USD prim, the explicit path uses its authored shape.
+
+    For an exact Isaac Sim selection, set only the path include list.
+
+        RaycastTargetsConfig(
+            isaacsim=IsaacSimRaycastTargetsConfig(
+                include_prim_paths=("/World/ground", "{ENV_REGEX_NS}/Robot/pelvis/visuals/pelvis"),
+            ),
+        )
+    """
+
+    include: tuple[str, ...] | None = None
+    """Named includes. None allows discovery when the active backend has no include list.
+    An empty tuple adds no geometry.
+    """
+
+    exclude: tuple[str, ...] = ()
+    """Exclude these targets even when the include list also selects them."""
+
+    geometry: Literal["visual", "collision"] = "visual"
+    """Geometry for discovery and named includes. An explicit MuJoCo mask takes precedence."""
+
+    mujoco: MujocoRaycastTargetsConfig | None = None
+    """Geometry group mask for MuJoCo classic and Warp."""
+
+    isaacsim: IsaacSimRaycastTargetsConfig | None = None
+    """Additional include and exclude selectors for Isaac Sim."""
+
+    @model_validator(mode="after")
+    def validate_selectors(self) -> RaycastTargetsConfig:
+        mujoco_excludes = () if self.mujoco is None else self.mujoco.exclude or ()
+        for selector in (*(self.include or ()), *self.exclude, *mujoco_excludes):
+            if selector in ("all", "robot", "terrain", "mount"):
+                continue
+            kind, _, name = selector.partition(":")
+            if kind not in ("actor", "actor_root", "robot_link") or not name or name.strip() != name:
+                raise ValueError(
+                    f"Invalid ray target {selector!r}. "
+                    "Use actor:<name>, actor_root:<name>, robot_link:<name>, robot, terrain, mount, or all."
+                )
+            if kind in ("actor", "actor_root") and name == "robot":
+                raise ValueError("Select the robot with 'robot' or 'robot_link:<name>'.")
+        return self
+
+    def for_mujoco(self) -> RaycastTargetsConfig:
+        """Apply MuJoCo's exclude list before resolving selector names."""
+        if self.mujoco is None or self.mujoco.exclude is None:
+            return self
+        return replace(self, exclude=self.mujoco.exclude, mujoco=replace(self.mujoco, exclude=None))
+
+    def for_mount(self, mount: SensorMountConfig) -> RaycastTargetsConfig:
+        """Resolve mount selectors to the rigid body that carries the sensor."""
+        override = None if self.mujoco is None else self.mujoco.exclude
+        if "mount" not in (*(self.include or ()), *self.exclude, *(override or ())):
+            return self
+        kind = "actor_root" if mount.target_kind == "actor" else mount.target_kind
+        target = None if kind == "world" else f"{kind}:{mount.target}"
+
+        def expand(selectors: tuple[str, ...]) -> tuple[str, ...]:
+            if target is None:
+                return tuple(name for name in selectors if name != "mount")
+            return tuple(target if name == "mount" else name for name in selectors)
+
+        include = None if self.include is None else expand(self.include)
+        mujoco = self.mujoco
+        if mujoco is not None and override is not None:
+            mujoco = replace(mujoco, exclude=expand(override))
+        return replace(self, include=include, exclude=expand(self.exclude), mujoco=mujoco)
+
+    def select(
+        self, defaults: Callable[[], Iterable[_RayTarget]], resolve: Callable[[str], Iterable[_RayTarget]]
+    ) -> tuple[_RayTarget, ...]:
+        """Resolve named selectors to backend IDs and remove excluded geometry."""
+        if "mount" in (self.include or ()) or "mount" in self.exclude:
+            raise ValueError("The 'mount' ray target requires a mounted sensor.")
+
+        def resolve_selector(name: str) -> Iterable[_RayTarget]:
+            return defaults() if name == "all" else resolve(name)
+
+        names = ("all",) if self.include is None else self.include
+        included = {item for name in names for item in resolve_selector(name)}
+        excluded = {item for name in self.exclude for item in resolve_selector(name)}
+        return tuple(sorted(included - excluded))
 
 
 @dataclass(frozen=True, config=_FORBID_EXTRA)
@@ -781,9 +928,7 @@ class CameraSensorConfig:
 class LidarSensorConfig:
     """One mounted ray-cast LiDAR. The core fields mean the same thing on every backend.
 
-    ``mount``/``pattern``/``near``/``far``/``range_clipping_behavior``/``body_filter`` and
-    ``update_decimation`` are backend-agnostic. The optional ``isaacsim`` and ``mujoco``
-    sub-configs hold query options that only those engines interpret. Point outputs use the shared
+    Use ``targets`` to select geometry on either backend. Point outputs use the shared
     optical sensor frame: ``-Z`` forward and ``+Y`` up.
 
     Keyed by its sensor name in the ``--sensor`` dict, which is also the handle for
@@ -793,10 +938,8 @@ class LidarSensorConfig:
     mount: SensorMountConfig
     """Body or world frame the LiDAR follows, plus its fixed optical-frame offset."""
 
-    body_filter: LidarBodyFilterConfig = field(default_factory=LidarBodyFilterConfig)
-    """Robot geometry or one body omitted from scene queries on supporting backends. Defaults to
-    the body carrying the LiDAR; use ``target_kind="none"`` to include every target, or select one
-    robot link or scene actor."""
+    # These constructor arguments translate legacy Python configurations into targets.
+    body_filter: InitVar[tyro.conf.Suppress[LidarBodyFilterConfig | None]] = None
 
     pattern: LidarRayPatternConfig = field(default_factory=GridLidarRayPatternConfig)
     """Ray layout and time behavior for every measurement."""
@@ -817,11 +960,89 @@ class LidarSensorConfig:
     update_decimation: DecimationLike = 1
     """Capture every Nth control step, or use a frequency string such as ``"10Hz"``."""
 
-    isaacsim: IsaacSimLidarConfig | None = None
-    """Isaac Sim mesh-query options. ``None`` uses :class:`IsaacSimLidarConfig` defaults."""
+    isaacsim: InitVar[tyro.conf.Suppress[IsaacSimLidarConfig | None]] = None
+    mujoco: InitVar[tyro.conf.Suppress[MujocoLidarConfig | None]] = None
 
-    mujoco: MujocoLidarConfig | None = None
-    """MuJoCo classic and Warp geom-group selection. ``None`` includes visual groups 0 through 2."""
+    targets: RaycastTargetsConfig | None = None
+    """Select ray geometry. If omitted, the LiDAR excludes its mount by default."""
+
+    def __post_init__(
+        self,
+        body_filter: LidarBodyFilterConfig | None,
+        isaacsim: IsaacSimLidarConfig | None,
+        mujoco: MujocoLidarConfig | None,
+    ) -> None:
+        if body_filter is None and isaacsim is None and mujoco is None:
+            return
+
+        targets = self.ray_targets("isaacsim")
+        isaac_targets = targets.isaacsim
+        mujoco_targets = targets.mujoco or MujocoRaycastTargetsConfig()
+        exclude = targets.exclude
+        mujoco_exclude = exclude if mujoco_targets.exclude is None else mujoco_targets.exclude
+
+        if body_filter is not None:
+            body = body_filter
+            selector = f"{body.target_kind}:{body.target}" if body.target else body.target_kind
+            exclude = () if selector == "none" else (selector,)
+            mujoco_exclude = exclude
+            if body.target_kind == "actor":
+                mujoco_exclude = (f"actor_root:{body.target}",)
+            elif body.target_kind == "mount" and self.mount.target_kind == "actor":
+                exclude = (f"actor:{self.mount.target}",)
+
+        if isaacsim is not None:
+            paths = isaacsim.mesh_prim_paths
+            if paths is not None and targets.include is not None:
+                raise ValueError("Select explicit Isaac Sim LiDAR paths with targets or isaacsim.mesh_prim_paths.")
+            if (
+                paths is None
+                and body_filter is None
+                and isaac_targets is not None
+                and isaac_targets.include_prim_paths is not None
+                and targets.include is None
+                and not exclude
+            ):
+                # Explicit legacy paths bypass the body filter on Isaac Sim. Restore it for discovery.
+                exclude = tuple(
+                    f"actor:{self.mount.target}"
+                    if selector == "mount" and self.mount.target_kind == "actor"
+                    else selector.replace("actor_root:", "actor:", 1)
+                    if selector.startswith("actor_root:")
+                    else selector
+                    for selector in mujoco_exclude
+                )
+            isaac_targets = None if paths is None else IsaacSimRaycastTargetsConfig(include_prim_paths=tuple(paths))
+        if (
+            (isaacsim is not None or body_filter is not None)
+            and isaac_targets is not None
+            and isaac_targets.include_prim_paths is not None
+            and targets.include is None
+        ):
+            exclude = ()
+
+        groups = mujoco_targets.geom_groups
+        if mujoco is not None and targets.geometry == "visual":
+            groups = tuple(mujoco.geom_groups)
+        override = None if mujoco_exclude == exclude else mujoco_exclude
+        mujoco_override = (
+            None if groups is None and override is None else MujocoRaycastTargetsConfig(groups, exclude=override)
+        )
+        object.__setattr__(
+            self, "targets", replace(targets, exclude=exclude, isaacsim=isaac_targets, mujoco=mujoco_override)
+        )
+
+    def ray_targets(self, backend: Literal["mujoco", "isaacsim"]) -> RaycastTargetsConfig:
+        targets = self.targets
+        if targets is None:
+            targets = (
+                RaycastTargetsConfig(
+                    exclude=(f"actor:{self.mount.target}",), mujoco=MujocoRaycastTargetsConfig(exclude=("mount",))
+                )
+                if self.mount.target_kind == "actor"
+                else RaycastTargetsConfig(exclude=("mount",))
+            )
+        return targets.for_mujoco() if backend == "mujoco" else targets
 
     @model_validator(mode="after")
     def validate_lidar(self) -> LidarSensorConfig:

@@ -7,6 +7,7 @@ import re
 import sys
 import typing
 from pathlib import Path
+from pkgutil import resolve_name
 from typing import Any, TypedDict, cast
 
 import yaml
@@ -19,6 +20,12 @@ from tqdm import tqdm
 # CONFIG_NAME is "holosoma_config.yaml" - the primary configuration file for Holosoma
 # This file contains all settings for training and evaluation of models
 from holosoma.config_types.experiment import CONFIG_CLASS_KEY, ExperimentConfig
+from holosoma.config_types.plugin import PluginConfig, SceneHeightSensorConfig
+from holosoma.config_types.sensor import (
+    CustomLidarRayPatternConfig,
+    GridLidarRayPatternConfig,
+    LidarRayPatternConfig,
+)
 from holosoma.utils.config_migration import migrate_legacy_experiment_config
 from holosoma.utils.config_utils import CONFIG_NAME
 from holosoma.utils.file_cache import get_cached_file_path
@@ -181,7 +188,71 @@ def _experiment_config_from_saved(config_data: dict[str, Any]) -> ExperimentConf
         if "gravity" in extra and extra["gravity"] != gravity:
             raise ValueError("Saved config has conflicting sim.mujoco.gravity and sim.mujoco.extra.gravity")
         extra["gravity"] = gravity
+    plugins = data.get("plugin", {})
+    if plugins:
+        data["plugin"] = {name: _plugin_config_from_saved(name, value) for name, value in plugins.items()}
+        height_slots = {
+            fields["state_prefix"]: name
+            for name, fields in plugins.items()
+            if "state_prefix" in fields and isinstance(data["plugin"][name], SceneHeightSensorConfig)
+        }
+        if height_slots:
+            _migrate_scene_height_rewards(data, height_slots)
+    for name, sensor in data.get("sensor", {}).items():
+        if not isinstance(sensor, dict):
+            continue
+        if "data_types" in sensor and "targets" in sensor:
+            targets = sensor.pop("targets")
+            if targets is not None:
+                sensor.setdefault("isaacsim", {}).setdefault("targets", targets)
+        pattern = sensor.get("pattern")
+        if isinstance(pattern, dict):
+            sensor["pattern"] = _lidar_pattern_from_saved(name, pattern)
     return _trainer_algo_config(config_class(**data), data.get("algo", {}).get("config", {}))
+
+
+def _plugin_config_from_saved(name: str, values: dict[str, Any]) -> PluginConfig:
+    fields = dict(values)
+    class_path = fields.pop(CONFIG_CLASS_KEY, None)
+    if not isinstance(class_path, str):
+        raise ValueError(f"Saved plugin {name!r} has no config class. Load its original experiment configuration.")
+    config_class: object = get_class(class_path)
+    if not isinstance(config_class, type) or not issubclass(config_class, PluginConfig):
+        raise ValueError(f"Saved plugin {name!r} has invalid config class {class_path!r}.")
+    if issubclass(config_class, SceneHeightSensorConfig):
+        fields.pop("state_prefix", None)
+    return TypeAdapter(config_class).validate_python(fields)
+
+
+def _migrate_scene_height_rewards(data: dict[str, Any], height_slots: dict[str, str]) -> None:
+    terrain_off = data.get("terrain", {}).get("terrain_term", {}).get("mesh_type") == "none"
+    for func, output in (("base_height", "base"), ("feet_phase", "feet")):
+        for term in _terms_named(data.get("reward"), f"locomotion:{func}"):
+            params = term.setdefault("params", {})
+            key = params.pop("height_key", None)
+            if "height_plugin" in params:
+                continue
+            if key is None and (not terrain_off or "scene_height" not in height_slots):
+                continue
+            prefix, _, field = (key or f"scene_height/{output}").rpartition("/")
+            if field != output or prefix not in height_slots:
+                raise ValueError(f"Saved {func} height_key {key!r} does not match a scene height sensor.")
+            params["height_plugin"] = height_slots[prefix]
+
+
+def _lidar_pattern_from_saved(name: str, values: dict[str, Any]) -> LidarRayPatternConfig:
+    """Restore the pattern provider selected by a saved LiDAR."""
+    fields = dict(values)
+    class_path = fields.pop(CONFIG_CLASS_KEY, None)
+    if class_path is None:
+        config_class: object = CustomLidarRayPatternConfig if "ray_directions" in fields else GridLidarRayPatternConfig
+    elif isinstance(class_path, str):
+        config_class = resolve_name(class_path)
+    else:
+        raise ValueError(f"Saved LiDAR {name!r} has invalid pattern class {class_path!r}.")
+    if not isinstance(config_class, type) or not issubclass(config_class, LidarRayPatternConfig):
+        raise ValueError(f"Saved LiDAR {name!r} has invalid pattern class {class_path!r}.")
+    return TypeAdapter(config_class).validate_python(fields)
 
 
 def _trainer_algo_config(experiment: ExperimentConfig, saved_config: dict[str, Any]) -> ExperimentConfig:

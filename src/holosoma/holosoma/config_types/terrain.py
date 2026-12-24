@@ -18,7 +18,7 @@ class MeshType(str, Enum):
     NONE = "none"
     """No terrain mesh.
 
-    Used when terrain height measurement is not needed. Raises errors if height measurement is attempted.
+    Leave the legacy terrain manager without an active term. The configured scene supplies any ground.
     """
 
     PLANE = "plane"
@@ -223,3 +223,7 @@ class TerrainTermCfg:
 class TerrainManagerCfg:
     terrain_term: TerrainTermCfg
     """Configuration for the terrain term. Only one terrain term is supported."""
+
+    @property
+    def enabled(self) -> bool:
+        return self.terrain_term.mesh_type != MeshType.NONE
