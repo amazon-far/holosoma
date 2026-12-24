@@ -622,32 +622,33 @@ class FastSACAgent(BaseAlgo):
         large_data["critic_observations"] = normalize_critic_obs(large_data["critic_observations"])
         large_data["next"]["critic_observations"] = normalize_critic_obs(large_data["next"]["critic_observations"])
 
-        # Split into smaller batches
+        # Split into smaller batches. Sampled rows are grouped by env, and mirrored rows follow all the originals, so
+        # every num_updates-th row gives each update batch_size samples from every env, with their mirrored copies.
         prepared_batches = []
 
         for i in range(num_updates):
-            start_idx = i * samples_per_update
-            end_idx = (i + 1) * samples_per_update
+            rows = slice(i, None, num_updates)
 
             # Create a slice of the large batch
             batch_data = TensorDict(
                 {
-                    "observations": large_data["observations"][start_idx:end_idx],
-                    "actions": large_data["actions"][start_idx:end_idx],
+                    "observations": large_data["observations"][rows],
+                    "actions": large_data["actions"][rows],
                     "next": {
-                        "rewards": large_data["next"]["rewards"][start_idx:end_idx],
-                        "dones": large_data["next"]["dones"][start_idx:end_idx],
-                        "truncations": large_data["next"]["truncations"][start_idx:end_idx],
-                        "observations": large_data["next"]["observations"][start_idx:end_idx],
-                        "effective_n_steps": large_data["next"]["effective_n_steps"][start_idx:end_idx],
+                        "rewards": large_data["next"]["rewards"][rows],
+                        "dones": large_data["next"]["dones"][rows],
+                        "truncations": large_data["next"]["truncations"][rows],
+                        "observations": large_data["next"]["observations"][rows],
+                        "effective_n_steps": large_data["next"]["effective_n_steps"][rows],
                     },
-                    "critic_observations": large_data["critic_observations"][start_idx:end_idx],
+                    "critic_observations": large_data["critic_observations"][rows],
                 },
                 batch_size=samples_per_update,
             )
-            batch_data["next"]["critic_observations"] = large_data["next"]["critic_observations"][start_idx:end_idx]
+            batch_data["next"]["critic_observations"] = large_data["next"]["critic_observations"][rows]
 
-            prepared_batches.append(batch_data)
+            # CUDA graphs allocate inputs by stride, so copy the rows out of the large batch.
+            prepared_batches.append(batch_data.contiguous())
 
         return prepared_batches
 
