@@ -25,6 +25,9 @@ from holosoma.utils.path import resolve_asset_path
 CAMERA_MOUNT_SITE_PREFIX = "holosoma_camera_mount_"
 LIDAR_MOUNT_SITE_PREFIX = "holosoma_lidar_mount_"
 LIDAR_FILTER_SITE_PREFIX = "holosoma_lidar_filter_"
+# Solid depth below the lowest heightfield sample (MuJoCo hfield size[3]). A near-zero base leaves the
+# lowest cells as paper-thin prisms that a penetrating contact can push a body through.
+HFIELD_BASE_DEPTH = 1.0
 
 
 @dataclass
@@ -303,7 +306,7 @@ class MujocoSceneManager:
         min_height_final = height_data_scaled.min()
 
         # Calculate size parameters for MuJoCo hfield
-        # size = [x_half, y_half, HEIGHT_RANGE, z_baseline]
+        # size = [x_half, y_half, height_range, base_depth]
         # Note: nrow/ncol are swapped for correct orientation
         height_range = max_height - min_height_final
 
@@ -311,13 +314,13 @@ class MujocoSceneManager:
         hfield_spec = self.world_spec.add_hfield(name="terrain")
         hfield_spec.nrow = height_data.shape[1]  # swap: cols become rows
         hfield_spec.ncol = height_data.shape[0]  # swap: rows become cols
-        hfield_spec.size = [0.5 * total_length, 0.5 * total_width, height_range, min_height_final]
+        hfield_spec.size = [0.5 * total_length, 0.5 * total_width, height_range, HFIELD_BASE_DEPTH]
         # MuJoCo expects raw elevation data in column-major (Fortran) order
         hfield_spec.userdata = height_data_scaled.flatten(order="F").tolist()
 
         logger.info(
             f"Created heightfield: {hfield_spec.nrow}x{hfield_spec.ncol},"
-            f" size=[{0.5 * total_length:.2f}, {0.5 * total_width:.2f}, {height_range:.3f}, {min_height_final:.3f}]"
+            f" size=[{0.5 * total_length:.2f}, {0.5 * total_width:.2f}, {height_range:.3f}, {HFIELD_BASE_DEPTH:.3f}]"
         )
 
         # Create heightfield geom, positioned to match terrain coordinate system
