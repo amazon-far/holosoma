@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from scipy import ndimage
 
+from holosoma_inference import depth
 from holosoma_inference.depth import (
     BICUBIC_ANTIALIAS,
     FAR_M,
@@ -162,6 +163,22 @@ def test_the_antialiased_resize_matches_torch(case):
     """Golden from torch.nn.functional.interpolate(bicubic, antialias=True), which training used."""
     ours = resize_bicubic_antialias(GOLDEN[f"in_{case}"], (HEIGHT, WIDTH))
     np.testing.assert_allclose(ours, GOLDEN[f"out_{case}"], rtol=0, atol=5e-5)
+
+
+def test_the_resize_weights_are_built_once_per_frame_size(monkeypatch):
+    """A depth topic keeps one frame size, so only its first frame pays for the weights."""
+    kernel_calls = []
+    cubic = depth._cubic
+    monkeypatch.setattr(depth, "_cubic", lambda x: kernel_calls.append(1) or cubic(x))
+    frame = np.random.default_rng(0).uniform(NEAR_M, FAR_M, (61, 109)).astype(np.float32)  # a size no other test has
+
+    first = resize_bicubic_antialias(frame, (HEIGHT, WIDTH))
+    built = len(kernel_calls)
+    second = resize_bicubic_antialias(frame, (HEIGHT, WIDTH))
+
+    assert built == HEIGHT + WIDTH  # one kernel evaluation per output row and column
+    assert len(kernel_calls) == built
+    np.testing.assert_array_equal(second, first)
 
 
 def test_the_spline_zoom_is_not_the_trained_resize():

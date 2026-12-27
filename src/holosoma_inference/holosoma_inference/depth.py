@@ -13,6 +13,7 @@ latency by delaying what it publishes.
 
 from __future__ import annotations
 
+import functools
 import time
 from dataclasses import dataclass
 
@@ -82,9 +83,12 @@ def _cubic(x: np.ndarray, a: float = -0.5) -> np.ndarray:
     return np.where(x < 1, near, np.where(x < 2, far, 0.0))
 
 
+@functools.lru_cache(maxsize=8)
 def _antialias_weights(n_in: int, n_out: int) -> np.ndarray:
     # One row per output pixel. When shrinking, the kernel widens by the scale so every input
     # pixel contributes (the antialiasing); the window is cut at the edges and renormalised.
+    # Cached and read-only: a depth topic keeps one frame size, and building the weights takes
+    # longer than the rest of the preprocessing.
     scale = n_in / n_out
     stretch = max(scale, 1.0)
     support = 2.0 * stretch
@@ -94,6 +98,7 @@ def _antialias_weights(n_in: int, n_out: int) -> np.ndarray:
         lo, hi = max(int(center - support + 0.5), 0), min(int(center + support + 0.5), n_in)
         w = _cubic((np.arange(lo, hi) - center + 0.5) / stretch)
         weights[i, lo:hi] = w / w.sum()
+    weights.setflags(write=False)
     return weights
 
 
