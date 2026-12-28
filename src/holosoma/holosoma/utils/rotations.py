@@ -131,7 +131,8 @@ def quat_angle_axis(x: Tensor, w_last: bool) -> tuple[Tensor, Tensor]:
         axis = x[..., 1:]
     s = 2 * (w**2) - 1
     angle = s.clamp(-1, 1).arccos()  # just to be safe
-    axis /= axis.norm(p=2, dim=-1, keepdim=True).clamp(min=1e-9)
+    # Not in place: ``axis`` is a view of the caller's quaternion.
+    axis = axis / axis.norm(p=2, dim=-1, keepdim=True).clamp(min=1e-9)
     return angle, axis
 
 
@@ -149,13 +150,7 @@ def vec_to_heading(h_vec: Tensor) -> Tensor:
 
 
 def heading_to_quat(h_theta: Tensor, w_last: bool) -> Tensor:
-    axis = torch.zeros(
-        h_theta.shape
-        + [
-            3,
-        ],
-        device=h_theta.device,
-    )
+    axis = torch.zeros((*h_theta.shape, 3), device=h_theta.device)
     axis[..., 2] = 1
     return quat_from_angle_axis(h_theta, axis, w_last=w_last)
 
@@ -279,9 +274,9 @@ def calc_heading(q):
 def quat_to_exp_map(q):
     # type: (Tensor) -> Tensor
     # compute exponential map from quaternion
-    # q must be normalized
-    angle, axis = quat_to_angle_axis(q)
-    return angle_axis_to_exp_map(angle, axis)
+    # q must be normalized, in (x, y, z, w)
+    # quat_to_angle_axis already returns the rotation vector (axis scaled by the angle)
+    return quat_to_angle_axis(q)[1]
 
 
 def calc_heading_quat(q, w_last):
@@ -617,13 +612,17 @@ def quat_error_magnitude(q1: torch.Tensor, q2: torch.Tensor, w_last: bool = True
     """Computes the rotation difference between two quaternions.
 
     Args:
-        q1: The first quaternion in (x, y, z, w). Shape is (..., 4).
-        q2: The second quaternion in (x, y, z, w). Shape is (..., 4).
+        q1: The first quaternion. Shape is (..., 4).
+        q2: The second quaternion. Shape is (..., 4).
+        w_last: Whether the quaternions are in (x, y, z, w) or (w, x, y, z) format.
 
     Returns:
         Angular error between input quaternions in radians.
     """
     quat_diff = quat_mul(q1, quat_conjugate(q2, w_last=w_last), w_last=w_last)
+    if not w_last:
+        # quat_to_angle_axis reads (x, y, z, w)
+        quat_diff = torch.cat([quat_diff[..., 1:], quat_diff[..., :1]], dim=-1)
     return quat_to_angle_axis(quat_diff)[0]
 
 
