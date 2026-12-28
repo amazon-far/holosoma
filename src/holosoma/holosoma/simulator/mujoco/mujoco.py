@@ -110,7 +110,8 @@ class MuJoCo(BaseSimulator):
         # MuJoCo-specific attributes
         self.root_model: mujoco.MjModel | None = None
         self.root_data: mujoco.MjData | None = None
-        # The compiled model as configured, before randomization; the ClassicBackend steps root_model itself.
+        # The compiled model as configured, before randomization. A copy on the ClassicBackend, which steps and
+        # randomizes root_model in place; root_model itself on the WarpBackend, which randomizes its GPU model.
         self.compiled_model: mujoco.MjModel | None = None
 
         # Physics backend (WarpBackend or ClassicBackend); assigned in load_assets.
@@ -302,7 +303,8 @@ class MuJoCo(BaseSimulator):
         self._set_robot_initial_state()
         self._set_object_initial_states()
 
-        self.compiled_model = copy.copy(self.root_model)
+        warp = self.simulator_config.mujoco_backend == MujocoBackend.WARP
+        self.compiled_model = self.root_model if warp else copy.copy(self.root_model)
 
         # Backend selection based on configuration
         if self.simulator_config.mujoco_backend == MujocoBackend.WARP:
