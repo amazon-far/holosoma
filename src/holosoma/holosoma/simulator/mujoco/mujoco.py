@@ -6,7 +6,6 @@ implementations for terrain rendering, contact detection, and physics simulation
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Sequence
 from functools import cached_property
 from typing import Any, cast
@@ -110,9 +109,6 @@ class MuJoCo(BaseSimulator):
         # MuJoCo-specific attributes
         self.root_model: mujoco.MjModel | None = None
         self.root_data: mujoco.MjData | None = None
-        # The compiled model as configured, before randomization. A copy on the ClassicBackend, which steps and
-        # randomizes root_model in place; root_model itself on the WarpBackend, which randomizes its GPU model.
-        self.compiled_model: mujoco.MjModel | None = None
 
         # Physics backend (WarpBackend or ClassicBackend); assigned in load_assets.
         self.backend: IMujocoBackend
@@ -302,9 +298,6 @@ class MuJoCo(BaseSimulator):
         # Avoid solving contacts at asset-default poses during startup.
         self._set_robot_initial_state()
         self._set_object_initial_states()
-
-        warp = self.simulator_config.mujoco_backend == MujocoBackend.WARP
-        self.compiled_model = self.root_model if warp else copy.copy(self.root_model)
 
         # Backend selection based on configuration
         if self.simulator_config.mujoco_backend == MujocoBackend.WARP:

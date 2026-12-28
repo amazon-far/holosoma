@@ -75,7 +75,7 @@ def _randomize_joint_property(
         entity_ids = torch.tensor(model_ids, device=simulator.sim_device, dtype=torch.long)
         if operation == "scale_default":
             view = _field_view(simulator, field)
-            configured = torch.as_tensor(getattr(simulator.compiled_model, field)[model_ids])
+            configured = torch.as_tensor(getattr(simulator.backend.configured_model, field)[model_ids])
             view[idx.to(view.device)[:, None], entity_ids.to(view.device)] = configured.to(view.device, view.dtype)
         randomize_field(
             simulator,
