@@ -6,8 +6,9 @@ through ``randomize_field``; Isaac Sim writes the articulation's joint property.
 convention, as :attr:`RobotConfig.dof_joint_friction` does: friction loss on MuJoCo, a dimensionless coefficient on
 Isaac Sim.
 
-``operation="abs"`` writes the drawn value; ``operation="scale"`` writes the drawn factor times the joint's configured
-value, never the current one, so a scale term can also run as a reset term.
+``operation="abs"`` writes the drawn value. ``operation="scale_default"`` writes the drawn factor times the joint's
+configured value, unlike ``"scale"`` elsewhere in randomization, which multiplies the current value. It does not
+compound, so it can also run as a reset term.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from holosoma.utils.name_tags import expand_name_spec
 from holosoma.utils.sampler import DistributionLike, TermSampler
 from holosoma.utils.simulator_config import SimulatorType
 
+Operation = Literal["abs", "scale_default"]
+
 # Isaac Sim writer, Isaac Sim configured-value attribute and whether MuJoCo indexes the field by joint (else by DOF
 # address), per MuJoCo field.
 _PROPERTIES = {
@@ -32,7 +35,6 @@ _PROPERTIES = {
     "dof_armature": ("write_joint_armature_to_sim", "default_joint_armature", False),
     "jnt_stiffness": ("write_joint_stiffness_to_sim", "default_joint_stiffness", True),
 }
-Operation = Literal["abs", "scale"]
 # Isaac Sim holds a robot's damping in its actuator model, not the joint, and robots take no springs.
 _OBJECT_ONLY = {"dof_damping", "jnt_stiffness"}
 
@@ -51,8 +53,8 @@ def _randomize_joint_property(
     """Draw ``field`` for ``target``'s ``joints`` (all by default) in environments ``env_ids`` and write it."""
     if target == "robot" and field in _OBJECT_ONLY:
         raise ValueError(f"Randomizing {field} targets articulated objects, not the robot.")
-    if operation not in ("abs", "scale"):
-        raise ValueError(f"Unknown joint randomization operation {operation!r}; expected 'abs' or 'scale'.")
+    if operation not in ("abs", "scale_default"):
+        raise ValueError(f"Unknown joint randomization operation {operation!r}; expected 'abs' or 'scale_default'.")
     idx = _ensure_env_ids_tensor(env, env_ids)
     if idx.numel() == 0:
         return
@@ -69,10 +71,11 @@ def _randomize_joint_property(
 
         joint_ids, dof_addrs = simulator.joint_model_ids(target)
         ids = joint_ids if by_joint else dof_addrs
-        entity_ids = torch.tensor([ids[c] for c in columns], device=simulator.sim_device, dtype=torch.long)
-        if operation == "scale":
+        model_ids = [ids[c] for c in columns]
+        entity_ids = torch.tensor(model_ids, device=simulator.sim_device, dtype=torch.long)
+        if operation == "scale_default":
             view = _field_view(simulator, field)
-            configured = torch.as_tensor(simulator.compiled_joint_properties[field][entity_ids.cpu().numpy()])
+            configured = torch.as_tensor(getattr(simulator.compiled_model, field)[model_ids])
             view[idx.to(view.device)[:, None], entity_ids.to(view.device)] = configured.to(view.device, view.dtype)
         randomize_field(
             simulator,
@@ -81,7 +84,7 @@ def _randomize_joint_property(
             sampler=sampler,
             env_ids=idx,
             entity_ids=entity_ids,
-            operation=operation,
+            operation="abs" if operation == "abs" else "scale",
         )
         return
     if sim_type == SimulatorType.ISAACSIM:
@@ -90,12 +93,9 @@ def _randomize_joint_property(
             value_range, env_ids=idx, coords=(torch.tensor(columns)[None, :],), device=simulator.sim_device
         )
         target_ids = [joint_ids[c] for c in columns]
-        if operation == "scale":
-            configured = getattr(articulation.data, default_attr)
-            values = (
-                values
-                * configured[idx.to(configured.device)[:, None], torch.tensor(target_ids, device=configured.device)]
-            )
+        if operation == "scale_default":
+            configured = getattr(articulation.data, default_attr)[:, target_ids]
+            values = values * configured[idx]
         getattr(articulation, writer)(values, joint_ids=target_ids, env_ids=idx)
         return
     raise RandomizerNotSupportedError(f"Joint {field} randomization does not support {type(simulator).__name__}.")

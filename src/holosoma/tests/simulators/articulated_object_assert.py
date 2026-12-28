@@ -68,6 +68,7 @@ LID_TORQUE = 0.1  # N m, opening
 LID_VELOCITY_LIMIT = 30.0  # rad/s, well above the lid's speeds in these checks
 RANDOM_DAMPING = 0.1  # N s/m, the drawer damping the joint DR term draws
 DAMPING_SCALE = 3.0  # the factor the scaled joint DR term draws
+DRAWER_SPEED_TOL = 0.004  # m/s
 
 # Lid: 0.1 kg, centre of mass 0.15 m from the hinge along the lid and 0.005 m above it.
 _LID_MASS, _LID_COM, _LID_LIFT, _GRAVITY = 0.1, 0.15, 0.005, 9.81
@@ -137,6 +138,14 @@ def _drawer_decay(sim: Any, damping: float) -> tuple[Any, float]:
     step(sim, steps_for_seconds(sim, DRAWER_SECONDS))
     expected = DRAWER_SPEED * math.exp(-damping / _DRAWER_MASS * DRAWER_SECONDS)
     return sim.object_dof_vel("chest")[:, 1], expected
+
+
+def _check_drawer_decay(sim: Any, damping: float, label: str, failures: list[str]) -> None:
+    """Record a failure unless the chest drawer slows as ``damping`` (N s/m) predicts."""
+    drawer_vel, expected = _drawer_decay(sim, damping)
+    print(f"  {label} chest drawer {drawer_vel.tolist()} m/s (expected {expected:.4f})")
+    if not bool(((drawer_vel - expected).abs() < DRAWER_SPEED_TOL).all()):
+        failures.append(f"{label}: drawer slowed to {drawer_vel.tolist()} m/s; {damping} N s/m predicts {expected:.4f}")
 
 
 def _env_shell(sim: Any, num_envs: int) -> Any:
@@ -270,10 +279,7 @@ def main() -> int:
     env = _env_shell(sim, num_envs)
 
     # 6. ASSET DAMPING: the chest's drawer has no configured damping, so it keeps the asset's.
-    drawer_vel, expected_vel = _drawer_decay(sim, DRAWER_DAMPING)
-    print(f"  ASSET DAMPING chest drawer {drawer_vel.tolist()} m/s (expected {expected_vel:.4f})")
-    if not bool(((drawer_vel - expected_vel).abs() < 0.004).all()):
-        failures.append(f"chest drawer slowed to {drawer_vel.tolist()} m/s, asset damping predicts {expected_vel:.4f}")
+    _check_drawer_decay(sim, DRAWER_DAMPING, "ASSET DAMPING", failures)
 
     # 7. JOINT DR: randomizing the drawer's damping to a fixed value changes its decay to match.
     randomize_joint_damping_startup(
@@ -284,12 +290,7 @@ def main() -> int:
         target="chest",
         joints=["#drawer"],
     )
-    drawer_vel, expected_vel = _drawer_decay(sim, RANDOM_DAMPING)
-    print(f"  JOINT DR chest drawer {drawer_vel.tolist()} m/s (expected {expected_vel:.4f})")
-    if not bool(((drawer_vel - expected_vel).abs() < 0.004).all()):
-        failures.append(
-            f"randomized drawer slowed to {drawer_vel.tolist()} m/s; {RANDOM_DAMPING} N s/m predicts {expected_vel:.4f}"
-        )
+    _check_drawer_decay(sim, RANDOM_DAMPING, "JOINT DR", failures)
     for _ in range(2):
         randomize_joint_damping_startup(
             env,
@@ -298,15 +299,9 @@ def main() -> int:
             damping_range=[DAMPING_SCALE, DAMPING_SCALE],
             target="chest",
             joints=["#drawer"],
-            operation="scale",
+            operation="scale_default",
         )
-    drawer_vel, expected_vel = _drawer_decay(sim, DAMPING_SCALE * DRAWER_DAMPING)
-    print(f"  JOINT DR scaled chest drawer {drawer_vel.tolist()} m/s (expected {expected_vel:.4f})")
-    if not bool(((drawer_vel - expected_vel).abs() < 0.004).all()):
-        failures.append(
-            f"scaled drawer slowed to {drawer_vel.tolist()} m/s; {DAMPING_SCALE} x the asset's {DRAWER_DAMPING} N s/m "
-            f"predicts {expected_vel:.4f}"
-        )
+    _check_drawer_decay(sim, DAMPING_SCALE * DRAWER_DAMPING, "JOINT DR scaled", failures)
 
     # 8. SENSE: a ray cast follows the lid link.
     for angle, expected_range in ((1.5, HINGE_RAY_RANGE), (0.0, math.inf)):
