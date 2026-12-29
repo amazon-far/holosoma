@@ -7,6 +7,7 @@ environment simulation code.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -87,6 +88,8 @@ class ClassicBackend(IMujocoBackend):
             If num_envs > 1 (only single environment supported)
         """
         super().__init__(model, data, config, device)
+        # Randomization writes the stepped model in place, so keep the configured values apart.
+        self.configured_model = copy.copy(model)
 
         if self.num_envs > 1:
             raise ValueError(
