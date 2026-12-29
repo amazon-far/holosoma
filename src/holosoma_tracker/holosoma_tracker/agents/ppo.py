@@ -146,8 +146,7 @@ class TrackerPPO(PPO):
         super().setup()
         # Models are built (and synchronized) from the same stream on every rank; environment randomness continues
         # from each rank's own seed, the environment's: training.seed plus the rank.
-        rank = int(getattr(self, "gpu_global_rank", 0)) if self.is_multi_gpu else 0
-        torch.manual_seed(int(self.env.training_config.seed) + rank)
+        torch.manual_seed(int(self.env.training_config.seed) + self.gpu_global_rank)
 
     def _setup_models_and_optimizer(self) -> None:
         actor_obs_dim = self._get_obs_dim(self.actor_obs_keys)

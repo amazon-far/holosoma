@@ -119,8 +119,11 @@ def test_freeze_frames_hold_the_reference_and_restore_on_redraw() -> None:
         freeze = start + int((clip == clip[-1]).nonzero()[0])
         assert torch.all(clip[freeze - start :] == original[freeze, 0, 0])
         assert command.motion._body_lin_vel_w[end - 1].abs().max() < 1e-3
+    frozen = command.motion._body_pos_w.clone()
+    assert not torch.equal(frozen, original)
     command.motion_cfg = _motion_config()
     command._redraw_frozen_frames()  # probability 0: nothing changes
+    assert torch.equal(command.motion._body_pos_w, frozen)
     command.motion_cfg = _motion_config(freeze_frame_prob=1e-9, recompute_velocities=True)
     command._redraw_frozen_frames()
     torch.testing.assert_close(command.motion._body_pos_w, original)

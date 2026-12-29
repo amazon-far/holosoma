@@ -34,20 +34,30 @@ KIT_DIR = Path(__file__).resolve().parent
 BASELINES_PATH = KIT_DIR / "baselines.json"
 
 
-def released_sha256(names: Sequence[str]) -> dict[str, str]:
-    """``{name: sha256}`` of the released ``<name>.onnx`` files, from the package's ``SHA256SUMS``."""
-    words = (KIT_DIR.parents[1] / "SHA256SUMS").read_text(encoding="utf-8").split()
-    sums = dict(zip(words[1::2], words[::2], strict=True))
-    return {name: sums[f"{name}.onnx"] for name in names}
+# Its own copy of holosoma_tracker.fetch_checkpoints.read_sums: this script runs outside the package.
+def read_sums(path: Path) -> dict[str, str]:
+    """``{file name: sha256}`` of a ``sha256sum``-style file."""
+    sums: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        digest, name = line.split(maxsplit=1)
+        sums[name.strip().lstrip("*")] = digest
+    return sums
 
 
-RELEASED = released_sha256(("holosoma_local", "holosoma_local_fastsac", "holosoma_global_mocap"))
+_SUMS = read_sums(KIT_DIR.parents[1] / "SHA256SUMS")
+RELEASED = {
+    name: _SUMS[f"{name}.onnx"] for name in ("holosoma_local", "holosoma_local_fastsac", "holosoma_global_mocap")
+}
 # Released files that run with the policy yaml of another bundle (the same tracker contract).
 SHARED_POLICY = {
     "holosoma_local_fastsac": "holosoma_local",
 }
 # sha256 of the tracker contract (``contract_sha256``) of the bundle whose policy yaml a file is staged with.
 CONTRACT_SHA256 = {"holosoma_local": "c06f4ffe5f63e181bffe0c25b331f5c2079f3f72a268ae888d593666c9a881d9"}
+# Copies of holosoma_tracker.contract._CONTRACT_PREFIX and ROBOT_KEYS (this script runs outside the package); they
+# are inputs of CONTRACT_SHA256, so a change to either needs a new pin.
 CONTRACT_PREFIX = "holosoma_tracker_"
 CONTRACT_KEYS = ("dof_names", "kp", "kd", "action_scale", "default_joint_pos", "observation_names")
 

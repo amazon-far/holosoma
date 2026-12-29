@@ -33,12 +33,8 @@ from holosoma.managers.command.terms.wbt import get_motion_command
 from holosoma.managers.observation.base import ObservationTermBase
 from holosoma.managers.observation.terms.wbt import base_lin_vel
 from holosoma.utils.rotations import quat_rotate_inverse
-from holosoma_tracker.terms.global_observation import (
-    SparseKeypointTargets,
-    future_root_orientation,
-    future_root_position_delta,
-)
-from holosoma_tracker.terms.observation import FUTURE_FRAMES
+from holosoma_tracker.terms.global_observation import SparseKeypointTargets, future_root_position_delta
+from holosoma_tracker.terms.observation import FUTURE_FRAMES, future_ref_orientation
 from holosoma_tracker.terms.odometry import ODOMETRY_CORRUPTION_TERM, OdometryCorruption, get_odometry_corruption
 
 
@@ -125,13 +121,13 @@ class OdometryBaseLinVel(_OdometryTerm):
 
 
 class OdometryRootOrientation(_OdometryTerm):
-    """``future_root_orientation``; only the cross-fade's bias channel corrupts it."""
+    """``future_ref_orientation``; only the cross-fade's bias channel corrupts it."""
 
     def read(self, env: Any, env_ids: torch.Tensor | None = None, **kwargs: Any) -> torch.Tensor:
         corruption = self._corruption(env)
         assert corruption.bias is not None
         frame_offsets = tuple(kwargs.get("frame_offsets", FUTURE_FRAMES))
-        clean = future_root_orientation(env, frame_offsets)
+        clean = future_ref_orientation(env, frame_offsets)
         num_envs = clean.shape[0]
         c = corruption.fade_weight()
         if c < 1.0:

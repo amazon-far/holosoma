@@ -8,7 +8,7 @@ the edited poses, per clip:
 - body angular velocities: the rotation between consecutive frames as stored (zero on the last frame), then the same
   Gaussian filter.
 
-The filter has sigma 2 frames and radius 8 with edge values repeated (``scipy.ndimage.gaussian_filter1d`` defaults).
+The filter has sigma 2 frames and radius 8 with edge values repeated.
 """
 
 from __future__ import annotations
@@ -168,14 +168,14 @@ def freeze_range(motion: ClipFrames, start: int, end: int) -> None:
 def freeze_frame_draws(lengths: list[int], probability: float, *, loader_workers: int = 1) -> list[int | None]:
     """Per clip: the frame its freeze starts at, or None (a Bernoulli draw, then a uniform frame when it hits).
 
-    With ``loader_workers`` workers (and more than 8 of them and more than 128 clips) the clips are split into that many
-    consecutive chunks; the first continues the global stream and every other chunk starts again from the stream's
-    state at the call, as forked workers do, which inherit the parent's NumPy state.
+    Above 8 ``loader_workers`` and 128 clips, where the released checkpoints' loader forked its workers, the clips are
+    split into ``loader_workers`` consecutive chunks; the first continues the global stream and every other chunk
+    starts again from the stream's state at the call, as forked workers do, which inherit the parent's NumPy state.
     """
     if probability <= 0.0 or not lengths:
         return [None] * len(lengths)
     jobs = min(int(loader_workers), len(lengths))
-    if jobs <= 8 or len(lengths) <= 128:  # the released checkpoints' loader forked workers only above these sizes
+    if jobs <= 8 or len(lengths) <= 128:
         jobs = 1
     chunk_size = -(-len(lengths) // jobs)
     inherited_state = np.random.get_state()

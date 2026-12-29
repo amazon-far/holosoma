@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from _helpers import command_env
 
 from holosoma.managers.command.terms.wbt import MotionCommand
 from holosoma_tracker.command.base import TrackerMotionCommandBase
@@ -156,11 +157,11 @@ def test_a_clip_end_holds_only_with_hold_clip_ends() -> None:
 
 def _ends_env(
     time_steps: list[int], motion_ids: list[int], motion: SimpleNamespace, *, hold_clip_ends: bool = True
-) -> SimpleNamespace:
+) -> Any:
     command = _bare_command()
     command.time_steps, command.motion_ids, command.motion = torch.tensor(time_steps), torch.tensor(motion_ids), motion
     command.motion_cfg = SimpleNamespace(hold_clip_ends=hold_clip_ends)
-    return SimpleNamespace(command_manager=SimpleNamespace(get_term=lambda _name: command))
+    return command_env(command)
 
 
 def test_motion_ends_per_clip_times_out_at_each_clip_end_and_each_source_clip_end() -> None:

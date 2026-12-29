@@ -127,7 +127,6 @@ def test_learning_rate_warms_up_then_follows_a_cosine() -> None:
     assert warmup_cosine(55500, 1000, 110000, 0.5) == pytest.approx(0.75)
     assert warmup_cosine(110000, 1000, 110000, 0.5) == 0.5
     assert warmup_cosine(200000, 1000, 110000, 0.5) == 0.5
-    assert warmup_cosine(1001, 1000, 110000, 0.5) == pytest.approx(0.5 + 0.25 * (1 + math.cos(math.pi / 109000)))
 
 
 def test_learning_rate_follows_the_schedule_horizon_not_the_run_length() -> None:

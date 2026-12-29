@@ -123,7 +123,6 @@ class RollingMotionPool:
         corpus: MotionCorpus,
         *,
         interval: int,
-        prefetch: bool = True,
     ) -> None:
         self.command = command
         self.sampler = sampler
@@ -132,7 +131,7 @@ class RollingMotionPool:
         self.interval = int(interval)
         self._body_names, self._dof_names = command._robot_names
         self._recipient = command._recipients
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rolling-pool") if prefetch else None
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rolling-pool")
         self._pending: _Batch | None = None
         self.reset_after_full_reload()
 
@@ -164,10 +163,9 @@ class RollingMotionPool:
         if int(batch.global_ids.numel()) != quota:
             raise RuntimeError(f"the rolling batch has {int(batch.global_ids.numel())} clips, the quota is {quota}")
         self._install(batch, completed_iteration)
-        if self._executor is not None:
-            following = completed_iteration + 1
-            self._pending = self._draw(following, retirement_quota(following, self.pool_size, self.interval))
-            self._start_load(self._pending)
+        following = completed_iteration + 1
+        self._pending = self._draw(following, retirement_quota(following, self.pool_size, self.interval))
+        self._start_load(self._pending)
 
     # ------------------------------------------------------------------ draw and load
 
@@ -199,24 +197,14 @@ class RollingMotionPool:
         """The batch's clips and donors in CPU memory, in order and with repeats; velocities are recomputed after
         augmentation."""
         names, dofs = self._body_names, self._dof_names
-        clips = TrackerMultiMotionLoader.from_files(
-            [self.corpus.path(i) for i in batch.global_ids.tolist()], names, dofs, device="cpu"
-        )
-        donors = None
-        if batch.donor_ids:
-            paths = [self.corpus.path(i) for i in batch.donor_ids]
-            donors = TrackerMultiMotionLoader.from_files(paths, names, dofs, device="cpu")
+        clips = self.corpus.load(batch.global_ids.tolist(), names, dofs, device="cpu")
+        donors = self.corpus.load(batch.donor_ids, names, dofs, device="cpu") if batch.donor_ids else None
         return clips, donors
 
     def _start_load(self, batch: _Batch) -> None:
         if batch.global_ids.numel() == 0:
             return
-        if self._executor is None:
-            completed: Future[tuple[TrackerMultiMotionLoader, TrackerMultiMotionLoader | None]] = Future()
-            completed.set_result(self._load(batch))
-            batch.future = completed
-        else:
-            batch.future = self._executor.submit(self._load, batch)
+        batch.future = self._executor.submit(self._load, batch)
 
     # ------------------------------------------------------------------ install
 

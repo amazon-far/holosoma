@@ -115,6 +115,8 @@ holosoma_local_terrain = replace(
         height_scanner=False,  # no term reads it
         func="holosoma_tracker.terms.terrain:RoughTerrainLocomotion",
         mesh_type=MeshType.TRIMESH,
+        friction_combine_mode="multiply",
+        restitution_combine_mode="multiply",
         horizontal_scale=0.1,
         vertical_scale=0.005,
         border_size=20,
@@ -267,7 +269,6 @@ holosoma_local_base_reward = RewardManagerCfg(
             body_names=WRIST_BODIES,
             threshold=1.5,
             max_excess=20.0,
-            reduction="mean",
         ),
         "feet_acc": _reward("feet_acc", f"{_REWARD_TRACKER}:penalty_joint_acc_ankles", max_abs_acceleration=10000.0),
     },
@@ -307,10 +308,7 @@ holosoma_local_randomization = RandomizationManagerCfg(
         "setup_dof_pos_bias": RandomizationTermCfg(
             func=f"{_DR_CORE}:setup_dof_pos_bias", params={"dof_pos_bias_range": [-0.01, 0.01], "enabled": True}
         ),
-        "push_randomizer_state": RandomizationTermCfg(
-            func=f"{_DR_TRACKER}:GlobalStreamPushRandomizerState",
-            params={**PUSH_PARAMS, "enabled": True},
-        ),
+        "push_randomizer_state": replace(_push_state, params={**PUSH_PARAMS, "enabled": True}),
         # The action term reads the delay buffers even with delay off.
         "setup_action_delay_buffers": RandomizationTermCfg(
             func=f"{_DR_CORE}:setup_action_delay_buffers", params={"ctrl_delay_step_range": [0, 1], "enabled": False}
@@ -322,8 +320,6 @@ holosoma_local_randomization = RandomizationManagerCfg(
                 "link_bodies": list(G1_LOCAL_MASS_BODIES),
                 "link_mass_range": [1.0, 1.0],
                 "link_mass_ranges_by_body": dict.fromkeys(END_EFFECTOR_BODIES, MASS_SCALE_RANGE),
-                "enable_base_mass": False,
-                "added_mass_range": [0.0, 0.0],
                 "enabled": True,
             },
         ),

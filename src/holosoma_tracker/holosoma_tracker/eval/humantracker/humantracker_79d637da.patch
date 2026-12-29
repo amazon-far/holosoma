@@ -161,10 +161,10 @@ index 4b2556b..64e8c2c 100644
  }
 diff --git a/src/humantracker/eval/backends/holosoma_global.py b/src/humantracker/eval/backends/holosoma_global.py
 new file mode 100644
-index 0000000..6c4cf7c
+index 0000000..19a4e52
 --- /dev/null
 +++ b/src/humantracker/eval/backends/holosoma_global.py
-@@ -0,0 +1,346 @@
+@@ -0,0 +1,344 @@
 +"""Holosoma-Global tracker backend for ``eval_parallel_tracker`` (full-body mode).
 +
 +Runs Holosoma-Global exports (a tracker contract of kind ``global`` with the 0.2 s reference frames): one ONNX graph
@@ -294,8 +294,7 @@ index 0000000..6c4cf7c
 +        self.kp_sdk = np.asarray(_json.loads(meta["kp"]), dtype=np.float64)
 +        self.kd_sdk = np.asarray(_json.loads(meta["kd"]), dtype=np.float64)
 +        scale = np.asarray(_json.loads(meta["action_scale"]), dtype=np.float64)
-+        self.action_scale_sdk = (np.full(NUM_JOINTS, float(scale))
-+                                 if scale.ndim == 0 or scale.size == 1 else scale)
++        self.action_scale_sdk = np.full(NUM_JOINTS, float(scale)) if scale.size == 1 else scale
 +
 +        defaults_by_name = holosoma_contract.default_joint_angles(meta)
 +        self.default_sdk = np.array([float(defaults_by_name[n]) for n in self.joint_names])
@@ -326,7 +325,6 @@ index 0000000..6c4cf7c
 +    """Build the 1501-D (or 1502-D) Holosoma-Global observation from the shared reference format."""
 +
 +    def __init__(self, ref_traj: Dict, mj_model, policy: "HolosomaGlobalOnnxPolicy"):
-+        self.tracking_mode = policy.tracking_mode
 +        self.default_sdk = policy.default_sdk
 +        self.fut_offsets = np.array(FUTURE_OFFSETS)
 +        self.n_fut = len(FUTURE_OFFSETS)

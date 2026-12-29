@@ -18,7 +18,6 @@ from holosoma_tracker.command.motion_command import TrackerMotionCommand
 from holosoma_tracker.command.rolling_pool import RollingMotionPool, retirement_quota, splice_pool
 from holosoma_tracker.command.sampler import FailureAdaptiveSampler
 from holosoma_tracker.config_values.recipe import holosoma_local_motion_config
-from holosoma_tracker.envs.tracker_manager import TrackerTask
 
 FPS = 10
 
@@ -208,29 +207,6 @@ def test_counter_state_round_trips_and_skips_another_catalog() -> None:
         _counter_command([100, 61]).load_state_dict(state)
 
 
-def test_tracker_task_checkpoints_its_command_and_randomization_term_state() -> None:
-    class _Term:
-        value = 3
-
-        def state_dict(self) -> dict[str, int]:
-            return {"value": self.value}
-
-        def load_state_dict(self, state: dict[str, int]) -> None:
-            self.value = state["value"]
-
-    term = _Term()
-    task: Any = object.__new__(TrackerTask)
-    task.command_manager = SimpleNamespace(
-        iter_terms=lambda: {"sampler": term}.items(), get_term=lambda name: term if name == "sampler" else None
-    )
-    task.randomization_manager = SimpleNamespace(iter_terms=lambda: {}.items(), get_term=lambda _name: None)
-    state = TrackerTask.get_checkpoint_state(task)
-    assert state == {"command": {"sampler": {"value": 3}}}
-    term.value = 0
-    TrackerTask.load_checkpoint_state(task, state)
-    assert term.value == 3
-
-
 def test_motion_config_validates_its_ranges() -> None:
     with pytest.raises(ValueError, match="upper_body_replacement_prob"):
         dataclasses.replace(holosoma_local_motion_config, upper_body_replacement_prob=1.0)
@@ -344,7 +320,7 @@ def test_rolling_pool_retires_oldest_first_and_drains_occupied_clips(tmp_path: P
     command._recipients = [False] * corpus.num_clips
     command.motion_ids[:] = torch.tensor([0, 1, 1])
     command.time_steps[:] = torch.tensor([1, 2 + 2, 2 + 0])  # local steps 1, 2, 0
-    rolling = RollingMotionPool(command, sampler, corpus, interval=2, prefetch=False)
+    rolling = RollingMotionPool(command, sampler, corpus, interval=2)
 
     # Iteration 0 retires slot 0, which environment 0 is still on: it drains instead of leaving.
     rolling.advance(0)

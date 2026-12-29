@@ -23,16 +23,16 @@ def _session(path: Path, with_time_step: bool, metadata: dict[str, str] | None =
     return ort.InferenceSession(str(model), providers=["CPUExecutionProvider"])
 
 
-def test_one_and_two_input_graphs_are_read_and_fed(tmp_path: Path) -> None:
+@pytest.mark.parametrize("with_time_step", [False, True])
+def test_one_and_two_input_graphs_are_read_and_fed(tmp_path: Path, with_time_step: bool) -> None:
     obs = np.random.default_rng(0).standard_normal((1, OBS_DIM)).astype(np.float32)
-    for with_time_step in (False, True):
-        session = _session(tmp_path / f"{with_time_step}.onnx", with_time_step)
-        inputs = {i.name: i.shape for i in session.get_inputs()}
-        obs_dim, has_time_step = contract.policy_inputs(inputs)
-        assert obs_dim == OBS_DIM
-        assert has_time_step is with_time_step
-        feed = contract.feed(obs, has_time_step)
-        assert set(feed) == set(inputs)
+    session = _session(tmp_path / "policy.onnx", with_time_step)
+    inputs = {i.name: i.shape for i in session.get_inputs()}
+    obs_dim, has_time_step = contract.policy_inputs(inputs)
+    assert obs_dim == OBS_DIM
+    assert has_time_step is with_time_step
+    feed = contract.feed(obs, has_time_step)
+    assert set(feed) == set(inputs)
 
 
 def test_unexpected_inputs_are_refused() -> None:

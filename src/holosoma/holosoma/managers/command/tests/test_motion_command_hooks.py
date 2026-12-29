@@ -19,12 +19,12 @@ pytestmark = pytest.mark.no_sim
 NUM_ENVS = 2
 
 
-def _command(starts: list[int], ends: list[int], *, adaptive: bool = False) -> Any:
+def _command(starts: list[int], ends: list[int]) -> Any:
     """A ``MotionCommand`` over clips ``[starts[i], ends[i])`` of a two-body motion, its reset state set by hand."""
     frames = ends[-1]
     term: Any = MotionCommand.__new__(MotionCommand)
     term.motion_cfg = SimpleNamespace(
-        use_adaptive_timesteps_sampler=adaptive,
+        use_adaptive_timesteps_sampler=False,
         start_at_timestep_zero_prob=0.0,
         freeze_at_timestep_zero_prob=0.0,
         body_names_to_track=["root", "tip"],
@@ -84,24 +84,24 @@ def test_a_one_frame_clip_resets_onto_its_only_frame() -> None:
             assert start <= int(term.time_steps[env]) <= max(start, end - 2)
 
 
-def test_the_motion_side_anchor_follows_the_flag() -> None:
+def test_the_motion_side_anchor_goes_through_the_hook() -> None:
     term = _command([0], [4])
     term.on_episode_start(torch.arange(NUM_ENVS))
     # Episode start: the robot side is anchored at its root (at the origin), as is the motion side by default.
     torch.testing.assert_close(term.body_pos_relative_w[:, 1], torch.tensor([[1.0, 0.0, 0.0]] * NUM_ENVS))
-    term.motion_root_anchor_on_episode_start = False
+    term._motion_anchor = lambda _: (term.ref_pos_w, term.ref_quat_w)
     term.update_relative_body_targets()
     # Anchored at the reference body (x = 1) instead, the reference body lands on the robot's root.
     torch.testing.assert_close(term.body_pos_relative_w[:, 1], torch.zeros(NUM_ENVS, 3))
 
 
-def test_resets_refresh_the_targets_unless_turned_off() -> None:
+def test_resets_refresh_the_targets_through_the_hook() -> None:
     term = _command([0], [4])
     refreshed: list[bool] = []
     term.update_relative_body_targets = lambda: refreshed.append(True)
     term.on_episode_start(torch.arange(NUM_ENVS))
     assert refreshed == [True]
-    term.refresh_targets_on_reset = False
+    term._refresh_targets_on_reset = lambda: None
     term.on_episode_start(torch.arange(NUM_ENVS))
     assert refreshed == [True]
 
@@ -157,3 +157,6 @@ def test_from_files_loads_the_files_in_order_and_raises_on_a_bad_one(tmp_path: P
     assert MultiMotionLoader(str(tmp_path), ["pelvis"], ["joint"]).motion_end_idx.tolist() == [3, 5]
     with pytest.raises(ValueError, match="cannot load"):
         MultiMotionLoader.from_files([*files, str(tmp_path / "other_joint.npz")], ["pelvis"], ["joint"])
+    for motion_dir, motion_files in ((str(tmp_path), files), (None, None)):
+        with pytest.raises(ValueError, match="exactly one"):
+            MultiMotionLoader(motion_dir, ["pelvis"], ["joint"], motion_files=motion_files)

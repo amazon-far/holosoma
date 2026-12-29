@@ -147,8 +147,6 @@ def randomize_mass_split_startup(
     link_mass_range: Sequence[float] = (1.0, 1.0),
     link_mass_ranges_by_body: dict[str, Sequence[float]] | None = None,
     enable_link_mass: bool = True,
-    enable_base_mass: bool = True,
-    added_mass_range: Sequence[float] = (0.0, 0.0),
     enabled: bool = True,
     **_: Any,
 ) -> None:
@@ -181,19 +179,8 @@ def randomize_mass_split_startup(
             added_mass_range=(0.0, 0.0),
             enabled=True,
         )
-    if enable_base_mass:
-        randomize_mass_startup(
-            env,
-            env_ids,
-            sampler=sampler,
-            enable_link_mass=False,
-            link_mass_range=(1.0, 1.0),
-            enable_base_mass=True,
-            added_mass_range=added_mass_range,
-            enabled=True,
-        )
     env._randomize_link_mass = bool(enable_link_mass and groups)
-    env._randomize_base_mass = bool(enable_base_mass)
+    env._randomize_base_mass = False
 
 
 def randomize_material_buckets_startup(
@@ -230,7 +217,7 @@ class GlobalStreamPushRandomizerState(PushRandomizerState):
 
     def push(self, env_ids: torch.Tensor, sampler: TermSampler) -> None:
         env = self.env
-        max_vel = self.max_push_vel.clone().to(env.device)
+        max_vel = self.max_push_vel.to(env.device)
         if max_vel.numel() != 6:
             raise ValueError(f"the tracker push needs a 6-component max_push_vel, got {max_vel.numel()}")
         unit = torch.rand(len(env_ids), 6, device=env.device) * 2 - 1

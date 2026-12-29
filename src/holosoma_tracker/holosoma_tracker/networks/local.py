@@ -73,7 +73,7 @@ def pack_reference(reference: torch.Tensor) -> torch.Tensor:
 
 # float32 values, as the trained bound computed them.
 _HALF_L = float(torch.tensor(LATENT_LEVELS - 1.0) * (1 + 1e-3) / 2)
-_OFFSET = 0.5  # an even level count
+_OFFSET = 0.5  # half a level: LATENT_LEVELS is even
 _SHIFT = float(torch.atanh(torch.tensor(_OFFSET) / torch.tensor(_HALF_L)))
 _HALF_WIDTH = LATENT_LEVELS // 2
 

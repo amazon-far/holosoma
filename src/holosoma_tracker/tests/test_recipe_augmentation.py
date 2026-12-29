@@ -5,7 +5,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+import pytest
 import torch
+import torch.nn.functional as F
 
 from holosoma.utils.rotations import quat_apply, quat_from_angle_axis
 from holosoma_tracker.command.augmentation import (
@@ -107,6 +109,21 @@ def test_angular_velocity_keeps_the_stored_quaternion_signs() -> None:
     for stored, expected in ((quats, raw), (flipped, -raw)):
         velocity = angular_velocity(stored.unsqueeze(1), FPS)[:, 0]
         torch.testing.assert_close(velocity, gaussian_filter_time(expected), atol=1e-4, rtol=1e-5)
+
+
+def test_the_velocity_convention_is_the_corpus_tools_one() -> None:
+    # data/kinematics.py derives the released clips' velocities with NumPy copies of these functions (wxyz quaternions).
+    kinematics = pytest.importorskip("holosoma_tracker.data.kinematics", reason="the corpus tools need MuJoCo")
+    generator = torch.Generator().manual_seed(0)
+    positions = torch.randn(24, 3, 3, generator=generator, dtype=torch.float64)
+    quaternions = F.normalize(torch.randn(24, 3, 4, generator=generator, dtype=torch.float64), dim=-1)
+    wxyz = quaternions[..., [3, 0, 1, 2]].numpy()
+    for ours, theirs in (
+        (joint_velocity(positions, FPS), kinematics.joint_velocity(positions.numpy(), FPS)),
+        (linear_velocity(positions, FPS), kinematics.linear_velocity(positions.numpy(), FPS)),
+        (angular_velocity(quaternions, FPS), kinematics.angular_velocity(wxyz, FPS)),
+    ):
+        np.testing.assert_allclose(ours.numpy(), theirs, rtol=0.0, atol=1e-9)
 
 
 def test_freeze_frames_holds_a_pose_to_the_clip_end() -> None:

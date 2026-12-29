@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
-from _helpers import GLOBAL_FIXTURES, odometry_corruption
+from _helpers import GLOBAL_FIXTURES, command_env, odometry_corruption
 
 from holosoma.config_types.observation import ObsTermCfg
 from holosoma.managers.command.terms.wbt import MotionCommand
@@ -25,12 +25,11 @@ from holosoma_tracker.terms import global_odometry
 from holosoma_tracker.terms.global_observation import (
     DEFAULT_TRACKING_MODES,
     SparseKeypointTargets,
-    future_root_orientation,
     future_root_position_delta,
     sparse_keypoint_masks,
     tracking_mode_select,
 )
-from holosoma_tracker.terms.observation import motion_command_future
+from holosoma_tracker.terms.observation import future_ref_orientation, motion_command_future
 from holosoma_tracker.terms.odometry import OdometryErrorProcess, PoseDropoutWindows
 from holosoma_tracker.terms.odometry_config import OdometryCrossfade, OdometryErrorModel, PoseDropoutModel
 
@@ -82,10 +81,10 @@ def _setup() -> tuple[Any, dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     state = {key.removeprefix("state/"): value for key, value in data.items() if key.startswith("state/")}
     reference = {key.removeprefix("obs/"): value for key, value in data.items() if key.startswith("obs/")}
     command = _StateMotionCommand(state)
-    env = SimpleNamespace(
+    env = command_env(
+        command,
         num_envs=6,
         device="cpu",
-        command_manager=SimpleNamespace(get_term=lambda _: command),
         simulator=SimpleNamespace(scene=SimpleNamespace(env_origins=state["env_origins"])),
     )
     return env, state, reference
@@ -96,7 +95,7 @@ def _setup() -> tuple[Any, dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     [
         ("future_joint_targets", motion_command_future),
         ("future_root_position_delta", future_root_position_delta),
-        ("future_root_orientation", future_root_orientation),
+        ("future_root_orientation", future_ref_orientation),
     ],
 )
 def test_dense_targets_match_reference(name: str, term: Any) -> None:
@@ -133,9 +132,12 @@ def test_tracking_modes_are_redrawn_on_reset() -> None:
     assert bool(torch.all((first >= 0) & (first < len(DEFAULT_TRACKING_MODES))))
     term.visibility()
     torch.testing.assert_close(term.mode_indices, first)  # stable within an episode
+    drawn: set[int] = set()
     for _ in range(20):
         term.on_episode_start(torch.tensor([0]))
         term.visibility()
+        drawn.add(int(term.mode_indices[0]))
+    assert len(drawn) > 1
     torch.testing.assert_close(term.mode_indices[1:], first[1:])
 
 

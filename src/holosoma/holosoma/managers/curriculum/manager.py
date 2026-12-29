@@ -73,19 +73,6 @@ class CurriculumManager(StagedTermsManager[CurriculumTermBase]):
         for _, func, term_cfg in self.staged_terms.functions("step"):
             func(self.env, **(term_cfg.params or {}))
 
-    def state_dict(self) -> dict[str, dict[str, Any]]:
-        """Collect checkpoint state from class-based terms by name; terms with no state are left out."""
-        return {name: s for name, term in self.staged_terms.instances.items() if (s := term.state_dict())}
-
-    def load_state_dict(self, state: Mapping[str, dict[str, Any]]) -> None:
-        """Restore term state returned by :meth:`state_dict`."""
-        for name, term_state in state.items():
-            term = self.staged_terms.instances.get(name)
-            if term is None:
-                logger.warning(f"Checkpoint has curriculum state for unknown term '{name}'; ignoring it.")
-                continue
-            term.load_state_dict(term_state)
-
     def load_checkpoint_state(self, env_state: Mapping[str, Any]) -> None:
         """Restore the state saved under ``env_state["curriculum"]``, or under the legacy top-level keys."""
         from holosoma.managers.curriculum.terms.locomotion import convert_legacy_checkpoint_state

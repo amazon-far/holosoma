@@ -14,7 +14,7 @@ import re
 import zipfile
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -24,6 +24,9 @@ from holosoma.managers.command.terms.wbt import MotionLoader
 from holosoma.utils.file_cache import cached_open
 from holosoma.utils.path import resolve_path, resolve_paths
 from holosoma_tracker import distributed
+
+if TYPE_CHECKING:
+    from holosoma_tracker.command.loader import TrackerMultiMotionLoader
 
 CLIP_NAMESPACE = "--"
 
@@ -138,6 +141,24 @@ class MotionCorpus:
         """The local path of clip ``clip_id``, resolved through the path loaders (a remote clip is fetched once)."""
         source = self.sources[clip_id] if self.sources else f"{self.root.rstrip('/')}/{self.names[clip_id]}"
         return resolve_path(source)
+
+    def load(
+        self,
+        clip_ids: Sequence[int],
+        body_names: list[str],
+        joint_names: list[str],
+        *,
+        device: str,
+        load_workers: int | None = None,
+    ) -> TrackerMultiMotionLoader:
+        """Load clips ``clip_ids`` in order (``TrackerMultiMotionLoader.from_files``): motion id ``i`` is clip
+        ``clip_ids[i]``."""
+        from holosoma_tracker.command.loader import TrackerMultiMotionLoader  # the loader imports this module
+
+        paths = [self.path(clip) for clip in clip_ids]
+        return TrackerMultiMotionLoader.from_files(
+            paths, body_names, joint_names, device=device, load_workers=load_workers
+        )
 
     def recipient_mask(self, pattern: str) -> list[bool]:
         """Per clip: does its name match the upper-body recipient regex."""

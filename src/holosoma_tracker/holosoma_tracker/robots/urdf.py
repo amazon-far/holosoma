@@ -13,23 +13,17 @@ the marks: every fixed joint merges into its parent link (30 bodies).
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import os
 import tempfile
 from pathlib import Path
+
+from holosoma.utils.path import resolve_path
 
 G1_WITH_HAND_URDF = Path(__file__).with_name("g1_29dof_with_hand.urdf")
 G1_WITH_HAND_PATH = "@holosoma_tracker/robots/g1_29dof_with_hand.urdf"
 G1_WITH_HAND_MERGED_PATH = "@holosoma_tracker/robots/g1_29dof_with_hand_merged.urdf"
 _MESHES = 'filename="meshes/'
 _DONT_COLLAPSE = ' dont_collapse="true"'
-
-
-def _g1_meshes() -> Path:
-    spec = importlib.util.find_spec("holosoma")
-    if spec is None or not spec.submodule_search_locations:
-        raise FileNotFoundError("The G1 meshes come with the holosoma package, which is not installed")
-    return Path(next(iter(spec.submodule_search_locations))) / "data" / "robots" / "g1" / "meshes"
 
 
 def g1_29dof_with_hand_urdf(merged: bool = False) -> Path:
@@ -40,7 +34,8 @@ def g1_29dof_with_hand_urdf(merged: bool = False) -> Path:
         text = text.replace(_DONT_COLLAPSE, "")
     if _MESHES not in text:
         raise ValueError(f"{G1_WITH_HAND_URDF} names no meshes/ files")
-    resolved = text.replace(_MESHES, f'filename="{_g1_meshes()}{os.sep}')
+    meshes = resolve_path("@holosoma/data/robots/g1/meshes")
+    resolved = text.replace(_MESHES, f'filename="{meshes}{os.sep}')
     digest = hashlib.sha256(resolved.encode()).hexdigest()[:12]
     path = Path(tempfile.gettempdir()) / "holosoma_tracker" / f"g1_29dof_with_hand_{digest}" / G1_WITH_HAND_URDF.name
     if not path.is_file():

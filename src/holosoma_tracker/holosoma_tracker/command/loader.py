@@ -121,7 +121,7 @@ class TrackerMultiMotionLoader(MultiMotionLoader):
 
     def __init__(
         self,
-        motion_dir: str,
+        motion_dir: str | None,
         robot_body_names: list[str],
         robot_joint_names: list[str],
         device: str = "cpu",

@@ -35,7 +35,7 @@ def _env(weight: float) -> Any:
 @pytest.fixture(autouse=True)
 def _clean_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(global_odometry, "future_root_position_delta", lambda *_: REF["clean_dense"])
-    monkeypatch.setattr(global_odometry, "future_root_orientation", lambda *_: REF["clean_ori"])
+    monkeypatch.setattr(global_odometry, "future_ref_orientation", lambda *_: REF["clean_ori"])
     monkeypatch.setattr(global_odometry, "base_lin_vel", lambda *_: REF["clean_vel"])
     patch_sparse_keypoints(monkeypatch, REF["clean_poses"], REF["visibility"])
 

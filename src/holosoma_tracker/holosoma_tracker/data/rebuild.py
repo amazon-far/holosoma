@@ -474,12 +474,14 @@ def rebuild(
     mismatched: list[str] = []
     for row in rows:
         record = records.get(row["clip_id"])
-        row["catalog"] = "not compared" if record is None else compare(row, record, release_format)
-        if str(row["catalog"]).startswith("differs") and row["clip_id"] in listed:
-            row["catalog"] = "listed difference"
-        if str(row["catalog"]).startswith("differs"):
-            mismatched.append(str(row["clip_id"]))
-        outcome[str(row["catalog"]).split(":")[0]] += 1
+        verdict = "not compared" if record is None else compare(row, record, release_format)
+        if verdict.startswith("differs"):
+            if row["clip_id"] in listed:
+                verdict = "listed difference"
+            else:
+                mismatched.append(row["clip_id"])
+        row["catalog"] = verdict
+        outcome[verdict.split(":")[0]] += 1
     output.mkdir(parents=True, exist_ok=True)
     (output / REBUILD_LOG).write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows), "utf-8")
     absent = set(records) - found

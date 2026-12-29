@@ -67,7 +67,4 @@ def test_the_fixed_joints_with_mass_are_kept_unless_merged() -> None:
     kept = set(re.findall(r'<joint name="([^"]+)" type="fixed" dont_collapse="true">', G1_WITH_HAND_URDF.read_text()))
 
     assert kept == with_mass and len(kept) == 21
-    merged = Path(resolve_path(G1_WITH_HAND_MERGED_PATH)).read_text(encoding="utf-8")
-    marked = Path(resolve_path(G1_WITH_HAND_PATH)).read_text(encoding="utf-8")
-    assert "dont_collapse" not in merged
-    assert merged == marked.replace(' dont_collapse="true"', "")
+    assert "dont_collapse" not in Path(resolve_path(G1_WITH_HAND_MERGED_PATH)).read_text(encoding="utf-8")

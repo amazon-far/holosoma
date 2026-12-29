@@ -7,7 +7,7 @@ import math
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import torch
 
@@ -67,12 +67,9 @@ def anti_shake_ang_vel_l2(
     body_names: Sequence[str],
     threshold: float = 1.5,
     max_excess: float | None = None,
-    reduction: Literal["sum", "mean"] = "sum",
 ) -> torch.Tensor:
-    """Squared excess of each listed tracked body's angular speed over ``threshold`` (rad/s), optionally bounded by
-    ``max_excess``. Slow tracking motion costs nothing."""
-    if reduction not in ("sum", "mean"):
-        raise ValueError(f"reduction must be 'sum' or 'mean', got {reduction!r}")
+    """Mean over the listed tracked bodies of the squared excess of their angular speed over ``threshold`` (rad/s),
+    optionally bounded by ``max_excess``. Slow tracking motion costs nothing."""
     command = get_motion_command(env)
     indices = tracked_body_indices(command, list(body_names))
     angular_velocity = command.robot_body_ang_vel_w[:, indices]
@@ -82,8 +79,7 @@ def anti_shake_ang_vel_l2(
         if not math.isfinite(max_excess) or max_excess <= 0.0:
             raise ValueError(f"max_excess must be finite and positive, got {max_excess}")
         excess = excess.clamp_max(float(max_excess))
-    squared = excess.square()
-    return squared.mean(dim=-1) if reduction == "mean" else squared.sum(dim=-1)
+    return excess.square().mean(dim=-1)
 
 
 def penalty_joint_acc_ankles(env: Any, max_abs_acceleration: float | None = None) -> torch.Tensor:

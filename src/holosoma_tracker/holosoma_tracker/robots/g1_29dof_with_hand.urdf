@@ -2,8 +2,9 @@
 
 <!-- G1 29-DoF with the three-finger hands as fixed links.
      From NVlabs/GR00T-WholeBodyControl (Apache License 2.0), commit c374bae5b9039cd0ee71377e654d11ce1bc69e1d,
-     with the mesh paths pointed at meshes/ of holosoma's G1 model (resolved by holosoma_tracker.robots.urdf);
-     links, joints, inertias and collisions unchanged.
+     with two changes: the mesh paths point at meshes/ of holosoma's G1 model (resolved by
+     holosoma_tracker.robots.urdf), and the 21 fixed joints whose child link has mass are marked dont_collapse="true"
+     so that those links stay bodies. Links, joints, inertias and collisions are otherwise unchanged.
      That file is adapted from the BeyondMimic project. See: https://github.com/HybridRobotics/whole_body_tracking -->
 
 <robot name="g1">

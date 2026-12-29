@@ -109,14 +109,13 @@ def check_published(measured: Mapping[str, Summary], contract: Mapping[str, Any]
     check = contract["published_checks"][label]
     published = contract["published_rows"][check["published_row"]]
     columns = contract["published_rows_columns"]
-    ok, notes = True, []
-    for group, values in published.items():
-        for key, want in zip(columns, values, strict=True):
-            got = measured[group][key]
-            if abs(got - want) > float(check["tolerance"][key]) + 1e-12:
-                ok = False
-                notes.append(f"{group} {key}: {got:.3f} vs published {want}")
-    return ok, notes
+    cells = [
+        (f"{group} {key}", measured[group][key], want, float(check["tolerance"][key]))
+        for group, values in published.items()
+        for key, want in zip(columns, values, strict=True)
+    ]
+    verdict, notes = compare_cells(cells, 0.0)
+    return verdict != "differs", notes
 
 
 def _cells(summary: Summary) -> str:

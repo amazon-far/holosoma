@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from _contract import KINDS, release_contract, write_tracker_onnx
+from _contract import KINDS, release_contract, release_metadata, write_tracker_onnx
 
 from holosoma.utils.dof_properties import resolve_dof_properties
 from holosoma_tracker.config_values.experiment import holosoma_local
@@ -83,12 +83,8 @@ def test_pose_validity_layout_appends_one_input_to_the_global_layout() -> None:
     assert contract.observation_dim == base.observation_dim + 1
 
 
-def _metadata(kind: str = "local") -> dict[str, str]:
-    return release_contract(kind).to_metadata()
-
-
 def test_missing_contract_points_at_the_exporter() -> None:
-    metadata = _metadata()
+    metadata = release_metadata("local")
     del metadata[VERSION_KEY]
     with pytest.raises(ValueError, match="holosoma_tracker.export"):
         parse_tracker_contract(metadata)
@@ -96,21 +92,21 @@ def test_missing_contract_points_at_the_exporter() -> None:
 
 @pytest.mark.parametrize("key", ["kp", LAYOUT_KEY, "observation_names", "default_joint_pos"])
 def test_incomplete_contract_is_rejected(key: str) -> None:
-    metadata = _metadata()
+    metadata = release_metadata("local")
     del metadata[key]
     with pytest.raises(ValueError, match="missing"):
         parse_tracker_contract(metadata)
 
 
 def test_unknown_contract_key_is_rejected() -> None:
-    metadata = _metadata()
+    metadata = release_metadata("local")
     metadata["holosoma_tracker_extra"] = "1"
     with pytest.raises(ValueError, match="unknown contract keys"):
         parse_tracker_contract(metadata)
 
 
 def test_observation_names_must_match_the_layout() -> None:
-    metadata = _metadata()
+    metadata = release_metadata("local")
     names = json.loads(metadata["observation_names"])
     metadata["observation_names"] = json.dumps(names[::-1])
     with pytest.raises(ValueError, match="do not match"):
@@ -127,7 +123,7 @@ def test_observation_names_must_match_the_layout() -> None:
     ids=["dim_of_its_kind", "known_kind", "one_frames_list"],
 )
 def test_a_target_term_must_be_valid(kind: str, term_index: int, field: str, change: Any, match: str) -> None:
-    metadata = _metadata(kind)
+    metadata = release_metadata(kind)
     layout = json.loads(metadata[LAYOUT_KEY])
     term = layout[1]["terms"][term_index]
     term[field] = change(term[field])
@@ -137,7 +133,7 @@ def test_a_target_term_must_be_valid(kind: str, term_index: int, field: str, cha
 
 
 def test_local_tracker_cannot_consume_a_root_pose() -> None:
-    metadata = _metadata("global")
+    metadata = release_metadata("global")
     metadata[KIND_KEY] = "local"
     del metadata[TRACKING_MODES_KEY]
     with pytest.raises(ValueError, match="only valid for a global tracker"):
@@ -145,13 +141,13 @@ def test_local_tracker_cannot_consume_a_root_pose() -> None:
 
 
 def test_tracking_modes_are_optional_and_validated() -> None:
-    metadata = _metadata("global")
+    metadata = release_metadata("global")
     del metadata[TRACKING_MODES_KEY]
     assert parse_tracker_contract(metadata).tracking_modes == ()
     metadata[TRACKING_MODES_KEY] = json.dumps(["five_point"])
     with pytest.raises(ValueError, match="full_body"):
         parse_tracker_contract(metadata)
-    local = _metadata()
+    local = release_metadata("local")
     local[TRACKING_MODES_KEY] = json.dumps(["full_body"])
     with pytest.raises(ValueError, match="local tracker"):
         parse_tracker_contract(local)
@@ -159,13 +155,13 @@ def test_tracking_modes_are_optional_and_validated() -> None:
 
 def test_widths_are_checked_against_the_graph() -> None:
     with pytest.raises(ValueError, match="2267-D"):
-        parse_tracker_contract(_metadata(), observation_dim=2266)
+        parse_tracker_contract(release_metadata("local"), observation_dim=2266)
     with pytest.raises(ValueError, match="29 joints"):
-        parse_tracker_contract(_metadata(), action_dim=23)
+        parse_tracker_contract(release_metadata("local"), action_dim=23)
 
 
 def test_non_finite_gains_are_rejected() -> None:
-    metadata = _metadata()
+    metadata = release_metadata("local")
     kp = json.loads(metadata["kp"])
     metadata["kp"] = json.dumps([float("nan"), *kp[1:]])
     with pytest.raises(ValueError, match="kp"):
@@ -173,7 +169,7 @@ def test_non_finite_gains_are_rejected() -> None:
 
 
 def test_the_robot_plant_is_optional_and_validated() -> None:
-    assert parse_tracker_contract(_metadata()).robot == ""
+    assert parse_tracker_contract(release_metadata("local")).robot == ""
     metadata = replace(release_contract("local"), robot="g1-29dof-model15").to_metadata()
     assert metadata[ROBOT_KEY] == "g1-29dof-model15"
     assert parse_tracker_contract(metadata).robot == "g1-29dof-model15"

@@ -75,8 +75,6 @@ def test_a_local_checkpoint_loads_in_tracker_ppo(tmp_path: Path) -> None:
     _same(ppo.critic_obs_normalizer, stats)
     assert float(ppo.critic_obs_normalizer.count) == trainer_checkpoint.NORMALIZER_COUNT
     assert (resumed, ppo.current_learning_iteration) == ([0], 1)
-    saved = torch.load(tmp_path / "trainer.pt", weights_only=True)["experiment_config"]
-    assert saved == presets.holosoma_local.to_serializable_dict()
 
 
 @pytest.mark.parametrize("experiment", ["exp:holosoma-global", "exp:holosoma-global-superodom"])

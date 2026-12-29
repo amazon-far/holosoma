@@ -1,7 +1,7 @@
 """Small collective helpers for multi-GPU training.
 
 A failure on one rank must reach every rank, or the others wait in their next collective until the process-group
-timeout. ``raise_collective_error`` turns a rank-local exception into an error raised on all ranks.
+timeout. ``collective_errors`` turns a rank-local exception into an error raised on all ranks.
 """
 
 from __future__ import annotations
@@ -32,8 +32,14 @@ def mean_across_ranks(tensor: torch.Tensor) -> torch.Tensor:
     return tensor
 
 
-def raise_collective_error(error: Exception | None, device: str | torch.device, operation: str) -> None:
-    """Raise on every rank if ``error`` is set on any rank; a no-op when all ranks succeeded."""
+@contextlib.contextmanager
+def collective_errors(device: str | torch.device, operation: str) -> Iterator[None]:
+    """Run the block on every rank, then raise on every rank if it raised on any."""
+    error: Exception | None = None
+    try:
+        yield
+    except Exception as caught:
+        error = caught
     if not is_distributed():
         if error is not None:
             raise error
@@ -50,17 +56,6 @@ def raise_collective_error(error: Exception | None, device: str | torch.device, 
     if error is not None:
         raise collective from error
     raise collective
-
-
-@contextlib.contextmanager
-def collective_errors(device: str | torch.device, operation: str) -> Iterator[None]:
-    """Run the block on every rank, then raise on every rank if it raised on any (``raise_collective_error``)."""
-    error: Exception | None = None
-    try:
-        yield
-    except Exception as caught:
-        error = caught
-    raise_collective_error(error, device, operation)
 
 
 def require_identical(values: list[int], device: str | torch.device, what: str) -> None:
@@ -80,7 +75,6 @@ __all__ = [
     "collective_errors",
     "is_distributed",
     "mean_across_ranks",
-    "raise_collective_error",
     "rank",
     "require_identical",
     "world_size",

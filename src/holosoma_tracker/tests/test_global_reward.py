@@ -8,15 +8,13 @@ released Holosoma-Global recipe evaluated on it by the code that trained it (``r
 from __future__ import annotations
 
 import importlib
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 import torch
-from _helpers import GLOBAL_FIXTURES
+from _helpers import GLOBAL_FIXTURES, command_env, motion_command
 
-from holosoma.managers.command.terms.wbt import MotionCommand
 from holosoma_tracker.config_values.global_recipe import holosoma_global_motion_config, holosoma_global_reward
 
 REFERENCE = GLOBAL_FIXTURES / "reward_reference.npz"
@@ -40,28 +38,13 @@ STATE_FIELDS = (
 )
 
 
-class _StateMotionCommand(MotionCommand):
-    """A ``MotionCommand`` whose state properties return fixed tensors."""
-
-    def __init__(self, state: dict[str, torch.Tensor]) -> None:
-        self._state = state
-        self.motion_cfg = holosoma_global_motion_config
-        self.device = "cpu"
-
-
-def _state_property(field: str) -> property:
-    return property(lambda self: self._state[field])
-
-
-for _field in STATE_FIELDS:
-    setattr(_StateMotionCommand, _field, _state_property(_field))
-
-
 def _load_reference() -> tuple[Any, dict[str, torch.Tensor]]:
     data = {key: torch.from_numpy(value) for key, value in np.load(REFERENCE).items()}
     state = {key.removeprefix("state/"): value for key, value in data.items() if key.startswith("state/")}
-    command = _StateMotionCommand(state)
-    env = SimpleNamespace(num_envs=16, device="cpu", command_manager=SimpleNamespace(get_term=lambda _: command))
+    command = motion_command(
+        {field: state[field] for field in STATE_FIELDS}, motion_cfg=holosoma_global_motion_config, device="cpu"
+    )
+    env = command_env(command, num_envs=16, device="cpu")
     rewards = {key.removeprefix("reward/"): value for key, value in data.items() if key.startswith("reward/")}
     return env, rewards
 

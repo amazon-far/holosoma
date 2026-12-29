@@ -93,8 +93,7 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
                 "failure_adaptive_sampler reads every *.npz of one motion_dir: comma-separated or glob motion_dir are "
                 "not supported"
             )
-        env_fps = round(1.0 / float(self._env.dt))
-        self.corpus = MotionCorpus.scan(cfg.motion_dir, "", expected_fps=env_fps, device=self.device)
+        self.corpus = self._scan_corpus()
         self._validate_corpus(robot_body_names, robot_joint_names)
         self.clip_lengths = self.corpus.motion_lengths
         self.sampler = FailureAdaptiveSampler(
@@ -134,13 +133,8 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
 
     def _load_clips(self, clip_ids: torch.Tensor) -> TrackerMultiMotionLoader:
         assert self.corpus is not None
-        body_names, joint_names = self._robot_names
-        return TrackerMultiMotionLoader.from_files(
-            [self.corpus.path(clip) for clip in clip_ids.tolist()],
-            body_names,
-            joint_names,
-            device=self.device,
-            load_workers=self.motion_cfg.motion_load_workers,
+        return self.corpus.load(
+            clip_ids.tolist(), *self._robot_names, device=self.device, load_workers=self.motion_cfg.motion_load_workers
         )
 
     def _reload_pool(self, extra_clips: torch.Tensor | None = None) -> None:
@@ -221,7 +215,7 @@ class GlobalMotionCommand(TrackerMotionCommandBase):
             return
         failed = torch.zeros(env_ids.numel(), dtype=torch.bool, device=self.device)
         if not self._env.is_evaluating:
-            failed = self._terminated_at_reset(env_ids)
+            failed = self._terminated_at_episode_end[env_ids]
         failed_env_ids = env_ids[failed]
         self._failed_motion_ids = self.motion_ids[failed_env_ids].clone()
         self._failed_time_steps = self.time_steps[failed_env_ids].clone()

@@ -126,11 +126,13 @@ class TerrainTermCfg:
     restitution: float
     """Bounce/elasticity coefficient (0=no bounce, 1=perfect bounce)."""
 
-    friction_combine_mode: str = "multiply"
-    """Friction combination mode. Options: "multiply", "max", "min", "average". Defaults to "multiply"."""
+    friction_combine_mode: str | None = None
+    """Friction combination mode, read by IsaacSim only. Options: "multiply", "max", "min", "average". ``None``
+    (default) keeps "multiply" for the plane and IsaacLab's default ("average") for trimesh and OBJ terrains."""
 
-    restitution_combine_mode: str = "multiply"
-    """Restitution combination mode. Options: "multiply", "max", "min", "average". Defaults to "multiply"."""
+    restitution_combine_mode: str | None = None
+    """Restitution combination mode, read by IsaacSim only. Options: "multiply", "max", "min", "average". ``None``
+    (default) keeps "multiply" for the plane and IsaacLab's default ("average") for trimesh and OBJ terrains."""
 
     mesh_type: MeshType = MeshType.PLANE
     """Type of terrain mesh representation.

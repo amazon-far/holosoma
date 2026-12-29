@@ -25,7 +25,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from holosoma.config_types.action import ActionManagerCfg, ActionTermCfg
 from holosoma.config_types.observation import ObservationManagerCfg, ObsGroupCfg, ObsTermCfg
 from holosoma.config_types.randomization import RandomizationManagerCfg, RandomizationTermCfg
 from holosoma.config_types.reward import RewardManagerCfg, RewardTermCfg
@@ -41,23 +40,17 @@ from holosoma.config_values.wbt.g1.randomization import (
 from holosoma.config_values.wbt.g1.reward import g1_29dof_wbt_reward
 from holosoma_tracker.command.config import FailureAdaptiveSamplerConfig, GlobalMotionConfig
 from holosoma_tracker.config_values.recipe import (
+    holosoma_local_action,
     holosoma_local_base_reward,
     holosoma_local_terrain,
     motion_command_manager,
 )
-from holosoma_tracker.config_values.robot import (
-    G1_MODEL15_ACTION_CLIP,
-    G1_MODEL15_ACTION_SCALES,
-    G1_MODEL15_SOFT_DOF_POS_LIMIT,
-    g1_29dof_model15_controller,
-)
+from holosoma_tracker.config_values.robot import G1_MODEL15_SOFT_DOF_POS_LIMIT
 from holosoma_tracker.config_values.tracking_recipe import (
-    DOF_POS_EXCESS_CAP,
     END_EFFECTOR_BODIES,
     END_EFFECTOR_OFFSETS,
     MASS_SCALE_RANGE,
     PUSH_PARAMS,
-    SOFT_DOF_POS_LIMIT,
     TRACKED_BODIES,
     WRIST_BODIES,
 )
@@ -77,18 +70,16 @@ holosoma_global_terrain = replace(
 )
 """The recipe's terrain, with the height scanner."""
 
-# The Model 15 controller on the explicit-torque PD drive: actions clipped, then scaled per joint.
-holosoma_global_action = ActionManagerCfg(
+holosoma_global_action = replace(
+    holosoma_local_action,
     terms={
-        "joint_control": ActionTermCfg(
+        "joint_control": replace(
+            holosoma_local_action.terms["joint_control"],
             func="holosoma.managers.action.terms.joint_control:JointPositionActionTerm",
-            scale=G1_MODEL15_ACTION_SCALES,
-            clip=(-G1_MODEL15_ACTION_CLIP, G1_MODEL15_ACTION_CLIP),
-            controller=g1_29dof_model15_controller,
         )
     },
-    record_processed_actions=True,
 )
+"""The recipe's action with the joint action term computing the PD torques (explicit torque)."""
 
 # The mask and encoder-select terms read the tracking mode the key-point term draws.
 _SPARSE_TERM = {"group": "actor_targets", "term": "obs1_sparse_poses"}
@@ -115,7 +106,7 @@ holosoma_global_observation = ObservationManagerCfg(
             terms={
                 "obs0a_dense_joints": ObsTermCfg(func=f"{_OBS_TRACKER}:motion_command_future"),
                 "obs0b_dense_root_pos": ObsTermCfg(func=f"{_OBS_GLOBAL}:future_root_position_delta"),
-                "obs0c_dense_root_ori": ObsTermCfg(func=f"{_OBS_GLOBAL}:future_root_orientation"),
+                "obs0c_dense_root_ori": ObsTermCfg(func=f"{_OBS_TRACKER}:future_ref_orientation"),
                 "obs1_sparse_poses": ObsTermCfg(func=f"{_OBS_GLOBAL}:SparseKeypointTargets"),
                 "obs2_sparse_masks": ObsTermCfg(func=f"{_OBS_GLOBAL}:sparse_keypoint_masks", params=_SPARSE_TERM),
                 "obs3_encoder_select": ObsTermCfg(func=f"{_OBS_GLOBAL}:tracking_mode_select", params=_SPARSE_TERM),
@@ -202,11 +193,7 @@ holosoma_global_reward = RewardManagerCfg(
         # Regularization
         "alive": RewardTermCfg(func="holosoma.managers.reward.terms.locomotion:alive", weight=1.0),
         "action_rate_l2": _RECIPE_REWARD["action_rate_l2"],
-        "limits_dof_pos": RewardTermCfg(
-            func="holosoma.managers.reward.terms.common:limits_dof_pos",
-            params={"soft_dof_pos_limit": SOFT_DOF_POS_LIMIT, "max_excess": DOF_POS_EXCESS_CAP},
-            weight=-10.0,
-        ),
+        "limits_dof_pos": _RECIPE_REWARD["limits_dof_pos"],
         "undesired_contacts": g1_29dof_wbt_reward.terms["undesired_contacts"],
     },
 )

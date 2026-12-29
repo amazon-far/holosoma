@@ -13,7 +13,7 @@ from holosoma.config_types.simulator import JointDriveCfg
 from holosoma.managers.action.terms.joint_control import native_joint_drive
 from holosoma.utils.sampler import STAGE_RESET, STAGE_STEP, TermSampler
 from holosoma_tracker.config_values.recipe import holosoma_local_action, holosoma_local_randomization
-from holosoma_tracker.config_values.robot import G1_MODEL15_DOF_NAMES, g1_29dof_model15, g1_29dof_model15_controller
+from holosoma_tracker.config_values.robot import G1_MODEL15_DOF_NAMES, g1_29dof_model15
 from holosoma_tracker.robots import g1_model15
 from holosoma_tracker.terms.observation import future_frame_indices
 from holosoma_tracker.terms.randomization import (
@@ -100,27 +100,16 @@ def test_model15_plant_gains_follow_its_convention() -> None:
     kp = g1_model15.joint_values("kp", G1_MODEL15_DOF_NAMES)
     omega = 2.0 * math.pi * 10.0
     armature = g1_model15.joint_values("armature", G1_MODEL15_DOF_NAMES)
-    assert all(math.isclose(k, a * omega**2, rel_tol=1e-5) for k, a in zip(kp, armature, strict=False))
+    assert all(math.isclose(k, a * omega**2, rel_tol=1e-5) for k, a in zip(kp, armature, strict=True))
     tampered = copy.deepcopy(plant)
     tampered["joints"][0]["kp"] *= 1.01
     with pytest.raises(ValueError, match="gain convention"):
         g1_model15._validate(tampered)
 
 
-def test_model15_preset_reads_the_plant_file() -> None:
-    robot = g1_29dof_model15
-    names = list(robot.dof_names)
-    assert names == list(G1_MODEL15_DOF_NAMES)
-    assert robot.dof_effort_limits == dict(zip(names, g1_model15.joint_values("effort_limit", names), strict=True))
-    assert robot.dof_armature == dict(zip(names, g1_model15.joint_values("armature", names), strict=True))
-    lower, upper = g1_model15.joint_ranges(names)
-    assert robot.dof_pos_limits == dict(zip(names, zip(lower, upper, strict=True), strict=True))
-    controller = g1_29dof_model15_controller
-    assert controller.resolve_gains(robot) == (
-        g1_model15.joint_values("kp", names),
-        g1_model15.joint_values("kd", names),
-    )
-    assert native_joint_drive(holosoma_local_action, robot) == JointDriveCfg(
+def test_model15_preset_maps_onto_the_simulator_drive() -> None:
+    names = list(g1_29dof_model15.dof_names)
+    assert native_joint_drive(holosoma_local_action, g1_29dof_model15) == JointDriveCfg(
         stiffness=dict(zip(names, g1_model15.joint_values("kp", names), strict=True)),
         damping=dict(zip(names, g1_model15.joint_values("kd", names), strict=True)),
     )

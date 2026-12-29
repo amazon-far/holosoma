@@ -2,7 +2,8 @@
 
 ``TrackerMotionCommandBase`` is the core ``MotionCommand`` with what both tracker motion commands build on:
 
-- motions load through ``TrackerMotionLoader`` / ``TrackerMultiMotionLoader`` (``_load_motion``);
+- motions load through ``TrackerMotionLoader`` / ``TrackerMultiMotionLoader`` (``_load_motion``), and a clip corpus
+  is read at the environment's frame rate (``_scan_corpus``);
 - with ``hold_clip_ends``, a clip holds its last frame instead of resampling;
 - the motion side of the relative body targets is anchored at the reference body on every frame;
 - a running reference root height (``running_ref_root_height``).
@@ -17,6 +18,7 @@ import torch
 
 from holosoma.managers.command.terms.wbt import MotionCommand
 from holosoma_tracker.command.config import TrackerMotionConfigBase
+from holosoma_tracker.command.corpus import MotionCorpus
 from holosoma_tracker.command.loader import TrackerMotionLoader, TrackerMultiMotionLoader
 
 
@@ -26,7 +28,6 @@ class TrackerMotionCommandBase(MotionCommand):
     motion_cfg: TrackerMotionConfigBase
     motion: TrackerMotionLoader | TrackerMultiMotionLoader
     running_ref_root_height: torch.Tensor
-    motion_root_anchor_on_episode_start = False
     motion_config_class: type[TrackerMotionConfigBase] = TrackerMotionConfigBase
     """The class of ``params["motion_config"]``: a dict is converted to it, any other value must be one."""
 
@@ -50,9 +51,10 @@ class TrackerMotionCommandBase(MotionCommand):
         terminated = self._env.termination_manager.terminated[env_ids]
         self._terminated_at_episode_end[env_ids] = terminated & (self._env.episode_length_buf[env_ids] > 0)
 
-    def _terminated_at_reset(self, env_ids: torch.Tensor) -> torch.Tensor:
-        """Whether each environment's episode just ended in a termination, at least one frame in."""
-        return self._terminated_at_episode_end[env_ids]
+    def _scan_corpus(self, catalog: str = "") -> MotionCorpus:
+        """The corpus of ``motion_dir`` (the clips ``catalog`` names, if set), at the environment's frame rate."""
+        env_fps = round(1.0 / float(self._env.dt))
+        return MotionCorpus.scan(self.motion_cfg.motion_dir, catalog, expected_fps=env_fps, device=self.device)
 
     def _load_motion(
         self, robot_body_names: list[str], robot_joint_names: list[str]
@@ -94,6 +96,10 @@ class TrackerMotionCommandBase(MotionCommand):
         if not self.motion_cfg.hold_clip_ends:
             return advance_mask
         return advance_mask & ~self.motion.motion_ends[self.time_steps]
+
+    def _motion_anchor(self, use_root: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """The reference body on every frame, the episode's first included."""
+        return self.ref_pos_w, self.ref_quat_w
 
     def step(self) -> None:
         super().step()

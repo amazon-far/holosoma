@@ -1,4 +1,4 @@
-"""The Holosoma-Local presets resolve from the command line with their typed configs and take CLI overrides."""
+"""The Holosoma-Local presets resolve from the command line with their typed configs and take corpus overrides."""
 
 from __future__ import annotations
 
@@ -36,19 +36,11 @@ def test_cli_resolves_the_preset_with_its_typed_configs(name: str, preset: Any, 
     assert isinstance(parsed.command.setup_terms["motion_command"].params["motion_config"], TrackerMotionConfig)
 
 
-def test_cli_overrides_the_training_scale_and_the_corpus() -> None:
+def test_cli_overrides_the_corpus() -> None:
     parsed = parse_config(
         get_annotated_experiment_config,
-        args=[
-            "exp:holosoma-local",
-            "--training.num_envs=262144",
-            "--algo.config.num_learning_iterations=1000",
-            f"--{MOTION}.motion_dir=/corpus",
-            f"--{MOTION}.motion_catalog=/corpus/catalog.txt",
-        ],
+        args=["exp:holosoma-local", f"--{MOTION}.motion_dir=/corpus", f"--{MOTION}.motion_catalog=/corpus/catalog.txt"],
     )
     motion_config = parsed.command.setup_terms["motion_command"].params["motion_config"]
-    assert parsed.training.num_envs == 262144
-    assert parsed.algo.config.num_learning_iterations == 1000
     assert isinstance(motion_config, TrackerMotionConfig)
     assert (motion_config.motion_dir, motion_config.motion_catalog) == ("/corpus", "/corpus/catalog.txt")

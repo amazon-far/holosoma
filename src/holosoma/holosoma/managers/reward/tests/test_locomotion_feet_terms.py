@@ -68,6 +68,10 @@ class _StubEnv:
         return self
 
 
+def _env() -> Any:
+    return _StubEnv()
+
+
 @pytest.mark.parametrize(
     ("feet", "sole_axes", "expected"),
     [
@@ -81,7 +85,7 @@ class _StubEnv:
 def test_penalty_feet_ori_sums_selected_foot_tilts(
     feet: list[str], sole_axes: tuple[int, int], expected: list[float]
 ) -> None:
-    env: Any = _StubEnv()
+    env = _env()
     indices = FEET_BY_SPEC[tuple(feet)]
     # Every unselected body tilts 90 degrees about x. Only selected feet contribute: a flat foot's gravity is all on
     # its z axis, a foot turned 90 degrees about x has it all on its y axis.
@@ -99,7 +103,7 @@ def test_penalty_feet_ori_sums_selected_foot_tilts(
 
 
 def test_penalty_feet_ori_sole_axes_selects_the_projected_components() -> None:
-    env: Any = _StubEnv()
+    env = _env()
     quats = env.simulator.rigid_body_quat_w[:, [2, 5]].reshape(-1, 4)
     gravity = gravity_vector(env).unsqueeze(1).expand(-1, 2, -1).reshape(-1, 3)
     foot_gravity = quat_rotate_inverse(quats, gravity, w_last=True).reshape(NUM_ENVS, 2, 3)
@@ -113,16 +117,15 @@ def test_penalty_feet_ori_sole_axes_selects_the_projected_components() -> None:
 
 @pytest.mark.parametrize("sole_axes", [(0, 0), (0,), (0, 3), (1, 2, 0), (0.5, 1.5), ("0", "2"), (True, 2)])
 def test_penalty_feet_ori_rejects_invalid_sole_axes(sole_axes: tuple[Any, ...]) -> None:
-    env: Any = _StubEnv()
     with pytest.raises(ValueError, match="sole_axes must be two distinct integer axes"):
-        penalty_feet_ori(env, sole_axes=sole_axes)
+        penalty_feet_ori(_env(), sole_axes=sole_axes)
 
 
 @pytest.mark.parametrize(
     "yaw_quat", [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 2**-0.5, 2**-0.5]], ids=["forward-x", "forward-y"]
 )
 def test_penalty_close_feet_uses_lateral_distance_and_strict_threshold(yaw_quat: list[float]) -> None:
-    env: Any = _StubEnv()
+    env = _env()
     env.simulator.base_quat[:] = torch.tensor(yaw_quat)
     env.simulator.rigid_body_pos_w.zero_()
     # Distances bracket the threshold, including equality and negative separation.
@@ -141,14 +144,14 @@ def test_penalty_close_feet_uses_lateral_distance_and_strict_threshold(yaw_quat:
 
 @pytest.mark.parametrize("feet", [["#feet4"], ["front_foot"]])
 def test_penalty_close_feet_xy_requires_exactly_two_feet(feet: list[str]) -> None:
-    env: Any = _StubEnv()
+    env = _env()
 
     with pytest.raises(ValueError, match=r"left/right pair.*expected exactly 2"):
         penalty_close_feet_xy(env, feet=feet)
 
 
 def test_penalty_stumble_any_over_resolved_feet() -> None:
-    env: Any = _StubEnv()
+    env = _env()
     forces = torch.zeros(NUM_ENVS, NUM_BODIES, 3)
     forces[..., 2] = 1.0  # vertical load everywhere
     forces[0, 5, 0] = 10.0  # env 0: a resolved foot hits a wall
@@ -168,7 +171,7 @@ def test_penalty_stumble_any_over_resolved_feet() -> None:
 
 @pytest.mark.parametrize("num_feet", [2, 4])
 def test_feet_phase_scores_known_gait_keyframes_and_sums_feet(num_feet: int) -> None:
-    env: Any = _StubEnv()
+    env = _env()
     env.phase = torch.tensor([-torch.pi, -torch.pi / 2, 0.0, torch.pi / 2, torch.pi]).unsqueeze(1).repeat(1, num_feet)
     env.feet_heights = torch.full((NUM_ENVS, num_feet), 0.02)
 
@@ -181,7 +184,7 @@ def test_feet_phase_scores_known_gait_keyframes_and_sums_feet(num_feet: int) -> 
 
 @pytest.mark.parametrize("feet_shape", [(NUM_ENVS, 0), (NUM_ENVS, 3), (0,)])
 def test_feet_phase_shape_mismatch_names_the_feet_height_tag(feet_shape: tuple[int, ...]) -> None:
-    env: Any = _StubEnv()
+    env = _env()
     env.feet_heights = torch.zeros(*feet_shape)
 
     with pytest.raises(ValueError, match=r"'feet_height' body tag.*TerrainTermCfg\.feet_height_bodies"):

@@ -18,8 +18,7 @@
   "  scripts/tracking_experiment/compute_tracking_metrics_md.py  WBT_MD_ORI_TERMINATION: 0 = MotionDecode's failure rule",
   "                                                             (pelvis-height error above 0.30 m only); 1 = also the",
   "                                                             harness's gravity-z mismatch rule (upstream behaviour)",
-  "  scripts/tracking_experiment/run_tracking_metrics_eval.py    --env-dt/--sim-dt/--motion-target-fps passthrough and",
-  "                                                             orientation-error columns in the summary",
+  "  scripts/tracking_experiment/run_tracking_metrics_eval.py    orientation-error columns in the summary",
   "  sim2real/config/robots/{__init__,g1}.py                     the g1-model15 robot (Unitree G1 Model 15 limits,",
   "                                                             armature and friction from g1_default_model_15.yaml,",
   "                                                             a copy of holosoma_tracker/robots/g1_model15.yaml) and",
@@ -83,30 +82,6 @@
    "sha256_before": "6825aa8c4e60fd661893f62d4fddd8ae87685929bbe6829634615c949ca9b124",
    "ops": [
     {
-     "at": 36,
-     "delete": 0,
-     "insert": [
-      "    parser.add_argument(",
-      "        \"--env-dt\",",
-      "        type=float,",
-      "        default=None,",
-      "        help=\"Control period (s) forwarded to integrated_sim2sim; sets motion target_fps=round(1/env_dt).\",",
-      "    )",
-      "    parser.add_argument(",
-      "        \"--sim-dt\",",
-      "        type=float,",
-      "        default=None,",
-      "        help=\"Physics timestep (s) forwarded to integrated_sim2sim; must divide env_dt.\",",
-      "    )",
-      "    parser.add_argument(",
-      "        \"--motion-target-fps\",",
-      "        type=int,",
-      "        default=None,",
-      "        help=\"Override motion resample target fps (decoupled from env_dt) for probing.\",",
-      "    )"
-     ]
-    },
-    {
      "at": 178,
      "delete": 0,
      "insert": [
@@ -129,21 +104,9 @@
       "                [float(row[\"wrist_orientation_error\"]) for row in rows]",
       "            )[\"std\"],"
      ]
-    },
-    {
-     "at": 256,
-     "delete": 0,
-     "insert": [
-      "                    if args.env_dt is not None:",
-      "                        cmd.extend([\"--env-dt\", repr(float(args.env_dt))])",
-      "                    if args.sim_dt is not None:",
-      "                        cmd.extend([\"--sim-dt\", repr(float(args.sim_dt))])",
-      "                    if args.motion_target_fps is not None:",
-      "                        cmd.extend([\"--motion-target-fps\", str(int(args.motion_target_fps))])"
-     ]
     }
    ],
-   "sha256_after": "206cfd115870331c59eb2871d0ae910a07c88cece157d8b43744eba570a77526"
+   "sha256_after": "565a79553462863134ee02fb169cbf8df4e194e2faefb43d2d1ba290ad0167da"
   },
   "sim2real/config/robots/__init__.py": {
    "sha256_before": "3e0a7a0f19ef73fed03146948ec43e886e00083ca2873a460cee623c5ac84780",
@@ -152,14 +115,13 @@
      "at": 2,
      "delete": 1,
      "insert": [
-      "from sim2real.config.robots.g1 import G1_CFG, G1_MODE_15_CFG, G1_MODEL15_CFG"
+      "from sim2real.config.robots.g1 import G1_CFG, G1_MODEL15_CFG"
      ]
     },
     {
      "at": 8,
      "delete": 0,
      "insert": [
-      "    G1_MODE_15_CFG.name: G1_MODE_15_CFG,",
       "    G1_MODEL15_CFG.name: G1_MODEL15_CFG,"
      ]
     },
@@ -167,11 +129,11 @@
      "at": 20,
      "delete": 1,
      "insert": [
-      "__all__ = [\"RobotCfg\", \"G1_CFG\", \"G1_MODE_15_CFG\", \"G1_MODEL15_CFG\", \"get_robot_cfg\"]"
+      "__all__ = [\"RobotCfg\", \"G1_CFG\", \"G1_MODEL15_CFG\", \"get_robot_cfg\"]"
      ]
     }
    ],
-   "sha256_after": "4ffd2fa860f1dfd8ff536962866890e1b311ef5193cbd470cd5d1834a338facc"
+   "sha256_after": "4a2c5228fa796b75ecc2104c3644e2975043b028318f1291e1d8a390f94f534b"
   },
   "sim2real/config/robots/g1.py": {
    "sha256_before": "ed9cf3fba0fe57d6679c8d3e17946dd72ffd8978c1fd5d33acc32c125c309bf1",
@@ -200,28 +162,6 @@
      "insert": [
       "",
       "",
-      "_G1_MODE_15_REDUCED_LIMIT_JOINTS = (",
-      "    \"left_ankle_pitch_joint\",",
-      "    \"left_ankle_roll_joint\",",
-      "    \"right_ankle_pitch_joint\",",
-      "    \"right_ankle_roll_joint\",",
-      "    \"waist_roll_joint\",",
-      "    \"waist_pitch_joint\",",
-      ")",
-      "_g1_mode_15_velocity_limit = dict(G1_CFG.joint_velocity_limit)",
-      "_g1_mode_15_effort_limit = dict(G1_CFG.joint_effort_limit)",
-      "for _joint_name in _G1_MODE_15_REDUCED_LIMIT_JOINTS:",
-      "    _g1_mode_15_velocity_limit[_joint_name] = 30.0",
-      "    _g1_mode_15_effort_limit[_joint_name] = 35.0",
-      "",
-      "G1_MODE_15_CFG = replace(",
-      "    G1_CFG,",
-      "    name=\"g1-mode15\",",
-      "    joint_velocity_limit=_g1_mode_15_velocity_limit,",
-      "    joint_effort_limit=_g1_mode_15_effort_limit,",
-      ")",
-      "",
-      "",
       "# The Holosoma G1 plant (Unitree Model 15). g1_default_model_15.yaml is a copy of the Holosoma release's",
       "# holosoma_tracker/robots/g1_model15.yaml (the kit's setup script installs it); limits, armature and",
       "# friction come from it, gains come from the policy.",
@@ -243,7 +183,7 @@
      ]
     }
    ],
-   "sha256_after": "eea1d0d4f7ce84d696cb7edc7369d697e1d2777bef2edc2f87e437651f8ba3e2"
+   "sha256_after": "eab2512c03470b020f9d0df0ea43861d3045f0e180a78b70421a7382e93bd7b1"
   },
   "sim2real/rl_policy/inference/onnx_module.py": {
    "sha256_before": "7bba9b0e829c7466ca0d2867379237c558dfe04625666e057d6f62053b7824a2",
@@ -651,73 +591,6 @@
    "sha256_before": "4b1ca72a1737e175fa715f0c8b030b250ffd9c46d3ca148fea5147ce961ea66b",
    "ops": [
     {
-     "at": 105,
-     "delete": 1,
-     "insert": [
-      "    def __init__(self, robot_cfg: RobotCfg, policy_config: dict[str, Any], target_fps: int = 50,",
-      "                 control_dt: float = 0.02):"
-     ]
-    },
-    {
-     "at": 107,
-     "delete": 0,
-     "insert": [
-      "        self.motion_target_fps = int(target_fps)",
-      "        # Frames of the (already-target_fps-resampled) motion to advance per control",
-      "        # step. 1.0 when motion fps == control rate (the default 50/50 and 30/30",
-      "        # cases). <1.0 lets a native-fps motion play at real-time duration while the",
-      "        # policy controls faster (e.g. 30 fps motion at 50 Hz control -> 0.6).",
-      "        self.motion_step_per_control = float(target_fps) * float(control_dt)",
-      "        self._motion_t_f = 0.0"
-     ]
-    },
-    {
-     "at": 145,
-     "delete": 0,
-     "insert": [
-      "            target_fps=self.motion_target_fps,"
-     ]
-    },
-    {
-     "at": 161,
-     "delete": 0,
-     "insert": [
-      "        self._motion_t_f = 0.0"
-     ]
-    },
-    {
-     "at": 170,
-     "delete": 2,
-     "insert": [
-      "            self._motion_t_f += self.motion_step_per_control",
-      "            nxt = int(self._motion_t_f)",
-      "            if nxt >= int(self.motion_length):"
-     ]
-    },
-    {
-     "at": 174,
-     "delete": 0,
-     "insert": [
-      "            else:",
-      "                self.motion_t[:] = nxt"
-     ]
-    },
-    {
-     "at": 214,
-     "delete": 1,
-     "insert": [
-      "        _mtf = getattr(args, \"motion_target_fps\", None)",
-      "        if _mtf is None or int(_mtf) <= 0:",
-      "            _mtf = int(round(1.0 / float(args.env_dt)))",
-      "        self.state_processor = IntegratedMotionState(",
-      "            self.robot_cfg,",
-      "            self.policy_config,",
-      "            target_fps=int(_mtf),",
-      "            control_dt=float(args.env_dt),",
-      "        )"
-     ]
-    },
-    {
      "at": 320,
      "delete": 0,
      "insert": [
@@ -857,16 +730,9 @@
      "insert": [
       "        self._command_application_time = float(self.sim.mj_data.time)"
      ]
-    },
-    {
-     "at": 1481,
-     "delete": 0,
-     "insert": [
-      "    motion_target_fps: int | None = None"
-     ]
     }
    ],
-   "sha256_after": "150c5d85c4862315e067d8baacb630f047a25f9402613c101fa39ad7251f1885"
+   "sha256_after": "b7095cf76b52b3576668e0463ac132c52e01421dd5270a3cb68c1b81204fd227"
   }
  }
 }

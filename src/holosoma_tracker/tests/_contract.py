@@ -17,7 +17,6 @@ from holosoma_tracker.export import configured_action_scales, export_tracker_onn
 from holosoma_tracker.networks import local
 from holosoma_tracker.networks.local import NUM_DOFS
 
-KINDS = ("local", "global", "global-pose-validity")
 ROBOT_PRESET = "g1-29dof-model15"
 """The robot preset of the released exports."""
 _PRESETS = {
@@ -25,6 +24,7 @@ _PRESETS = {
     "global": (holosoma_global, "holosoma-global"),
     "global-pose-validity": (holosoma_global_superodom, "holosoma-global-pose-validity"),
 }
+KINDS = tuple(_PRESETS)
 
 
 def release_metadata(kind: str, *, robot_preset: str = "", observation: Any = None) -> dict[str, str]:
@@ -61,12 +61,12 @@ def local_export_env() -> Any:
 
 
 def local_export(tmp_path: Path) -> Path:
-    """``export_tracker_onnx`` of ``HolosomaLocalActor(OBS_DIM, 29)`` seeded with 0, with the Local release contract."""
+    """``export_tracker_onnx`` of ``HolosomaLocalActor(OBS_DIM, NUM_DOFS)`` seeded with 0, with the Local contract."""
     torch.manual_seed(0)
-    actor = local.HolosomaLocalActor(local.OBS_DIM, 29).eval()
+    actor = local.HolosomaLocalActor(local.OBS_DIM, NUM_DOFS).eval()
     path = tmp_path / "release.onnx"
     metadata = release_metadata("local", robot_preset=ROBOT_PRESET)
-    export_tracker_onnx(actor, path, metadata, observation_dim=local.OBS_DIM, action_dim=29)
+    export_tracker_onnx(actor, path, metadata, observation_dim=local.OBS_DIM, action_dim=NUM_DOFS)
     return path
 
 

@@ -54,10 +54,6 @@ class TrackerActor(PPOActor):
     def _distribution(self, mean: torch.Tensor) -> Normal:
         return Normal(mean, self._bounded_std().expand_as(mean))
 
-    def act_inference(self, policy_state_dict: dict[str, torch.Tensor]) -> torch.Tensor:
-        actions: torch.Tensor = self.actor_module(policy_state_dict["actor_obs"])
-        return actions
-
     def request_aux_losses(self) -> None:
         self._aux_requested = True
         self._aux_losses = None

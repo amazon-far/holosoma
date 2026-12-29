@@ -19,6 +19,7 @@ from holosoma.agents.modules.normalization import EmpiricalNormalization
 from holosoma.config_types.algo import FastSACConfig
 from holosoma.envs.policy_task import PolicyTask
 from holosoma.utils.inference_helpers import get_action_scales_from_env
+from holosoma_tracker import distributed
 from holosoma_tracker.agents.config import TrackerFastSACConfig
 from holosoma_tracker.agents.ppo import apply_matmul_precision
 from holosoma_tracker.agents.replay import CompactReplayBuffer, constant_actor_columns
@@ -97,7 +98,7 @@ class ReturnScale(nn.Module):
     def update(self, rewards: torch.Tensor, dones: torch.Tensor) -> None:
         self.returns.mul_(self.gamma).add_(torch.nan_to_num(rewards.float(), nan=0.0, posinf=0.0, neginf=0.0))
         stats = torch.stack([self.returns.square().sum(), self.returns.new_tensor(float(self.returns.numel()))])
-        if dist.is_available() and dist.is_initialized():
+        if distributed.is_distributed():
             dist.all_reduce(stats, op=dist.ReduceOp.SUM)
         count = self.count + stats[1].long()
         self.mean_square.copy_(((self.mean_square * self.count + stats[0]) / count.clamp_min(1)).clamp_min(0.0))

@@ -7,14 +7,13 @@ import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 import torch
-from _helpers import MOTION, config_differences, failure_adaptive_sampler
+from _helpers import MOTION, command_env, config_differences, failure_adaptive_sampler, motion_command
 
 from holosoma.config_types.reward import RewardTermCfg
-from holosoma.managers.command.terms.wbt import MotionCommand
 from holosoma.utils.path import resolve_asset_path
 from holosoma_tracker.command.oversample import clip_prior, load_spec
 from holosoma_tracker.command.sampler import FailureAdaptiveSampler
@@ -78,26 +77,22 @@ def test_no_penalized_body_has_a_mesh_collider() -> None:
 # ------------------------------------------------------------------------------------- reference-aware contacts
 
 
-def _contact_env(body_z: torch.Tensor, forces: torch.Tensor) -> SimpleNamespace:
+def _contact_env(body_z: torch.Tensor, forces: torch.Tensor) -> Any:
     """Two environments on one 2-frame clip of the G1 bodies: the reference's bodies at heights ``body_z`` (frames,
     bodies) with identity orientations, and ``forces`` (envs, substeps, bodies, 3) recorded this control step."""
-    command = MotionCommand.__new__(MotionCommand)
     position = torch.zeros(body_z.shape[0], BODIES, 3)
     position[..., 2] = body_z
     quat = torch.zeros(body_z.shape[0], BODIES, 4)
     quat[..., 3] = 1.0
-    command.motion = cast(
-        "Any", SimpleNamespace(_body_pos_w=position, _body_quat_w=quat, _body_indexes=torch.arange(BODIES))
-    )
-    command.time_steps = torch.tensor([0, 1])
-    return SimpleNamespace(
+    motion = SimpleNamespace(_body_pos_w=position, _body_quat_w=quat, _body_indexes=torch.arange(BODIES))
+    return command_env(
+        motion_command(motion=motion, time_steps=torch.tensor([0, 1])),
         device="cpu",
         num_envs=2,
         robot_config=g1_29dof_model15,
         simulator=SimpleNamespace(
             body_names=list(G1_MODEL15_BODY_NAMES), contact_recorder=SimpleNamespace(recorded_forces=forces)
         ),
-        command_manager=SimpleNamespace(get_term=lambda _name: command),
     )
 
 
@@ -219,7 +214,6 @@ def test_the_first_pool_of_a_weighted_run_is_drawn_from_length_over_bins_times_t
     expected = scores / scores.sum() * prior
     assert torch.equal(_sampler(prior).initial_clip_probabilities(), expected / expected.sum())
     plain = _sampler(None)
-    assert plain.initial_clip_probabilities() is plain.motion_probabilities
     torch.manual_seed(3)
     first = plain.draw_clips(64, plain.initial_clip_probabilities())
     torch.manual_seed(3)

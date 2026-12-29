@@ -6,7 +6,8 @@ current reference frame, clamped to the current clip):
 - ``motion_command_future`` (``holosoma_tracker.terms.observation``): reference joint positions and velocities;
 - ``future_root_position_delta``: reference root position minus the robot root position, in
   the robot root frame. This is the "global" signal: it tells the policy where its root should be;
-- ``future_root_orientation``: reference root orientation relative to the robot root (6D);
+- ``future_ref_orientation`` (``holosoma_tracker.terms.observation``): reference root orientation relative to the
+  robot root (6D);
 - ``SparseKeypointTargets``: per-episode sparse key-point targets, for tracking from a few key points
   (e.g. VR head and hands) instead of the full reference, and ``sparse_keypoint_masks``: their visibility;
 - ``tracking_mode_select``: which target encoders are active this episode.
@@ -23,7 +24,7 @@ from holosoma.config_types.observation import ObsTermCfg
 from holosoma.managers.command.terms.wbt import get_motion_command
 from holosoma.managers.observation.base import ObservationTermBase
 from holosoma.utils.rotations import quat_apply, quat_inverse, quat_mul
-from holosoma_tracker.terms.observation import FUTURE_FRAMES, future_frame_indices, future_ref_orientation, rot6d
+from holosoma_tracker.terms.observation import FUTURE_FRAMES, future_frame_indices, rot6d
 
 DEFAULT_KEYPOINT_BODIES = {
     "pelvis": "pelvis",
@@ -55,11 +56,6 @@ def future_root_position_delta(env: Any, frame_offsets: tuple[int, ...] = FUTURE
         quat_inverse(motion_command.robot_ref_quat_w, w_last=True).unsqueeze(1).expand(-1, frames.shape[1], -1)
     )
     return quat_apply(robot_quat_inv, delta, w_last=True).reshape(env.num_envs, -1)
-
-
-def future_root_orientation(env: Any, frame_offsets: tuple[int, ...] = FUTURE_FRAMES) -> torch.Tensor:
-    """Reference root orientation relative to the robot root, 6D rotation (frames x 6; ``future_ref_orientation``)."""
-    return future_ref_orientation(env, tuple(frame_offsets))
 
 
 class SparseKeypointTargets(ObservationTermBase):
@@ -172,7 +168,6 @@ __all__ = [
     "DEFAULT_KEYPOINT_BODIES",
     "DEFAULT_TRACKING_MODES",
     "SparseKeypointTargets",
-    "future_root_orientation",
     "future_root_position_delta",
     "sparse_keypoint_masks",
     "tracking_mode_select",

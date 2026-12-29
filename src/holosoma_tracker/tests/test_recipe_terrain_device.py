@@ -1,5 +1,5 @@
-"""The rough terrain is generated with the term's own CUDA device current, and its tiles give the env origins in
-training and in evaluation.
+"""The rough terrain is generated with the term's own CUDA device current, and the env origins it samples are tiles of
+its grid.
 
 Isaac Lab's sub-terrain functions allocate and draw on ``torch.device("cuda")``, the current device, whatever device
 the generator is given. A stand-in generator records the device that is current while it runs; Isaac Lab itself is
@@ -14,13 +14,10 @@ import importlib.util
 import sys
 import types
 from collections.abc import Iterator
-from dataclasses import replace
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
-import torch
 
 from holosoma.utils.simulator_config import SimulatorConfig, SimulatorType
 from holosoma_tracker.config_values.recipe import holosoma_local_terrain
@@ -88,15 +85,8 @@ def test_tiles_are_generated_on_the_terms_device(terrain_module: tuple[Any, list
     assert generated == ["cuda:2", None]
 
 
-@pytest.mark.parametrize("randomize_tiles", [True, False])
-def test_robots_start_on_tile_origins(terrain_module: tuple[Any, list[str | None]], randomize_tiles: bool) -> None:
+def test_robots_start_on_tile_origins(terrain_module: tuple[Any, list[str | None]]) -> None:
     terrain, _ = terrain_module
-    cfg = holosoma_local_terrain.terrain_term
-    spawn_cfg = replace(cfg, spawn=replace(cfg.spawn, randomize_tiles=randomize_tiles))
-    rough = terrain.IsaacLabRoughTerrain(spawn_cfg, 4, "cpu")
-    term = SimpleNamespace(_cfg=spawn_cfg, terrain=rough, _env_origins=torch.full((4, 3), -1.0), device="cpu")
-    terrain.TerrainLocomotion._get_env_origins(term)
-    tiles = torch.as_tensor(rough.env_origin_grid, dtype=torch.float).reshape(-1, 3)
-    assert all(any(torch.equal(origin, tile) for tile in tiles) for origin in term._env_origins)
-    if not randomize_tiles:
-        assert torch.equal(term._env_origins, tiles[0].expand(4, 3))
+    rough = terrain.IsaacLabRoughTerrain(holosoma_local_terrain.terrain_term, 4, "cpu")
+    tiles = np.asarray(rough.env_origin_grid).reshape(-1, 3)
+    assert all(any(np.array_equal(origin, tile) for tile in tiles) for origin in rough.sample_env_origins())

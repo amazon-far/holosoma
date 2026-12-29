@@ -37,36 +37,20 @@ from holosoma_tracker.command.motion_command import TrackerMotionCommand
 TERM_STATE_MANAGERS = ("command", "randomization")
 
 
-def _term_states(manager: Any) -> dict[str, Any]:
-    """The non-empty ``state_dict()`` of ``manager``'s class-based terms, by term name."""
-    states: dict[str, Any] = {}
-    for name, term in manager.iter_terms():
-        state_dict = getattr(term, "state_dict", None)
-        if callable(state_dict) and (term_state := state_dict()):
-            states[name] = term_state
-    return states
-
-
 class TrackerTask(PolicyTask):
     """``PolicyTask`` that checkpoints its command and randomization term state (module docstring)."""
 
     def get_checkpoint_state(self) -> dict[str, Any]:
         state = super().get_checkpoint_state()
         for key in TERM_STATE_MANAGERS:
-            if term_states := _term_states(getattr(self, f"{key}_manager")):
+            if term_states := getattr(self, f"{key}_manager").state_dict():
                 state[key] = term_states
         return state
 
     def load_checkpoint_state(self, state: dict[str, Any] | None) -> None:
         state = dict(state or {})
         for key in TERM_STATE_MANAGERS:
-            manager = getattr(self, f"{key}_manager")
-            for name, term_state in (state.pop(key, None) or {}).items():
-                term = manager.get_term(name)
-                if term is None or not callable(getattr(term, "load_state_dict", None)):
-                    logger.warning(f"Checkpoint has {key} state for unknown term '{name}'; ignoring it.")
-                    continue
-                term.load_state_dict(term_state)
+            getattr(self, f"{key}_manager").load_state_dict(state.pop(key, None) or {})
         super().load_checkpoint_state(state)
 
 

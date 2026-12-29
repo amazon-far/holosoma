@@ -26,7 +26,6 @@ from holosoma_tracker.command.augmentation import (
 )
 from holosoma_tracker.command.base import TrackerMotionCommandBase
 from holosoma_tracker.command.config import TrackerMotionConfig
-from holosoma_tracker.command.corpus import MotionCorpus
 from holosoma_tracker.command.loader import TrackerMotionLoader, TrackerMultiMotionLoader
 from holosoma_tracker.command.oversample import clip_prior
 from holosoma_tracker.command.rolling_pool import RollingMotionPool
@@ -39,8 +38,6 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
     """Motion command with the corpus-wide adaptive sampler, the rolling motion pool and the load augmentations."""
 
     motion_cfg: TrackerMotionConfig
-    # TrackerManager refreshes the relative body targets once the reset scene is written.
-    refresh_targets_on_reset = False
 
     motion_config_class = TrackerMotionConfig
 
@@ -72,8 +69,7 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
     ) -> TrackerMotionLoader | TrackerMultiMotionLoader:
         cfg = self.motion_cfg
         self._robot_names = (robot_body_names, robot_joint_names)
-        env_fps = round(1.0 / float(self._env.dt))
-        self.corpus = MotionCorpus.scan(cfg.motion_dir, cfg.motion_catalog, expected_fps=env_fps, device=self.device)
+        self.corpus = self._scan_corpus(cfg.motion_catalog)
         # The prior belongs to the training corpus; evaluation corpora are drawn without it.
         prior: torch.Tensor | None = None
         with distributed.collective_errors(self.device, "Oversampling spec"):
@@ -98,8 +94,8 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
         global_ids = self.sampler.draw_pool(self.motion_cfg.failure_adaptive_sampler.active_pool_size, probabilities)
         motion: TrackerMultiMotionLoader | None = None
         with distributed.collective_errors(self.device, "Motion pool load"):
-            motion = TrackerMultiMotionLoader.from_files(
-                [self.corpus.path(clip) for clip in global_ids.tolist()],
+            motion = self.corpus.load(
+                global_ids.tolist(),
                 robot_body_names,
                 robot_joint_names,
                 device=self.device,
@@ -148,11 +144,10 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
         global_ids = global_ids.to(device=self.sampler.device, dtype=torch.long)
         if lengths.shape != global_ids.shape:
             raise ValueError("pool boundaries and corpus ids must be matching vectors")
-        if bool(torch.any(global_ids < 0)) or bool(torch.any(global_ids >= self.sampler.num_motions)):
-            raise ValueError("the pool contains an out-of-range corpus clip id")
+        # set_pool rejects out-of-range ids before they index the corpus lengths.
+        self.sampler.set_pool(global_ids, sampling_mask)
         if not torch.equal(lengths, self.sampler.motion_lengths[global_ids]):
             raise ValueError("pool clip lengths do not match the corpus frame counts")
-        self.sampler.set_pool(global_ids, sampling_mask)
 
     # ------------------------------------------------------------------ episodes
 
@@ -165,8 +160,11 @@ class TrackerMotionCommand(TrackerMotionCommandBase):
         self._pending_failures[env_ids] = False
         if not self._env.is_evaluating and not self._in_step and not suppress:
             # Credited at the next step, to the bin the environment resets into (module docstring).
-            self._pending_failures[env_ids] = self._terminated_at_reset(env_ids)
+            self._pending_failures[env_ids] = self._terminated_at_episode_end[env_ids]
         super().on_episode_start(env_ids)
+
+    def _refresh_targets_on_reset(self) -> None:
+        """A no-op: ``TrackerManager`` refreshes the relative body targets once the reset scene is written."""
 
     def _sample_motion_frames(self, env_ids: torch.Tensor) -> None:
         slots, local_steps = self.sampler.sample(env_ids.numel())

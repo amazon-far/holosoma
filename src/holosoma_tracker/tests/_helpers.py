@@ -71,19 +71,22 @@ def failure_adaptive_sampler(
     return FailureAdaptiveSampler(config, torch.as_tensor(lengths), device="cpu", motion_prior=motion_prior)
 
 
-class _OdometryCommand(MotionCommand):
-    """A ``MotionCommand`` whose robot body orientations are ``body_quat`` (body 0 the reference body)."""
+def _returning(value: Any) -> property:
+    return property(lambda _self: value)
 
-    def __init__(self, body_quat: torch.Tensor) -> None:
-        self._body_quat = body_quat
 
-    @property
-    def robot_body_quat_w(self) -> torch.Tensor:
-        return self._body_quat
+def motion_command(properties: dict[str, Any] | None = None, **attributes: Any) -> Any:
+    """A ``MotionCommand`` whose ``properties`` return the given values, with ``attributes`` set and nothing else
+    initialized."""
+    stubs = {name: _returning(value) for name, value in (properties or {}).items()}
+    command: Any = object.__new__(type("StubMotionCommand", (MotionCommand,), stubs))
+    command.__dict__.update(attributes)
+    return command
 
-    @property
-    def robot_ref_quat_w(self) -> torch.Tensor:
-        return self._body_quat[:, 0]
+
+def command_env(command: Any, **attributes: Any) -> Any:
+    """An environment whose command manager returns ``command`` for every term name, with ``attributes`` set."""
+    return SimpleNamespace(command_manager=SimpleNamespace(get_term=lambda _name: command), **attributes)
 
 
 def odometry_corruption(process: Any, windows: Any, crossfade: Any, fade_weight: float) -> Any:
@@ -117,19 +120,19 @@ def odometry_reference_env(
     episode_length_buf: torch.Tensor,
     bias_uniforms: torch.Tensor | None = None,
 ) -> Any:
-    """An environment with an ``_OdometryCommand`` on the robot pose of an odometry reference fixture ``ref`` and an
+    """An environment with a motion command on the robot pose of an odometry reference fixture ``ref`` and an
     odometry corruption term on its error state, with the biases drawn from ``bias_uniforms`` if given."""
     process = SimpleNamespace(e_pos_w=ref["e_pos_w"], v_hat_w=ref["v_hat_w"], stale=stale)
     corruption = odometry_corruption(process, windows, crossfade, fade_weight)
     if bias_uniforms is not None:
         corruption.bias.resample(torch.arange(int(stale.shape[0])), bias_uniforms)
     body_quat = ref["body_quat"]
-    command = _OdometryCommand(body_quat)
-    return SimpleNamespace(
+    command = motion_command({"robot_body_quat_w": body_quat, "robot_ref_quat_w": body_quat[:, 0]})
+    return command_env(
+        command,
         num_envs=int(body_quat.shape[0]),
         episode_length_buf=episode_length_buf,
         simulator=SimpleNamespace(base_quat=body_quat[:, 0]),
-        command_manager=SimpleNamespace(get_term=lambda _: command),
         randomization_manager=SimpleNamespace(get_term=lambda _: corruption),
     )
 
@@ -167,23 +170,3 @@ def yaw_pitch_quaternions(yaw: Any, pitch: Any = 0.0) -> Any:
     half_pitch = np.broadcast_to(np.asarray(pitch, dtype=float), half_yaw.shape) / 2
     cz, sz, cy, sy = np.cos(half_yaw), np.sin(half_yaw), np.cos(half_pitch), np.sin(half_pitch)
     return np.stack((cz * cy, -sz * sy, cz * sy, sz * cy), axis=-1)
-
-
-__all__ = [
-    "CONTRACT_FIXTURE",
-    "EVAL_README",
-    "GLOBAL_FIXTURES",
-    "MOTION",
-    "PACKAGE_DIR",
-    "SHA256",
-    "bare_global_ppo",
-    "config_differences",
-    "failure_adaptive_sampler",
-    "odometry_corruption",
-    "odometry_reference_env",
-    "odometry_term",
-    "patch_sparse_keypoints",
-    "printed",
-    "readme_table",
-    "yaw_pitch_quaternions",
-]
