@@ -80,6 +80,8 @@ class IMujocoBackend(abc.ABC):
             Device string ('cpu' or 'cuda:0', etc.)
         """
         self.model = model
+        # The model as configured, before randomization; read by terms that scale against configured values.
+        self.configured_model = model
         self.data = data
         self.config = config
         self.device = device
