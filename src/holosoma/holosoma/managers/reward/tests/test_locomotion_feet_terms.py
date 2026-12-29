@@ -11,7 +11,6 @@ import pytest
 from holosoma.managers.observation.terms.locomotion import gravity_vector
 from holosoma.managers.reward.terms.locomotion import (
     feet_phase,
-    limits_dof_pos,
     penalty_close_feet_xy,
     penalty_feet_ori,
     penalty_stumble,
@@ -23,7 +22,6 @@ pytestmark = pytest.mark.no_sim
 
 NUM_ENVS = 5
 NUM_BODIES = 8
-NUM_DOF = 4
 FEET_BY_SPEC: dict[tuple[str, ...], list[int]] = {
     ("#feet",): [2, 5],
     ("#feet4",): [1, 2, 5, 6],
@@ -43,14 +41,6 @@ class _StubSimulator:
         self.rigid_body_quat_w = _unit_quats(NUM_ENVS, NUM_BODIES, gen=gen)
         self.rigid_body_pos_w = torch.randn(NUM_ENVS, NUM_BODIES, 3, generator=gen)
         self.contact_forces = torch.randn(NUM_ENVS, NUM_BODIES, 3, generator=gen)
-        self.dof_pos = 2.0 * torch.randn(NUM_ENVS, NUM_DOF, generator=gen)
-        lower = -0.5 - torch.rand(NUM_DOF, generator=gen)
-        upper = 0.5 + torch.rand(NUM_DOF, generator=gen)
-        self.dof_pos_limits = torch.stack([lower, upper], dim=1)
-
-    def get_dof_limits_properties(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        unused = torch.zeros(NUM_DOF)
-        return self.dof_pos_limits, unused, unused
 
 
 class _StubEnv:
@@ -82,11 +72,23 @@ def _env() -> Any:
     return _StubEnv()
 
 
-@pytest.mark.parametrize("feet", [["#feet"], ["#feet4"]], ids=["two-feet", "four-feet"])
-def test_penalty_feet_ori_sums_selected_foot_tilts(feet: list[str]) -> None:
+@pytest.mark.parametrize(
+    ("feet", "sole_axes", "expected"),
+    [
+        (["#feet"], (0, 1), [0.0, 1.0, 2.0, 0.0, 0.0]),
+        (["#feet"], (0, 2), [2.0, 1.0, 0.0, 2.0, 2.0]),
+        (["#feet4"], (0, 1), [0.0, 1.0, 4.0, 0.0, 0.0]),
+        (["#feet4"], (0, 2), [4.0, 3.0, 0.0, 4.0, 4.0]),
+    ],
+    ids=["two-feet-sole-xy", "two-feet-sole-xz", "four-feet-sole-xy", "four-feet-sole-xz"],
+)
+def test_penalty_feet_ori_sums_selected_foot_tilts(
+    feet: list[str], sole_axes: tuple[int, int], expected: list[float]
+) -> None:
     env = _env()
     indices = FEET_BY_SPEC[tuple(feet)]
-    # Every unselected body tilts 90 degrees. Only selected feet contribute.
+    # Every unselected body tilts 90 degrees about x. Only selected feet contribute: a flat foot's gravity is all on
+    # its z axis, a foot turned 90 degrees about x has it all on its y axis.
     quarter_turn = torch.tensor([2**-0.5, 0.0, 0.0, 2**-0.5])
     env.simulator.rigid_body_quat_w[:] = quarter_turn
     env.simulator.rigid_body_quat_w[:, indices] = torch.tensor([0.0, 0.0, 0.0, 1.0])
@@ -94,10 +96,10 @@ def test_penalty_feet_ori_sums_selected_foot_tilts(feet: list[str]) -> None:
     env.simulator.rigid_body_quat_w[2, indices] = quarter_turn
     env.simulator.rigid_body_quat_w[4, indices[0]] = torch.tensor([0.0, 0.0, 2**-0.5, 2**-0.5])
 
-    out = penalty_feet_ori(env, feet=feet)
+    out = penalty_feet_ori(env, feet=feet, sole_axes=sole_axes)
 
     assert env.resolve_calls == [tuple(feet)]
-    torch.testing.assert_close(out, torch.tensor([0.0, 1.0, float(len(indices)), 0.0, 0.0]))
+    torch.testing.assert_close(out, torch.tensor(expected))
 
 
 def test_penalty_feet_ori_sole_axes_selects_the_projected_components() -> None:
@@ -187,21 +189,3 @@ def test_feet_phase_shape_mismatch_names_the_feet_height_tag(feet_shape: tuple[i
 
     with pytest.raises(ValueError, match=r"'feet_height' body tag.*TerrainTermCfg\.feet_height_bodies"):
         feet_phase(env)
-
-
-def test_limits_dof_pos_reads_dof_pos_limits() -> None:
-    # Derive the reward interval from the simulator's hard position limits.
-    env = _env()
-    limits = env.simulator.dof_pos_limits
-    soft = 0.9
-
-    out = limits_dof_pos(env, soft_dof_pos_limit=soft)
-
-    mid = (limits[:, 0] + limits[:, 1]) / 2
-    half = 0.5 * (limits[:, 1] - limits[:, 0]) * soft
-    lower, upper = mid - half, mid + half
-    expected = torch.sum(
-        (lower - env.simulator.dof_pos).clip(min=0.0) + (env.simulator.dof_pos - upper).clip(min=0.0), dim=1
-    )
-    assert torch.allclose(out, expected)
-    assert (out > 0).any(), "test data should put some DOFs outside the soft range"

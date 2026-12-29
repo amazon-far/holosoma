@@ -10,6 +10,8 @@ from collections.abc import Callable, ItemsView, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Generic, Literal, Protocol, TypeVar
 
+from loguru import logger
+
 from holosoma.managers.utils import resolve_term
 
 Stage = Literal["setup", "episode_start", "episode_end", "step"]
@@ -62,6 +64,7 @@ class StagedTerms:
         self._class_terms: dict[str, _ClassTerm] = {}
         self._functions: dict[Stage, list[tuple[str, Callable[..., Any], Any]]] = {stage: [] for stage in STAGES}
         self._function_names: set[str] = set()
+        self.context = context
         self.instances: dict[str, Any] = {}
         """Class terms by name, in the order they were first listed."""
 
@@ -119,7 +122,7 @@ TermT = TypeVar("TermT")
 
 
 class StagedTermsManager(Generic[TermT]):
-    """Manager mixin: look up and iterate the class terms of the manager's ``staged_terms``."""
+    """Manager mixin: look up, iterate and checkpoint the class terms of the manager's ``staged_terms``."""
 
     staged_terms: StagedTerms
 
@@ -130,6 +133,24 @@ class StagedTermsManager(Generic[TermT]):
     def iter_terms(self) -> ItemsView[str, TermT]:
         """Iterate over ``(name, instance)`` for the class terms."""
         return self.staged_terms.instances.items()
+
+    def state_dict(self) -> dict[str, dict[str, Any]]:
+        """Collect checkpoint state from class terms by name; terms without ``state_dict`` or with no state are left
+        out."""
+        return {
+            name: state
+            for name, term in self.staged_terms.instances.items()
+            if callable(getattr(term, "state_dict", None)) and (state := term.state_dict())
+        }
+
+    def load_state_dict(self, state: Mapping[str, dict[str, Any]]) -> None:
+        """Restore term state returned by :meth:`state_dict`; state for an unknown term is ignored with a warning."""
+        for name, term_state in state.items():
+            term = self.staged_terms.instances.get(name)
+            if term is None or not callable(getattr(term, "load_state_dict", None)):
+                logger.warning(f"Checkpoint has state for unknown {self.staged_terms.context} '{name}'; ignoring it.")
+                continue
+            term.load_state_dict(term_state)
 
 
 class _TermCfg(Protocol):

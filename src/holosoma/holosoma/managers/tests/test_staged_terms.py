@@ -6,8 +6,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from loguru import logger
 
-from holosoma.managers.terms import StagedTerms
+from holosoma.managers.terms import StagedTerms, StagedTermsManager
 
 pytestmark = pytest.mark.no_sim
 
@@ -23,6 +24,16 @@ class _Term(_Base):
 
 class _OtherTerm(_Base):
     pass
+
+
+class _StatefulTerm(_Base):
+    value = 3
+
+    def state_dict(self) -> dict[str, int]:
+        return {"value": self.value}
+
+    def load_state_dict(self, state: dict[str, int]) -> None:
+        self.value = state["value"]
 
 
 class _NotATerm:
@@ -74,3 +85,21 @@ def test_a_class_listed_in_several_stages_is_one_instance_listed_only_in_those_s
 def test_misconfigured_terms_are_rejected(cfg: SimpleNamespace, error: type[Exception]) -> None:
     with pytest.raises(error, match="'t'"):
         _staged(cfg)
+
+
+def test_manager_checkpoints_the_state_of_its_stateful_class_terms(caplog: pytest.LogCaptureFixture) -> None:
+    manager: StagedTermsManager[Any] = StagedTermsManager()
+    manager.staged_terms = _staged(_cfg(setup={"stateful": _term(_StatefulTerm), "stateless": _term(_Term)}))
+    term = manager.staged_terms.instances["stateful"]
+
+    state = manager.state_dict()
+    assert state == {"stateful": {"value": 3}}
+    term.value = 0
+    handler = logger.add(caplog.handler, level="WARNING", format="{message}")
+    try:
+        manager.load_state_dict({**state, "stateless": {"value": 1}, "removed": {"value": 1}})
+    finally:
+        logger.remove(handler)
+    assert term.value == 3
+    assert "'stateless'" in caplog.text
+    assert "'removed'" in caplog.text
