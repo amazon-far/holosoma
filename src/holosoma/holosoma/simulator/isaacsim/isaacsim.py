@@ -643,13 +643,15 @@ class IsaacSim(BaseSimulator):
         self.dof_pos_limits, self.dof_vel_limits, self.torque_limits = self._dof_limit_properties
 
     def _initialize_object_joints(self) -> None:
-        """Cache each articulated object's joint limits and start its joints and drive targets at the defaults."""
-        for name in self.scene_config.articulated_objects:
+        """Cache each articulated object's joint limits, start its joints at the defaults and target its drives at the
+        spring rest positions."""
+        for name, obj in self.scene_config.articulated_objects.items():
             articulation, joint_ids = self.articulated_objects[name], self._object_joint_ids[name]
             self._object_dof_limit_properties[name] = _joint_limits(articulation, joint_ids, self.sim_device)
             defaults = self.object_default_dof_pos(name).expand(self.num_envs, -1)
             articulation.write_joint_state_to_sim(defaults, torch.zeros_like(defaults), joint_ids=joint_ids)
-            articulation.set_joint_position_target(defaults, joint_ids=joint_ids)
+            rest = torch.tensor(list(obj.dof_spring_rest_positions().values()), device=self.sim_device)
+            articulation.set_joint_position_target(rest.expand(self.num_envs, -1), joint_ids=joint_ids)
 
     def get_object_dof_limits_properties(self, name: str) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """See base class; cached at environment creation like the robot's."""

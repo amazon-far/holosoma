@@ -493,7 +493,7 @@ class MuJoCo(BaseSimulator):
         """Address and configure each articulated object's joints.
 
         Resolves their qpos/qvel addresses, applies the configured joint properties, checks the default positions
-        against the joint limits and rests every spring at the default position.
+        against the joint limits and sets every spring's rest position.
         """
         assert self.root_model
         self.object_dof_addrs: dict[str, tuple[list[int], list[int]]] = {}
@@ -504,8 +504,8 @@ class MuJoCo(BaseSimulator):
         for name, obj in self.scene_config.articulated_objects.items():
             meta = self.scene_manager.articulated_object_meta[name]
             ids = setup_articulation(self.root_model, meta, obj, label=object_label(name))
-            # Every joint's spring, configured or authored, rests at the default position, as Isaac Sim's drives do.
-            self.root_model.qpos_spring[ids.qpos_addrs] = list(obj.default_dof_positions().values())
+            # Every joint's spring, configured or authored, rests at its spring rest position, as Isaac Sim's drives do.
+            self.root_model.qpos_spring[ids.qpos_addrs] = list(obj.dof_spring_rest_positions().values())
             self._object_model_joint_ids[name] = ids.joint_ids
             self.object_dof_addrs[name] = (ids.qpos_addrs, ids.qvel_addrs)
             validate_asset_names(obj.body_names, meta.body_names, kind="body")

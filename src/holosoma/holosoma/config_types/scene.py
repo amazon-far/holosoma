@@ -23,6 +23,7 @@ from holosoma.config_types.light import DEFAULT_LIGHT_KEY, DefaultLightConfig, L
 from holosoma.config_types.mujoco import MujocoGeomPhysicsConfig as MujocoPhysicsConfig
 from holosoma.config_types.value_types import UnitQuaternionWXYZ
 from holosoma.utils.config_registry import UseRegistry
+from holosoma.utils.name_tags import expand_joint_value_map
 
 # Reject unknown fields on the physics configs so a typo'd or misplaced field (e.g. a damping
 # field that belongs on ``physx``) fails loud at construction instead of being ignored.
@@ -345,11 +346,16 @@ class ObjectConfig(ArticulationConfig):
     # --- joints (an object without dof_names is one rigid body; see ArticulationConfig for the rest) ---
     default_joint_positions: dict[str, float] = field(default_factory=dict)
     """Joint positions at spawn and reset (rad for hinges, m for slides) by ``dof_names`` entry or joint tag.
-    Unspecified joints start at zero. Also the rest position of every joint's spring, configured or authored."""
+    Unspecified joints start at zero. Also the rest position of each joint's spring, configured or authored, unless
+    ``dof_spring_rest`` sets it."""
 
     dof_stiffness: dict[str, float] | None = None
     """Name/tag -> passive spring stiffness (N m/rad for hinges, N/m for slides). Unspecified joints keep asset
     values."""
+
+    dof_spring_rest: dict[str, float] | None = None
+    """Name/tag -> rest position of the joint's passive spring, configured or authored (rad for hinges, m for
+    slides), which may lie outside the joint limits. Unspecified joints rest at their default joint position."""
 
     @model_validator(mode="after")
     def validate_velocity_requires_free(self) -> ObjectConfig:
@@ -376,6 +382,7 @@ class ObjectConfig(ArticulationConfig):
             "dof_joint_friction": self.dof_joint_friction,
             "dof_damping": self.dof_damping,
             "dof_stiffness": self.dof_stiffness,
+            "dof_spring_rest": self.dof_spring_rest,
             "joint_tags": self.joint_tags,
             "body_tags": self.body_tags,
         }
@@ -389,7 +396,19 @@ class ObjectConfig(ArticulationConfig):
                 "masses in the asset or use density."
             )
         self._validate_joints_and_bodies()
+        self.dof_spring_rest_positions()
         return self
+
+    def dof_spring_rest_positions(self) -> dict[str, float]:
+        """Return the spring rest position of every DOF in ``dof_names`` order; see :attr:`dof_spring_rest`."""
+        rest = expand_joint_value_map(
+            self.dof_spring_rest or {},
+            self.joint_tags,
+            self.dof_names,
+            what="ObjectConfig.dof_spring_rest",
+            required=False,
+        )
+        return {name: rest.get(name, default) for name, default in self.default_dof_positions().items()}
 
 
 RigidObjectConfig = ObjectConfig
