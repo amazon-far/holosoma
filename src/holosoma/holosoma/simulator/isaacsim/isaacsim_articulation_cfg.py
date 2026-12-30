@@ -316,7 +316,7 @@ def build_object_articulation_cfg(
 ) -> ArticulationCfg:
     """Assemble the ``ArticulationCfg`` of articulated object ``name``, spawned at ``/World/envs/env_.*/{name}``.
 
-    Joints are passive: implicit drives carry the configured stiffness (a spring about the default position, set
+    Joints are passive: implicit drives carry the configured stiffness (a spring about the spring rest position, set
     as every joint's drive target after spawn) and damping. Unconfigured properties keep the asset's values.
     """
     fmt, asset_rel = select_asset_format(obj, supported_formats)

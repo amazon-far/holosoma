@@ -41,6 +41,7 @@ def test_joint_tags_select_joints_in_defaults_and_tables() -> None:
         ({"dof_names": [], "dof_damping": {"lid_hinge": 0.1}}, "without dof_names"),
         ({"dof_names": ["lid_hinge", "lid_hinge"]}, "duplicate"),
         ({"default_joint_positions": {"hinge": 1.0}}, "Unknown joint name 'hinge'"),
+        ({"dof_spring_rest": {"#lid": 1.0}}, "Unknown joint tag '#lid'"),
         ({"dof_pos_limits": {"lid_hinge": (0.5, 1.6)}}, "outside configured position range"),
         ({"dof_stiffness": {"lid_hinge": -1.0}}, "dof_stiffness"),
         ({"dof_vel_limits": {"lid_hinge": -1.0}}, "dof_vel_limits"),

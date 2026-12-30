@@ -6,8 +6,8 @@ spring-loaded lid, joints listed in the reverse of the asset's order), then chec
   1. LAYOUT — ``object_dof_names`` and the ``object_dof_pos/<name>`` fields follow each config's ``dof_names``,
      starting at the configured defaults.
   2. LIMIT — the chest lid, released open, closes under gravity and stops at its lower limit; the welded root stays.
-  3. SPRING — the crate lid settles where its spring balances gravity, and its free root lands, its contact sensor
-     reading its weight.
+  3. SPRING — the crate lid, starting away from its spring's rest position, settles where the spring balances
+     gravity, and its free root lands, its contact sensor reading its weight.
   4. TORQUE — a torque applied to the crate lid joint shifts its spring equilibrium as predicted, and reads back.
   5. WRITE — joint positions written by name read back after a step; the served links follow them, and the
      joint limits read back.
@@ -61,6 +61,7 @@ from tests.simulators._sim_harness import (
 
 _ASSET = "holosoma/data/scene_objects/hinged_box/hinged_box"
 LID_OPEN = 1.0  # rad
+CRATE_LID_START = 0.5  # rad, near the spring equilibrium so the RESET step starts the lid almost at rest
 SPRING_REST = 0.8  # rad
 SPRING_STIFFNESS = 0.5  # N m/rad
 SETTLE_SECONDS = 2.0
@@ -94,8 +95,9 @@ SCENE = SceneConfig(
             xml_file=f"{_ASSET}.xml",
             urdf_file=f"{_ASSET}.urdf",
             position=[0.0, -1.5, 0.3],
-            default_joint_positions={"lid_hinge": SPRING_REST},
+            default_joint_positions={"lid_hinge": CRATE_LID_START},
             dof_stiffness={"lid_hinge": SPRING_STIFFNESS},
+            dof_spring_rest={"lid_hinge": SPRING_REST},
             dof_damping={"lid_hinge": 0.05, "drawer_slide": 1.0},
         ),
     }
