@@ -67,7 +67,7 @@ def test_repeat_first_applies_to_reset_envs_only() -> None:
     _step(env, manager, [1.0, 2.0])
     _step(env, manager, [3.0, 4.0])
 
-    manager.reset(torch.tensor([1]))
+    manager.on_episode_start(torch.tensor([1]))
 
     assert torch.equal(_step(env, manager, [5.0, 6.0]), torch.tensor([[1.0, 3.0, 5.0], [6.0, 6.0, 6.0]]))
     assert torch.equal(_step(env, manager, [7.0, 8.0]), torch.tensor([[3.0, 5.0, 7.0], [6.0, 6.0, 8.0]]))
@@ -78,7 +78,7 @@ def test_repeat_first_after_a_full_reset_refills_every_env() -> None:
     manager = _manager(env, "repeat_first_valid_obs")
     _step(env, manager, [1.0, 2.0])
 
-    manager.reset()
+    manager.on_episode_start()
 
     assert torch.equal(_step(env, manager, [3.0, 4.0]), torch.tensor([[3.0, 3.0, 3.0], [4.0, 4.0, 4.0]]))
 
@@ -89,7 +89,7 @@ def test_repeat_first_fills_the_history_with_an_explicit_reset_observation() -> 
     _step(env, manager, [1.0, 2.0])
     _step(env, manager, [3.0, 4.0])
 
-    manager.reset(torch.tensor([1]))
+    manager.on_episode_start(torch.tensor([1]))
     env.value = torch.tensor([[0.0], [5.0]])
     observation = manager.step_reset(torch.tensor([1]))["policy"]
 
@@ -102,13 +102,13 @@ def test_terminal_read_of_a_pending_env_repeats_its_frame_without_touching_the_b
     env = _env()
     manager = _manager(env, "repeat_first_valid_obs")
     _step(env, manager, [1.0, 2.0])
-    manager.reset(torch.tensor([0]))
+    manager.on_episode_start(torch.tensor([0]))
     _step(env, manager, [3.0, 4.0])
 
     env.value = torch.tensor([[5.0], [6.0]])
     manager.new_frame()
     terminal = manager.step_terminal(torch.tensor([1]))["policy"]
-    manager.reset(torch.tensor([1]))
+    manager.on_episode_start(torch.tensor([1]))
     observation = manager.step()["policy"]
 
     assert torch.equal(terminal, torch.tensor([[2.0, 4.0, 6.0]]))

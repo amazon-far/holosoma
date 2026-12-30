@@ -17,7 +17,7 @@ else:
     mujoco = pytest.importorskip("mujoco")
 
 from holosoma.config_types.simulator import JointDriveCfg
-from holosoma.simulator.mujoco.robot_addressing import (
+from holosoma.simulator.mujoco.articulation_addressing import (
     build_name_maps,
     convert_dof_motors_to_servos,
     validate_dof_actuators,

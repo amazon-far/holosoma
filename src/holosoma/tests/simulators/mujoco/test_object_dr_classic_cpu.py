@@ -25,7 +25,7 @@ pytest.importorskip("mujoco")
 # MuJoCo ClassicBackend (CPU) only.
 pytestmark = pytest.mark.mujoco_classic
 
-from holosoma.config_types.scene import RigidObjectConfig, SceneConfig  # noqa: E402
+from holosoma.config_types.scene import ObjectConfig, SceneConfig  # noqa: E402
 from holosoma.managers.randomization.terms.objects import (  # noqa: E402
     randomize_object_rigid_body_inertia_startup,
     randomize_object_rigid_body_mass_startup,
@@ -42,9 +42,9 @@ def test_object_mass_dr_multi_object_isolation_classic_cpu():
     """Randomizing one object's mass must not touch the other object's mass (single env)."""
     sim = build_classic_sim(
         SceneConfig(
-            rigid_objects={
-                "box_a": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6]),
-                "box_b": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.3, 0.6]),
+            objects={
+                "box_a": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6]),
+                "box_b": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.3, 0.6]),
             }
         )
     )
@@ -70,9 +70,7 @@ def test_object_inertia_off_diagonal_warns_classic_cpu():
     """
     from loguru import logger
 
-    sim = build_classic_sim(
-        SceneConfig(rigid_objects={"box": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6])})
-    )
+    sim = build_classic_sim(SceneConfig(objects={"box": ObjectConfig(urdf_file=SMALL_BOX, position=[0.4, 0.0, 0.6])}))
     env = env_shell(sim, 1)
     messages: list[str] = []
     sink_id = logger.add(lambda m: messages.append(m), level="WARNING")

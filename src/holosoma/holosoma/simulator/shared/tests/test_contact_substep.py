@@ -145,3 +145,18 @@ def test_buffer_is_not_reallocated() -> None:
     ptr = driver.recorder.buffer.data_ptr()
     driver.step(1)
     assert driver.recorder.buffer.data_ptr() == ptr
+
+
+def test_disabled_recorder_skips_force_reads_and_reports_unavailable_history() -> None:
+    hooks = HookRegistry()
+
+    def read_forces() -> torch.Tensor:
+        pytest.fail("Disabled recorder read contact forces")
+
+    recorder = ContactSubstepRecorder(hooks, read_forces, NUM_ENVS, 4, NUM_BODIES, "cpu", enabled=False)
+    for phase in (Phase.FRAME_BEGIN, Phase.POST_STEP):
+        assert not hooks.names(phase)
+        hooks.emit(phase)
+
+    with pytest.raises(RuntimeError, match=r"--simulator\.config\.record-contact-history True"):
+        _ = recorder.recorded_forces

@@ -80,7 +80,7 @@ def build_terrain_fixtures(
     ValueError
         If the terrain mesh type is unsupported.
     """
-    terrain_state = terrain_manager.get_state("locomotion_terrain")
+    terrain_state = terrain_manager.get_term("locomotion_terrain")
 
     height_scanner_cfg: RayCasterCfg | None = None
     if terrain_manager.cfg.terrain_term.height_scanner and terrain_state.mesh_type not in ["fake", None]:
@@ -104,8 +104,8 @@ def build_terrain_fixtures(
             terrain_type="plane",
             collision_group=-1,
             physics_material=sim_utils.RigidBodyMaterialCfg(
-                friction_combine_mode="multiply",
-                restitution_combine_mode="multiply",
+                friction_combine_mode=terrain_manager.cfg.terrain_term.friction_combine_mode or "multiply",
+                restitution_combine_mode=terrain_manager.cfg.terrain_term.restitution_combine_mode or "multiply",
                 static_friction=terrain_state.static_friction,
                 dynamic_friction=terrain_state.dynamic_friction,
                 restitution=0.0,
@@ -124,6 +124,8 @@ def build_terrain_fixtures(
         terrain = terrain_state.terrain
         visual_material = sim_utils.PreviewSurfaceCfg(diffuse_color=(0.0, 0.0, 0.0))
         physics_material = sim_utils.RigidBodyMaterialCfg(
+            friction_combine_mode=terrain_manager.cfg.terrain_term.friction_combine_mode or "average",
+            restitution_combine_mode=terrain_manager.cfg.terrain_term.restitution_combine_mode or "average",
             static_friction=terrain_state.static_friction,
             dynamic_friction=terrain_state.dynamic_friction,
             restitution=terrain_state.restitution,
@@ -151,7 +153,7 @@ def register_terrain_mesh_cache(terrain_manager: TerrainManager, scene: Interact
     constructed, since IsaacLab's config validator would recurse into a populated
     ``RayCaster.meshes``, and before they initialize.
     """
-    terrain_state = terrain_manager.get_state("locomotion_terrain")
+    terrain_state = terrain_manager.get_term("locomotion_terrain")
     if terrain_state.mesh_type in ["trimesh", "load_obj"]:
         mesh = terrain_state.warp_mesh
     elif terrain_state.mesh_type == "plane":

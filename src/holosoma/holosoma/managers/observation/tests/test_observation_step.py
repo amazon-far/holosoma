@@ -26,7 +26,7 @@ class CounterTerm(ObservationTermBase):
         super().__init__(cfg, env)
         self.count = torch.zeros(env.num_envs)
 
-    def reset(self, env_ids: torch.Tensor | None = None) -> None:
+    def on_episode_start(self, env_ids: torch.Tensor | None = None) -> None:
         if env_ids is None:
             self.count[:] = 0
         else:
@@ -80,14 +80,14 @@ def test_explicit_reset_preserves_other_rows_history_and_term_state() -> None:
     manager = _manager(_env(), history_length=3)
     _step(manager)
     assert _step(manager).tolist() == [[0.0, 1.0, 2.0], [0.0, 1.0, 2.0]]
-    manager.reset(torch.tensor([0]))
+    manager.on_episode_start(torch.tensor([0]))
     assert _policy(manager.step_reset(torch.tensor([0]))).tolist() == [[0.0, 0.0, 1.0]]
     assert _step(manager).tolist() == [[0.0, 1.0, 2.0], [1.0, 2.0, 3.0]]
 
 
 def test_explicit_reset_before_first_frame_initializes_selected_history_only() -> None:
     manager = _manager(_env(), history_length=2)
-    manager.reset(torch.tensor([0]))
+    manager.on_episode_start(torch.tensor([0]))
     assert _policy(manager.step_reset(torch.tensor([0]))).tolist() == [[0.0, 1.0]]
     assert _step(manager).tolist() == [[1.0, 2.0], [0.0, 1.0]]
 
@@ -101,7 +101,7 @@ def test_explicit_reset_cannot_interrupt_an_open_frame() -> None:
 
 def test_explicit_reset_observes_only_rows_reset_since_the_last_step() -> None:
     manager = _manager(_env())
-    manager.reset(torch.tensor([0]))
+    manager.on_episode_start(torch.tensor([0]))
     with pytest.raises(RuntimeError, match="requires rows reset"):
         manager.step_reset(torch.tensor([1]))
     manager.step_reset(torch.tensor([0]))
@@ -125,7 +125,7 @@ def test_step_terminal_advances_only_its_rows() -> None:
     terminal = _policy(manager.step_terminal(torch.tensor([0])))
     assert terminal.tolist() == [[2.0]]
 
-    manager.reset(torch.tensor([0]))
+    manager.on_episode_start(torch.tensor([0]))
     # Row 1 was not advanced by the terminal read, so it advances once from 1 to 2.
     assert _policy(manager.step())[:, 0].tolist() == [1.0, 2.0]
 
@@ -171,7 +171,7 @@ def test_terminal_history_appends_current_frame_without_modifying_buffers() -> N
     manager.new_frame()
     assert _policy(manager.step_terminal(torch.tensor([1]))).tolist() == [[10.0, 20.0]]
 
-    manager.reset(torch.tensor([1]))
+    manager.on_episode_start(torch.tensor([1]))
     # Env 0's history holds one entry per step; env 1's was cleared by the reset.
     assert _policy(manager.step()).tolist() == [[1.0, 2.0], [0.0, 20.0]]
 
@@ -279,7 +279,7 @@ def test_terminal_obs_survive_reset_of_term_state(global_clip: bool) -> None:
 
     manager.new_frame()
     terminal = _policy(manager.step_terminal(torch.tensor([0])))
-    manager.reset(torch.tensor([0]))
+    manager.on_episode_start(torch.tensor([0]))
 
     assert terminal.tolist() == [[2.0]]
 

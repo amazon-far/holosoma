@@ -59,7 +59,7 @@ def simulation_env_origins(task: BaseTask) -> torch.Tensor:
 class SimulationTask(BaseTask):
     """BaseTask specialization that advances the simulation until the simulator requests shutdown.
 
-    It uses the ordinary task lifecycle, including the default robot reset, reset events, and the
+    It uses the ordinary task lifecycle, including the default robot reset and the
     randomization and termination terms configured on ``RunSimConfig``, but owns no policy managers.
     """
 

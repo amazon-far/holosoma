@@ -60,7 +60,7 @@ def sin_phase(env: PolicyTask) -> torch.Tensor:
     Returns:
         Tensor of shape [num_envs, 1]
     """
-    gait_state = env.command_manager.get_state("locomotion_gait")
+    gait_state = env.command_manager.get_term("locomotion_gait")
     if gait_state is None:
         raise AttributeError("locomotion_gait is not registered with the command manager.")
     gait_state = cast("LocomotionGait", gait_state)
@@ -76,7 +76,7 @@ def cos_phase(env: PolicyTask) -> torch.Tensor:
     Returns:
         Tensor of shape [num_envs, 1]
     """
-    gait_state = env.command_manager.get_state("locomotion_gait")
+    gait_state = env.command_manager.get_term("locomotion_gait")
     if gait_state is None:
         raise AttributeError("locomotion_gait is not registered with the command manager.")
     gait_state = cast("LocomotionGait", gait_state)

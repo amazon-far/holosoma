@@ -9,7 +9,7 @@ pytestmark = pytest.mark.mujoco_warp
 mjw = pytest.importorskip("mujoco_warp")
 wp = pytest.importorskip("warp")
 
-from holosoma.simulator.mujoco.robot_addressing import (  # noqa: E402
+from holosoma.simulator.mujoco.articulation_addressing import (  # noqa: E402
     apply_dof_properties_from_config,
     read_dof_limits,
 )

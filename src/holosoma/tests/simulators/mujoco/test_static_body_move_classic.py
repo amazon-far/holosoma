@@ -27,7 +27,7 @@ pytest.importorskip("mujoco")
 # MuJoCo ClassicBackend (CPU) only.
 pytestmark = pytest.mark.mujoco_classic
 
-from holosoma.config_types.scene import RigidObjectConfig, SceneConfig  # noqa: E402
+from holosoma.config_types.scene import ObjectConfig, SceneConfig  # noqa: E402
 from holosoma.managers.randomization.terms import objects as O  # noqa: E402
 from holosoma.simulator.shared.object_registry import ObjectType  # noqa: E402
 from tests.simulators.mujoco._build import build_classic_sim  # noqa: E402
@@ -39,9 +39,9 @@ def _scene():
     # Free box dropped from just above a static pillar's relocation target; pillar parked far away
     # (x=5) so it does not touch initially. Both away from the robot at the origin.
     return SceneConfig(
-        rigid_objects={
-            "freebox": RigidObjectConfig(urdf_file=SMALL_BOX, position=[2.0, 0.0, 0.35]),
-            "pillar": RigidObjectConfig(urdf_file=SMALL_BOX, position=[5.0, 0.0, 0.1], fixed=True),
+        objects={
+            "freebox": ObjectConfig(urdf_file=SMALL_BOX, position=[2.0, 0.0, 0.35]),
+            "pillar": ObjectConfig(urdf_file=SMALL_BOX, position=[5.0, 0.0, 0.1], fixed=True),
         }
     )
 

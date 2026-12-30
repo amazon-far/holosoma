@@ -568,7 +568,9 @@ def test_previous_schema_configs_load_with_backend_settings_intact(
     assert (loaded_cfg.simulator._target_, loaded_cfg.simulator.config.name) == (preset._target_, preset.config.name)
     saved_simulator = copy.deepcopy(saved["simulator"])
     saved_simulator["config"].pop("contact_sensor_history_length")
+    saved_simulator["config"].pop("reset_manager")
     saved_warp = saved_simulator["config"].pop("mujoco_warp")
+    saved_simulator["config"]["record_contact_history"] = True
     loaded_simulator = copy.deepcopy(loaded["simulator"])
     loaded_simulator["config"]["sim"].pop("mujoco")
     assert loaded_simulator["config"]["sim"].pop("num_rerenders_on_reset") == 0
@@ -592,6 +594,17 @@ def test_previous_schema_configs_load_with_backend_settings_intact(
         assert loaded_material == saved_material_term["params"]["material"]
 
 
+@pytest.mark.parametrize("boundary", ["checkpoint", "wandb"])
+def test_saved_contact_history_opt_out_is_preserved(boundary: str, tmp_path: Path) -> None:
+    saved = ExperimentConfig().to_serializable_dict()
+    saved["simulator"]["config"]["record_contact_history"] = False
+
+    loaded = _load_through(boundary, saved, tmp_path)
+
+    assert loaded.simulator.config.record_contact_history is False
+    assert loaded.to_serializable_dict()["simulator"]["config"]["record_contact_history"] is False
+
+
 @pytest.mark.parametrize(
     ("fixture_name", "locomotion"),
     [("g1_29dof_mujoco", True), ("g1_29dof_wbt_w_object_mjwarp_g1_head", False)],
@@ -607,7 +620,7 @@ def test_saved_task_subclass_configs_load_onto_policy_task_with_the_terms_that_r
 
     assert loaded.env_class == "holosoma.envs.policy_task.PolicyTask"
     assert loaded.randomization is not None
-    assert (next(iter(loaded.randomization.reset_terms), None) == "randomize_spawn") is locomotion
+    assert (next(iter(loaded.randomization.episode_start_terms), None) == "randomize_spawn") is locomotion
     assert loaded.curriculum is not None
     tracker = loaded.curriculum.setup_terms["average_episode_tracker"]
     assert ("base_num_envs" in tracker.params) is locomotion

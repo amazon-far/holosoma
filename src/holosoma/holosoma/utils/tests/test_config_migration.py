@@ -406,6 +406,19 @@ def test_input_is_not_mutated() -> None:
     assert raw == snapshot
 
 
+@pytest.mark.parametrize(
+    ("manager", "key"),
+    [("command", "episode_start_terms"), ("randomization", "episode_start_terms"), ("curriculum", "episode_end_terms")],
+)
+def test_reset_terms_move_to_the_key_that_replaced_them_unless_it_is_set(manager: str, key: str) -> None:
+    old, new = {"old": {"func": "m:f"}}, {"new": {"func": "m:g"}}
+
+    assert migrate_legacy_experiment_config({manager: {"reset_terms": old}}) == {manager: {key: old}}
+    assert migrate_legacy_experiment_config({manager: {"reset_terms": {}, key: new}}) == {manager: {key: new}}
+    both = {manager: {"reset_terms": old, key: new}}
+    assert migrate_legacy_experiment_config(both) == both
+
+
 def test_non_default_contact_indices_attr_cannot_migrate() -> None:
     raw = _legacy("g1_29dof")
     raw["termination"]["terms"]["contact"]["params"]["contact_indices_attr"] = "custom_indices"

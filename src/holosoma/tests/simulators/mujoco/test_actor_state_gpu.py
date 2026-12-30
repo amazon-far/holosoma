@@ -29,7 +29,7 @@ if not torch.cuda.is_available():
     pytest.skip("WarpBackend multi-env tests require a CUDA device", allow_module_level=True)
 
 
-from holosoma.config_types.scene import RigidObjectConfig, SceneConfig  # noqa: E402
+from holosoma.config_types.scene import ObjectConfig, SceneConfig  # noqa: E402
 from tests.simulators.mujoco._build import build_warp_sim  # noqa: E402
 
 BOX_URDF = "holosoma/data/scene_objects/boxes/large_box.urdf"
@@ -40,7 +40,7 @@ BOX_POS = (0.4, 0.0, 0.5)
 
 
 def _default_scene():
-    return SceneConfig(rigid_objects={"box": RigidObjectConfig(urdf_file=BOX_URDF, position=list(BOX_POS))})
+    return SceneConfig(objects={"box": ObjectConfig(urdf_file=BOX_URDF, position=list(BOX_POS))})
 
 
 @pytest.fixture(scope="module")
@@ -70,9 +70,9 @@ def test_static_body_collides_per_env():
     box_half, pillar_z = 0.05, 0.30
     rest_z = pillar_z + 2 * box_half  # box center resting on the pillar top
     scene = SceneConfig(
-        rigid_objects={
-            "freebox": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.6, 0.0, rest_z + 0.05]),
-            "pillar": RigidObjectConfig(urdf_file=SMALL_BOX, position=[0.6, 0.0, pillar_z], fixed=True),
+        objects={
+            "freebox": ObjectConfig(urdf_file=SMALL_BOX, position=[0.6, 0.0, rest_z + 0.05]),
+            "pillar": ObjectConfig(urdf_file=SMALL_BOX, position=[0.6, 0.0, pillar_z], fixed=True),
         }
     )
     # Spread envs so the per-env static-geom sync is actually exercised (env 0 would pass even

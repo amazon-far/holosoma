@@ -8,8 +8,8 @@ import pytest
 
 from holosoma.config_types.robot import RobotConfig
 from holosoma.config_values.robot import ROBOT_REGISTRY
+from holosoma.utils.dof_properties import resolve_dof_properties
 from holosoma.utils.path import resolve_asset_path
-from holosoma.utils.robot_properties import resolve_dof_properties
 from tests.simulators._robot_presets import test_arm_fixed
 
 pytestmark = pytest.mark.no_sim

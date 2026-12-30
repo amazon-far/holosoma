@@ -123,10 +123,10 @@ def _fold_task_subclass(data: dict[str, Any]) -> dict[str, Any]:
     if env_class == _LOCOMOTION_CLASS:
         randomization = data.get("randomization")
         if isinstance(randomization, dict):
-            reset_terms = randomization.get("reset_terms") or {}
-            if "randomize_spawn" not in reset_terms:
+            start_terms = randomization.get("episode_start_terms") or {}
+            if "randomize_spawn" not in start_terms:
                 spawn = {"func": "holosoma.managers.randomization.terms.locomotion:randomize_spawn", "params": {}}
-                randomization["reset_terms"] = {"randomize_spawn": spawn, **reset_terms}
+                randomization["episode_start_terms"] = {"randomize_spawn": spawn, **start_terms}
         for term in _terms_named(data.get("curriculum"), ":AverageEpisodeLengthTracker"):
             term["params"] = {"base_num_envs": 4096, **(term.get("params") or {})}
     return data

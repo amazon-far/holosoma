@@ -37,9 +37,9 @@ def _build(backend: str, num_envs: int, device: str | None) -> Any:
     from holosoma.config_types.scene import (
         IsaacSimPhysicsConfig,
         MujocoPhysicsConfig,
+        ObjectConfig,
         PhysicsConfig,
         PhysXPhysicsConfig,
-        RigidObjectConfig,
         SceneConfig,
     )
     from holosoma.config_types.sensor import ContactSensorConfig, ContactTargetConfig
@@ -80,8 +80,8 @@ def _build(backend: str, num_envs: int, device: str | None) -> Any:
         )
 
     scene = SceneConfig(
-        rigid_objects={
-            "ball": RigidObjectConfig(
+        objects={
+            "ball": ObjectConfig(
                 asset_root=str(_DATA),
                 urdf_file="contact_rich_ball.urdf",
                 usd_file="contact_rich_ball.usda",
@@ -89,7 +89,7 @@ def _build(backend: str, num_envs: int, device: str | None) -> Any:
                 linear_velocity=[-3.0, 0.0, 0.0],
                 physics=physics(_BALL_MASS, projectile=True),
             ),
-            "incline": RigidObjectConfig(
+            "incline": ObjectConfig(
                 asset_root=str(_DATA),
                 urdf_file="contact_rich_ramp.urdf",
                 usd_file="contact_rich_ramp.usda",
@@ -98,7 +98,7 @@ def _build(backend: str, num_envs: int, device: str | None) -> Any:
                 fixed=True,
                 physics=physics(1.0),
             ),
-            "stationary": RigidObjectConfig(
+            "stationary": ObjectConfig(
                 urdf_file="holosoma/data/scene_objects/boxes/small_box.urdf",
                 usd_file="holosoma/data/scene_objects/boxes/small_box.usda",
                 position=[2.0, 1.0, 0.05],

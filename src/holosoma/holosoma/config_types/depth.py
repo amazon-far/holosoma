@@ -2,8 +2,8 @@
 
 :class:`DepthProcessingConfig` is the deterministic transform from a metric depth frame to the
 network input. It is the transform ``holosoma_inference.depth.preprocess`` applies at deployment,
-plus a border crop. The :class:`DepthAugmentationConfig` effects simulate real depth-sensor
-artifacts during training and are off by default.
+plus a border crop. The :class:`DepthAugmentationConfig` effects model depth-sensor noise and
+calibration error during training and are off by default.
 """
 
 from __future__ import annotations
@@ -48,9 +48,9 @@ class DepthProcessingConfig:
     crop_top: int = 0
     """Rows removed from the top of the frame before resizing.
 
-    Cropping removes the invalid and noisy border a real D435i produces. The deployment export
-    contract currently requires every crop to be zero, so a model trained with a crop needs a
-    depth source that crops the same way.
+    Cropping removes the invalid and noisy border a real D435i produces. A model trained with a
+    crop needs a depth source that crops the same way: the continuous-velocity export requires
+    every crop to be zero, and ``holosoma_inference.depth.preprocess`` does not crop.
     """
 
     crop_bottom: int = 0
@@ -79,47 +79,6 @@ class DepthProcessingConfig:
 
 
 @dataclass(frozen=True, config=_FORBID_EXTRA)
-class DepthEdgeNoiseConfig:
-    """Stereo-like artifacts at depth discontinuities, found with a Sobel gradient.
-
-    Pixels near strong edges are replaced by a random 3x3 neighbor, and far-side pixels at
-    moderate edges are dropped to ``far``.
-    """
-
-    enabled: bool = False
-    shuffle_gradient_threshold: float = 1.0
-    """Sobel magnitude above which a pixel may be shuffled with a neighbor."""
-    shuffle_probability: float = 0.9
-    """Probability that an edge pixel seeds a shuffled 3x3 region."""
-    drop_gradient_threshold: float = 0.6
-    """Sobel magnitude above which a far-side pixel may be dropped."""
-    drop_min_depth: float = 2.5
-    """A pixel is far-side if the 3x3 max depth around it exceeds this (meters)."""
-    drop_probability: float = 0.7
-    """Probability that a far-side edge pixel is dropped."""
-    border: int = 3
-    """Pixels this close to the image border are never modified."""
-
-
-@dataclass(frozen=True, config=_FORBID_EXTRA)
-class DepthHolesConfig:
-    """Temporally coherent Perlin-noise holes, as from missing stereo matches."""
-
-    enabled: bool = False
-    threshold: float = 0.2
-    """Fraction of the normalized noise range below which a pixel becomes a hole."""
-    min_depth: float = 0.2
-    """Only pixels deeper than this (meters) can become holes."""
-    max_depth: float = 2.0
-    """Only pixels shallower than this (meters) can become holes."""
-    noise_shape: list[int] = field(default_factory=lambda: [64, 96])
-    """``[height, width]`` the noise is generated at before resizing to the image."""
-    seed: int | None = None
-    """Offsets the noise sequence. ``None`` reproduces the fixed sequence of earlier releases,
-    identical on every run and process."""
-
-
-@dataclass(frozen=True, config=_FORBID_EXTRA)
 class DepthGaussianNoiseConfig:
     """Independent per-pixel Gaussian noise, the depth term's sensor noise.
 
@@ -142,7 +101,8 @@ class DepthOffsetConfig:
     """A constant per-env depth offset, like a camera calibration bias, drawn once at startup.
 
     Drawn through a :class:`~holosoma.utils.sampler.TermSampler`, so it is keyed by the run's
-    randomization seed like the other startup randomizations.
+    randomization seed like the other startup randomizations. Added by the term's
+    ``generate_noise``, so it applies only when the group sets ``enable_noise``.
     """
 
     enabled: bool = False
@@ -152,14 +112,12 @@ class DepthOffsetConfig:
 
 @dataclass(frozen=True, config=_FORBID_EXTRA)
 class DepthAugmentationConfig:
-    """Training-time depth artifacts. Each is off unless enabled.
+    """Training-time sensor noise of the depth term. Each effect is off unless enabled.
 
-    Edge noise, holes and the per-env offset are applied to the resized metric frame, in that
-    order, before it enters the latency history. Gaussian noise is the term's sensor noise and is
-    added to the served frame (see :class:`DepthGaussianNoiseConfig`).
+    Both are added to the served frame and need ``enable_noise`` on the group. Effects on the
+    frame itself, before it enters the latency history, belong in an ``augment_frame`` override
+    of the term.
     """
 
-    edge_noise: DepthEdgeNoiseConfig = field(default_factory=DepthEdgeNoiseConfig)
-    holes: DepthHolesConfig = field(default_factory=DepthHolesConfig)
     gaussian_noise: DepthGaussianNoiseConfig = field(default_factory=DepthGaussianNoiseConfig)
     per_env_offset: DepthOffsetConfig = field(default_factory=DepthOffsetConfig)

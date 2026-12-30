@@ -66,7 +66,10 @@ class Phase(str, Enum):
     simulator emits ``*_STEP`` around each physics step and the task emits the other phases; motion
     playback also emits ``EPISODE_*`` at clip boundaries. The names are engine-agnostic — they don't
     assume what drives the outer tick (a policy, a bridge, ...). Episode events fire once per batch of
-    environments that end or start together, with their ids as a long tensor.
+    environments that end or start together, with their ids as a long tensor. The task closes an
+    ended episode's bookkeeping on ``EPISODE_END`` and writes and resets the new episode's state on
+    ``EPISODE_START``, running its own steps as hooks on ``PRE_STEP``, ``FRAME_END``, ``EPISODE_END`` and
+    ``EPISODE_START`` (see ``holosoma.task_hooks``).
     """
 
     payload: tuple[str, ...]

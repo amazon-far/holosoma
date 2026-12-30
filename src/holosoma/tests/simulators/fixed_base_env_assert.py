@@ -78,8 +78,11 @@ def _run_checks(env: Any, config: Any, device: str, log_dir: Path) -> list[str]:
         fails.append("config resolved to a different joint or action order")
     if env.body_names != list(test_arm_fixed.body_names):
         fails.append("config resolved to a different body order")
-    if env.terrain_manager.get_state("locomotion_terrain").feet_heights.shape[1] > 0:
+    if env.terrain_manager.get_term("locomotion_terrain").feet_heights.shape[1] > 0:
         fails.append("feet height raycasts enabled on an arm without feet")
+
+    # Built first, as in training: its curriculum logs the average episode length the steps check.
+    agent = get_class(config.algo._target_)(env=env, config=config.algo.config, log_dir=str(log_dir), device=device)
 
     env.reset_envs_idx()
     obs_dict = env.compute_reset_observations()
@@ -137,7 +140,6 @@ def _run_checks(env: Any, config: Any, device: str, log_dir: Path) -> list[str]:
     fails += _root_at_spawn(env, expected, "SUBSET")
     print(f"  SUBSET envs={subset.tolist()} root={_fmt(_root(env)[0])} ok={not fails}")
 
-    agent = get_class(config.algo._target_)(env=env, config=config.algo.config, log_dir=str(log_dir), device=device)
     agent.setup()
     agent.attach_checkpoint_metadata(config, None)
     agent.learn()

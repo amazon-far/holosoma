@@ -1,4 +1,4 @@
-"""Delayed depth term: preprocessing, latency history, refills, row-subset reads, and augmentation toggles."""
+"""Delayed depth term: preprocessing, latency history, refills, row-subset reads, noise, and the augmentation hook."""
 
 from __future__ import annotations
 
@@ -11,18 +11,11 @@ from typing import Any, Literal
 import numpy as np
 import pytest
 
-from holosoma.config_types.depth import (
-    DepthAugmentationConfig,
-    DepthEdgeNoiseConfig,
-    DepthGaussianNoiseConfig,
-    DepthHolesConfig,
-    DepthOffsetConfig,
-    DepthProcessingConfig,
-)
+from holosoma.config_types.depth import DepthProcessingConfig
 from holosoma.config_types.observation import ObservationManagerCfg, ObsGroupCfg, ObsTermCfg
 from holosoma.managers.observation.manager import ObservationManager
 from holosoma.managers.observation.terms.depth import DelayedDepthImageObsTerm
-from holosoma.utils.depth_processing import DepthAugmenter, preprocess_depth, resize_depth
+from holosoma.utils.depth_processing import preprocess_depth, resize_depth
 from holosoma.utils.safe_torch_import import torch
 
 pytestmark = pytest.mark.no_sim
@@ -154,7 +147,7 @@ def test_reset_envs_are_refilled_with_the_current_frame_and_others_keep_their_de
     for _ in range(4):
         _served(term, env)
 
-    term.reset(torch.tensor([0]))
+    term.on_episode_start(torch.tensor([0]))
     env0, env1 = _served(term, env)
 
     assert env0 == pytest.approx(_normalized(env.simulator.depth(4)), abs=1e-6)
@@ -168,47 +161,77 @@ def test_an_empty_reset_after_reset_all_keeps_the_pending_refill() -> None:
     for _ in range(4):
         _served(term, env)
 
-    term.reset(None)
-    term.reset(torch.tensor([], dtype=torch.long))
+    term.on_episode_start(None)
+    term.on_episode_start(torch.tensor([], dtype=torch.long))
 
     assert _served(term, env) == pytest.approx([_normalized(env.simulator.depth(4))] * 2, abs=1e-6)
 
 
-def test_ranged_latency_is_sampled_per_env_within_bounds() -> None:
+def _served_delays(term: DelayedDepthImageObsTerm, env: Any) -> list[int]:
+    """How many steps old the frame served to each env is, recovered from its depth."""
+    step = env.simulator.step
+    near, far = term.processing.near, term.processing.far
+    ages = {round(_normalized(env.simulator.depth(k), near, far), 4): step - k for k in range(step + 1)}
+    return [ages[round(value, 4)] for value in _served(term, env)]
+
+
+def test_a_ranged_latency_is_redrawn_every_step_within_bounds() -> None:
+    torch.manual_seed(0)
     term, env = _term(latency_frames=[1, 3], buffer_len=4)
-    for _ in range(8):
+    for _ in range(4):
         _served(term, env)
-        assert torch.all((term.latency >= 1) & (term.latency <= 3))
+
+    delays = [_served_delays(term, env) for _ in range(10)]
+
+    assert {delay for step in delays for delay in step} == {1, 2, 3}
+    assert any(a != b for a, b in delays)  # drawn per env
+    assert len({step[0] for step in delays}) > 1  # and varying from step to step
+
+
+def test_an_episode_latency_is_fixed_until_that_env_restarts() -> None:
+    torch.manual_seed(0)
+    # A range that the camera, 0.1 m farther every step, stays inside for the whole test.
+    processing = {"near": 0.0, "far": 10.0}
+    term, env = _term(latency_frames=[1, 3], buffer_len=4, latency_resample="episode", processing=processing)
+    episodes: list[int] = []
+    for _ in range(4):
+        _served(term, env)
+    other = _served_delays(term, env)[1]
+    for _ in range(10):
+        term.on_episode_start(torch.tensor([0]))
+        for _ in range(4):
+            _served(term, env)
+        delays = [_served_delays(term, env) for _ in range(3)]
+        assert len({step[0] for step in delays}) == 1
+        assert {step[1] for step in delays} == {other}
+        episodes.append(delays[0][0])
+
+    assert set(episodes) == {1, 2, 3}
+
+
+def test_an_unknown_latency_resample_is_rejected() -> None:
+    with pytest.raises(ValueError, match="latency_resample"):
+        _term(latency_frames=[1, 3], latency_resample="reset")
 
 
 def test_a_row_subset_read_matches_a_full_read_and_advances_only_those_rows() -> None:
     def warmed_up() -> tuple[DelayedDepthImageObsTerm, Any]:
-        torch.manual_seed(0)
-        term, env = _term(augmentation={"edge_noise": {"enabled": True}})
+        term, env = _term()
         for _ in range(3):
             _served(term, env)
         return term, env
 
     term, env = warmed_up()
     twin, twin_env = warmed_up()
-    other_row = term.buffer[1].clone()
     rng = torch.get_rng_state()
 
     subset = term.read(env, torch.tensor([0]))
 
-    # With a latency of two frames the served frame is already buffered (augmented).
     assert torch.equal(torch.get_rng_state(), rng)
-    assert torch.equal(term.buffer[1], other_row)
     torch.testing.assert_close(subset, twin.read(twin_env)[:1])
-
-
-def test_a_subset_read_appends_the_unaugmented_current_frame_for_its_rows() -> None:
-    term, env = _term(latency_frames=0, augmentation={"per_env_offset": {"enabled": True}})
-    _served(term, env)
-
-    subset = term.read(env, torch.tensor([1]))
-
-    assert subset[:, 0, 0].tolist() == pytest.approx([_normalized(env.simulator.depth(1))], abs=1e-6)
+    # Env 1 was not advanced: its next full read is what it would have been without the subset read.
+    fresh, fresh_env = warmed_up()
+    torch.testing.assert_close(term.read(env)[1], fresh.read(fresh_env)[1])
 
 
 def test_shape_is_the_processed_frame_shape_and_reads_no_camera() -> None:
@@ -241,7 +264,7 @@ def test_the_observation_manager_sizes_steps_and_refills_the_term() -> None:
         step()
     manager.new_frame()
     terminal = manager.step_terminal(torch.tensor([0]))["depth"]["image"]
-    manager.reset(torch.tensor([0]))
+    manager.on_episode_start(torch.tensor([0]))
     env0, env1 = [round(v, 6) for v in manager.step()["depth"]["image"][:, 0, 0].tolist()]
 
     assert terminal[0, 0, 0].item() == pytest.approx(_normalized(camera.depth(2)), abs=1e-6)
@@ -254,124 +277,93 @@ def test_latency_must_fit_in_the_buffer() -> None:
         _term(latency_frames=4, buffer_len=4)
 
 
-# -------------------------------------------------------------- augmentation
+# ------------------------------------------------- sensor noise and augmentation
 
 
-def _scene() -> torch.Tensor:
-    """Two envs of a near box in front of a far wall, giving sharp depth edges."""
-    depth = torch.full((NUM_ENVS, 24, 32), 2.8)
-    depth[:, 8:16, 10:22] = 0.8
-    return depth
-
-
-def test_disabled_augmentation_is_the_identity() -> None:
-    augmenter = DepthAugmenter(DepthAugmentationConfig(), NUM_ENVS, far=3.0, device="cpu")
-    depth = _scene()
-    rng = torch.get_rng_state()
-
-    assert torch.equal(augmenter(depth), depth)
-    assert torch.equal(torch.get_rng_state(), rng)
-
-
-@pytest.mark.parametrize("effect", ["edge_noise", "holes", "per_env_offset"])
-def test_each_effect_can_be_enabled_on_its_own(effect: str) -> None:
-    torch.manual_seed(0)
-    enabled = {
-        "edge_noise": DepthEdgeNoiseConfig(enabled=True),
-        "holes": DepthHolesConfig(enabled=True),
-        "per_env_offset": DepthOffsetConfig(enabled=True),
-    }
-    cfg = DepthAugmentationConfig(**{effect: enabled[effect]})  # type: ignore[arg-type]
-    offset = torch.tensor([0.02, -0.03]) if effect == "per_env_offset" else None
-    augmenter = DepthAugmenter(cfg, NUM_ENVS, far=3.0, device="cpu", offset=offset)
-    # Holes only open at mid-range depths, so give them a scene where every pixel qualifies.
-    depth = torch.full((NUM_ENVS, 24, 32), 1.0) if effect == "holes" else _scene()
-
-    out = augmenter(depth)
-
-    assert not torch.equal(out, depth)
-    if effect == "per_env_offset":
-        # A constant shift per env, identical on every frame.
-        shift = out - depth
-        assert torch.allclose(shift, shift[:, :1, :1].expand_as(shift))
-        torch.testing.assert_close(augmenter(depth) - depth, shift)
-    if effect in ("edge_noise", "holes"):
-        # These only ever drop pixels to far or copy existing depths.
-        assert set(out.unique().tolist()) <= {*depth.unique().tolist(), 3.0}
-
-
-def test_hole_seed_changes_the_hole_pattern() -> None:
-    depth = torch.full((NUM_ENVS, 24, 32), 1.0)
-
-    def holes(seed: int | None) -> torch.Tensor:
-        cfg = DepthAugmentationConfig(holes=DepthHolesConfig(enabled=True, seed=seed))
-        return DepthAugmenter(cfg, NUM_ENVS, far=3.0, device="cpu")(depth) == 3.0
-
-    assert torch.equal(holes(None), holes(None))
-    assert not torch.equal(holes(None), holes(7))
-
-
-def test_the_augmenter_does_not_add_gaussian_noise() -> None:
-    # Gaussian noise is the term's sensor noise (generate_noise), not a frame artifact.
-    cfg = DepthAugmentationConfig(gaussian_noise=DepthGaussianNoiseConfig(enabled=True))
-    depth = _scene()
-
-    assert torch.equal(DepthAugmenter(cfg, NUM_ENVS, far=3.0, device="cpu")(depth), depth)
-
-
-def test_an_enabled_offset_needs_one_value_per_env() -> None:
-    cfg = DepthAugmentationConfig(per_env_offset=DepthOffsetConfig(enabled=True))
-    with pytest.raises(ValueError, match="offset"):
-        DepthAugmenter(cfg, NUM_ENVS, far=3.0, device="cpu")
-
-
-def test_the_per_env_offset_is_drawn_from_the_randomization_seed() -> None:
-    def offsets(dr_seed: int, global_seed: int) -> torch.Tensor:
-        torch.manual_seed(global_seed)  # the global RNG must not matter
-        env = SimpleNamespace(num_envs=NUM_ENVS, device="cpu", simulator=_Camera(), dr_base_seed=dr_seed)
-        params = {
+def _observed(
+    augmentation: dict[str, Any],
+    *,
+    enable_noise: bool = True,
+    dr_seed: int = SEED,
+    terminal: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """What an observation manager serves for the first frame, or for a terminal read of ``terminal``."""
+    env = SimpleNamespace(num_envs=NUM_ENVS, device="cpu", simulator=_Camera(), dr_base_seed=dr_seed)
+    term = ObsTermCfg(
+        func="holosoma.managers.observation.terms.depth:DelayedDepthImageObsTerm",
+        params={
             "sensor": "depth",
             "latency_frames": 0,
             "buffer_len": 2,
             "processing": {"near": 0.0, "far": 2.0},
-            "augmentation": {"per_env_offset": {"enabled": True, "distribution": [-0.05, 0.05]}},
-        }
-        term = DelayedDepthImageObsTerm(SimpleNamespace(params=params, func="depth"), env)
-        assert term.augmenter._offset is not None
-        return term.augmenter._offset
+            "augmentation": augmentation,
+        },
+        global_clip=False,
+    )
+    group = ObsGroupCfg(terms={"image": term}, concatenate=False, enable_noise=enable_noise)
+    manager = ObservationManager(ObservationManagerCfg(groups={"depth": group}), env, device="cpu")
+    manager.new_frame()
+    rng = torch.get_rng_state()
+    out = manager.step() if terminal is None else manager.step_terminal(terminal)
+    assert torch.equal(torch.get_rng_state(), rng)  # noise never shifts the global RNG
+    return out["depth"]["image"]
 
-    first = offsets(SEED, 0)
-    torch.testing.assert_close(first, offsets(SEED, 1))
-    assert not torch.equal(first, offsets(SEED + 1, 0))
-    assert first[0] != first[1]
-    assert torch.all(first.abs() <= 0.05)
 
+def test_gaussian_noise_is_gated_by_enable_noise() -> None:
+    augmentation = {"gaussian_noise": {"enabled": True, "std": 0.2}}
+    clean, noisy = _observed(augmentation, enable_noise=False), _observed(augmentation)
 
-def test_gaussian_noise_is_sensor_noise_gated_by_enable_noise() -> None:
-    def served(enable_noise: bool) -> torch.Tensor:
-        camera = _Camera()
-        env = SimpleNamespace(num_envs=NUM_ENVS, device="cpu", simulator=camera, dr_base_seed=SEED)
-        term = ObsTermCfg(
-            func="holosoma.managers.observation.terms.depth:DelayedDepthImageObsTerm",
-            params={
-                "sensor": "depth",
-                "latency_frames": 0,
-                "buffer_len": 2,
-                "processing": {"near": 0.0, "far": 2.0},
-                "augmentation": {"gaussian_noise": {"enabled": True, "std": 0.2}},
-            },
-            global_clip=False,
-        )
-        group = ObsGroupCfg(terms={"image": term}, concatenate=False, enable_noise=enable_noise)
-        manager = ObservationManager(ObservationManagerCfg(groups={"depth": group}), env, device="cpu")
-        manager.new_frame()
-        rng = torch.get_rng_state()
-        out = manager.step()["depth"]["image"]
-        assert torch.equal(torch.get_rng_state(), rng)  # drawn from the manager's generator
-        return out
-
-    clean, noisy = served(False), served(True)
     assert torch.allclose(clean, torch.full_like(clean, _normalized(0.5)))
-    noise = noisy - clean
     # 0.2 m on a 2 m range is a std of 0.1 in normalized units.
-    assert 0.07 < noise.std().item() < 0.13
+    assert 0.07 < (noisy - clean).std().item() < 0.13
+
+
+OFFSET = {"per_env_offset": {"enabled": True, "distribution": [-0.05, 0.05]}}
+
+
+def test_the_per_env_offset_shifts_each_env_by_a_constant_and_is_gated_by_enable_noise() -> None:
+    clean, served = _observed(OFFSET, enable_noise=False), _observed(OFFSET)
+
+    assert torch.allclose(clean, torch.full_like(clean, _normalized(0.5)))
+    shift = (served - clean) * 2.0  # back to meters on the 2 m range
+    assert torch.allclose(shift, shift[:, :1, :1].expand_as(shift))
+    assert shift[0, 0, 0] != shift[1, 0, 0]
+    assert 0.0 < shift.abs().max().item() <= 0.05 + 1e-6
+
+
+def test_the_per_env_offset_follows_the_randomization_seed_and_not_the_global_one() -> None:
+    torch.manual_seed(0)
+    first = _observed(OFFSET)
+    torch.manual_seed(1)
+
+    torch.testing.assert_close(_observed(OFFSET), first)
+    assert not torch.allclose(_observed(OFFSET, dr_seed=SEED + 1), first)
+
+
+def test_a_terminal_read_gives_each_row_its_own_offset() -> None:
+    torch.testing.assert_close(_observed(OFFSET, terminal=torch.tensor([1])), _observed(OFFSET)[1:])
+
+
+class _HalvedDepthTerm(DelayedDepthImageObsTerm):
+    """An extension that halves the metric frame on full reads and records the rows it was given."""
+
+    def __init__(self, cfg: Any, env: Any) -> None:
+        super().__init__(cfg, env)
+        self.seen: list[list[int] | None] = []
+
+    def augment_frame(self, frame: torch.Tensor, env_ids: torch.Tensor | None = None) -> torch.Tensor:
+        self.seen.append(None if env_ids is None else env_ids.tolist())
+        return frame / 2 if env_ids is None else frame
+
+
+def test_a_subclass_augments_the_metric_frame_before_it_enters_the_history() -> None:
+    env = SimpleNamespace(num_envs=NUM_ENVS, device="cpu", simulator=_Camera(), dr_base_seed=SEED)
+    params = {"sensor": "depth", "latency_frames": 1, "buffer_len": 3, "processing": {"near": 0.0, "far": 2.0}}
+    term = _HalvedDepthTerm(SimpleNamespace(params=params, func="depth"), env)
+
+    served = [_served(term, env)[0] for _ in range(3)]
+
+    halved = [_normalized(env.simulator.depth(k) / 2) for k in (0, 0, 1)]
+    assert served == pytest.approx(halved, abs=1e-6)
+    term.read(env, torch.tensor([1]))
+    assert term.seen == [None, None, None, [1]]

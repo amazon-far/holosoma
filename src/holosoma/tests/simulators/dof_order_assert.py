@@ -33,7 +33,7 @@ import tyro
 from holosoma.config_types.run_sim import RunSimConfig
 from holosoma.config_types.simulator import BridgeConfig, VirtualGantryCfg
 from tests.simulators import _robot_presets
-from tests.simulators._sim_harness import launch_simulator, run_and_hard_exit, step
+from tests.simulators._sim_harness import build_simulator, run_and_hard_exit, step
 
 ROBOT = "g1-29dof-reordered"
 
@@ -66,19 +66,7 @@ def _build(simulator: str, num_envs: int):
         device=("cpu" if simulator == "mujoco" else "cuda:0"),
         training=dataclasses.replace(config.training, num_envs=num_envs),
     )
-    import torch
-
-    s, device, _ = launch_simulator(config, device=config.device)
-    s.set_headless(True)
-    s.setup()
-    s.setup_terrain()
-    s.load_assets()
-    origins = torch.zeros(num_envs, 3, device=device)
-    origins[:, 0] = torch.arange(num_envs, device=device, dtype=torch.float32) * 4.0
-    init = config.robot.init_state
-    base_init = torch.tensor(init.root_state_list(), device=device)
-    s.create_envs(num_envs, origins, base_init)
-    s.prepare_sim()
+    s, _ = build_simulator(config, num_envs)
     return s, config.robot
 
 

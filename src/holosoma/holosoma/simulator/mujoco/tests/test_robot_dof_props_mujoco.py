@@ -25,7 +25,7 @@ else:
 
 from loguru import logger
 
-from holosoma.simulator.mujoco.robot_addressing import (
+from holosoma.simulator.mujoco.articulation_addressing import (
     apply_dof_properties_from_config,
     build_name_maps,
     read_dof_limits,
@@ -86,6 +86,7 @@ def _robot(
     upper: list[float] | None = None,
     velocity: list[float] | None = None,
     effort: list[float] | None = None,
+    damping: list[float] | None = None,
 ) -> RobotConfig:
     """Duck-typed stand-in for the RobotConfig fields read by the DOF-property helpers."""
     positions = None
@@ -102,6 +103,9 @@ def _robot(
             dof_effort_limits=None if effort is None else dict(zip(dof_names, effort, strict=False)),
             dof_armature=None if armature is None else dict(zip(dof_names, armature, strict=False)),
             dof_joint_friction=None if friction is None else dict(zip(dof_names, friction, strict=False)),
+            dof_damping=None if damping is None else dict(zip(dof_names, damping, strict=False)),
+            dof_stiffness=None,
+            DEFAULTS_FIELD="init_state.default_joint_positions",
             default_dof_positions=lambda: dict.fromkeys(dof_names, 0.0),
         ),
     )
@@ -124,18 +128,20 @@ def info_logs() -> Iterator[list[str]]:
 
 def test_config_values_override_authored_values_on_robot_dofs_only(info_logs: list[str]) -> None:
     model, meta = _compile_robot()
-    armature, friction = [0.01, 0.02, 0.03], [0.1, 0.0, 0.3]
+    armature, friction, damping = [0.01, 0.02, 0.03], [0.1, 0.0, 0.3], [0.5, 0.0, 1.5]
 
-    apply_dof_properties_from_config(model, meta, _robot(_DOFS, armature, friction))
+    apply_dof_properties_from_config(model, meta, _robot(_DOFS, armature, friction, damping=damping))
 
     addrs = _dof_addrs(model, meta)
     np.testing.assert_allclose(model.dof_armature[addrs], armature)
     np.testing.assert_allclose(model.dof_frictionloss[addrs], friction)
+    np.testing.assert_allclose(model.dof_damping[addrs], damping)
     # The root freejoint's 6 DOFs keep their defaults.
     free_addrs = [i for i in range(model.nv) if i not in addrs]
     assert len(free_addrs) == 6
     assert np.all(model.dof_armature[free_addrs] == 0.0)
     assert np.all(model.dof_frictionloss[free_addrs] == 0.0)
+    assert np.all(model.dof_damping[free_addrs] == 0.0)
     # Every authored value differed, so both properties are reported (j1 friction 0.2 -> 0 included).
     assert any("dof_armature: config overrides the MJCF value on 3/3 DOFs" in m for m in info_logs)
     assert any("dof_frictionloss: config overrides the MJCF value on 3/3 DOFs" in m for m in info_logs)
@@ -156,7 +162,7 @@ def test_zero_dof_robot_is_a_noop() -> None:
 
 def test_unknown_dof_name_raises() -> None:
     model, meta = _compile_robot()
-    with pytest.raises(ValueError, match="Robot joint 'nope' has no asset matches"):
+    with pytest.raises(ValueError, match="Configured joint 'nope' has no asset matches"):
         apply_dof_properties_from_config(model, meta, _robot(["nope"], [0.0], [0.0]))
 
 

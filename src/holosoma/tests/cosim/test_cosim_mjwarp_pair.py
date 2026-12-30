@@ -34,6 +34,8 @@ def test_peer_images_become_the_head_remote_camera_data() -> None:
     )
     torch.testing.assert_close(rendered["robot_root_states"], sent["robot_root_states"])
     torch.testing.assert_close(rendered["dof_pos"], sent["dof_pos"])
+    torch.testing.assert_close(rendered["object_dof_pos"], sent["object_dof_pos"])
+    assert not torch.equal(sent["object_dof_pos"], sent["first"]["object_dof_pos"])  # the lid moved
     assert torch.equal(rendered["overview/rgb"], sent["overview/rgb"])  # the same camera rendered on both sides
     for output in outputs:
         assert torch.equal(sent[output], rendered[output])

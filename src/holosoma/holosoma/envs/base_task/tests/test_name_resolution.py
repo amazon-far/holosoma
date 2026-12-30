@@ -48,7 +48,6 @@ class _ConstructorSimulator(_Simulator):
         super().__init__()
         self.sim_dt = 0.005
         self.hooks = SimpleNamespace()
-        self.simulator_config = SimpleNamespace(reset_manager=object())
         self.num_dof, self.num_bodies = len(DOF_NAMES), len(BODY_NAMES)
         self.dof_names, self.body_names = list(DOF_NAMES), list(BODY_NAMES)
 
