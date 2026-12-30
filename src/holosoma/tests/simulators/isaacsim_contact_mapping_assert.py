@@ -23,7 +23,7 @@ from tests.simulators.robot_name_mapping_assert import mapped_robot  # noqa: E40
 def _build() -> Any:
     import torch
 
-    from holosoma.config_types.scene import PhysicsConfig, RigidObjectConfig, SceneConfig
+    from holosoma.config_types.scene import ObjectConfig, PhysicsConfig, SceneConfig
     from holosoma.config_types.sensor import ContactSensorConfig, ContactTargetConfig
 
     _robot_presets.register()
@@ -39,7 +39,7 @@ def _build() -> Any:
         "unfiltered_slow": ContactSensorConfig(sources=[helper], update_decimation=2),
     }
     config = build_run_sim_config("isaacsim", "empty", "test-arm-fixed", "terrain_locomotion_plane", sensors=sensors)
-    box = RigidObjectConfig(
+    box = ObjectConfig(
         urdf_file="holosoma/data/scene_objects/boxes/small_box.urdf",
         usd_file="holosoma/data/scene_objects/boxes/small_box.usda",
         physics=PhysicsConfig(mass=2),
@@ -48,7 +48,7 @@ def _build() -> Any:
         config,
         robot=mapped_robot(),
         scene=SceneConfig(
-            rigid_objects={
+            objects={
                 "base_probe": dataclasses.replace(box, position=[2, 0, 1]),
                 "helper_probe": dataclasses.replace(box, position=[3, 0, 1]),
             }
@@ -127,7 +127,7 @@ def _assert_mapping(sim: Any) -> None:
     # Episode reset clears owned measurements. Rendering preserves legacy forces without a solver step.
     untouched = unfiltered[1].clone()
     legacy = sim.contact_forces[:].clone()
-    sim.hooks.emit(Phase.EPISODE_START, ids[:1])
+    sim.sensor_manager.reset_contacts(ids[:1])
     sim.render_sensors(ids[:1], 1)
     torch.testing.assert_close(sim.contact_forces[:], legacy)
     assert sim.get_contact_data("unfiltered")[0].count_nonzero() == 0

@@ -12,7 +12,7 @@ pytestmark = pytest.mark.mujoco_warp
 if not torch.cuda.is_available():
     pytest.skip("WarpBackend contact-force test requires CUDA", allow_module_level=True)
 
-from holosoma.config_types.scene import RigidObjectConfig, SceneConfig  # noqa: E402
+from holosoma.config_types.scene import ObjectConfig, SceneConfig  # noqa: E402
 from tests.simulators.mujoco._build import build_warp_sim, object_body_id  # noqa: E402
 
 SMALL_BOX = "holosoma/data/scene_objects/boxes/small_box.urdf"
@@ -20,8 +20,8 @@ SMALL_BOX = "holosoma/data/scene_objects/boxes/small_box.urdf"
 
 def test_contact_force_updates_after_a_box_lands():
     scene = SceneConfig(
-        rigid_objects={
-            "box": RigidObjectConfig(
+        objects={
+            "box": ObjectConfig(
                 urdf_file=SMALL_BOX,
                 position=[0.0, 0.0, 0.2],
             )
@@ -55,8 +55,8 @@ def test_contact_force_updates_after_a_box_lands():
 
 def test_applied_force_on_airborne_box_is_not_reported_as_contact():
     scene = SceneConfig(
-        rigid_objects={
-            "box": RigidObjectConfig(
+        objects={
+            "box": ObjectConfig(
                 urdf_file=SMALL_BOX,
                 position=[3.0, 0.0, 1.0],
             )
@@ -77,7 +77,7 @@ def test_applied_force_on_airborne_box_is_not_reported_as_contact():
 
 def test_holding_up_half_the_weight_halves_the_ground_reaction():
     """Reading a total external force instead of the contacts leaves this at the full weight."""
-    scene = SceneConfig(rigid_objects={"box": RigidObjectConfig(urdf_file=SMALL_BOX, position=[3.0, 0.0, 0.2])})
+    scene = SceneConfig(objects={"box": ObjectConfig(urdf_file=SMALL_BOX, position=[3.0, 0.0, 0.2])})
     sim = build_warp_sim(scene, num_envs=2)
     box_id = object_body_id(sim, "box")
     weight = float(sim.root_model.body_mass[box_id]) * abs(float(sim.root_model.opt.gravity[2]))

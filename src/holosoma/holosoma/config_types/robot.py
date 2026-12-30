@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import field
+from typing import ClassVar
 
-from pydantic import ConfigDict, field_serializer, model_validator
+from pydantic import ConfigDict, model_validator
 from pydantic.dataclasses import dataclass
 
+from holosoma.config_types.articulation import ArticulationConfig
 from holosoma.config_types.scene import PhysicsConfig
 from holosoma.config_types.value_types import UnitQuaternionWXYZ
-from holosoma.utils.name_tags import expand_joint_value_map, validate_tag_table
-from holosoma.utils.robot_properties import resolve_dof_properties
+from holosoma.utils.dof_properties import require_unique_names
 
 # Reject undeclared configuration fields.
 _FORBID_EXTRA = ConfigDict(extra="forbid")
@@ -145,14 +145,16 @@ class RobotAssetConfig:
         return self
 
 
-@dataclass(frozen=True, config=_FORBID_EXTRA)
-class RobotConfig:
+@dataclass(frozen=True, kw_only=True, config=_FORBID_EXTRA)
+class RobotConfig(ArticulationConfig):
     """Robot articulation, initial state, and physical properties shared by the simulators.
 
     ``dof_names`` defines action and per-DOF value order; ``body_names`` defines body-observation order.
     Names match the asset exactly; tags select joints or bodies in task terms.
     Sparse name/tag property maps override asset values only for the joints they cover.
     """
+
+    DEFAULTS_FIELD: ClassVar[str] = "init_state.default_joint_positions"
 
     dof_names: list[str]
     """Every robot DOF is a NAMED 1-DOF joint (hinge/revolute or slide/prismatic). This order is the
@@ -163,77 +165,21 @@ class RobotConfig:
 
     asset: RobotAssetConfig
 
-    dof_pos_limits: dict[str, tuple[float, float]] | None = None
-    """Name/tag -> (lower, upper) position bounds (rad / m). Unspecified joints keep asset limits."""
-    dof_vel_limits: dict[str, float] | None = None
-    """Name/tag -> velocity limit (rad/s or m/s). Unspecified joints keep asset limits.
-    MuJoCo reports these values (otherwise infinity), but does not enforce joint velocity limits."""
     dof_effort_limits: dict[str, float] | None = None
     """Name/tag -> effort limit (N m for hinges, N for slides). Unspecified joints keep asset limits."""
-    dof_armature: dict[str, float] | None = None
-    """Name/tag -> armature. Unspecified joints keep asset values."""
-    dof_joint_friction: dict[str, float] | None = None
-    """Name/tag -> joint friction. Unspecified joints keep asset values. MuJoCo uses friction loss
-    (N m for hinges, N for slides); PhysX uses a dimensionless coefficient."""
 
     bridge: RobotBridgeConfig = field(default_factory=RobotBridgeConfig)
     """Bridge SDK configuration for this robot."""
 
-    body_tags: dict[str, set[str]] = field(default_factory=dict)
-    """Named groups of robot bodies, declared and referenced with a leading ``#``
-    (``{"#feet": ["left_ankle_roll_link", "right_ankle_roll_link"]}``). Entries are exact ``body_names``
-    entries or other ``#tags``. ``#all`` always selects every current body and cannot be declared. Used by
-    tag-aware term parameters, e.g. a termination term's ``bodies=["#root", "#hip_links"]`` or the
-    mass-randomization ``link_bodies``; see ``holosoma.utils.name_tags``."""
-
-    joint_tags: dict[str, set[str]] = field(default_factory=dict)
-    """Named groups of robot DOFs, same syntax as ``body_tags`` over ``dof_names``.
-    Tags are sets. Duplicate members collapse, and declaration order has no meaning.
-    ``#all`` always selects every current DOF and cannot be declared. Used by action/controller parameters,
-    ``default_joint_positions`` keys, or
-    algorithm configurations such as symmetry augmentation's two-joint ``#mirror_*`` tags."""
-
-    @field_serializer("body_tags", "joint_tags")
-    def _serialize_tags(self, tags: dict[str, set[str]]) -> dict[str, list[str]]:
-        """Serialize set membership as sorted arrays for saved configurations."""
-        return {tag: sorted(members) for tag, members in sorted(tags.items())}
-
-    def default_dof_positions(self) -> dict[str, float]:
-        """Return a fresh, validated map of exact DOF names to default joint positions.
-
-        Expands tags in ``dof_names`` order without modifying the config. Unspecified joints get zero;
-        overlapping assignments and non-finite values are rejected (rad for hinges, m for slides).
-        Use ``list(result.values())`` for a vector.
-        """
-        supplied = expand_joint_value_map(
-            self.init_state.default_joint_positions,
-            self.joint_tags,
-            self.dof_names,
-            what="RobotConfig.init_state.default_joint_positions",
-            required=False,
-        )
-        return {name: supplied.get(name, 0.0) for name in self.dof_names}
-
     @model_validator(mode="after")
     def _validate_articulation(self) -> RobotConfig:
         """Cross-field consistency: every per-DOF table is indexed by ``dof_names``."""
-        _require_unique(self.dof_names, "dof_names")
         if not self.body_names:
             raise ValueError("RobotConfig.body_names must not be empty.")
-        _require_unique(self.body_names, "body_names")
-        _require_unique(list(self.bridge.controlled_dof_names), "bridge.controlled_dof_names")
+        self._validate_joints_and_bodies()
+        require_unique_names(self.bridge.controlled_dof_names, what="RobotConfig.bridge.controlled_dof_names")
         bridge_names = set(self.bridge.controlled_dof_names) | set(self.bridge.excluded_dof_names)
         unknown_bridge = sorted(bridge_names - set(self.dof_names))
         if unknown_bridge:
             raise ValueError(f"RobotConfig.bridge names {unknown_bridge} are not in dof_names.")
-
-        validate_tag_table(self.body_tags, self.body_names, kind="body")
-        validate_tag_table(self.joint_tags, self.dof_names, kind="joint")
-        resolve_dof_properties(self)
         return self
-
-
-def _require_unique(names: list[str], field_name: str) -> None:
-    duplicates = sorted(name for name, count in Counter(names).items() if count > 1)
-    if duplicates:
-        raise ValueError(f"RobotConfig.{field_name} has duplicate entries: {duplicates}")

@@ -1,7 +1,7 @@
-"""Backend-agnostic asset-format selection for scene rigid objects.
+"""Backend-agnostic asset-format selection for scene objects.
 
 Each backend loads a different subset of the tri-format sibling fields on
-``RigidObjectConfig`` (``usd_file`` / ``urdf_file`` / ``xml_file``):
+``ObjectConfig`` (``usd_file`` / ``urdf_file`` / ``xml_file``):
 
     backend     supported formats (in preference order)
     --------    ----------------------------------------
@@ -24,17 +24,17 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from holosoma.config_types.scene import RigidObjectConfig, SceneFileConfig
+    from holosoma.config_types.scene import ObjectConfig, SceneFileConfig
 
 
-def select_asset_format(obj: RigidObjectConfig | SceneFileConfig, supported_formats: list[str]) -> tuple[str, str]:
+def select_asset_format(obj: ObjectConfig | SceneFileConfig, supported_formats: list[str]) -> tuple[str, str]:
     """Pick the asset format to load for ``obj`` on a backend supporting ``supported_formats``.
 
     Parameters
     ----------
-    obj : RigidObjectConfig | SceneFileConfig
+    obj : ObjectConfig | SceneFileConfig
         The object whose per-format asset fields are inspected. Works for both the
-        ``{fmt}_file`` fields on RigidObjectConfig and the ``{fmt}_path`` fields on
+        ``{fmt}_file`` fields on ObjectConfig and the ``{fmt}_path`` fields on
         SceneFileConfig — whichever sibling set the object exposes.
     supported_formats : list[str]
         Formats this backend can load, in preference order (e.g. ``["xml", "urdf"]``

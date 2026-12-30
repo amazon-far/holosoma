@@ -13,7 +13,7 @@ def _task(num_envs: int, terrain_origins: torch.Tensor) -> SimulationTask:
     task = object.__new__(SimulationTask)
     task.num_envs = num_envs
     task.device = "cpu"
-    task.terrain_manager = SimpleNamespace(get_state=lambda _name: SimpleNamespace(env_origins=terrain_origins))  # type: ignore[assignment]
+    task.terrain_manager = SimpleNamespace(get_term=lambda _name: SimpleNamespace(env_origins=terrain_origins))  # type: ignore[assignment]
     return task
 
 

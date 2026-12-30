@@ -31,7 +31,7 @@ from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta, MujocoSceneMa
 
 # ---------------------------------------------------------------------------
 # Helpers: build minimal actor specs and a compiled world, mirroring
-# MujocoSceneManager.add_robot / add_rigid_object attach semantics.
+# MujocoSceneManager.add_robot / add_object attach semantics.
 # ---------------------------------------------------------------------------
 
 
@@ -62,7 +62,7 @@ def _capture_meta(spec: mujoco.MjSpec, prefix: str, root_body: str) -> ActorSpec
 def _build_world(object_name: str, object_dof_joint: str | None):
     """Attach a robot + one rigid object, returning (model, robot_meta, obj_meta).
 
-    Replicates the add_robot/add_rigid_object attach + pre-attach capture order.
+    Replicates the add_robot/add_object attach + pre-attach capture order.
     """
     world = mujoco.MjSpec()
     world.copy_during_attach = True

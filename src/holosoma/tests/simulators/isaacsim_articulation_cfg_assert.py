@@ -238,29 +238,24 @@ def _check_sparse_properties_and_cached_limits() -> None:
             torch.testing.assert_close(actuator.friction[:, i], torch.full((2,), 0.4))
     assert covered == set(robot.dof_names)
 
-    # Exercise the real getter with real actuator models and a recorded PhysX write boundary.
-    writes = []
+    # Exercise the real getter with real actuator models. Configured position limits are authored at spawn, so
+    # PhysX already reports them.
     sim = IsaacSim.__new__(IsaacSim)
     sim.robot_config = robot
     sim.sim_device = "cpu"
     sim.num_envs = 2
     sim.dof_ids = [native_names.index(name) for name in robot.dof_names]
+    physx_limits = torch.tensor([[[-1.0, 1.0]] * len(native_names)] * 2)
+    physx_limits[:, native_names.index("test_joint_02")] = torch.tensor([-0.3, 0.4])
     sim._robot = SimpleNamespace(
-        num_joints=len(native_names),
-        actuators=actuators,
-        data=SimpleNamespace(joint_pos_limits=torch.tensor([[[-1.0, 1.0]] * len(native_names)] * 2)),
-        write_joint_position_limit_to_sim=lambda values, **kwargs: writes.append((values.clone(), kwargs)),
+        num_joints=len(native_names), actuators=actuators, data=SimpleNamespace(joint_pos_limits=physx_limits)
     )
     sim._initialize_dof_limit_properties()
     limits = sim.get_dof_limits_properties()
     assert sim.get_dof_limits_properties() is limits
-    assert len(writes) == 1
     torch.testing.assert_close(limits[0][2], torch.tensor([-0.3, 0.4]))
     torch.testing.assert_close(limits[0][1], torch.tensor([-1.0, 1.0]))
     torch.testing.assert_close(limits[2][:2], torch.tensor([3.0, 1.0e6]))
-    for actual, write_options in writes:
-        assert write_options["joint_ids"] == sim.dof_ids
-        torch.testing.assert_close(actual, limits[0].unsqueeze(0).expand(2, -1, -1))
 
 
 def _check_fixed_base_weld() -> None:

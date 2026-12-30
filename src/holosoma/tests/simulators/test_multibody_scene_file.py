@@ -14,10 +14,10 @@ from __future__ import annotations
 import pytest
 
 from holosoma.config_types.scene import (
+    ObjectConfig,
     ObjectPatternConfig,
     PhysicsConfig,
     PhysXPhysicsConfig,
-    RigidObjectConfig,
     SceneConfig,
     SceneFileConfig,
 )
@@ -29,7 +29,7 @@ from holosoma.simulator.shared.asset_format import select_asset_format
 def test_scene_file_name_colliding_with_rigid_object_fails_loud():
     with pytest.raises(ValueError, match="(?i)duplicate"):
         SceneConfig(
-            rigid_objects={"box": RigidObjectConfig(urdf_file="b.urdf")},
+            objects={"box": ObjectConfig(urdf_file="b.urdf")},
             scene_files={"box": SceneFileConfig(xml_path="a.xml")},
         )
 
@@ -158,7 +158,7 @@ def test_object_configs_does_not_filter():
     assert sf.should_include("unmatched_body") is True
 
 
-# ----- velocity requires a free body (RigidObjectConfig.validate_velocity_requires_free) -----
+# ----- velocity requires a free body (ObjectConfig.validate_velocity_requires_free) -----
 # A static (fixed=True) object is welded to the world and cannot move, so an initial velocity on
 # it can never take effect — the model_validator rejects it at construction rather than letting it
 # silently no-op at spawn.
@@ -166,16 +166,16 @@ def test_object_configs_does_not_filter():
 
 def test_fixed_object_with_linear_velocity_rejected():
     with pytest.raises(ValueError, match="(?i)fixed=True.*velocity|velocity.*fixed"):
-        RigidObjectConfig(urdf_file="b.urdf", fixed=True, linear_velocity=[1.0, 0.0, 0.0])
+        ObjectConfig(urdf_file="b.urdf", fixed=True, linear_velocity=[1.0, 0.0, 0.0])
 
 
 def test_fixed_object_with_angular_velocity_rejected():
     with pytest.raises(ValueError, match="(?i)fixed=True.*velocity|velocity.*fixed"):
-        RigidObjectConfig(urdf_file="b.urdf", fixed=True, angular_velocity=[0.0, 0.0, 1.0])
+        ObjectConfig(urdf_file="b.urdf", fixed=True, angular_velocity=[0.0, 0.0, 1.0])
 
 
 def test_fixed_object_with_zero_velocity_ok():
     # The validator only rejects NON-zero velocity on a fixed body; a fixed body with the default
     # zero velocities (or explicit zeros) is fine.
-    cfg = RigidObjectConfig(urdf_file="b.urdf", fixed=True, linear_velocity=[0.0, 0.0, 0.0])
+    cfg = ObjectConfig(urdf_file="b.urdf", fixed=True, linear_velocity=[0.0, 0.0, 0.0])
     assert cfg.fixed is True

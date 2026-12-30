@@ -45,11 +45,11 @@ if sys.path and sys.path[0].endswith("tests/simulators"):
 import tyro
 
 from holosoma.config_types.run_sim import RunSimConfig
-from holosoma.config_types.scene import RigidObjectConfig, SceneConfig
+from holosoma.config_types.scene import ObjectConfig, SceneConfig
 from holosoma.simulator.shared.object_registry import ObjectType
 
 # steps_for_seconds re-exported (subset_write_assert imports it from here).
-from tests.simulators._sim_harness import launch_simulator, run_and_hard_exit, step, steps_for_seconds
+from tests.simulators._sim_harness import build_simulator, run_and_hard_exit, step, steps_for_seconds
 
 SMALL_BOX = "holosoma/data/scene_objects/boxes/small_box.urdf"
 BOX_HALF = 0.05  # small_box is a 0.1 m cube.
@@ -69,9 +69,9 @@ SETTLE_SECONDS = 1.5  # sim-time to let the box settle on the pillar / fall afte
 
 def _scene() -> SceneConfig:
     return SceneConfig(
-        rigid_objects={
-            "freebox": RigidObjectConfig(urdf_file=SMALL_BOX, position=[BOX_X, 0.0, BOX_DROP_Z]),
-            "pillar": RigidObjectConfig(urdf_file=SMALL_BOX, position=[BOX_X, 0.0, PILLAR_Z], fixed=True),
+        objects={
+            "freebox": ObjectConfig(urdf_file=SMALL_BOX, position=[BOX_X, 0.0, BOX_DROP_Z]),
+            "pillar": ObjectConfig(urdf_file=SMALL_BOX, position=[BOX_X, 0.0, PILLAR_Z], fixed=True),
         }
     )
 
@@ -94,21 +94,7 @@ def _build(simulator: str, num_envs: int):
         device=("cpu" if simulator == "mujoco" else "cuda:0"),
         training=dataclasses.replace(config.training, num_envs=num_envs),
     )
-    import torch
-
-    s, device, _ = launch_simulator(config, device=config.device)
-    s.set_headless(True)
-    s.setup()
-    s.setup_terrain()
-    s.load_assets()
-    origins = torch.zeros(num_envs, 3, device=device)
-    if num_envs > 1:
-        origins[:, 0] = torch.arange(num_envs, device=device, dtype=torch.float32) * 8.0
-    init = config.robot.init_state
-    base_init = torch.tensor(init.root_state_list(), device=device)
-    s.create_envs(num_envs, origins, base_init)
-    s.prepare_sim()
-    return s, origins
+    return build_simulator(config, num_envs, env_spacing=8.0)
 
 
 def _step(sim, n):

@@ -66,7 +66,7 @@ def test_step_logs_overall_worst_and_per_joint_fractions() -> None:
     term = _term(per_joint=True)
     _step(term, SATURATING)
 
-    log = term.env.log_dict
+    log = term.metrics
     first = log["torque_sat_frac"]
     assert float(first) == pytest.approx(0.5)  # (0.5 + 0 + 1) / 3
     assert float(log["torque_sat_max"]) == pytest.approx(1.0)
@@ -81,7 +81,7 @@ def test_step_logs_overall_worst_and_per_joint_fractions() -> None:
 
     default = _term()
     _step(default, SATURATING)
-    assert not any(key.startswith("torque_sat/") for key in default.env.log_dict)
+    assert not any(key.startswith("torque_sat/") for key in default.metrics)
 
 
 def test_unclipped_requests_at_or_above_the_limit_count_as_saturated() -> None:
@@ -89,8 +89,8 @@ def test_unclipped_requests_at_or_above_the_limit_count_as_saturated() -> None:
     actions = torch.zeros(NUM_ENVS, len(DOF_NAMES))
     actions[:, 1] = 25.0  # knee requests 25 > 20, applied unclipped
     _step(term, actions)
-    assert float(term.env.log_dict["torque_sat_max"]) == pytest.approx(1.0)
-    assert float(term.env.log_dict["torque_sat_frac"]) == pytest.approx(1.0 / 3.0)
+    assert float(term.metrics["torque_sat_max"]) == pytest.approx(1.0)
+    assert float(term.metrics["torque_sat_frac"]) == pytest.approx(1.0 / 3.0)
 
 
 def test_unbounded_and_zero_limit_joints_are_left_out() -> None:
@@ -99,6 +99,6 @@ def test_unbounded_and_zero_limit_joints_are_left_out() -> None:
     actions = torch.zeros(NUM_ENVS, len(DOF_NAMES))
     actions[:2, 0] = 50.0  # hip saturated in half the envs
     _step(term, actions)
-    assert float(term.env.log_dict["torque_sat_max"]) == pytest.approx(0.5)
-    assert float(term.env.log_dict["torque_sat_frac"]) == pytest.approx(0.5)
-    assert [key for key in term.env.log_dict if key.startswith("torque_sat/")] == ["torque_sat/hip_joint"]
+    assert float(term.metrics["torque_sat_max"]) == pytest.approx(0.5)
+    assert float(term.metrics["torque_sat_frac"]) == pytest.approx(0.5)
+    assert [key for key in term.metrics if key.startswith("torque_sat/")] == ["torque_sat/hip_joint"]

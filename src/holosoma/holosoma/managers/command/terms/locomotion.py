@@ -35,7 +35,7 @@ class LocomotionCommand(CommandTermBase):
         if hasattr(env, "simulator"):
             env.simulator.commands = commands
 
-    def reset(self, env_ids: torch.Tensor | None) -> None:
+    def on_episode_start(self, env_ids: torch.Tensor | None) -> None:
         commands = self.commands
         if commands is None:
             return
@@ -98,7 +98,7 @@ class LocomotionCommand(CommandTermBase):
 
         manager = getattr(self, "manager", None)
         if manager is not None:
-            gait_state = manager.get_state("locomotion_gait")
+            gait_state = manager.get_term("locomotion_gait")
         else:
             gait_state = None
 
@@ -147,7 +147,7 @@ class LocomotionGait(CommandTermBase):
 
         self.set_eval_mode(env.is_evaluating)
 
-    def reset(self, env_ids: torch.Tensor | None) -> None:
+    def on_episode_start(self, env_ids: torch.Tensor | None) -> None:
         self._initialize_indices(env_ids, evaluating=self.env.is_evaluating)
 
     def step(self) -> None:

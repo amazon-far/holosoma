@@ -1,0 +1,21 @@
+<!-- Primitive test articulation: a base box, a lid on a hinge along its back top edge (0 = closed),
+     and a drawer plate sliding out of its front. Matches hinged_box.urdf. -->
+<mujoco model="hinged_box">
+  <compiler angle="radian"/>
+  <worldbody>
+    <body name="base">
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.0041667 0.0083333 0.0108333"/>
+      <geom name="base" type="box" size="0.15 0.1 0.05" rgba="0.6 0.4 0.2 1"/>
+      <body name="lid" pos="-0.15 0 0.05">
+        <joint name="lid_hinge" type="hinge" axis="0 -1 0" range="0 1.6"/>
+        <inertial pos="0.15 0 0.005" mass="0.1" diaginertia="0.00033417 0.00075083 0.00108333"/>
+        <geom name="lid" type="box" pos="0.15 0 0.005" size="0.15 0.1 0.005" rgba="0.8 0.6 0.3 1"/>
+      </body>
+      <body name="drawer" pos="0.15 0 -0.03">
+        <joint name="drawer_slide" type="slide" axis="1 0 0" range="0 0.1" damping="0.05"/>
+        <inertial pos="0 0 0" mass="0.05" diaginertia="0.00010708 0.00004208 0.00014833"/>
+        <geom name="drawer" type="box" size="0.05 0.08 0.005" rgba="0.3 0.3 0.8 1"/>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>

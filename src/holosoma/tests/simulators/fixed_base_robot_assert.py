@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 if sys.path and sys.path[0].endswith("tests/simulators"):
     sys.path.pop(0)
 
-from holosoma.config_types.scene import RigidObjectConfig, SceneConfig
+from holosoma.config_types.scene import ObjectConfig, SceneConfig
 from tests.simulators import _robot_presets
 from tests.simulators._sim_harness import build_run_sim_config, launch_simulator, run_and_hard_exit, steps_for_seconds
 
@@ -36,9 +36,7 @@ PILLAR_POSITION = [-0.6, 0.0, 0.15]
 _SMALL_BOX = "holosoma/data/scene_objects/boxes/small_box.urdf"
 _SMALL_BOX_USD = "holosoma/data/scene_objects/boxes/small_box.usda"
 PILLAR_SCENE = SceneConfig(
-    rigid_objects={
-        PILLAR: RigidObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=PILLAR_POSITION, fixed=True)
-    }
+    objects={PILLAR: ObjectConfig(urdf_file=_SMALL_BOX, usd_file=_SMALL_BOX_USD, position=PILLAR_POSITION, fixed=True)}
 )
 MIXED_DZ = 0.5
 

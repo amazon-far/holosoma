@@ -12,6 +12,8 @@ from holosoma.config_types.distribution import DistributionSpec
 from holosoma.config_types.env import EnvConfig, get_tyro_env_config
 from holosoma.config_types.experiment import ExperimentConfig
 from holosoma.config_types.randomization import MujocoMaterialDR
+from holosoma.config_types.run_sim import RunSimConfig
+from holosoma.utils.config_registry import parse_config
 from holosoma.utils.tyro_utils import TYRO_CONIFG
 
 pytestmark = pytest.mark.no_sim
@@ -19,6 +21,12 @@ pytestmark = pytest.mark.no_sim
 
 def test_experiment_config() -> None:
     assert isinstance(tyro.cli(ExperimentConfig, args=(), config=TYRO_CONIFG), ExperimentConfig)
+
+
+def test_run_sim_can_disable_contact_history() -> None:
+    config = parse_config(RunSimConfig, args=["simulator:mujoco", "--simulator.config.record-contact-history", "False"])
+
+    assert config.simulator.config.record_contact_history is False
 
 
 def test_distribution_like_field_is_a_cli_flag() -> None:

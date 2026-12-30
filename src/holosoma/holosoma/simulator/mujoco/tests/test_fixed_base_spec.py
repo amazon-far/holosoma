@@ -5,7 +5,7 @@ Mirrors ``MujocoSceneManager.add_robot``'s isolated-spec path on a tiny 2-hinge 
 robot, rigid-object and scene-file paths -- a welded body has no root freejoint (an authored one is
 dropped), a free body has exactly one -- and ``resolve_actor_addressing`` classifies a static robot
 by root body id instead of resolving a freejoint, rejecting a static actor whose root body has a
-joint. The rigid-object case drives the real ``add_rigid_object`` on a temp MJCF.
+joint. The rigid-object case drives the real ``add_object`` on a temp MJCF.
 """
 
 from __future__ import annotations
@@ -24,9 +24,9 @@ else:
     # no_sim lane runs in an env without the mujoco package (isaacsim conda); skip when unavailable.
     mujoco = pytest.importorskip("mujoco")
 
-from holosoma.config_types.scene import ObjectPatternConfig, RigidObjectConfig, SceneFileConfig
+from holosoma.config_types.scene import ObjectConfig, ObjectPatternConfig, SceneFileConfig
 from holosoma.config_values.simulator import mujoco as mujoco_config
-from holosoma.simulator.mujoco.robot_addressing import resolve_actor_addressing
+from holosoma.simulator.mujoco.articulation_addressing import resolve_actor_addressing
 from holosoma.simulator.mujoco.scene_manager import MujocoSceneManager
 from holosoma.simulator.mujoco.tests._robot_spec import compile_robot_spec
 
@@ -119,7 +119,7 @@ def test_floating_base_gets_exactly_one_freejoint(root_joint: str) -> None:
 @pytest.mark.parametrize("root_joint", ["", "<freejoint/>"], ids=["jointless", "authored-freejoint"])
 @pytest.mark.parametrize("fixed", [True, False], ids=["fixed", "free"])
 def test_rigid_object_root_joint_follows_fixed(tmp_path: Path, root_joint: str, fixed: bool) -> None:
-    # The real add_rigid_object path: both attach at the configured pose. A fixed object compiles welded
+    # The real add_object path: both attach at the configured pose. A fixed object compiles welded
     # (an authored freejoint is dropped) and composes with the authored root pose; a free object has
     # exactly one freejoint (authored or added) and its qpos0 is the configured pose.
     asset = tmp_path / "arm.xml"
@@ -128,10 +128,10 @@ def test_rigid_object_root_joint_follows_fixed(tmp_path: Path, root_joint: str, 
     )
     position = [1.0, 2.0, 3.0]
     yaw90_wxyz = [0.7071068, 0.0, 0.0, 0.7071068]  # config orientation is [w, x, y, z]
-    cfg = RigidObjectConfig(xml_file=str(asset), fixed=fixed, position=position, orientation=yaw90_wxyz)
+    cfg = ObjectConfig(xml_file=str(asset), fixed=fixed, position=position, orientation=yaw90_wxyz)
 
     scene_manager = _scene_manager()
-    scene_manager.add_rigid_object("obj", cfg, ["xml"])
+    scene_manager.add_object("obj", cfg, ["xml"])
     assert scene_manager.rigid_object_root_bodies == {"obj": "obj_base"}
     model = scene_manager.compile()
 

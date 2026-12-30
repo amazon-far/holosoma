@@ -1,0 +1,179 @@
+"""MotionDecode board: clip means of the per-clip scores, MD-168, and the comparison with the published rows.
+
+    python -m holosoma_tracker.eval.motiondecode.score <results dir> [--check] [--json out.json]
+
+``<results dir>`` holds ``md_<split>/md_metrics_mdonly.csv`` for each split, as ``run_md.sh`` writes them (the harness
+scorer with ``WBT_MD_ORI_TERMINATION=0``: failure = pelvis-height error above 0.30 m). Rows are grouped by the policy
+label (the ``trajectories/<label>/`` component of each clip's path). Per split, every value is the unweighted mean over
+its clips: body and wrist position error (mm), success (% of clips that never fail), and, on Locomotion only, the
+endpoint root error (m). MD-168 is the clip-weighted mean over Locomotion-80, Manipulation-48 and Dance-40.
+
+A label listed in ``expected.json`` is compared with the published row: ``exact`` when every value matches to
+``exact_rel_tol``, ``table`` when every value matches to the printed precision of the report's table. ``--check``
+exits non-zero unless every compared row is ``exact`` or ``table``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING or __package__:
+    from holosoma_tracker.eval.verdict import compare_cells, verdict_text
+else:  # run as a file: the shared verdict rule is in the parent directory
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from verdict import compare_cells, verdict_text
+
+EXPECTED_PATH = Path(__file__).with_name("expected.json")
+SPLITS = ("md_locomotion", "md_manipulation", "md_ground", "md_dance")
+MD168_SPLITS = ("md_locomotion", "md_manipulation", "md_dance")
+CSV_NAME = "md_metrics_mdonly.csv"
+CELLS = ("body_mm", "wrist_mm", "root_m", "succ_pct")
+POOLED_CELLS = ("body_mm", "wrist_mm", "succ_pct")  # the splits without an endpoint root error, and MD-168
+
+Stats = dict[str, float]
+
+
+def _number(value: str) -> float:
+    text = str(value).strip()
+    if text in ("True", "False"):
+        return float(text == "True")
+    return float(text)
+
+
+def policy_label(path: str) -> str:
+    """The policy label of a trajectory path (``.../trajectories/<label>/seed_0/<clip>.npz``)."""
+    _, separator, rest = path.partition("/trajectories/")
+    if not separator:
+        raise ValueError(f"not a harness trajectory path: {path}")
+    return rest.split("/", 1)[0]
+
+
+def read_split(path: Path) -> dict[str, list[dict[str, str]]]:
+    """Per-clip rows of one split's CSV, grouped by policy label."""
+    grouped: dict[str, list[dict[str, str]]] = {}
+    with path.open(newline="", encoding="utf-8") as stream:
+        for row in csv.DictReader(stream):
+            grouped.setdefault(policy_label(row["path"]), []).append(row)
+    return grouped
+
+
+def split_stats(rows: Sequence[Mapping[str, str]]) -> Stats:
+    """Clip means of one policy on one split."""
+    n = len(rows)
+    if n == 0:
+        raise ValueError("no clips")
+
+    def mean(key: str) -> float:
+        return math.fsum(_number(row[key]) for row in rows) / n
+
+    return {
+        "n": float(n),
+        "body_mm": 1000.0 * mean("local_body_tracking_error"),
+        "wrist_mm": 1000.0 * mean("wrist_tracking_error"),
+        "root_m": mean("root_final_error_norm"),
+        "succ_pct": 100.0 * (1.0 - mean("terminated")),
+        "body_ori_rad": mean("local_body_orientation_error"),
+        "wrist_ori_rad": mean("wrist_orientation_error"),
+        "return": mean("normalized_tracking_return"),
+        "progress_pct": 100.0 * mean("progress"),
+    }
+
+
+def md168(splits: Mapping[str, Stats]) -> Stats | None:
+    """Clip-weighted mean over Locomotion-80, Manipulation-48 and Dance-40, or None when a split is missing."""
+    if not all(name in splits for name in MD168_SPLITS):
+        return None
+    total = sum(splits[name]["n"] for name in MD168_SPLITS)
+    out = {"n": total}
+    for key in [key for key in splits[MD168_SPLITS[0]] if key not in ("n", "root_m")]:
+        out[key] = math.fsum(splits[name][key] * splits[name]["n"] for name in MD168_SPLITS) / total
+    return out
+
+
+def board(results: Path) -> dict[str, dict[str, Any]]:
+    """``{label: {"suites": {split: stats}, "md168": stats}}`` for every label found under ``results``."""
+    out: dict[str, dict[str, Any]] = {}
+    for split in SPLITS:
+        path = results / split / CSV_NAME
+        if not path.is_file():
+            continue
+        for label, rows in read_split(path).items():
+            out.setdefault(label, {"suites": {}})["suites"][split] = split_stats(rows)
+    for entry in out.values():
+        entry["md168"] = md168(entry["suites"])
+    return out
+
+
+def compare(measured: Mapping[str, Any], expected: Mapping[str, Any], spec: Mapping[str, Any]) -> tuple[str, list[str]]:
+    """``(verdict, differences)``; verdict is ``exact``, ``table``, ``differs`` or ``incomplete``."""
+    precision = spec["table_precision"]
+    cells: list[tuple[str, float, float, float]] = []
+    for split, want in expected["suites"].items():
+        got = measured["suites"].get(split)
+        if got is None or int(got["n"]) != int(want["n"]):
+            return "incomplete", [f"{split}: {0 if got is None else int(got['n'])} of {want['n']} clips"]
+        cells += [
+            (f"{split} {key}", got[key], want[key], float(precision.get(split, {}).get(key, precision[key])))
+            for key in CELLS
+            if key in want
+        ]
+    return compare_cells(cells, float(spec["exact_rel_tol"]))
+
+
+def _cell(stats: Mapping[str, float] | None, keys: Sequence[str]) -> str:
+    if stats is None:
+        return "--"
+    parts = []
+    for key in keys:
+        value = stats[key]
+        parts.append(f"{value:.3f}" if key == "root_m" else f"{value:.2f}" if key.endswith("_mm") else f"{value:.1f}")
+    return " / ".join(parts)
+
+
+def report(measured: Mapping[str, Any], spec: Mapping[str, Any]) -> tuple[list[str], bool]:
+    lines, ok = [], True
+    for label in sorted(measured):
+        entry = measured[label]
+        suites = entry["suites"]
+        cells = [_cell(suites.get(split), CELLS if split == "md_locomotion" else POOLED_CELLS) for split in SPLITS]
+        cells.append(_cell(entry["md168"], POOLED_CELLS))
+        verdict, passed = verdict_text(compare(entry, spec["rows"][label], spec) if label in spec["rows"] else None)
+        ok &= passed
+        lines.append(f"{label:24s} | " + " | ".join(cells) + f" | {verdict}")
+    return lines, ok
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("results", type=Path, help="directory with md_<split>/md_metrics_mdonly.csv")
+    parser.add_argument("--json", type=Path, help="write the measured board here")
+    parser.add_argument("--check", action="store_true", help="exit non-zero unless every compared row matches")
+    args = parser.parse_args(argv)
+    spec = json.loads(EXPECTED_PATH.read_text(encoding="utf-8"))
+    measured = board(args.results)
+    print(
+        "label                    | Loco body / wrist / root / succ | Manip body / wrist / succ | "
+        "Ground body / wrist / succ | Dance body / wrist / succ | MD-168 body / wrist / succ | vs published"
+    )
+    lines, ok = report(measured, spec)
+    print("\n".join(lines))
+    control = measured.get("sonic_release")
+    if control is not None:
+        pins = {split: cell["body_mm"] for split, cell in spec["rows"]["sonic_release"]["suites"].items()}
+        drift = {s: control["suites"][s]["body_mm"] - v for s, v in pins.items() if s in control["suites"]}
+        print("SONIC release control (body mm vs pin): " + ", ".join(f"{s} {d:+.2e}" for s, d in drift.items()))
+    if args.json is not None:
+        args.json.write_text(json.dumps(measured, indent=1) + "\n", encoding="utf-8")
+    if args.check and not ok:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

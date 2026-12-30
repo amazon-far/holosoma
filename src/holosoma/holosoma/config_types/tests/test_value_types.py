@@ -23,7 +23,7 @@ from holosoma.config_types.light import (
 )
 from holosoma.config_types.plugin import ROS2OdometryPluginConfig, ROS2PointCloudRoute
 from holosoma.config_types.robot import RobotInitState
-from holosoma.config_types.scene import RigidObjectConfig, SceneConfig, SceneFileConfig
+from holosoma.config_types.scene import ObjectConfig, SceneConfig, SceneFileConfig
 from holosoma.config_types.sensor import SensorMountConfig
 from holosoma.config_types.value_types import (
     QuaternionWXYZ,
@@ -40,7 +40,7 @@ _UNIT_TYPES = [UnitQuaternionWXYZ, UnitQuaternionXYZW, UnitQuaternionWXYZTuple]
 _ALL_TYPES = [QuaternionWXYZ, QuaternionXYZW, *_UNIT_TYPES]
 _CONFIG_FIELDS = [
     pytest.param(SceneFileConfig, "orientation", {}, list, id="scene-file"),
-    pytest.param(RigidObjectConfig, "orientation", {}, list, id="rigid-object"),
+    pytest.param(ObjectConfig, "orientation", {}, list, id="object"),
     pytest.param(SensorMountConfig, "orientation", {"target_kind": "world"}, list, id="sensor-mount"),
     pytest.param(DefaultLightConfig, "orientation", {}, tuple, id="default-light"),
     pytest.param(DomeLightConfig, "orientation", {}, tuple, id="dome-light"),
@@ -149,8 +149,8 @@ def test_rotation_cli_preserves_literal_syntax(
 
 
 def test_nested_scene_rejects_invalid_saved_rotation() -> None:
-    saved: dict[str, Any] = {"rigid_objects": {"panel": {"orientation": [2.0, 0.0, 0.0, 0.0]}}}
-    with pytest.raises(ValidationError, match=r"rigid_objects.panel.orientation"):
+    saved: dict[str, Any] = {"objects": {"panel": {"orientation": [2.0, 0.0, 0.0, 0.0]}}}
+    with pytest.raises(ValidationError, match=r"objects.panel.orientation"):
         SceneConfig(**saved)
 
 

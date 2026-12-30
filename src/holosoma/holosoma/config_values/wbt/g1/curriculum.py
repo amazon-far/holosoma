@@ -12,7 +12,7 @@ g1_29dof_wbt_curriculum = CurriculumManagerCfg(
             params={},
         ),
     },
-    reset_terms={},
+    episode_end_terms={},
     step_terms={},
 )
 

@@ -122,6 +122,26 @@ def launch_simulator(config: RunSimConfig, device: str | None = None) -> tuple[A
     return simulator, device, simulation_app
 
 
+def build_simulator(config: RunSimConfig, num_envs: int, *, env_spacing: float = 4.0) -> tuple[Any, Any]:
+    """Launch ``config``'s simulator headless and run its setup lifecycle for ``num_envs`` environments.
+
+    Environments sit ``env_spacing`` metres apart along x; the robot starts at its configured initial state.
+    Returns ``(simulator, env_origins)``.
+    """
+    import torch
+
+    sim, device, _ = launch_simulator(config, device=config.device)
+    sim.set_headless(True)
+    sim.setup()
+    sim.setup_terrain()
+    sim.load_assets()
+    origins = torch.zeros(num_envs, 3, device=device)
+    origins[:, 0] = torch.arange(num_envs, device=device, dtype=torch.float32) * env_spacing
+    sim.create_envs(num_envs, origins, torch.tensor(config.robot.init_state.root_state_list(), device=device))
+    sim.prepare_sim()
+    return sim, origins
+
+
 def build_run_sim_config(
     simulator: str,
     scene: str,

@@ -6,7 +6,10 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    import torch
+
     from holosoma.config_types.curriculum import CurriculumTermCfg
+    from holosoma.managers.curriculum.manager import CurriculumManager
 
 
 class CurriculumTermBase(ABC):
@@ -22,6 +25,16 @@ class CurriculumTermBase(ABC):
     Each curriculum term manages its own state and lifecycle hooks.
     """
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        own = vars(cls).keys()
+        legacy = sorted({"reset", "step"} & own)
+        if legacy and not {"on_episode_end", "update"} & own:
+            raise TypeError(
+                f"{cls.__name__} implements {' and '.join(legacy)}: curriculum terms implement "
+                "on_episode_end(env_ids, lengths), called when episodes end, and update(), called once per frame."
+            )
+
     def __init__(self, cfg: CurriculumTermCfg, env: Any):
         """Initialize curriculum term.
 
@@ -34,6 +47,7 @@ class CurriculumTermBase(ABC):
         """
         self.cfg = cfg
         self.env = env
+        self.manager: CurriculumManager | None = None
 
     @abstractmethod
     def setup(self) -> None:
@@ -46,26 +60,20 @@ class CurriculumTermBase(ABC):
         """
 
     @abstractmethod
-    def reset(self, env_ids: Any) -> None:
-        """Reset hook called when environments are reset.
-
-        Override this to perform per-episode reset operations.
+    def on_episode_end(self, env_ids: torch.Tensor, lengths: torch.Tensor) -> None:
+        """Called when episodes end, before their environments reset.
 
         Parameters
         ----------
-        env_ids : torch.Tensor or array-like
-            Environment IDs being reset
+        env_ids : torch.Tensor
+            Environments whose episodes ended; never empty.
+        lengths : torch.Tensor
+            Length of each ended episode, in control frames.
         """
 
     @abstractmethod
-    def step(self) -> None:
-        """Step hook called every simulation step.
-
-        Override this to perform per-step curriculum updates like:
-        - Clamping parameters
-        - Monitoring progress
-        - Triggering adaptive changes
-        """
+    def update(self) -> None:
+        """Called once per control frame, after the frame's resets and before metrics are collected."""
 
     def state_dict(self) -> dict[str, Any]:
         """Return state to persist in checkpoints; empty for stateless terms.

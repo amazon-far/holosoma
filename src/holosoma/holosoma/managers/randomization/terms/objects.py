@@ -9,6 +9,8 @@ and no-ops cleanly on a robot-only scene.
   MuJoCo), each branch addressing the object's own bodies/geoms (mirrors the robot
   mass/friction DR in ``locomotion.py``).
 - ``jitter_object_pose_on_reset`` — opt-in reset-time pose jitter on free bodies.
+- ``randomize_object_dof_state`` — reset-time joint positions and velocities of objects with joints, drawn as
+  ``randomize_dof_state`` draws the robot's.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from holosoma.managers.randomization.exceptions import RandomizerNotSupportedErr
 from holosoma.managers.randomization.terms._shared import (
     _MATERIAL_NUM_BUCKETS,
     _ensure_env_ids_tensor,
+    draw_dof_state,
 )
 from holosoma.simulator import mujoco_required_field
 from holosoma.simulator.shared.field_decorators import MUJOCO_FIELD_ATTR
@@ -540,7 +543,8 @@ def _isaacsim_randomize_body_damping(
 
     for name_off, name in enumerate(names):
         for env_off, e in enumerate(env_id_list):
-            prefix = f"/World/envs/env_{e}/{name}"
+            # An articulated object's free motion is its root link's; its other links move on joints.
+            prefix = simulator.object_body_prim(name, f"/World/envs/env_{e}")
             value = float(damping[env_off, name_off])
             for path_str, prim in rigid_prims:
                 # Boundary-anchored match: the prim is this body or a child of it. A bare
@@ -720,7 +724,7 @@ def jitter_object_pose_on_reset(
 
     The random yaw is COMPOSED onto the initial orientation (which may be non-identity).
     Only the pose is jittered; each body keeps its configured initial velocity
-    (``RigidObjectConfig.linear_velocity``/``angular_velocity``, zero by default), matching
+    (``ObjectConfig.linear_velocity``/``angular_velocity``, zero by default), matching
     the baseline reset (``BaseTask._reset_objects_callback``) this term overwrites. Static
     (SCENE) bodies are never jittered. No-ops on a robot-only scene or when both ranges are
     zero.
@@ -792,3 +796,41 @@ def jitter_object_pose_on_reset(
         states[:, 3:7] = quat_mul(yaw_quat, base[:, 3:7].clone(), w_last=True)
 
     env.simulator.set_actor_states(names, idx, states)
+
+
+def randomize_object_dof_state(
+    env: Any,
+    env_ids: Sequence[int] | torch.Tensor | None,
+    *,
+    sampler: TermSampler,
+    joint_pos_scale_range: DistributionLike,
+    joint_pos_bias_range: DistributionLike,
+    joint_vel_range: DistributionLike,
+    randomize_dof_pos_bias: bool = False,
+    object_names: Sequence[str] | None = None,
+    **_: Any,
+) -> None:
+    """Randomize articulated objects' joint positions and velocities, as ``randomize_dof_state`` does the robot's.
+
+    Positions are each object's default joint positions scaled and offset by the draws. Targets every articulated
+    object by default; each draws independently.
+    """
+    idx = _ensure_env_ids_tensor(env, env_ids)
+    if idx.numel() == 0:
+        return
+    simulator = env.simulator
+    articulated = list(simulator.scene_config.articulated_objects)
+    for name in articulated if object_names is None else object_names:
+        defaults = simulator.object_default_dof_pos(name).expand(len(idx), -1)
+        positions, velocities = draw_dof_state(
+            sampler,
+            idx,
+            defaults,
+            joint_pos_scale_range=joint_pos_scale_range,
+            joint_pos_bias_range=joint_pos_bias_range,
+            joint_vel_range=joint_vel_range,
+            randomize_dof_pos_bias=randomize_dof_pos_bias,
+            key=(articulated.index(name),),
+        )
+        simulator.object_dof_pos(name)[idx] = positions
+        simulator.object_dof_vel(name)[idx] = velocities

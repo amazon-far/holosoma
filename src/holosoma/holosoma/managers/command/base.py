@@ -5,6 +5,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
+from holosoma.managers.utils import LegacyResetAlias
+
 if TYPE_CHECKING:
     from torch import Tensor
 
@@ -12,7 +14,7 @@ if TYPE_CHECKING:
     from holosoma.managers.command.manager import CommandManager
 
 
-class CommandTermBase(ABC):
+class CommandTermBase(LegacyResetAlias, ABC):
     """Base class for stateful command terms.
 
     Command terms can keep internal state and execute logic during the
@@ -28,12 +30,16 @@ class CommandTermBase(ABC):
     def setup(self) -> None:
         """Setup hook called once during environment initialization."""
 
+    def on_episode_end(self, env_ids: Tensor) -> None:
+        """Called when episodes end, before their environments reset; reads the ended episodes' state."""
+        del env_ids
+
     @abstractmethod
-    def reset(self, env_ids: Tensor | None) -> None:
-        """Reset hook called whenever environments reset.
+    def on_episode_start(self, env_ids: Tensor | None) -> None:
+        """Called when episodes start in ``env_ids``, after their state is written.
 
         Args:
-            env_ids: Tensor of environment ids to reset, or None to reset all.
+            env_ids: Environments starting new episodes, or None for all.
         """
 
     @abstractmethod

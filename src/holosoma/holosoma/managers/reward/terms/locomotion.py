@@ -225,7 +225,7 @@ def base_height(
         Reward tensor [num_envs]
     """
     base_height_penalty = torch.square(
-        env.terrain_manager.get_state("locomotion_terrain").base_heights - desired_base_height
+        env.terrain_manager.get_term("locomotion_terrain").base_heights - desired_base_height
     )
 
     # Apply stronger penalty for zero velocity commands if configured
@@ -259,8 +259,8 @@ def feet_phase(env: PolicyTask, swing_height: float = 0.08, tracking_sigma: floa
         Reward tensor [num_envs]
     """
     # Foot heights relative to the terrain, one column per foot: [N, F]
-    feet_heights = env.terrain_manager.get_state("locomotion_terrain").feet_heights
-    gait_state = cast("LocomotionGait", env.command_manager.get_state("locomotion_gait"))
+    feet_heights = env.terrain_manager.get_term("locomotion_terrain").feet_heights
+    gait_state = cast("LocomotionGait", env.command_manager.get_term("locomotion_gait"))
     phase = cast("torch.Tensor", gait_state.phase)  # [N, F]
     if feet_heights.ndim != 2 or feet_heights.shape[1] != phase.shape[1]:
         raise ValueError(

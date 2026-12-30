@@ -116,7 +116,7 @@ def _focus_camera_on_objects(sim, scene_config):
     if recorder is None:
         return
     env_id = recorder.config.record_env_id
-    names = list(scene_config.rigid_objects)
+    names = list(scene_config.objects)
     if not names:
         return  # no objects -> keep the default robot-tracking behavior
 
@@ -154,7 +154,7 @@ class _Ctx:
         return self.sim.get_actor_states([name], self.env_ids)  # [num_envs, 13]
 
     def free_cfg(self):
-        return {name: o for name, o in self.config.scene.rigid_objects.items() if not o.fixed}
+        return {name: o for name, o in self.config.scene.objects.items() if not o.fixed}
 
 
 def _all(t):
@@ -1186,7 +1186,7 @@ def assert_robot_combine_mode(ctx):
     """The robot link honors ``friction_combine_mode`` end-to-end (IsaacSim).
 
     The robot's ``link_physics.isaacsim`` is bound as a material prim at spawn
-    (``_bind_robot_link_material``), so the combine mode reaches PhysX, unlike a per-shape value
+    (``_bind_link_material``), so the combine mode reaches PhysX, unlike a per-shape value
     write, which carries friction/restitution values but not the mode.
 
     The robot link carries a "min"-combine material and the object ``twin`` a "max"-combine material,

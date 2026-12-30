@@ -45,13 +45,17 @@ class TerrainLocomotion(TerrainTermBase):
 
     def __init__(self, cfg: Any, env: Any) -> None:
         super().__init__(cfg, env)
-        self._terrain = Terrain(self._cfg, self.num_envs)
+        self._terrain = self._build_terrain()
         assert hasattr(self._terrain, "mesh")
         self._warp_mesh = warp_utils.convert_to_wp_mesh(
             self._terrain.mesh.vertices, self._terrain.mesh.faces, self.device
         )
         self._env_origins = torch.zeros(self.num_envs, 3, device=self.device, requires_grad=False)
         self._get_env_origins()
+
+    def _build_terrain(self) -> Terrain:
+        """The terrain this term owns; a subclass overrides it to generate another kind of terrain."""
+        return Terrain(self._cfg, self.num_envs)
 
     def _resolve_feet_height_indices(self) -> torch.Tensor:
         """Resolve configured feet-height bodies, or ``#feet_height`` when that tag is declared."""

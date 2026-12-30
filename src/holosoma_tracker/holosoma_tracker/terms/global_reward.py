@@ -1,0 +1,68 @@
+"""Reward terms of Holosoma-Global: re-anchored body tracking and the root position.
+
+Body terms average a squared error over the tracked bodies (``body_names_to_track``), or over the subset given by
+``body_names``, and return ``exp(-error / sigma**2)``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import torch
+
+from holosoma.managers.command.terms.wbt import MotionCommand, anchor_reference_bodies, get_motion_command
+from holosoma.managers.reward.terms.wbt import body_error_exp
+from holosoma.utils.rotations import quat_error_magnitude
+
+
+def _anchored_reference_bodies(motion_command: MotionCommand) -> tuple[torch.Tensor, torch.Tensor]:
+    """Reference body poses re-anchored onto the robot's current root (``anchor_reference_bodies``): at the robot
+    anchor's horizontal position and the reference anchor's height. Unlike ``body_pos_relative_w``, which is refreshed
+    in the command step, this is evaluated at reward time against the current robot root."""
+    ref_root_pos = motion_command.ref_pos_w
+    num_bodies = motion_command.body_pos_w.shape[1]
+    robot_root_quat = motion_command.robot_ref_quat_w[:, None, :].expand(-1, num_bodies, -1)
+    ref_root_quat = motion_command.ref_quat_w[:, None, :].expand(-1, num_bodies, -1)
+    anchor = torch.cat((motion_command.robot_ref_pos_w[:, :2], ref_root_pos[:, 2:3]), dim=-1)
+    return anchor_reference_bodies(
+        anchor[:, None, :],
+        robot_root_quat,
+        ref_root_pos[:, None, :],
+        ref_root_quat,
+        motion_command.body_pos_w,
+        motion_command.body_quat_w.contiguous(),
+    )
+
+
+def motion_anchored_body_position_error_exp(
+    env: Any, sigma: float, body_names: list[str] | None = None
+) -> torch.Tensor:
+    """Body position tracking against the reference re-anchored onto the current robot root."""
+    motion_command = get_motion_command(env)
+    body_pos, _ = _anchored_reference_bodies(motion_command)
+    error = torch.sum(torch.square(body_pos - motion_command.robot_body_pos_w), dim=-1)
+    return body_error_exp(motion_command, error, body_names, sigma)
+
+
+def motion_anchored_body_orientation_error_exp(
+    env: Any, sigma: float, body_names: list[str] | None = None
+) -> torch.Tensor:
+    """Body orientation tracking against the reference re-anchored onto the current robot root."""
+    motion_command = get_motion_command(env)
+    _, body_quat = _anchored_reference_bodies(motion_command)
+    error = quat_error_magnitude(body_quat, motion_command.robot_body_quat_w) ** 2
+    return body_error_exp(motion_command, error, body_names, sigma)
+
+
+def motion_global_ref_position_error_l1_exp(env: Any, sigma: float) -> torch.Tensor:
+    """World-frame anchor position tracking with a linear kernel ``exp(-||error|| / sigma)``."""
+    motion_command = get_motion_command(env)
+    error = torch.norm(motion_command.ref_pos_w - motion_command.robot_ref_pos_w, dim=-1)
+    return torch.exp(-error / sigma)
+
+
+__all__ = [
+    "motion_anchored_body_orientation_error_exp",
+    "motion_anchored_body_position_error_exp",
+    "motion_global_ref_position_error_l1_exp",
+]

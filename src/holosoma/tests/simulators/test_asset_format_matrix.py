@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import pytest
 
-from holosoma.config_types.scene import RigidObjectConfig
+from holosoma.config_types.scene import ObjectConfig
 from holosoma.simulator.shared.asset_format import select_asset_format
 
-# format -> the RigidObjectConfig kwarg that carries it, with a sample path.
+# format -> the ObjectConfig kwarg that carries it, with a sample path.
 _FIELD = {"usd": "usd_file", "urdf": "urdf_file", "xml": "xml_file"}
 _PATH = {"usd": "a.usd", "urdf": "a.urdf", "xml": "a.xml"}
 
@@ -45,7 +45,7 @@ ALL_FORMATS = ["usd", "urdf", "xml"]
 
 
 def _obj(fmt):
-    return RigidObjectConfig(**{_FIELD[fmt]: _PATH[fmt]})
+    return ObjectConfig(**{_FIELD[fmt]: _PATH[fmt]})
 
 
 @pytest.mark.parametrize(("backend", "supported"), BACKENDS.items())
@@ -72,7 +72,7 @@ def test_single_format_cell(backend, supported, fmt):
 
 def test_object_with_no_asset_errors():
     """An object providing no asset file at all fails loud for every backend."""
-    obj = RigidObjectConfig()
+    obj = ObjectConfig()
     for supported in BACKENDS.values():
         with pytest.raises(ValueError, match="(?i)none"):
             select_asset_format(obj, supported)
@@ -80,18 +80,18 @@ def test_object_with_no_asset_errors():
 
 def test_preference_order_mujoco_prefers_xml():
     """MuJoCo picks xml over urdf when both are present."""
-    obj = RigidObjectConfig(urdf_file="a.urdf", xml_file="a.xml")
+    obj = ObjectConfig(urdf_file="a.urdf", xml_file="a.xml")
     assert select_asset_format(obj, BACKENDS["mujoco"]) == ("xml", "a.xml")
 
 
 def test_preference_order_isaacsim_prefers_usd():
     """IsaacSim picks usd over urdf when both are present."""
-    obj = RigidObjectConfig(usd_file="a.usd", urdf_file="a.urdf")
+    obj = ObjectConfig(usd_file="a.usd", urdf_file="a.urdf")
     assert select_asset_format(obj, BACKENDS["isaacsim"]) == ("usd", "a.usd")
 
 
 def test_unsupported_format_falls_back_to_supported_sibling():
     """An object with both an unsupported and a supported format uses the supported one."""
     # USD (unsupported on MuJoCo) + urdf (supported) -> urdf, not an error.
-    obj = RigidObjectConfig(usd_file="a.usd", urdf_file="a.urdf")
+    obj = ObjectConfig(usd_file="a.usd", urdf_file="a.urdf")
     assert select_asset_format(obj, BACKENDS["mujoco"]) == ("urdf", "a.urdf")

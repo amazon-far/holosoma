@@ -14,7 +14,7 @@ torch = pytest.importorskip("torch")
 mujoco = pytest.importorskip("mujoco")
 
 from holosoma.config_types.robot import RobotConfig, RobotInitState  # noqa: E402
-from holosoma.config_types.scene import RigidObjectConfig, SceneConfig  # noqa: E402
+from holosoma.config_types.scene import ObjectConfig, SceneConfig  # noqa: E402
 from holosoma.config_types.sensor import (  # noqa: E402
     CameraSensorConfig,
     LidarBodyFilterConfig,
@@ -136,14 +136,14 @@ def test_fixed_robot_placement_preserves_static_object_authored_orientation(tmp_
         '<mujoco><worldbody><body name="box" pos=".2 -.3 .1" quat="1 1 0 0">'
         '<geom type="box" size=".1 .2 .3"/></body></worldbody></mujoco>'
     )
-    obj = RigidObjectConfig(
+    obj = ObjectConfig(
         xml_file=str(asset),
         fixed=True,
         position=[4.0, 3.0, 1.0],
         orientation=[2**-0.5, 0.0, 0.0, 2**-0.5],
     )
     sim = build_classic_sim(
-        SceneConfig(rigid_objects={"prop": obj}), robot=_robot(tmp_path, _HINGE_XML.format(armature=10.0))
+        SceneConfig(objects={"prop": obj}), robot=_robot(tmp_path, _HINGE_XML.format(armature=10.0))
     )
     try:
         body_id = sim.root_model.body("prop_box").id

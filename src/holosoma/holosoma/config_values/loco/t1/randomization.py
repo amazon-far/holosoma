@@ -70,7 +70,7 @@ t1_29dof_randomization = RandomizationManagerCfg(
             },
         ),
     },
-    reset_terms={
+    episode_start_terms={
         "randomize_spawn": RandomizationTermCfg(
             func="holosoma.managers.randomization.terms.locomotion:randomize_spawn"
         ),

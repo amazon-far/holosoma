@@ -11,7 +11,7 @@ pytest.importorskip("mujoco")
 
 import torch
 
-from holosoma.config_types.scene import RigidObjectConfig, SceneConfig
+from holosoma.config_types.scene import ObjectConfig, SceneConfig
 
 _BOX = "holosoma/data/scene_objects/boxes/small_box.urdf"
 
@@ -35,10 +35,10 @@ def test_object_root_states_match_the_actor_api(backend: str) -> None:
     build = build_classic_sim if backend == "classic" else partial(build_warp_sim, num_envs=2)
     sim = build(
         SceneConfig(
-            rigid_objects={
-                "free": RigidObjectConfig(urdf_file=_BOX, position=[0.4, 0.0, 0.8]),
-                "pillar": RigidObjectConfig(urdf_file=_BOX, position=[0.8, 0.0, 0.3], fixed=True),
-                "post": RigidObjectConfig(urdf_file=_BOX, position=[0.0, 0.8, 0.3], fixed=True),
+            objects={
+                "free": ObjectConfig(urdf_file=_BOX, position=[0.4, 0.0, 0.8]),
+                "pillar": ObjectConfig(urdf_file=_BOX, position=[0.8, 0.0, 0.3], fixed=True),
+                "post": ObjectConfig(urdf_file=_BOX, position=[0.0, 0.8, 0.3], fixed=True),
             }
         )
     )

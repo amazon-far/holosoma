@@ -138,7 +138,7 @@ def _check_robot_link_physics_cfg() -> None:
 
     The robot is an articulation (not a RigidObject), so it builds its spawn cfg from the converter
     functions directly (converters.physics_to_rigid_body_props / _collision_props / _mass_props) plus
-    object_spawner.physics_material_cfg, used by isaacsim._setup_scene / _bind_robot_link_material.
+    object_spawner.physics_material_cfg, used by isaacsim._setup_scene / _bind_link_material.
     Checks at the cfg layer (no full sim):
       - physx to RigidBodyPropertiesCfg (damping/velocity caps), and the robot's fixed=False contract;
       - isaacsim collision offsets to CollisionPropertiesCfg (contact/rest offset, torsional patch);

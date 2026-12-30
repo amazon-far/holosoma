@@ -64,7 +64,7 @@ def test_absent_delay_configuration_delivers_actions_without_a_manager_dependenc
     torch.testing.assert_close(writes[-1], torch.full((2, 3), 3.0))
     assert term.action_queue is None
     assert not hasattr(env, "_randomize_ctrl_delay")
-    term.reset()
+    term.on_episode_start()
 
 
 def test_enabled_delay_delivers_the_previous_action() -> None:
@@ -88,7 +88,7 @@ def test_reset_clears_existing_queue_even_after_delay_is_disabled(all_envs: bool
     term = _action(env)
     _step(term, 3)
     randomize_action_delay(env, None, sampler=TermSampler.bind(1, "randomize_action_delay", STAGE_RESET), enabled=False)
-    term.reset(None if all_envs else torch.tensor([0]))
+    term.on_episode_start(None if all_envs else torch.tensor([0]))
     randomize_action_delay(env, None, sampler=TermSampler.bind(1, "randomize_action_delay", STAGE_RESET), enabled=True)
     _step(term, 7)
     expected = torch.zeros(2, 3)

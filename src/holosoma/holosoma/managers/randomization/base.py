@@ -5,6 +5,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
+from holosoma.managers.utils import LegacyResetAlias
+
 if TYPE_CHECKING:
     from torch import Tensor
 
@@ -13,7 +15,7 @@ if TYPE_CHECKING:
     from holosoma.utils.sampler import TermSampler
 
 
-class RandomizationTermBase(ABC):
+class RandomizationTermBase(LegacyResetAlias, ABC):
     """Base class for stateful randomization hooks.
 
     Subclass this to apply custom domain randomization during environment setup, reset, or step.
@@ -35,8 +37,8 @@ class RandomizationTermBase(ABC):
         """Called once during environment setup."""
 
     @abstractmethod
-    def reset(self, env_ids: Tensor | None, sampler: TermSampler) -> None:
-        """Called when specific environments reset."""
+    def on_episode_start(self, env_ids: Tensor | None, sampler: TermSampler) -> None:
+        """Called when episodes start in ``env_ids``."""
 
     @abstractmethod
     def step(self, sampler: TermSampler) -> None:
