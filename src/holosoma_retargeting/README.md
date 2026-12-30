@@ -68,6 +68,8 @@ python extract_global_positions.py --input_dir DATA_FOLDER_PATH/lafan --output_d
 
 This will convert the BVH files to `.npy` format with global joint positions.
 
+**Note**: Earlier versions mirrored LAFAN motions left to right during retargeting. The converted `.npy` files are still valid, but motions retargeted with those versions should be regenerated before being mixed with new ones.
+
 **Note**: For LAFAN data, you need to relax the foot sticking constraint by setting `--retargeter.foot-sticking-tolerance` (default is stricter). You can adjust this tolerance number based on your data quality and retargeting results.
 
 #### Single Sequence Retargeting on LAFAN
