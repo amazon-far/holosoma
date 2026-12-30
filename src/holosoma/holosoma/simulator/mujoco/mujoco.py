@@ -504,7 +504,7 @@ class MuJoCo(BaseSimulator):
         for name, obj in self.scene_config.articulated_objects.items():
             meta = self.scene_manager.articulated_object_meta[name]
             ids = setup_articulation(self.root_model, meta, obj, label=object_label(name))
-            # Every joint's spring, configured or authored, rests at its spring rest position, as Isaac Sim's drives do.
+            # Configured and authored springs alike; matches Isaac Sim's drive targets.
             self.root_model.qpos_spring[ids.qpos_addrs] = list(obj.dof_spring_rest_positions().values())
             self._object_model_joint_ids[name] = ids.joint_ids
             self.object_dof_addrs[name] = (ids.qpos_addrs, ids.qvel_addrs)

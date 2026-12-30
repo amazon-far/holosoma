@@ -396,7 +396,7 @@ class ObjectConfig(ArticulationConfig):
                 "masses in the asset or use density."
             )
         self._validate_joints_and_bodies()
-        self.dof_spring_rest_positions()
+        self.dof_spring_rest_positions()  # validate dof_spring_rest
         return self
 
     def dof_spring_rest_positions(self) -> dict[str, float]:
