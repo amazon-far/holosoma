@@ -41,6 +41,21 @@ if(HOLOSOMA_TENSORRT_ENABLED)
             "$<TARGET_FILE:holosoma_backend_tests>" "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(TrtCache.EachTf32SettingBuildsItsOwnEngine PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
 endif()
+if(HOLOSOMA_WITH_EXECUTORCH)
+  # Needs a Python with the executorch and holosoma packages, set up as the README says.
+  set(EXECUTORCH_FIXTURES "${CMAKE_CURRENT_BINARY_DIR}/executorch-fixtures")
+  set(_executorch_fixture_args --output-dir "${EXECUTORCH_FIXTURES}")
+  if(HOLOSOMA_EXECUTORCH_TENSORRT)
+    list(APPEND _executorch_fixture_args --tensorrt)
+  endif()
+  add_custom_command(OUTPUT "${EXECUTORCH_FIXTURES}/stamp"
+    COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gen_executorch_models.py" ${_executorch_fixture_args}
+    COMMAND ${CMAKE_COMMAND} -E touch "${EXECUTORCH_FIXTURES}/stamp"
+    DEPENDS gen_executorch_models.py "${HOLOSOMA_REPO_ROOT}/src/holosoma/holosoma/utils/inference_helpers.py")
+  add_custom_target(holosoma_executorch_fixtures DEPENDS "${EXECUTORCH_FIXTURES}/stamp")
+  add_dependencies(holosoma_backend_tests holosoma_executorch_fixtures)
+  target_compile_definitions(holosoma_backend_tests PRIVATE HOLOSOMA_EXECUTORCH_FIXTURE_DIR="${EXECUTORCH_FIXTURES}")
+endif()
 
 add_executable(holosoma_api_tests test_api.cpp)
 add_dependencies(holosoma_api_tests holosoma_live_fixtures)

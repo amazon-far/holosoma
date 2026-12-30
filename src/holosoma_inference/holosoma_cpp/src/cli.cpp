@@ -313,6 +313,7 @@ std::string cli_usage(const std::string& program, const std::string& preset_dir)
   }
   os << "\nCommon overrides (same names as the Python run_policy.py):\n"
      << "  --task.model-path PATH [PATH...]   ONNX model(s); up to nine, switch with keys 1-9\n"
+     << "                                     (also .pte, in a build with ExecuTorch)\n"
      << "  --task.interface NAME             Network interface (lo for sim2sim, eth0 on the robot, auto)\n"
      << "  --task.use-joystick               Use the Unitree wireless controller instead of the keyboard\n"
      << "  --task.use-sim-time               WBT: advance the motion clip with the simulator clock\n"
@@ -321,7 +322,7 @@ std::string cli_usage(const std::string& program, const std::string& preset_dir)
      << "  --secondary none                  Disable the dual-mode safety policy\n"
      << "  --secondary.task.model-path PATH  Override the secondary policy model\n"
      << "  --runtime.state-timeout-s S       Damp if robot state is older than S seconds (0 disables)\n"
-     << "  --runtime.backend NAME            Run inference on cpu, cuda or tensorrt\n";
+     << "  --runtime.backend NAME            Run .onnx models on cpu, cuda or tensorrt\n";
   return os.str();
 }
 

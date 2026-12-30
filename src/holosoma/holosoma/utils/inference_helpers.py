@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import onnx
 import torch
 
-from holosoma.config_types.robot import RobotConfig
-from holosoma.envs.policy_task import PolicyTask
 from holosoma.utils.path import resolve_asset_path
+
+if TYPE_CHECKING:
+    from holosoma.config_types.robot import RobotConfig
+    from holosoma.envs.policy_task import PolicyTask
 
 
 def _find_input_dim_from_module(module: torch.nn.Module) -> int:
@@ -111,6 +115,91 @@ def export_policy_as_onnx(wrapper: torch.nn.Module, onnx_file_path: str, example
         opset_version=13,
         dynamo=False,
     )
+
+
+def export_policy_as_pte(
+    wrapper: torch.nn.Module,
+    pte_file_path: str,
+    example_obs_dict: Mapping[str, Any],
+    metadata: dict[str, Any],
+    backend: str = "xnnpack",
+) -> None:
+    """Export the policy as an ExecuTorch ``.pte`` program, which the native runtime runs in place of an ``.onnx``.
+
+    Parameters
+    ----------
+    wrapper : torch.nn.Module
+        The wrapper that :func:`export_policy_as_onnx` gets, on the CPU. Like there, it is exported in eval mode.
+    pte_file_path : str
+        Path to write the program to. A ``"tensorrt"`` program can need a data file, which is written beside it with
+        the same name and the suffix ``.ptd``.
+    example_obs_dict : Mapping[str, Any]
+        Its ``actor_obs`` is an example observation of one row, on the CPU.
+    metadata : dict[str, Any]
+        What :func:`attach_onnx_metadata` attaches to an ``.onnx``, such as the gains and joint names. A ``.pte``
+        cannot be changed after the export.
+    backend : str
+        ``"xnnpack"`` for the CPU, or ``"tensorrt"``, which needs a GPU, a CUDA toolkit and ``torch_tensorrt`` at
+        export and only runs on that GPU model and TensorRT version.
+    """
+    if backend not in ("xnnpack", "tensorrt"):
+        raise ValueError(f"Unknown ExecuTorch backend '{backend}'; expected 'xnnpack' or 'tensorrt'")
+    if Path(pte_file_path).suffix != ".pte":
+        raise ValueError(f"'{pte_file_path}' must end in .pte, the suffix the native runtime runs on ExecuTorch")
+    os.makedirs(Path(pte_file_path).parent, exist_ok=True)
+    example_obs = example_obs_dict["actor_obs"].contiguous()
+    signature = {
+        "inputs": ["actor_obs"],
+        "outputs": ["action"],
+        "metadata": {key: json.dumps(value) for key, value in metadata.items()},
+    }
+    constant_methods = {"signature": json.dumps(signature)}
+
+    # torch.onnx.export does the same for export_policy_as_onnx, so dropout never reaches a deployed policy.
+    training_modules = [module for module in wrapper.modules() if module.training]
+    wrapper.eval()
+    try:
+        exported = torch.export.export(wrapper, (example_obs,))
+    finally:
+        for module in training_modules:
+            module.training = True
+    if len(exported.graph_signature.user_outputs) != 1:
+        raise ValueError("The policy must return only the action tensor; pass the wrapper export_policy_as_onnx gets")
+    # Only after run_decompositions does the graph name the buffers that forward updates.
+    if exported.run_decompositions({}).graph_signature.buffers_to_mutate:
+        raise ValueError("The policy must not update a buffer in forward; a .pte neither saves its value nor resets it")
+    with tempfile.TemporaryDirectory() as staging:
+        program_path = Path(staging) / "policy.pte"
+        if backend == "xnnpack":
+            from executorch.backends.xnnpack.partition.xnnpack_partitioner import XnnpackPartitioner
+            from executorch.exir import to_edge_transform_and_lower
+
+            program = to_edge_transform_and_lower(
+                exported, partitioner=[XnnpackPartitioner()], constant_methods=constant_methods
+            ).to_executorch()
+            program_path.write_bytes(program.buffer)
+        else:
+            import torch_tensorrt
+            from executorch.backends.cuda.cuda_partitioner import CudaPartitioner
+
+            compiled = torch_tensorrt.dynamo.compile(exported, inputs=[example_obs.cuda()], min_block_size=1)
+            torch_tensorrt.save(
+                compiled,
+                str(program_path),
+                output_format="executorch",
+                partitioners=[CudaPartitioner([])],
+                constant_methods=constant_methods,
+            )
+        # Data files are written next to the program under the delegate's own name; the native runtime
+        # loads exactly one, named after the program.
+        data_files = list(Path(staging).glob("*.ptd"))
+        if len(data_files) > 1:
+            raise RuntimeError(f"Expected at most one ExecuTorch data file, got {[f.name for f in data_files]}")
+        data_file = Path(pte_file_path).with_suffix(".ptd")
+        data_file.unlink(missing_ok=True)
+        if data_files:
+            shutil.move(data_files[0], data_file)
+        shutil.move(program_path, pte_file_path)
 
 
 def export_multi_agent_decouple_policy_as_onnx(
