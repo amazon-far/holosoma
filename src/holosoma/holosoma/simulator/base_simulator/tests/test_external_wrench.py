@@ -252,3 +252,18 @@ def test_out_of_range_env_ids_raises() -> None:
         sim.apply_external_force("robot", forces=torch.tensor([1.0, 0.0, 0.0]), env_ids=torch.tensor([99]))
     with pytest.raises(ValueError, match=r"env_ids must be in \[0, 3\)"):
         sim.apply_external_force("robot", forces=torch.tensor([1.0, 0.0, 0.0]), env_ids=torch.tensor([-1]))
+
+
+@pytest.mark.parametrize("shape", [(3,), (3, 3), (3, 2, 3)])
+@pytest.mark.parametrize("given", ["forces", "torques", "both"])
+def test_all_envs_and_bodies_matches_explicit_selection(shape: tuple[int, ...], given: str) -> None:
+    gen = torch.Generator().manual_seed(0)
+    kwargs = {name: torch.randn(shape, generator=gen) for name in ("forces", "torques") if given in (name, "both")}
+    implicit, explicit = _FakeSim(), _FakeSim()
+    for _ in range(2):
+        implicit.apply_external_force("robot", **kwargs)
+        explicit.apply_external_force("robot", env_ids=[0, 1, 2], body_names=["pelvis", "torso_link"], **kwargs)
+    implicit.flush_external_wrench()
+    explicit.flush_external_wrench()
+    assert torch.equal(implicit.flushed_for("robot"), explicit.flushed_for("robot"))
+    assert implicit.write_cols_for("robot") == explicit.write_cols_for("robot")
