@@ -69,6 +69,16 @@ class ExternalWrenchAccumulator:
             raise ValueError("apply_external_force: provide forces, torques, or both.")
 
         target = self._resolve_target(actor_name)
+        if env_ids is None and body_names is None:
+            # Every env and body: add each given half in place, without building an index grid.
+            n_env, n_body = self._sim.num_envs, len(target.body_names)
+            for comp, half, what in ((forces, slice(0, 3), "forces"), (torques, slice(3, 6), "torques")):
+                if comp is not None:
+                    block = _broadcast_wrench_component(comp, n_env, n_body, what)
+                    target.wrench[..., half].add_(block.to(target.wrench.device))
+            target.touched_cols.update(range(n_body))
+            return
+
         env_ids_t = self._resolve_env_ids(env_ids)
         cols = self._resolve_body_columns(target, body_names)
         n_env = int(env_ids_t.numel())
