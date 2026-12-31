@@ -21,13 +21,16 @@ def load_ori_npz_file(npz_file_path, dest_fps=30):
     'root_orient', 'pose_body', 'pose_hand', 'pose_jaw', 'pose_eye']
     """
     data = np.load(npz_file_path)
-    ori_fps = data["mocap_frame_rate"]
+    ori_fps = float(data["mocap_frame_rate"])
 
-    downsample_ratio = int(ori_fps / dest_fps)
+    # Skipping whole frames lands on dest_fps only when ori_fps is a multiple of it (120 Hz -> 30 Hz);
+    # otherwise it stays above (100 Hz -> 33.3 Hz). "fps" is the rate the returned frames really have,
+    # which resample_joint_positions brings to dest_fps.
+    downsample_ratio = max(int(ori_fps / dest_fps), 1)
 
     return {
         "gender": data["gender"],
-        "fps": dest_fps,
+        "fps": ori_fps / downsample_ratio,
         "trans": data["trans"][::downsample_ratio],
         "poses": data["poses"][::downsample_ratio],
         "betas": data["betas"],
@@ -38,6 +41,20 @@ def load_ori_npz_file(npz_file_path, dest_fps=30):
         "pose_jaw": data["pose_jaw"][::downsample_ratio],
         "pose_eye": data["pose_eye"][::downsample_ratio],
     }
+
+
+def resample_joint_positions(joint_positions, ori_fps, dest_fps=30):
+    """Linearly interpolate (T, J, 3) joint positions sampled at ``ori_fps`` to ``dest_fps``."""
+    num_frames = joint_positions.shape[0]
+    if num_frames < 2 or np.isclose(ori_fps, dest_fps):
+        return joint_positions
+    # Each output frame's place on the input frame axis, up to the last input frame.
+    position = np.arange(int((num_frames - 1) * dest_fps / ori_fps + 1e-6) + 1) * (ori_fps / dest_fps)
+    lower = np.floor(position).astype(int)
+    upper = np.minimum(lower + 1, num_frames - 1)
+    alpha = (position - lower)[:, None, None]
+    resampled = (1 - alpha) * joint_positions[lower] + alpha * joint_positions[upper]
+    return resampled.astype(joint_positions.dtype)
 
 
 def run_smplx_model(
@@ -276,6 +293,8 @@ def main(cfg: Config):
         global_joint_positions = (
             global_joint_positions.squeeze(0).detach().cpu().numpy()[:, :num_body_joints, :]
         )  # T X 55 X 3
+        # The retargeter reads these frames as 30 Hz.
+        global_joint_positions = resample_joint_positions(global_joint_positions, data["fps"])
 
         # Compute height based on min_z and max_z value of all the vertices
         height = compute_height(bm_dict, betas, gender=[gender])
