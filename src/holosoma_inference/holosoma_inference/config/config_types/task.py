@@ -190,6 +190,10 @@ class TaskConfig:
     the runner neither infers nor sends commands. Allow for robot/DDS discovery time.
     Once a valid state has been received, an invalid state is an error, not a wait."""
 
+    damping_kd: float = 5.0
+    """Derivative gain of the damping command (kp = 0 at the measured pose) the runner holds for 0.5 s whenever it
+    exits: a normal end, an exception, SIGINT or SIGTERM. The C++ runner's ``runtime.damping_kd``."""
+
     # Deprecation candidates:
     desired_base_height: float = 0.75
     """Target base height in meters."""
@@ -213,6 +217,8 @@ class TaskConfig:
         """Resolve use_keyboard/use_joystick/use_usb_joystick shortcuts into velocity_input/state_input."""
         if not math.isfinite(self.startup_state_timeout) or self.startup_state_timeout <= 0:
             raise ValueError("--task.startup-state-timeout must be a finite number of seconds greater than 0")
+        if not self.damping_kd >= 0.0:
+            raise ValueError("--task.damping-kd must be a non-negative gain")
         active_shortcuts = [
             name
             for name, enabled in (

@@ -3,9 +3,7 @@ for Holosoma-Global, the world root pose."""
 
 from __future__ import annotations
 
-import os
 import runpy
-import signal
 from dataclasses import replace
 from pathlib import Path
 
@@ -137,80 +135,6 @@ def test_runner_rejects_checkpoints_without_a_contract(tmp_path, checkpoint):
         _runner(_config(str(uncontracted), tmp_path / "clip.npz"))
     with pytest.raises(ValueError, match="motion_end_timestep"):
         _runner(_config(checkpoint, tmp_path / "clip.npz", motion_end_timestep=5))
-
-
-class _Scripted(_Inputs):
-    """Operator commands by loop tick; a callable at a tick runs there instead (a signal, a broken state)."""
-
-    def __init__(self, script):
-        self.script = script
-        self.tick = 0
-
-    def poll_commands(self):
-        action = self.script.get(self.tick)
-        self.tick += 1
-        if callable(action):
-            action()
-            return []
-        return [action] if action is not None else []
-
-
-def _run_until(tmp_path, checkpoint, end):
-    """Run the tracker's own loop: start at tick 1, ``end`` at tick 5. Returns the commands sent and the outcome."""
-    from holosoma_inference.policies.tracker import NativeTrackerRunner
-
-    np.savez(tmp_path / "clip.npz", **make_clip(FRAMES, walking=False))
-    interface = _Interface()
-    interface.state = robot_state(np.random.default_rng(4), pos=np.array([0.0, 0.0, 0.78]))
-    inputs = _Scripted({1: StateCommand.START, 5: end(interface)})
-    runner = NativeTrackerRunner(
-        _config(checkpoint, tmp_path / "clip.npz"), interface=interface, velocity_input=inputs, command_provider=inputs
-    )
-    try:
-        runner.run()
-        outcome = "returned"
-    except SystemExit as exc:
-        outcome = f"exit {exc.code}"
-    except Exception as exc:
-        outcome = type(exc).__name__
-    return interface.sent, outcome
-
-
-def _assert_exit_damping(sent, kd=5.0):
-    zero_kp = [i for i, command in enumerate(sent) if not command[1].any()]
-    assert zero_kp == list(range(len(sent) - 25, len(sent))), (
-        "the last 25 commands (0.5 s at 50 Hz), and only they, damp"
-    )
-    assert sent[-26][1].any(), "the tracker was commanding before the exit"
-    for q, _kp, damping in sent[-25:]:
-        np.testing.assert_array_equal(damping, np.full(29, kd))
-        assert np.isfinite(q).all()
-
-
-@pytest.mark.parametrize(
-    ("name", "end", "outcome"),
-    [
-        ("kill command", lambda _interface: StateCommand.KILL, "exit 0"),
-        ("exception", lambda interface: lambda: setattr(interface, "state", interface.state * np.nan), "ValueError"),
-        ("SIGINT", lambda _interface: lambda: os.kill(os.getpid(), signal.SIGINT), "returned"),
-        ("SIGTERM", lambda _interface: lambda: os.kill(os.getpid(), signal.SIGTERM), f"exit {128 + signal.SIGTERM}"),
-    ],
-)
-def test_every_exit_path_holds_damping_before_the_runner_closes(tmp_path, checkpoint, name, end, outcome):
-    before = signal.getsignal(signal.SIGTERM)
-    if name == "SIGTERM" and before != signal.SIG_DFL:
-        pytest.skip("the test process already handles SIGTERM")
-    # Ctrl-C reaches the runner as KeyboardInterrupt, from Python's default SIGINT handler; a process started with
-    # SIGINT ignored (a CI job, a background shell) has none, and the signal would be dropped.
-    sigint = signal.signal(signal.SIGINT, signal.default_int_handler) if name == "SIGINT" else None
-    try:
-        sent, result = _run_until(tmp_path, checkpoint, end)
-    finally:
-        if sigint is not None:
-            signal.signal(signal.SIGINT, sigint)
-    assert result == outcome
-    _assert_exit_damping(sent)
-    assert signal.getsignal(signal.SIGTERM) == before, "the runner restores the SIGTERM handler"
 
 
 class _FakeTime:

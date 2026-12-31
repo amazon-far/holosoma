@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import signal
 import sys
 import threading
 import time
@@ -12,6 +13,9 @@ from holosoma_inference import _native
 from holosoma_inference.inputs.api.commands import StateCommand
 from holosoma_inference.native import NativePolicy
 from holosoma_inference.policies.transport import RunnerTransport
+from holosoma_inference.utils.rate import RateLimiter
+
+EXIT_DAMPING_S = 0.5
 
 
 def _is_valid_state(state) -> bool:
@@ -25,6 +29,7 @@ class NativeRunnerPolicy(RunnerTransport):
 
     Explicit injection is supported without pre-initialization attribute patches:
     interface owns I/O, velocity_input and command_provider own operator inputs.
+    On exit the runner holds damping (kp = 0, kd = ``task.damping_kd``) for 0.5 s, as the C++ runner does.
     """
 
     is_wbt = False
@@ -71,6 +76,8 @@ class NativeRunnerPolicy(RunnerTransport):
         self._state_wait_started = None
         self._start_pending = False
         self._commands_sent = 0
+        self._closed = False
+        self._previous_sigterm = None
         self._clock = clock
         self._owns_clock = False
         self._owned_inputs = []
@@ -295,7 +302,49 @@ class NativeRunnerPolicy(RunnerTransport):
         """Compatibility warm-up hook: compute offsets, publish nothing."""
         return self.native.infer_offsets(robot_state_data, tick_ms=self._tick_ms())
 
+    def send_damping(self):
+        """One damping command: kp = 0 and kd = ``task.damping_kd`` at the measured joint positions."""
+        n = self.num_dofs
+        q = np.zeros(n)
+        try:
+            joints = np.asarray(self.interface.get_low_state(), dtype=np.float64).reshape(-1)[7 : 7 + n]
+            if joints.shape == (n,):
+                q = np.where(np.isfinite(joints), joints, 0.0)
+        except Exception as exc:  # a broken state read must not prevent damping
+            self.logger.error("Damping without a robot state: {}", exc)
+        zeros = np.zeros(n)
+        kd = np.full(n, float(self.config.task.damping_kd))
+        self.interface.send_low_command(q, zeros, zeros, q, kp_override=zeros, kd_override=kd)
+
+    def install_sigterm_exit(self):
+        """Until close, turn SIGTERM into SystemExit so the exit damping runs; it otherwise ends the process."""
+        if _main_thread() and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
+            self._previous_sigterm = signal.signal(signal.SIGTERM, _exit_on_sigterm)
+
     def close(self):
+        if not self._closed:
+            self._closed = True
+            # A second Ctrl-C or SIGTERM must not cut the damping short.
+            held = (
+                {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGTERM)}
+                if _main_thread()
+                else {}
+            )
+            try:
+                if self._commands_sent:
+                    self.logger.info("Holding damping for {:g} s before exit", EXIT_DAMPING_S)
+                    rate = RateLimiter(self.rl_rate)
+                    for _ in range(max(1, int(EXIT_DAMPING_S * self.rl_rate))):
+                        self.send_damping()
+                        rate.sleep()
+            except Exception as exc:
+                self.logger.error("Exit damping failed: {}", exc)
+            finally:
+                for sig, handler in held.items():
+                    signal.signal(sig, handler)
+                if self._previous_sigterm is not None:
+                    signal.signal(signal.SIGTERM, self._previous_sigterm)
+                    self._previous_sigterm = None
         if self._owns_clock and self._clock is not None:
             self._clock.close()
             self._clock = None
@@ -306,6 +355,7 @@ class NativeRunnerPolicy(RunnerTransport):
                 stop()
 
     def run(self):
+        self.install_sigterm_exit()
         try:
             super().run()
         finally:
@@ -407,3 +457,11 @@ class NativeContextualRunner(NativeRunnerPolicy):
             )
             return
         super()._handle_start_policy()
+
+
+def _exit_on_sigterm(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+def _main_thread() -> bool:
+    return threading.current_thread() is threading.main_thread()

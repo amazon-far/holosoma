@@ -313,3 +313,5 @@ secondary:
   secondary: null
   contextual: null
 contextual: null
+runtime:
+  damping_kd: 5.0

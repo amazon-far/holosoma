@@ -179,6 +179,7 @@ class DualModePolicy:
 
     def run(self):
         """Main run loop — delegates to the active policy."""
+        self.primary.install_sigterm_exit()  # the primary's close restores it
         try:
             for it in itertools.count():
                 self.active.latency_tracker.start_cycle()
@@ -211,7 +212,17 @@ class DualModePolicy:
         except KeyboardInterrupt:
             pass
         finally:
-            for policy in (self.secondary, self.primary):
-                close = getattr(policy, "close", None)
+            # One exit damping hold, at the primary's damping_kd, as in C++ where runtime.damping_kd is process-wide:
+            # the primary holds it if either policy commanded the robot, and the secondary closes without one.
+            from holosoma_inference.policies.native_runner import NativeRunnerPolicy
+
+            if isinstance(self.secondary, NativeRunnerPolicy):
+                self.primary._commands_sent += self.secondary._commands_sent
+                self.secondary._closed = True
+            # The primary's close holds the damping even if a signal interrupts the secondary's.
+            try:
+                close = getattr(self.secondary, "close", None)
                 if callable(close):
                     close()
+            finally:
+                self.primary.close()

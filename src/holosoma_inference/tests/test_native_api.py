@@ -2,7 +2,9 @@
 
 import gc
 import json
+import os
 import runpy
+import signal
 import subprocess
 import sys
 import time
@@ -1162,6 +1164,144 @@ def test_close_stops_only_the_providers_the_runner_created(native_config, monkey
         runner.close()
         assert injected.stopped == 0
         assert created.stopped == created_stops
+
+
+class _ScriptedCommands(_NoInput):
+    """Operator commands by loop tick; a callable at a tick runs there instead (a signal, a broken state)."""
+
+    def __init__(self, script):
+        self.script = script
+        self.tick = 0
+
+    def poll_commands(self):
+        action = self.script.get(self.tick)
+        self.tick += 1
+        if callable(action):
+            action()
+            return []
+        return [action] if action is not None else []
+
+
+def _exit_runner(tmp_path, kind, config, interface, inputs):
+    from holosoma_inference.policies import native_runner
+    from holosoma_inference.policies.dual_mode import DualModePolicy
+    from holosoma_inference.policies.tracker import NativeTrackerRunner
+
+    if kind == "wbt":
+        path = files("holosoma_inference").joinpath("models/wbt/fastsac_g1_29dof_dancing.onnx")
+        config = inference.get_config("g1-29dof-wbt")
+        task = replace(config.task, model_path=str(path), use_sim_time=False, skip_stiff_prompt=True)
+        config = replace(config, task=task, secondary=None)
+    if kind == "tracker":
+        from holosoma_inference.tracking.tests.helpers import make_clip, release_contract, write_tracker_onnx
+
+        contract = release_contract("local")
+        write_tracker_onnx(tmp_path / "tracker.onnx", contract.to_metadata(), contract.observation_dim)
+        np.savez(tmp_path / "clip.npz", **make_clip(16, walking=False))
+        config = inference.get_config("g1-29dof-holosoma-local")
+        task = replace(
+            config.task,
+            model_path=str(tmp_path / "tracker.onnx"),
+            ref_motion_path=str(tmp_path / "clip.npz"),
+            skip_stiff_prompt=True,
+        )
+        config = replace(config, task=task, secondary=None)
+    cls = {
+        "locomotion": native_runner.NativeLocomotionRunner,
+        "wbt": native_runner.NativeWbtRunner,
+        "contextual": native_runner.NativeContextualRunner,
+        "tracker": NativeTrackerRunner,
+        "dual-mode": native_runner.NativeLocomotionRunner,
+        "dual-mode-switched": native_runner.NativeLocomotionRunner,
+    }[kind]
+
+    class Runner(cls):
+        def __init__(self, config, shared_hardware=None):
+            if shared_hardware is not None:
+                super().__init__(config, shared_hardware=shared_hardware)
+            else:
+                super().__init__(config, interface=interface, velocity_input=inputs, command_provider=inputs)
+
+    if kind == "dual-mode":
+        return DualModePolicy(config, config, policy_selector=lambda _config: Runner)
+    if kind == "dual-mode-switched":
+        # The secondary's own gain must not damp: the C++ runner holds one damping at the process-wide gain.
+        secondary = replace(config, task=replace(config.task, damping_kd=2.0))
+        return DualModePolicy(config, secondary, policy_selector=lambda _config: Runner)
+    return Runner(config)
+
+
+class _RecordingInterface(_ScriptedInterface):
+    def send_low_command(self, cmd_q, *args, **kwargs):
+        super().send_low_command(cmd_q=np.array(cmd_q, copy=True), **kwargs)
+
+
+@pytest.mark.parametrize("kind", ["locomotion", "wbt", "contextual", "tracker", "dual-mode", "dual-mode-switched"])
+@pytest.mark.parametrize(
+    ("end", "outcome"),
+    [
+        ("kill command", "exit 0"),
+        ("exception", "ValueError"),
+        ("SIGINT", "returned"),
+        ("SIGTERM", f"exit {128 + signal.SIGTERM}"),
+    ],
+)
+def test_every_runner_holds_damping_on_every_exit_path(tmp_path, native_config, kind, end, outcome):
+    """Like the C++ runner, every Python runner damps (kp = 0, kd = task.damping_kd) once, for 0.5 s, on exit."""
+    from holosoma_inference.inputs.api.commands import StateCommand
+
+    before = signal.getsignal(signal.SIGTERM)
+    if end == "SIGTERM" and before != signal.SIG_DFL:
+        pytest.skip("the test process already handles SIGTERM")
+    config = _continuous_export_config(tmp_path) if kind == "contextual" else native_config[0]
+    interface = _RecordingInterface(_low_state())
+    ends = {
+        "kill command": StateCommand.KILL,
+        "exception": lambda: interface.states.__setitem__(0, _low_state(i7=np.nan)),
+        "SIGINT": lambda: os.kill(os.getpid(), signal.SIGINT),
+        "SIGTERM": lambda: os.kill(os.getpid(), signal.SIGTERM),
+    }
+    script = {1: StateCommand.START, 5: ends[end]}
+    if kind == "dual-mode-switched":
+        script[3] = StateCommand.SWITCH_MODE
+    inputs = _ScriptedCommands(script)
+    runner = _exit_runner(tmp_path, kind, config, interface, inputs)
+    # Ctrl-C reaches the runner as KeyboardInterrupt, from Python's default SIGINT handler; a process started with
+    # SIGINT ignored (a CI job, a background shell) has none, and the signal would be dropped.
+    sigint = signal.signal(signal.SIGINT, signal.default_int_handler) if end == "SIGINT" else None
+    try:
+        runner.run()
+        result = "returned"
+    except SystemExit as exc:
+        result = f"exit {exc.code}"
+    except Exception as exc:
+        result = type(exc).__name__
+    finally:
+        if sigint is not None:
+            signal.signal(signal.SIGINT, sigint)
+    assert result == outcome
+    if kind == "dual-mode-switched":
+        assert runner.active is runner.secondary and runner.secondary._commands_sent, "the secondary commanded"
+    damped = [i for i, sent in enumerate(interface.sent) if not sent["kp_override"].any()]
+    hold = len(interface.sent) - 25
+    assert hold > 0 and damped == list(range(hold, len(interface.sent))), (
+        "the last 25 commands (0.5 s at 50 Hz), and only they, damp"
+    )
+    for sent in interface.sent[hold:]:
+        np.testing.assert_array_equal(sent["kd_override"], np.full(29, 5.0))
+        assert np.isfinite(sent["cmd_q"]).all()
+    assert signal.getsignal(signal.SIGTERM) == before, "the runner restores the SIGTERM handler"
+
+
+def test_damping_kd_crosses_the_native_config_boundary_as_the_runtime_setting(native_config):
+    from holosoma_inference.native import _native_config
+
+    config, _ = native_config
+    document = json.loads(_native_config(replace(config, task=replace(config.task, damping_kd=3.0))))
+    assert document["runtime"]["damping_kd"] == 3.0
+    assert "damping_kd" not in document["task"]
+    with pytest.raises(ValueError, match="damping-kd"):
+        replace(config.task, damping_kd=-1.0)
 
 
 def test_stiff_hold_prompt_survives_a_closed_stdin(native_config, monkeypatch):
