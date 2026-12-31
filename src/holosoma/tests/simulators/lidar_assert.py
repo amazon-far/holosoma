@@ -346,7 +346,8 @@ def _check_isaacsim_native_configs(sim, manager) -> list[str]:
             )
         target_specs = [(target.prim_expr, target.track_mesh_transforms) for target in native.cfg.mesh_prim_paths]
         target_paths = {path for path, _track in target_specs}
-        if lidar_record.config.isaacsim is None or lidar_record.config.isaacsim.mesh_prim_paths is None:
+        targets = lidar_record.config.ray_targets("isaacsim").for_mount(lidar_record.config.mount)
+        if targets.isaacsim is None or targets.isaacsim.include_prim_paths is None:
             ground_specs = [
                 (path, track)
                 for path, track in target_specs
@@ -358,15 +359,10 @@ def _check_isaacsim_native_configs(sim, manager) -> list[str]:
                 failures.append(f"{lidar_record.name}: auto-discovered static ground tracks transforms")
             if "/World/envs/env_.*/.*" in target_paths:
                 failures.append(f"{lidar_record.name}: auto-discovery retained the unsafe environment catch-all")
-            body_filter = lidar_record.config.body_filter
-            exclude_robot = body_filter.target_kind == "robot"
-            excluded_target = None
-            if body_filter.target_kind == "mount":
-                mount = lidar_record.config.mount
-                if mount.target_kind != "world":
-                    excluded_target = (mount.target_kind, mount.target)
-            elif body_filter.target_kind not in ("robot", "none"):
-                excluded_target = (body_filter.target_kind, body_filter.target)
+            selector = targets.exclude[0] if targets.exclude else ""
+            kind, _, name = selector.partition(":")
+            exclude_robot = kind == "robot"
+            excluded_target = (kind, name) if name else None
             excluded_path = None
             if excluded_target is not None:
                 kind, target = excluded_target
@@ -438,13 +434,8 @@ def _check_isaacsim_native_configs(sim, manager) -> list[str]:
             }
             if missing_actors:
                 failures.append(f"{lidar_record.name}: auto-discovery omits scene actors {sorted(missing_actors)}")
-        else:
-            expected_targets = set(lidar_record.config.isaacsim.mesh_prim_paths)
-            if target_paths != expected_targets:
-                failures.append(
-                    f"{lidar_record.name}: explicit Isaac targets changed "
-                    f"(actual={sorted(target_paths)}, expected={sorted(expected_targets)})"
-                )
+        elif target_paths:
+            failures.append(f"{lidar_record.name}: explicit paths were also registered with the native caster")
     return failures
 
 

@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any
 
 import mujoco
 import numpy as np
-import numpy.typing as npt
 import torch
 
 from holosoma.config_types.sensor import DEFAULT_MUJOCO_LIDAR_GEOM_GROUPS, CameraSensorConfig, LidarSensorConfig
@@ -20,6 +19,15 @@ from holosoma.simulator.mujoco.geom_groups import (
     ROBOT_COLLISION_GEOM_GROUP,
     ROBOT_VISUAL_GEOM_GROUP,
     map_authored_geom_group_mask,
+)
+from holosoma.simulator.mujoco.raycast import (
+    SELECTED_GEOM_GROUPS,
+    cast_cpu,
+    launch_warp_rays,
+    native_lidar_exclusion,
+    prepare_ray_model,
+    uses_collision_geometry,
+    warp_geom_groups,
 )
 from holosoma.simulator.mujoco.scene_manager import (
     CAMERA_MOUNT_SITE_PREFIX,
@@ -138,15 +146,26 @@ def register_lidars(sim: MuJoCo, manager: SensorManager) -> None:
         if site_id < 0:
             raise RuntimeError(f"LiDAR mount site '{site_name}' is missing from the compiled MuJoCo model.")
         sensor_record.backend_cache["mujoco_site_id"] = site_id
-        sensor_record.backend_cache["mujoco_body_exclude_id"] = _resolve_body_exclude(sim, name, lidar, site_id)
+        groups = _effective_geom_groups(lidar)
+        sensor_record.backend_cache["mujoco_geom_groups"] = groups
+        if native_lidar_exclusion(lidar.ray_targets("mujoco")) is not None:
+            body_exclude = _resolve_body_exclude(sim, name, lidar, site_id)
+        else:
+            sensor_record.backend_cache["target_model"] = prepare_ray_model(
+                sim, lidar.ray_targets("mujoco").for_mount(lidar.mount), groups
+            )
+            body_exclude = -1
+        sensor_record.backend_cache["mujoco_body_exclude_id"] = body_exclude
         _register_mount_writer(sim, sensor_record, site_id)
 
 
 def _resolve_body_exclude(sim: MuJoCo, name: str, lidar: LidarSensorConfig, site_id: int) -> int:
     """Resolve the configured native one-body ray filter after model compilation."""
     assert sim.root_model is not None
-    body_filter = lidar.body_filter
-    if body_filter.target_kind == "mount":
+    selector = native_lidar_exclusion(lidar.ray_targets("mujoco"))
+    assert selector is not None
+    kind, _, target = selector.partition(":")
+    if kind == "mount":
         site_body = int(sim.root_model.site_bodyid[site_id])
         if site_body == 0 and lidar.mount.target_kind != "world":
             raise ValueError(
@@ -154,7 +173,7 @@ def _resolve_body_exclude(sim: MuJoCo, name: str, lidar: LidarSensorConfig, site
                 "compiled into MuJoCo's world body and cannot be selectively filtered."
             )
         return site_body if site_body != 0 else -1
-    if body_filter.target_kind in ("robot", "none"):
+    if kind in ("robot", ""):
         return -1
 
     filter_site_name = f"{LIDAR_FILTER_SITE_PREFIX}{name}"
@@ -166,7 +185,7 @@ def _resolve_body_exclude(sim: MuJoCo, name: str, lidar: LidarSensorConfig, site
     filter_body = int(sim.root_model.site_bodyid[filter_site_id])
     if filter_body == 0:
         raise ValueError(
-            f"LiDAR '{name}' body filter target '{body_filter.target_kind}:{body_filter.target}' "
+            f"LiDAR '{name}' body filter target '{kind}:{target}' "
             "compiled into MuJoCo's world body and cannot be selectively filtered."
         )
     return filter_body
@@ -174,54 +193,19 @@ def _resolve_body_exclude(sim: MuJoCo, name: str, lidar: LidarSensorConfig, site
 
 def _effective_geom_groups(lidar: LidarSensorConfig) -> tuple[bool, ...]:
     """Map authored geom-group intent onto the compiled robot's reserved layers."""
-    configured = tuple(DEFAULT_MUJOCO_LIDAR_GEOM_GROUPS if lidar.mujoco is None else lidar.mujoco.geom_groups)
-    effective = list(map_authored_geom_group_mask(configured))
-    if lidar.body_filter.target_kind == "robot":
+    targets = lidar.ray_targets("mujoco")
+    configured = None if targets.mujoco is None else targets.mujoco.geom_groups
+    effective = list(map_authored_geom_group_mask(configured or DEFAULT_MUJOCO_LIDAR_GEOM_GROUPS))
+    if native_lidar_exclusion(targets) == "robot":
         # Explicit masks may enable groups 3-5, so whole-robot filtering clears both compiled layers.
         effective[ROBOT_VISUAL_GEOM_GROUP] = False
         effective[ROBOT_COLLISION_GEOM_GROUP] = False
     return tuple(effective)
 
 
-def _cast_cpu(
-    model: mujoco.MjModel,
-    data: mujoco.MjData,
-    origin: npt.NDArray[np.float64],
-    directions_world: npt.NDArray[np.float64],
-    *,
-    geom_groups: npt.NDArray[np.uint8],
-    include_static: bool,
-    body_exclude: int,
-    far: float,
-) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int32]]:
-    """Cast one origin's rays using the MuJoCo 3.10 batched ray API."""
-    ray_count = directions_world.shape[0]
-    distances = np.empty(ray_count, dtype=np.float64)
-    geom_ids = np.empty(ray_count, dtype=np.int32)
-    mujoco.mj_multiRay(
-        model,
-        data,
-        np.ascontiguousarray(origin, dtype=np.float64),
-        np.ascontiguousarray(directions_world.reshape(-1), dtype=np.float64),
-        geom_groups,
-        include_static,
-        body_exclude,
-        geom_ids,
-        distances,
-        None,
-        ray_count,
-        far,
-    )
-    return distances, geom_ids
-
-
-def _warp_geom_groups(sensor_record: LidarRecord, wp: Any) -> Any:
-    """Build the public six-component Warp vector required by ``mujoco_warp.rays``."""
-    groups = _effective_geom_groups(sensor_record.config)
-    if len(groups) != 6:
-        raise RuntimeError(f"LiDAR '{sensor_record.name}' needs exactly six MuJoCo geom-group flags, got {groups}.")
-    vec6f = wp.types.vector(length=6, dtype=wp.float32)
-    return vec6f(*[float(enabled) for enabled in groups])
+def _lidar_geom_groups(record: LidarRecord) -> tuple[bool, ...]:
+    groups = record.backend_cache.get("mujoco_geom_groups")
+    return groups if isinstance(groups, tuple) else _effective_geom_groups(record.config)
 
 
 def _warp_workspace(
@@ -255,7 +239,11 @@ def _warp_workspace(
             geom_ids=torch.empty((sim.num_envs, ray_count), dtype=torch.int32, device=sim.sim_device),
             normals=torch.empty((sim.num_envs, ray_count, 3), dtype=torch.float32, device=sim.sim_device),
             excludes=torch.full((ray_count,), -1, dtype=torch.int32, device=sim.sim_device),
-            geom_group=_warp_geom_groups(sensor_record, wp),
+            geom_group=warp_geom_groups(
+                _lidar_geom_groups(sensor_record)
+                if "target_model" not in sensor_record.backend_cache
+                else SELECTED_GEOM_GROUPS
+            ),
             origins_wp=None,
             directions_wp=None,
             distances_wp=None,
@@ -284,7 +272,9 @@ def _render_cpu(sim: MuJoCo, sensor_record: LidarRecord, *, env_ids: torch.Tenso
     site_id = sensor_record.backend_cache["mujoco_site_id"]
     if not isinstance(site_id, int):
         raise RuntimeError(f"LiDAR '{sensor_record.name}' has no resolved MuJoCo mount-site id.")
-    geom_groups = np.asarray(_effective_geom_groups(sensor_record.config), dtype=np.uint8)
+    target_model = sensor_record.backend_cache.get("target_model")
+    groups = _lidar_geom_groups(sensor_record) if target_model is None else SELECTED_GEOM_GROUPS
+    geom_groups = np.asarray(groups, dtype=np.uint8)
     include_static = True
     body_exclude = sensor_record.backend_cache.get("mujoco_body_exclude_id")
     if not isinstance(body_exclude, int):
@@ -299,8 +289,8 @@ def _render_cpu(sim: MuJoCo, sensor_record: LidarRecord, *, env_ids: torch.Tenso
             origin += sim.env_origins[env_id].detach().cpu().numpy()
         rotation = data.site_xmat[site_id].reshape(3, 3)
         directions_world = local_np @ rotation.T
-        distances, geom_ids = _cast_cpu(
-            sim.root_model,
+        distances, geom_ids = cast_cpu(
+            sim.root_model if target_model is None else target_model,
             data,
             origin,
             directions_world,
@@ -329,7 +319,6 @@ def _render_warp(
     *,
     env_ids: torch.Tensor | None = None,
 ) -> None:
-    import mujoco_warp as mjw
     import warp as wp
 
     assert sim.root_model is not None
@@ -354,18 +343,17 @@ def _render_warp(
         workspace.directions.copy_(torch.einsum("nij,rj->nri", site_xmat, directions_local))
         if workspace.graph is None:
             with wp.ScopedCapture() as capture:
-                mjw.rays(
-                    backend.mjw_model,
-                    backend.mjw_data,
+                launch_warp_rays(
+                    backend,
                     workspace.origins_wp,
                     workspace.directions_wp,
                     workspace.geom_group,
-                    True,
                     workspace.excludes_wp,
                     workspace.distances_wp,
                     workspace.geom_ids_wp,
                     workspace.normals_wp,
-                    rc=ray_context,
+                    ray_context=ray_context,
+                    model=sensor_record.backend_cache.get("target_model"),
                 )
             workspace.graph = capture.graph
         wp.capture_launch(workspace.graph)
@@ -382,15 +370,22 @@ def render_lidars(sim: MuJoCo, due: list[LidarRecord], env_ids: torch.Tensor | N
     if isinstance(sim.backend, WarpBackend):
         if not due:
             return
-        enabled_geom_groups = sorted(
-            {
-                group
-                for sensor_record in sim.sensor_manager.lidars
-                for group, enabled in enumerate(_effective_geom_groups(sensor_record.config))
-                if enabled
-            }
-        )
-        ray_context = sim.backend.prepare_lidar_ray_context(enabled_geom_groups or [0, 1, 2])
+        # Build one BVH that covers all configured scans. The ray kernel applies each
+        # scan's stricter mask to the candidate geoms in that shared BVH.
+        enabled_geom_groups = {
+            group
+            for record in sim.sensor_manager.lidars
+            for group, enabled in enumerate(_lidar_geom_groups(record))
+            if enabled
+        }
+        if any(
+            record.config.targets is not None and uses_collision_geometry(record.config.targets)
+            for record in sim.sensor_manager.lidars
+        ):
+            model = sim.root_model
+            assert model is not None
+            enabled_geom_groups.update(int(group) for group in np.unique(model.geom_group))
+        ray_context = sim.backend.prepare_lidar_ray_context(sorted(enabled_geom_groups) or [0, 1, 2])
         sim_time = sim.time()
         for sensor_record in due:
             _render_warp(sim, sensor_record, sim.backend, ray_context, sim_time, env_ids=env_ids)

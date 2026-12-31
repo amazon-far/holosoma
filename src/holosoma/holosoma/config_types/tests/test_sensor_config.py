@@ -10,6 +10,7 @@ dict.
 from __future__ import annotations
 
 import math
+from dataclasses import asdict, replace
 from typing import Any
 
 import pytest
@@ -29,6 +30,7 @@ from holosoma.config_types.sensor import (
     MountKind,
     MujocoCameraConfig,
     MujocoLidarConfig,
+    RaycastTargetsConfig,
     SensorMountConfig,
     validate_camera_dict,
 )
@@ -340,9 +342,10 @@ def test_isaacsim_lidar_mesh_paths_must_not_be_empty() -> None:
         body_filter=LidarBodyFilterConfig(target_kind="actor", target="shell"),
         isaacsim=IsaacSimLidarConfig(mesh_prim_paths=["/World/ground"]),
     )
-    assert explicit.body_filter == LidarBodyFilterConfig(target_kind="actor", target="shell")
-    assert explicit.isaacsim is not None
-    assert explicit.isaacsim.mesh_prim_paths == ["/World/ground"]
+    assert explicit.targets is not None
+    assert explicit.targets.isaacsim is not None
+    assert explicit.targets.isaacsim.include_prim_paths == ("/World/ground",)
+    assert {"body_filter", "isaacsim", "mujoco"}.isdisjoint(asdict(explicit))
 
 
 def test_mujoco_lidar_query_filters_are_validated() -> None:
@@ -353,12 +356,14 @@ def test_mujoco_lidar_query_filters_are_validated() -> None:
 
 def test_lidar_body_filter_is_backend_neutral_and_validated() -> None:
     mount = SensorMountConfig(target_kind="world")
-    assert LidarSensorConfig(mount=mount).body_filter == LidarBodyFilterConfig(target_kind="mount")
+    assert LidarSensorConfig(mount=mount).ray_targets("mujoco").exclude == ("mount",)
     assert LidarBodyFilterConfig(target_kind="none").target == ""
     robot = LidarBodyFilterConfig(target_kind="robot")
-    assert LidarSensorConfig(mount=mount, body_filter=robot).body_filter == robot
+    assert LidarSensorConfig(mount=mount, body_filter=robot).ray_targets("mujoco").exclude == ("robot",)
     explicit = LidarBodyFilterConfig(target_kind="robot_link", target="head_link")
-    assert LidarSensorConfig(mount=mount, body_filter=explicit).body_filter == explicit
+    assert LidarSensorConfig(mount=mount, body_filter=explicit).ray_targets("mujoco").exclude == (
+        "robot_link:head_link",
+    )
     with pytest.raises(ValueError, match="must be empty"):
         LidarBodyFilterConfig(target_kind="mount", target="head_link")
     with pytest.raises(ValueError, match="must be empty"):
@@ -433,3 +438,42 @@ def test_rendered_pinhole_intrinsics_are_configured_ones_off_isaac_rtx(
         isaacsim=isaacsim,
     )
     assert camera.rendered_pinhole_intrinsics(simulator_type) == (300.0, 260.0, 150.0, 110.0)
+
+
+def test_ray_targets_expand_mount_and_remove_exclusions_before_casting() -> None:
+    targets = RaycastTargetsConfig(include=("robot", "actor:floor"), exclude=("mount", "actor:screen"))
+    attached = targets.for_mount(SensorMountConfig(target="pelvis"))
+    geometry = {"robot": (0, 1), "robot_link:pelvis": (0,), "actor:screen": (2,), "actor:floor": (3,)}
+    assert attached.select(lambda: range(4), geometry.__getitem__) == (1, 3)
+    on_actor = targets.for_mount(SensorMountConfig(target_kind="actor", target="fixture"))
+    assert on_actor.exclude == ("actor_root:fixture", "actor:screen")
+    assert targets.for_mount(SensorMountConfig(target_kind="world")).select(lambda: range(4), geometry.__getitem__) == (
+        0,
+        1,
+        3,
+    )
+    with pytest.raises(ValueError, match="mounted sensor"):
+        targets.select(lambda: range(4), geometry.__getitem__)
+
+
+def test_legacy_lidar_targets_preserve_each_backend_selection() -> None:
+    lidar = LidarSensorConfig(
+        mount=SensorMountConfig(target_kind="actor", target="fixture"),
+        body_filter=LidarBodyFilterConfig(target_kind="actor", target="cover"),
+        isaacsim=IsaacSimLidarConfig(mesh_prim_paths=["/World/cover/mesh"]),
+    )
+    assert lidar.ray_targets("mujoco").exclude == ("actor_root:cover",)
+    isaacsim = lidar.ray_targets("isaacsim")
+    assert isaacsim.exclude == ()
+    assert isaacsim.isaacsim is not None and isaacsim.isaacsim.include_prim_paths == ("/World/cover/mesh",)
+
+    updated = replace(lidar, body_filter=LidarBodyFilterConfig(target_kind="robot"))
+    assert updated.ray_targets("mujoco").exclude == ("robot",)
+    updated_isaacsim = updated.ray_targets("isaacsim")
+    assert updated_isaacsim.exclude == () and updated_isaacsim.isaacsim == isaacsim.isaacsim
+    assert replace(updated) == updated
+
+    automatic = replace(lidar, isaacsim=IsaacSimLidarConfig())
+    assert automatic.ray_targets("isaacsim").exclude == ("actor:cover",)
+    assert automatic.ray_targets("isaacsim").isaacsim is None
+    assert automatic.ray_targets("mujoco").exclude == ("actor_root:cover",)

@@ -78,7 +78,9 @@ def _run_checks(env: Any, config: Any, device: str, log_dir: Path) -> list[str]:
         fails.append("config resolved to a different joint or action order")
     if env.body_names != list(test_arm_fixed.body_names):
         fails.append("config resolved to a different body order")
-    if env.terrain_manager.get_term("locomotion_terrain").feet_heights.shape[1] > 0:
+    terrain_state = env.terrain_manager.get_term("locomotion_terrain")
+    assert terrain_state is not None
+    if terrain_state.feet_heights.shape[1] > 0:
         fails.append("feet height raycasts enabled on an arm without feet")
 
     # Built first, as in training: its curriculum logs the average episode length the steps check.

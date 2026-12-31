@@ -18,7 +18,7 @@ from loguru import logger
 from holosoma.config_types.articulation import ArticulationConfig
 from holosoma.config_types.full_sim import FullSimConfig
 from holosoma.config_types.scene import object_label
-from holosoma.config_types.sensor import CameraSensorConfig, LidarSensorConfig
+from holosoma.config_types.sensor import CameraSensorConfig, LidarSensorConfig, RaycastTargetsConfig
 from holosoma.config_types.simulator import MujocoBackend
 from holosoma.hooks import HookRegistry, Phase
 from holosoma.managers.terrain.manager import TerrainManager
@@ -39,6 +39,7 @@ from holosoma.simulator.mujoco.contact_setup import prepare_contact_targets
 from holosoma.simulator.mujoco.fields import prepare_fields, prepare_manager_fields
 from holosoma.simulator.mujoco.model_debug import print_mujoco_model_tree
 from holosoma.simulator.mujoco.object_state_reader import ObjectReadPlan
+from holosoma.simulator.mujoco.raycast import raycast_scene
 from holosoma.simulator.mujoco.scene_manager import ActorSpecMeta, MujocoSceneManager
 from holosoma.simulator.mujoco.sensor_setup import create_sensors, initialize_camera_mounts, render_sensors
 from holosoma.simulator.mujoco.video_recorder import MuJoCoVideoRecorder
@@ -62,6 +63,8 @@ class MuJoCo(BaseSimulator):
     This class provides a MuJoCo-based physics simulator that provides compatibility with
     the holosoma simulator interface with unified state access and the shared terrain system.
     """
+
+    _viewer_model: mujoco.MjModel | None = None
 
     def __init__(
         self, tyro_config: FullSimConfig, terrain_manager: TerrainManager, device: str, hooks: HookRegistry
@@ -98,8 +101,6 @@ class MuJoCo(BaseSimulator):
         if not hasattr(tyro_config, "robot"):
             raise ValueError("Robot configuration is required but missing from tyro_config")
 
-        # Store full config for backend access
-        self.tyro_config = tyro_config
         self.device = device
         self.robot_config = tyro_config.robot
 
@@ -235,8 +236,8 @@ class MuJoCo(BaseSimulator):
         """See base class.
 
         MuJoCo-specific notes:
-        - Supports XML / MCJF as the preferred format.
-        - Also supports URDF, but MuJoCo parsing of URDF is less rich than the native xml/mcjf
+        - Supports MJCF XML as the preferred format.
+        - Also supports URDF.
 
         Returns
         -------
@@ -311,7 +312,13 @@ class MuJoCo(BaseSimulator):
                     "System requirements: CUDA-capable GPU required"
                 )
             logger.info("Initializing WarpBackend (GPU multi-environment)")
-            self.backend = WarpBackend(self.root_model, self.root_data, self.tyro_config, self.device)
+            self.backend = WarpBackend(
+                self.root_model,
+                self.root_data,
+                self.tyro_config,
+                self.device,
+                heightfield_variants=self.scene_manager.heightfield_variants(self.root_model),
+            )
             # Sync CPU initial state (set by _set_initial_joint_angles) to GPU
             self.backend.initialize_state(self.root_model, self.root_data)
         else:
@@ -353,21 +360,11 @@ class MuJoCo(BaseSimulator):
         logger.info(f"Body names: {self.body_names}")
 
     def _setup_scene(self) -> None:
-        """Setup scene by composing terrain, lighting, materials, and robot components.
-
-        Follows a specific composition order: terrain first (if not 'none' or 'fake'),
-        then lighting and materials, and finally the robot. This ensures proper
-        collision configuration and scene element integration.
-        """
+        """Compose the robot and scene assets before compiling the model."""
         terrain_state = self.terrain_manager.get_term("locomotion_terrain")
-        if terrain_state.mesh_type not in ["none", "fake"]:
-            # For now, use mesh type to decide whether to programmatically
-            # setup scene, terrain, etc. Cannot use "none" since env code relies on none
-            # to literally mean none, so we use "fake"
-            # This also means robot self_collisions are ignored because we're not in control
-            # of the terrain/floor/ground, etc. In this case, the robot MJCF XML needs to handle
-            # for collisions (or not).
-            self.scene_manager.add_terrain(terrain_state, self.training_config.num_envs)
+        if terrain_state is None or terrain_state.mesh_type not in ("none", "fake"):
+            if terrain_state is not None:
+                self.scene_manager.add_terrain(terrain_state, self.training_config.num_envs)
             self.scene_manager.apply_render()
             light_setup.build_lights(self.scene_manager.world_spec, self.scene_config.lights)
             self.scene_manager.add_materials()
@@ -377,14 +374,15 @@ class MuJoCo(BaseSimulator):
             terrain_state, self.robot_config, xml_filter=self.simulator_config.robot_mjcf_filter
         )
 
-        # Add standalone rigid and articulated objects from the scene config.
+        # Keep authored scene floors and lights when the scene owns the world.
+        scene_xml_filter = self.simulator_config.robot_mjcf_filter if terrain_state is not None else None
         supported_formats = self.get_supported_scene_formats()
         for name, obj in self.scene_config.objects.items():
             self.scene_manager.add_object(
                 name,
                 obj,
                 supported_formats,
-                xml_filter=self.simulator_config.robot_mjcf_filter,
+                xml_filter=scene_xml_filter,
                 scene_asset_root=self.scene_config.asset_root,
             )
 
@@ -394,9 +392,15 @@ class MuJoCo(BaseSimulator):
                 scene_file_name,
                 scene_file,
                 supported_formats,
-                xml_filter=self.simulator_config.robot_mjcf_filter,
+                xml_filter=scene_xml_filter,
                 scene_asset_root=self.scene_config.asset_root,
             )
+
+        num_heightfield_worlds = (
+            self.training_config.num_envs if self.simulator_config.mujoco_backend == MujocoBackend.WARP else 1
+        )
+        for name, heightfield in self.scene_config.heightfields.items():
+            self.scene_manager.add_heightfield(name, heightfield, self.training_config.seed, num_heightfield_worlds)
 
         # Add native camera/site elements after all mount bodies exist but before compile.
         cameras = {
@@ -482,6 +486,7 @@ class MuJoCo(BaseSimulator):
             **self.scene_manager.rigid_object_root_bodies,
             **{name: root for name, (root, _is_static) in self.scene_manager.scene_file_bodies.items()},
         }
+        self._ray_models: dict[tuple[RaycastTargetsConfig, tuple[bool, ...]], Any] = {}
         self._object_root_body_ids: dict[str, int] = {}
         for name, root_body in object_roots.items():
             obj_body_id = mujoco.mj_name2id(self.root_model, mujoco.mjtObj.mjOBJ_BODY, root_body)
@@ -538,6 +543,10 @@ class MuJoCo(BaseSimulator):
             )
             for name, obj in self.scene_config.objects.items()
         ]
+        items.extend(
+            (name, True, self._object_pose(field.position, [0.0, 0.0, 0.0, 1.0], add_origins=True), None)
+            for name, field in self.scene_config.heightfields.items()
+        )
         for actor_name, (_root, is_static) in self.scene_manager.scene_file_bodies.items():
             pos, quat_wxyz = self._scene_file_body_world_pose(actor_name, is_static)
             items.append((actor_name, is_static, self._object_pose(pos, quat_wxyz, add_origins=True, wxyz=True), None))
@@ -1432,6 +1441,25 @@ class MuJoCo(BaseSimulator):
         """Create one shared manager for mounted cameras and LiDARs after model compilation."""
         create_sensors(self)
 
+    def raycast(
+        self,
+        origins: torch.Tensor,
+        directions: torch.Tensor,
+        *,
+        max_distance: float,
+        env_ids: EnvIds | None = None,
+        targets: RaycastTargetsConfig | None = None,
+    ) -> torch.Tensor:
+        """Query the live MuJoCo scene. See :meth:`BaseSimulator.raycast`."""
+        return raycast_scene(
+            self,
+            origins,
+            directions,
+            max_distance=max_distance,
+            env_ids=env_ids,
+            targets=targets,
+        )
+
     def render_sensors(self, env_ids: torch.Tensor | None = None, num_renders: int | None = None) -> None:
         """Capture all due mounted sensors into their cached buffers; see :meth:`BaseSimulator.render_sensors`."""
         render_sensors(self, env_ids, num_renders)
@@ -1446,9 +1474,9 @@ class MuJoCo(BaseSimulator):
             return
 
         self.viewer_input = ViewerInputController(self)
-        self.viewer = mujoco.viewer.launch_passive(
-            self.root_model, self.root_data, key_callback=self.viewer_input.on_key
-        )
+        model = self.backend.model_for_viewer() if isinstance(self.backend, WarpBackend) else self.root_model
+        self._viewer_model = model
+        self.viewer = mujoco.viewer.launch_passive(model, self.root_data, key_callback=self.viewer_input.on_key)
         # Native camera-frustum gizmo (mjVIS_CAMERA) on the live viewer's own MjvOption; a viewer-only
         # decoration drawn from each <camera>'s intrinsics, separate from the sensor renders.
         apply_sensor_scene_flags(self.debug_viz_enabled, self.viewer.opt)
@@ -1469,6 +1497,10 @@ class MuJoCo(BaseSimulator):
         # Sync GPU -> CPU for WarpBackend with current world_id
         # (no-op for ClassicBackend which returns same data)
         self.root_data = self.backend.get_render_data(world_id=self.current_world_id)
+        if self._viewer_model is not None and self._viewer_model is not self.root_model:
+            assert isinstance(self.backend, WarpBackend)
+            with self.viewer.lock():
+                self.backend.select_viewer_world(self._viewer_model, self.current_world_id)
 
         if self.simulator_config.viewer.enable_tracking:
             if "robot" in self.object_addrs:
@@ -1492,6 +1524,7 @@ class MuJoCo(BaseSimulator):
         self.viewer = None
         if viewer is not None:
             viewer.close()
+        self._viewer_model = None
 
     def _close_backend(self) -> None:
         """Close the backend if asset loading acquired one."""

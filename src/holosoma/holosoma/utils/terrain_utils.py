@@ -17,6 +17,8 @@ The code is adapted from Isaac Lab's terrain generation utilities with modificat
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import numpy.typing as npt
 from scipy import interpolate
@@ -28,6 +30,8 @@ def random_uniform_terrain(
     max_height: float,
     step: float = 1,
     downsampled_scale: float | None = None,
+    *,
+    rng: np.random.RandomState | None = None,
 ) -> SubTerrain:
     """Generate uniform noise terrain with random heights.
 
@@ -80,7 +84,8 @@ def random_uniform_terrain(
 
     # Create height range and randomly sample heights
     height_range = np.arange(min_height_px, max_height_px + step_px, step_px)
-    height_field_downsampled = np.random.choice(height_range, size=(width_downsampled, length_downsampled))
+    sampler = np.random if rng is None else rng
+    height_field_downsampled = sampler.choice(height_range, size=(width_downsampled, length_downsampled))
 
     # Create coordinate arrays for interpolation
     x = np.linspace(0, terrain.width * terrain.horizontal_scale, width_downsampled)
@@ -153,7 +158,7 @@ def pyramid_sloped_terrain(terrain: SubTerrain, slope: float = 1, platform_size:
     # Get height at platform corner for clipping reference
     z_pf = terrain.height_field_raw[x1, y1] if x1 < width_pixels and y1 < length_pixels else 0
     # Clip terrain heights to create flat platform
-    terrain.height_field_raw = np.clip(terrain.height_field_raw, min(0, z_pf), max(0, z_pf))
+    np.clip(terrain.height_field_raw, min(0, z_pf), max(0, z_pf), out=terrain.height_field_raw)
 
     return terrain
 
@@ -212,7 +217,7 @@ def pyramid_stairs_terrain(
 
 
 def convert_heightfield_to_trimesh(
-    height_field_raw: npt.NDArray[np.int_],
+    height_field_raw: npt.NDArray[np.signedinteger[Any] | np.floating[Any]],
     horizontal_scale: float,
     vertical_scale: float,
     slope_threshold: float | None = None,
@@ -232,7 +237,7 @@ def convert_heightfield_to_trimesh(
     Parameters
     ----------
     height_field_raw : np.ndarray
-        Input heightfield as a 2D array of integers representing discretized heights.
+        Input heightfield as a 2D array of heights in units of the vertical scale.
     horizontal_scale : float
         Horizontal discretization scale in meters per pixel.
     vertical_scale : float
@@ -250,6 +255,24 @@ def convert_heightfield_to_trimesh(
         - triangles : np.ndarray of shape (num_triangles, 3)
             Each row contains indices of the 3 vertices forming a triangle.
     """
+    vertices = heightfield_vertices(height_field_raw, horizontal_scale, vertical_scale, slope_threshold)
+    num_rows, num_cols = height_field_raw.shape
+    rows = np.arange(num_rows - 1, dtype=np.uint32)[:, None] * num_cols
+    columns = np.arange(num_cols - 1, dtype=np.uint32)
+    first = (rows + columns).flatten()
+    triangles = np.empty((first.size * 2, 3), dtype=np.uint32)
+    triangles[::2] = np.stack((first, first + num_cols + 1, first + 1), axis=-1)
+    triangles[1::2] = np.stack((first, first + num_cols, first + num_cols + 1), axis=-1)
+    return vertices, triangles
+
+
+def heightfield_vertices(
+    height_field_raw: npt.NDArray[np.signedinteger[Any] | np.floating[Any]],
+    horizontal_scale: float,
+    vertical_scale: float,
+    slope_threshold: float | None = None,
+) -> npt.NDArray[np.float32]:
+    """Build vertex positions without allocating the triangles."""
     num_rows, num_cols = height_field_raw.shape
 
     # Create coordinate grids for the heightfield
@@ -257,8 +280,7 @@ def convert_heightfield_to_trimesh(
     x = np.linspace(0, (num_rows - 1) * horizontal_scale, num_rows)
     yy, xx = np.meshgrid(y, x)
 
-    # Copy heightfield to avoid modifying original
-    hf = height_field_raw.copy()
+    hf = height_field_raw
 
     # Apply slope threshold correction if specified
     if slope_threshold is not None:
@@ -295,32 +317,7 @@ def convert_heightfield_to_trimesh(
     vertices[:, 0] = xx.flatten()
     vertices[:, 1] = yy.flatten()
     vertices[:, 2] = hf.flatten() * vertical_scale
-
-    # Create triangle indices
-    # Each grid cell becomes 2 triangles
-    triangles: npt.NDArray[np.uint32] = -np.ones((2 * (num_rows - 1) * (num_cols - 1), 3), dtype=np.uint32)
-    for i in range(num_rows - 1):
-        # Calculate vertex indices for current row
-        ind0 = np.arange(0, num_cols - 1) + i * num_cols
-        ind1 = ind0 + 1
-        ind2 = ind0 + num_cols
-        ind3 = ind2 + 1
-
-        # Calculate triangle range for this row
-        start = 2 * i * (num_cols - 1)
-        stop = start + 2 * (num_cols - 1)
-
-        # First triangle of each quad
-        triangles[start:stop:2, 0] = ind0
-        triangles[start:stop:2, 1] = ind3
-        triangles[start:stop:2, 2] = ind1
-
-        # Second triangle of each quad
-        triangles[start + 1 : stop : 2, 0] = ind0
-        triangles[start + 1 : stop : 2, 1] = ind2
-        triangles[start + 1 : stop : 2, 2] = ind3
-
-    return vertices, triangles
+    return vertices
 
 
 def sloped_terrain(terrain: SubTerrain, slope: float = 1) -> SubTerrain:
@@ -605,4 +602,6 @@ class SubTerrain:
         self.horizontal_scale = horizontal_scale
         self.width = width
         self.length = length
-        self.height_field_raw: npt.NDArray[np.int16] = np.zeros((self.width, self.length), dtype=np.int16)
+        self.height_field_raw: npt.NDArray[np.int16] | npt.NDArray[np.float64] = np.zeros(
+            (self.width, self.length), dtype=np.int16
+        )

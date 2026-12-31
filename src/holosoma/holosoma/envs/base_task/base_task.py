@@ -130,7 +130,8 @@ class BaseTask:
         self.training_config = training_config
         self.robot_config = robot_config
 
-        seeding(get_process_seed(tyro_config), torch_deterministic=training_config.torch_deterministic)
+        seed = get_process_seed(tyro_config)
+        seeding(seed, torch_deterministic=training_config.torch_deterministic)
 
         # optimization flags for pytorch JIT
         torch._C._jit_set_profiling_mode(False)
@@ -423,6 +424,11 @@ class BaseTask:
         finally:
             self._reset_targets = (None, None)
 
+    @property
+    def has_explicit_robot_reset_state(self) -> bool:
+        """Whether the current episode start has a caller-supplied robot state."""
+        return self._reset_targets[0] is not None
+
     def _count_episode(self, env_ids: torch.Tensor) -> None:
         # Before the reset randomization draws, so each env's k-th reset is keyed by episode == k
         # (independent of when, or alongside whom, it reset).
@@ -510,7 +516,9 @@ class BaseTask:
     def _get_env_origins(self) -> torch.Tensor:
         """Return environment origins used when creating simulator environments."""
         terrain_state = self.terrain_manager.get_term("locomotion_terrain")
-        if terrain_state is None or not hasattr(terrain_state, "env_origins"):  # type: ignore[redundant-expr]
+        if terrain_state is None and not self.terrain_manager.cfg.enabled:
+            return self.simulator.default_env_origins()
+        if terrain_state is None or not hasattr(terrain_state, "env_origins"):
             raise RuntimeError("Terrain manager state 'locomotion_terrain' must provide env_origins.")
         return terrain_state.env_origins
 

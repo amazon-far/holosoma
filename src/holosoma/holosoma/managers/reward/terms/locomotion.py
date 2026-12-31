@@ -21,6 +21,7 @@ from holosoma.managers.observation.terms.common import (
 
 # Re-exported so configs naming these terms under this module keep resolving.
 from holosoma.managers.reward.terms.common import limits_dof_pos, penalty_action_rate  # noqa: F401
+from holosoma.simulator.plugins.scene_ground import SceneHeightSensor
 from holosoma.utils.rotations import (
     quat_apply,
     quat_rotate_inverse,
@@ -207,11 +208,27 @@ def penalty_close_feet_xy(
     return (feet_distance < close_feet_threshold).float()
 
 
+def _height_sensor(env: PolicyTask, name: str | None) -> SceneHeightSensor:
+    if name is not None:
+        sensor = env.installed_plugins.get(name)
+        if isinstance(sensor, SceneHeightSensor):
+            return sensor
+        raise ValueError(f"Set plugin.{name}:scene-height to give the height reward a scene height sensor.")
+
+    sensors = [plugin for plugin in env.installed_plugins.values() if isinstance(plugin, SceneHeightSensor)]
+    if len(sensors) == 1:
+        return sensors[0]
+    if sensors:
+        raise ValueError("Multiple scene height sensors are installed. Set height_plugin to a plugin slot name.")
+    raise ValueError("The height reward needs a scene height sensor. Add one with plugin.heights:scene-height.")
+
+
 def base_height(
     env: PolicyTask,
     desired_base_height: float = 0.89,
     zero_vel_penalty_scale: float = 1.0,
     stance_penalty_scale: float = 1.0,
+    height_plugin: str | None = None,
 ) -> torch.Tensor:
     """Penalize base height away from target.
 
@@ -220,13 +237,17 @@ def base_height(
         desired_base_height: Target base height
         zero_vel_penalty_scale: Multiplier for base height penalty when robot has zero velocity commands
         stance_penalty_scale: Multiplier for base height penalty when robot is in stance mode
+        height_plugin: Slot name of the scene height sensor to read.
 
     Returns:
         Reward tensor [num_envs]
     """
-    base_height_penalty = torch.square(
-        env.terrain_manager.get_term("locomotion_terrain").base_heights - desired_base_height
-    )
+    terrain_state = env.terrain_manager.get_term("locomotion_terrain") if height_plugin is None else None
+    if terrain_state is not None:
+        heights = terrain_state.base_heights
+    else:
+        heights, _ = _height_sensor(env, height_plugin).read_base()
+    base_height_penalty = torch.square(heights - desired_base_height)
 
     # Apply stronger penalty for zero velocity commands if configured
     if zero_vel_penalty_scale != 1.0:
@@ -245,7 +266,9 @@ def base_height(
     return base_height_penalty
 
 
-def feet_phase(env: PolicyTask, swing_height: float = 0.08, tracking_sigma: float = 0.25) -> torch.Tensor:
+def feet_phase(
+    env: PolicyTask, swing_height: float = 0.08, tracking_sigma: float = 0.25, height_plugin: str | None = None
+) -> torch.Tensor:
     """Reward for tracking desired foot height based on gait phase.
 
     Based on MuJoCo Playground's implementation.
@@ -254,19 +277,29 @@ def feet_phase(env: PolicyTask, swing_height: float = 0.08, tracking_sigma: floa
         env: The environment instance
         swing_height: Maximum height during swing phase
         tracking_sigma: Sigma for exponential reward scaling
+        height_plugin: Slot name of the scene height sensor to read.
 
     Returns:
         Reward tensor [num_envs]
     """
     # Foot heights relative to the terrain, one column per foot: [N, F]
-    feet_heights = env.terrain_manager.get_term("locomotion_terrain").feet_heights
+    terrain_state = env.terrain_manager.get_term("locomotion_terrain") if height_plugin is None else None
+    if terrain_state is not None:
+        feet_heights = terrain_state.feet_heights
+    else:
+        feet_heights, _ = _height_sensor(env, height_plugin).read_feet()
     gait_state = cast("LocomotionGait", env.command_manager.get_term("locomotion_gait"))
     phase = cast("torch.Tensor", gait_state.phase)  # [N, F]
     if feet_heights.ndim != 2 or feet_heights.shape[1] != phase.shape[1]:
+        hint = (
+            "Declare the robot's 'feet_height' body tag (or set TerrainTermCfg.feet_height_bodies) "
+            "so the terrain term raycasts one height per foot."
+            if terrain_state is not None
+            else "Configure the scene height sensor with one body per gait phase column."
+        )
         raise ValueError(
             f"feet_phase needs one terrain foot height per gait phase column: feet_heights has shape "
-            f"{tuple(feet_heights.shape)}, phase has {phase.shape[1]} columns. Declare the robot's 'feet_height' "
-            "body tag (or set TerrainTermCfg.feet_height_bodies) so the terrain term raycasts one height per foot."
+            f"{tuple(feet_heights.shape)}, phase has {phase.shape[1]} columns. {hint}"
         )
 
     # Expected foot height from the phase, per foot; squared error summed over feet

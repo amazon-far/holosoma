@@ -21,7 +21,7 @@ pytestmark = pytest.mark.no_sim
 
 wp = pytest.importorskip("warp")
 trimesh = pytest.importorskip("trimesh")
-from holosoma.utils.warp_utils import convert_to_wp_mesh  # noqa: E402
+from holosoma.utils.warp_utils import convert_to_wp_mesh, mesh_ray_distances  # noqa: E402
 
 NUM_ENVS = 3
 LINKS = ["base", "occluder"]
@@ -278,3 +278,25 @@ def test_scene_mesh_rotation_is_used_in_its_local_frame(tmp_path: Path) -> None:
     depth, _, _ = _render(sim)
     assert depth[0, 5, 7].item() == pytest.approx(0.6, abs=1e-4)
     assert depth[1, 5, 7].item() == pytest.approx(0.9, abs=1e-4)
+
+
+def test_cast_uses_the_requested_environment_geometry_and_pose() -> None:
+    triangle = np.asarray([[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    indices = np.asarray([[0, 1, 2]], dtype=np.int32)
+    meshes = (
+        convert_to_wp_mesh(triangle, indices, device="cpu"),
+        convert_to_wp_mesh(triangle + [0.0, 0.0, 0.25], indices, device="cpu"),
+    )
+    ids = wp.array([[mesh.id] for mesh in meshes], dtype=wp.uint64, device="cpu")
+    positions = torch.tensor([[[2.0, 0.0, 0.5]], [[-1.0, 0.0, 1.0]]])
+    orientations = torch.tensor([[[0.0, 0.0, 0.0, 1.0]], [[0.0, 0.0, 0.0, 1.0]]])
+    origins = torch.tensor([[[-1.0, 0.0, 2.0], [5.0, 0.0, 2.0]], [[2.0, 0.0, 2.0], [5.0, 0.0, 2.0]]])
+    rays = torch.tensor([0.0, 0.0, -1.0]).expand_as(origins)
+    selected = torch.tensor([1, 0])
+
+    result = mesh_ray_distances(origins, rays, selected, ids, positions, orientations, 2.0)
+    torch.testing.assert_close(result, torch.tensor([[0.75, torch.inf], [1.5, torch.inf]]))
+
+    shared = wp.array([[meshes[0].id]], dtype=wp.uint64, device="cpu")
+    result = mesh_ray_distances(origins[:, :1], rays[:, :1], selected, shared, positions, orientations, 1.1)
+    torch.testing.assert_close(result, torch.tensor([[1.0], [torch.inf]]))

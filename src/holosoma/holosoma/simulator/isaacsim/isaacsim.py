@@ -14,6 +14,7 @@ import trimesh
 from holosoma.utils.articulation_names import asset_indices, configure_robot_names
 from holosoma.config_types.articulation import ArticulationConfig
 from holosoma.utils.dof_properties import check_defaults_within_limits, resolve_dof_properties
+from holosoma.config_types.sensor import RaycastTargetsConfig
 from holosoma.config_types.full_sim import FullSimConfig
 import isaaclab.sim as sim_utils
 import isaaclab.terrains as terrain_gen
@@ -44,6 +45,7 @@ from holosoma.simulator.shared.root_states import robot_rows
 from holosoma.simulator.base_simulator.base_simulator import RIGID_BODY_STATE_FIELDS, BaseSimulator
 from holosoma.hooks import HookRegistry, Phase
 from holosoma.simulator.isaacsim.event_cfg import EventCfg
+from holosoma.simulator.isaacsim.heightfield import build_heightfield, set_heightfield_variant
 from holosoma.simulator.isaacsim.events import randomize_body_com, randomize_rigid_body_inertia
 from holosoma.simulator.isaacsim import light_setup, sensor_setup
 from holosoma.simulator.isaacsim.contact_setup import IsaacContactReader
@@ -59,6 +61,7 @@ from holosoma.simulator.isaacsim.object_spawner import (
     expand_scene_file,
     physics_material_cfg,
 )
+from holosoma.simulator.isaacsim.raycast import SceneRaycaster
 from holosoma.simulator.isaacsim.scene_fixtures import build_terrain_fixtures, register_terrain_mesh_cache
 from holosoma.simulator.base_simulator.state import DERIVED, STATE, Columns
 from holosoma.simulator.isaacsim.state_utils import fullstate_wxyz_to_xyzw, fullstate_xyzw_to_wxyz
@@ -191,6 +194,7 @@ def _author_joint_limits(prim_path: str, config: ArticulationConfig, *, label: s
 class IsaacSim(BaseSimulator):
     def __init__(self, tyro_config: FullSimConfig, terrain_manager: TerrainManager, device: str, hooks: HookRegistry):
         super().__init__(tyro_config, terrain_manager, device, hooks)
+        self._scene_rays = SceneRaycaster()
         self._render_capture: RenderCapture | None = None
 
         # Public interface attribute read across backends (video_recorder, virtual_gantry,
@@ -253,10 +257,13 @@ class IsaacSim(BaseSimulator):
             f"{self.simulator_config.sim.control_decimation_steps / self.simulator_config.sim.fps}"
         )
 
+        independent_heightfields = self.training_config.num_envs > 1 and any(
+            field.per_environment for field in self.scene_config.heightfields.values()
+        )
         scene_config: InteractiveSceneCfg = InteractiveSceneCfg(
             num_envs=self.training_config.num_envs,
             env_spacing=self.scene_config.env_spacing,
-            replicate_physics=self.scene_config.replicate_physics,
+            replicate_physics=self.scene_config.replicate_physics and not independent_heightfields,
         )
         # generate scene
         with Timer("[INFO]: Time taken for scene creation", "scene_creation"):
@@ -436,6 +443,12 @@ class IsaacSim(BaseSimulator):
 
         # clone, filter, and replicate
         self.scene.clone_environments(copy_from_source=False)
+        variants = {name: cfg for name, cfg in self.scene_config.heightfields.items() if cfg.per_environment}
+        if variants and self.scene.num_envs > 1:
+            stage = sim_utils.get_current_stage()
+            for env_id, env_path in enumerate(self.scene.env_prim_paths[1:], start=1):
+                for name, cfg in variants.items():
+                    set_heightfield_variant(stage, env_path, name, cfg, self.training_config.seed, env_id)
 
         self.scene.filter_collisions(global_prim_paths=global_collision_prims)
 
@@ -444,6 +457,25 @@ class IsaacSim(BaseSimulator):
         sensor_setup.create_sensors(self)
 
     # ----- Camera sensors (TiledCamera; child prim of the mount body, auto-follow) -----
+
+    def raycast(
+        self,
+        origins: torch.Tensor,
+        directions: torch.Tensor,
+        *,
+        max_distance: float,
+        env_ids: EnvIds | None = None,
+        targets: RaycastTargetsConfig | None = None,
+    ) -> torch.Tensor:
+        """Query the loaded Isaac scene. See :meth:`BaseSimulator.raycast`."""
+        return self._scene_rays.cast(
+            self,
+            origins,
+            directions,
+            max_distance=max_distance,
+            env_ids=env_ids,
+            targets=targets,
+        )
 
     def render_sensors(self, env_ids: torch.Tensor | None = None, num_renders: int | None = None) -> None:
         """Capture all due mounted sensors into their cached buffers; see :meth:`BaseSimulator.render_sensors`."""
@@ -523,6 +555,10 @@ class IsaacSim(BaseSimulator):
 
         # Load individual rigid objects
         self._load_rigid_objects(self.scene_config)
+        for name, cfg in self.scene_config.heightfields.items():
+            if name in self.object_handles:
+                raise ValueError(f"Heightfield actor {name!r} collides with an existing scene body name.")
+            self.scene.rigid_objects[name] = build_heightfield(name, cfg, self.training_config.seed)
 
         self._load_articulated_objects(self.scene_config)
 

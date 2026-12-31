@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 import warnings
 from collections.abc import Mapping, Sequence
 from functools import cached_property
@@ -13,7 +14,7 @@ from holosoma.config_types.experiment import TrainingConfig
 from holosoma.config_types.full_sim import FullSimConfig
 from holosoma.config_types.robot import RobotConfig
 from holosoma.config_types.scene import SceneConfig
-from holosoma.config_types.sensor import ContactSensorConfig
+from holosoma.config_types.sensor import ContactSensorConfig, RaycastTargetsConfig
 from holosoma.config_types.simulator import SimulatorInitConfig
 from holosoma.hooks import HookHandle, HookRef, HookRegistry, Phase, if_present
 from holosoma.managers.terrain import TerrainManager
@@ -64,6 +65,25 @@ def _dof_indices(names: Sequence[str], dof_names: Sequence[str], owner: str) -> 
     if unknown:
         raise ValueError(f"Unknown DOF names {unknown}; {owner}'s DOFs are {list(dof_names)}")
     return [index[name] for name in names]
+
+
+def validate_ray_query(
+    num_envs: int,
+    origins: torch.Tensor,
+    directions: torch.Tensor,
+    max_distance: float,
+    env_ids: torch.Tensor | None,
+) -> tuple[int, int]:
+    if env_ids is not None and (env_ids.ndim != 1 or env_ids.dtype != torch.long):
+        raise ValueError("Ray environment IDs must be a one-dimensional int64 tensor.")
+    num_envs = num_envs if env_ids is None else env_ids.numel()
+    if directions.ndim != 3 or directions.shape[0] != num_envs or directions.shape[-1] != 3:
+        raise ValueError("Ray directions must have shape [environments, rays, 3].")
+    if origins.shape not in ((num_envs, 1, 3), directions.shape):
+        raise ValueError("Ray origins must have shape [environments, 1 or rays, 3].")
+    if not math.isfinite(max_distance) or max_distance <= 0:
+        raise ValueError("Ray max_distance must be finite and positive.")
+    return num_envs, directions.shape[1]
 
 
 class BaseSimulator:
@@ -232,7 +252,7 @@ class BaseSimulator:
         tyro_config: FullSimConfig
             Tyro configuration for the simulation.
         terrain_manager: TerrainManager
-            Terrain manager for the simulation.
+            Manager for the legacy terrain term, which can be disabled.
         device: str
             Device type for simulation ('cpu' or 'cuda').
         hooks: HookRegistry
@@ -245,6 +265,7 @@ class BaseSimulator:
         self.training_config = tyro_config.training
         self.simulator_config = tyro_config.simulator
         self.scene_config = tyro_config.scene
+        self.tyro_config = tyro_config
         self.sensor_config = tyro_config.sensors
         if "contact_sensor" in self.sensor_config and not isinstance(
             self.sensor_config["contact_sensor"], ContactSensorConfig
@@ -887,6 +908,16 @@ class BaseSimulator:
         """Origins this backend always places environments at, or ``None`` if it honours the origins it is given."""
         return None
 
+    def default_env_origins(self) -> torch.Tensor:
+        """Return origins for a scene without terrain placement."""
+        if hasattr(self, "env_origins"):
+            return self.env_origins
+        origins = self.native_env_origins()
+        if origins is not None:
+            return origins
+        # Independent worlds can each start at their local origin.
+        return torch.zeros((self.training_config.num_envs, 3), device=self.sim_device)
+
     def match_env_origins(self, origins: torch.Tensor) -> None:
         """Place render-only environments at ``origins`` ``[num_envs, 3]``, where a source simulated them.
 
@@ -1241,6 +1272,28 @@ class BaseSimulator:
             "order against HookRef(TASK_SLOT, EpisodeStart.RERENDER_SENSORS); removed after 2027-03-01",
         )
         return if_present(HookRef(TASK_SLOT, EpisodeStart.RERENDER_SENSORS))
+
+    def raycast(
+        self,
+        origins: torch.Tensor,
+        directions: torch.Tensor,
+        *,
+        max_distance: float,
+        env_ids: EnvIds | None = None,
+        targets: RaycastTargetsConfig | None = None,
+    ) -> torch.Tensor:
+        """Return distances to scene geometry in metres.
+
+        Supply world-frame unit directions with shape ``[envs, rays, 3]`` and origins of
+        the same shape or ``[envs, 1, 3]`` for a common origin per environment. Rows follow
+        ``env_ids``, which contains unique environment IDs, or every environment in order
+        when omitted. The result is float32 ``[envs, rays]`` on the simulator device.
+        A miss or a hit beyond ``max_distance`` returns positive infinity.
+
+        Use ``targets`` to select visible or collision geometry by name.
+        When omitted, query all visible geometry.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not support on-demand ray queries.")
 
     def render_sensors(self, env_ids: torch.Tensor | None = None, num_renders: int | None = None) -> None:
         """Capture all due mounted sensors at control frequency into their cached buffers.

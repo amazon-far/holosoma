@@ -3,23 +3,27 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from hashlib import blake2b
 from itertools import combinations
 
 import mujoco
 import mujoco.viewer
 import numpy as np
 import numpy.typing as npt
+import trimesh
 from loguru import logger
 
 from holosoma.config_types.robot import RobotConfig
-from holosoma.config_types.scene import ObjectConfig, PhysicsConfig, SceneFileConfig
+from holosoma.config_types.scene import HeightfieldConfig, ObjectConfig, PhysicsConfig, SceneFileConfig
 from holosoma.config_types.sensor import CameraSensorConfig, LidarSensorConfig
 from holosoma.config_types.simulator import MujocoXMLFilterCfg, SimulatorInitConfig
 from holosoma.managers.terrain.base import TerrainTermBase
 from holosoma.simulator.mujoco.articulation_addressing import add_missing_dof_motors, validate_dof_joint_types
 from holosoma.simulator.mujoco.geom_groups import tag_compiled_robot_geom_groups
 from holosoma.simulator.mujoco.native_config import apply_fields, apply_world_config
+from holosoma.simulator.mujoco.raycast import native_lidar_exclusion
 from holosoma.simulator.shared.asset_format import select_asset_format
+from holosoma.simulator.shared.heightfield import sample_heightfield
 from holosoma.utils.path import resolve_asset_path
 
 CAMERA_MOUNT_SITE_PREFIX = "holosoma_camera_mount_"
@@ -91,6 +95,10 @@ class MujocoSceneManager:
         # Single source of truth for robot element membership; see ActorSpecMeta.
         self.robot_spec_meta: ActorSpecMeta | None = None  # Set when adding robot
         self.terrain_geom_name: str | None = None
+        self.ray_link_sites: dict[str, str] = {}
+        # Samples are written after compilation, which would normalize each asset separately.
+        self._heightfield_samples: dict[str, npt.NDArray[np.float32]] = {}
+        self._heightfield_variant_names: dict[str, tuple[str, ...]] = {}
 
     def _setup_world_options(self, simulator_config: SimulatorInitConfig) -> None:
         """Configure world specification options from simulator config.
@@ -238,21 +246,12 @@ class MujocoSceneManager:
         if terrain_state.mesh is None:
             raise ValueError("Terrain mesh data is required when using trimesh terrain type.")
 
-        vertices: npt.NDArray[np.float32] = np.asarray(terrain_state.mesh.vertices, dtype=np.float32)
-        faces: npt.NDArray[np.int32] = np.asarray(terrain_state.mesh.faces, dtype=np.int32)
-
-        if vertices.size == 0 or faces.size == 0:
-            raise ValueError("Terrain mesh is empty and cannot be used to create a mesh geom.")
-
-        mesh_spec = self.world_spec.add_mesh(name="terrain")
-        mesh_spec.uservert = vertices.flatten(order="C")
-        mesh_spec.userface = faces.flatten(order="C")
-        mesh_spec.smoothnormal = False
+        mesh_name = self._add_mesh(self.world_spec, "terrain", terrain_state.mesh)
 
         return self.world_spec.worldbody.add_geom(
             name=terrain_state.name,
             type=mujoco.mjtGeom.mjGEOM_MESH,
-            meshname=mesh_spec.name,
+            meshname=mesh_name,
             pos=[0.0, 0.0, 0.0],
             material="solid_gray",
             friction=[
@@ -264,6 +263,18 @@ class MujocoSceneManager:
             solimp=[0.99, 0.99, 0.01, 0.5, 2],
             solref=[0.001, 1],
         )
+
+    @staticmethod
+    def _add_mesh(spec: mujoco.MjSpec, name: str, mesh: trimesh.Trimesh) -> str:
+        vertices = np.asarray(mesh.vertices, dtype=np.float32)
+        faces = np.asarray(mesh.faces, dtype=np.int32)
+        if not vertices.size or not faces.size:
+            raise ValueError(f"Mesh {name!r} has no faces.")
+        mesh_spec = spec.add_mesh(name=name)
+        mesh_spec.uservert = vertices.flatten()
+        mesh_spec.userface = faces.flatten()
+        mesh_spec.smoothnormal = False
+        return name
 
     def _create_hfield(self, terrain_state: TerrainTermBase) -> mujoco.MjSpec.Geom:
         """Create MuJoCo heightfield terrain from procedural terrain data.
@@ -342,7 +353,7 @@ class MujocoSceneManager:
 
     def add_robot(
         self,
-        terrain_state: TerrainTermBase,
+        terrain_state: TerrainTermBase | None,
         robot_config: RobotConfig,
         xml_filter: MujocoXMLFilterCfg | None = None,
         prefix: str = "robot_",
@@ -368,14 +379,28 @@ class MujocoSceneManager:
         self.robot_model_path = robot_xml_path
         robot_spec = mujoco.MjSpec.from_file(robot_xml_path)
 
-        if xml_filter and getattr(xml_filter, "enable", False):
-            # Remove worldbody lights and ground|floor|plane geoms because they're added dynamically
+        removed_floor_names: set[str] = set()
+        if xml_filter and xml_filter.enable:
+            if terrain_state is None and xml_filter.remove_ground:
+                removed_floor_names = {
+                    geom.name
+                    for geom in robot_spec.worldbody.geoms
+                    if self._is_ground_geom(geom, xml_filter.ground_names)
+                }
             robot_spec = self._filter_worldbody(robot_spec, xml_filter)
 
-        if hasattr(terrain_state, "geom") and terrain_state.geom:
-            # Apply collision settings based on unified self_collisions flag in config
-            # Only modifies collision groups if we have programmatically added terrain, otherwise
-            # assumes the robot XML knows what it's doing
+        if terrain_state is None:
+            # Remove explicit pairs that reference a filtered or legacy floor.
+            legacy_floor_names = set((xml_filter or MujocoXMLFilterCfg()).ground_names)
+            floor_names = removed_floor_names | legacy_floor_names
+            for pair in list(robot_spec.pairs):
+                if any(
+                    name in floor_names and robot_spec.geom(name) is None for name in (pair.geomname1, pair.geomname2)
+                ):
+                    robot_spec.delete(pair)
+
+        if terrain_state is None or (hasattr(terrain_state, "geom") and terrain_state.geom):
+            # Leave collision masks authored on the robot in legacy fake-terrain mode.
             self._apply_collision_settings(robot_spec, robot_config)
 
         # Resolve one physical root with mobility matching the robot configuration.
@@ -443,7 +468,7 @@ class MujocoSceneManager:
         scene_asset_root : str | None
             Scene-level asset root fallback for relative paths.
         """
-        _fmt, asset_rel = select_asset_format(obj_config, supported_formats)
+        _, asset_rel = select_asset_format(obj_config, supported_formats)
         # Resolve under the per-object asset_root, falling back to the scene's.
         asset_path = resolve_asset_path(asset_rel, obj_config.asset_root or scene_asset_root)
         prefix = f"{name}_"
@@ -501,6 +526,72 @@ class MujocoSceneManager:
 
         # Store the prefixed root-body name for addressing (freejoint or static pose).
         self.rigid_object_root_bodies[name] = f"{prefix}{root_body}"
+
+    def add_heightfield(self, name: str, config: HeightfieldConfig, training_seed: int, num_envs: int) -> None:
+        """Add a native heightfield actor and optional shapes for the other Warp worlds."""
+        if name == "robot" or name in self.scene_file_bodies or name in self.rigid_object_root_bodies:
+            raise ValueError(f"Heightfield actor name '{name}' is already in use.")
+
+        num_variants = num_envs if config.per_environment else 1
+        tile = sample_heightfield(config, name, training_seed, env_id=0)
+        samples = np.empty((num_variants, tile.length * tile.width), dtype=np.float32)
+        shape_indices: list[int] = []
+        shape_hashes: dict[bytes, int] = {}
+        unique_shapes = 0
+        for env_id in range(num_variants):
+            if env_id:
+                tile = sample_heightfield(config, name, training_seed, env_id)
+            row = tile.height_field_raw.astype(np.float32).flatten(order="F")
+            digest = blake2b(row, digest_size=16).digest()
+            index = shape_hashes.get(digest)
+            if index is None or not np.array_equal(samples[index], row):
+                index = unique_shapes
+                samples[index] = row
+                shape_hashes[digest] = index
+                unique_shapes += 1
+            shape_indices.append(index)
+        samples = samples[:unique_shapes]
+        samples *= config.vertical_scale
+        bottom = float(samples.min())
+        extent = max(float(samples.max()) - bottom, 1e-6)
+        samples -= bottom
+        samples /= extent
+
+        # All shapes fit the source geometry's bounds. Only the asset ID varies by world.
+        asset_names = tuple(f"{name}_heights_{index}" for index in range(unique_shapes))
+        empty_samples = [0.0] * samples.shape[1]
+        for asset_name, elevations in zip(asset_names, samples, strict=True):
+            self.world_spec.add_hfield(
+                name=asset_name,
+                nrow=tile.length,
+                ncol=tile.width,
+                size=[config.size / 2, config.size / 2, extent, 0.1],
+                userdata=empty_samples,
+            )
+            self._heightfield_samples[asset_name] = elevations
+        body = self.world_spec.worldbody.add_body(name=f"{name}_heightfield", pos=list(config.position))
+        geom = body.add_geom(
+            name=f"{name}_surface",
+            type=mujoco.mjtGeom.mjGEOM_HFIELD,
+            hfieldname=asset_names[0],
+            pos=[0.0, 0.0, bottom],
+            friction=[0.7, 0.005, 0.001],
+            solimp=[0.99, 0.99, 0.01, 0.5, 2],
+            solref=[0.001, 1],
+        )
+        if not config.visible:
+            geom.rgba = [0.0, 0.0, 0.0, 0.0]
+        self._apply_physics_to_body(body, config.physics, name)
+        self.rigid_object_root_bodies[name] = body.name
+        if unique_shapes > 1:
+            self._heightfield_variant_names[geom.name] = tuple(asset_names[index] for index in shape_indices)
+
+    def heightfield_variants(self, model: mujoco.MjModel) -> dict[int, npt.NDArray[np.int32]]:
+        """Return geom IDs and the corresponding heightfield asset for each world."""
+        return {
+            model.geom(name).id: np.asarray([model.hfield(asset).id for asset in assets], dtype=np.int32)
+            for name, assets in self._heightfield_variant_names.items()
+        }
 
     def add_scene_file(
         self,
@@ -694,14 +785,15 @@ class MujocoSceneManager:
                 rgba=[0.0, 0.0, 0.0, 0.0],
             )
 
-            body_filter = lidar.body_filter
-            if body_filter.target_kind in ("robot_link", "actor"):
-                filter_body_name = self.resolve_sensor_body_name(body_filter.target_kind, body_filter.target)
+            selector = native_lidar_exclusion(lidar.ray_targets("mujoco"))
+            kind, _, target = (selector or "").partition(":")
+            if kind in ("robot_link", "actor_root"):
+                filter_body_name = self.resolve_sensor_body_name("actor" if kind == "actor_root" else kind, target)
                 filter_body = self.world_spec.body(filter_body_name)
                 if filter_body is None:
                     raise ValueError(
                         f"LiDAR '{lidar_name}' filters body '{filter_body_name}' "
-                        f"(kind={body_filter.target_kind}, target='{body_filter.target}') "
+                        f"(kind={kind}, target='{target}') "
                         "which is not present in the composed scene."
                     )
                 filter_body.add_site(
@@ -994,6 +1086,20 @@ class MujocoSceneManager:
 
         return bool(geom.type == mujoco.mjtGeom.mjGEOM_PLANE)
 
+    def _add_ray_link_sites(self, meta: ActorSpecMeta) -> None:
+        """Retain native owner IDs for fixed robot links that MuJoCo can fuse."""
+        for index, link in enumerate(meta.body_names):
+            if link == meta.root_body or link in self.ray_link_sites:
+                continue
+            body = self.world_spec.body(f"{meta.prefix}{link}")
+            if body is None or body.joints:
+                continue
+            name = f"holosoma_ray_owner_{index}"
+            if self.world_spec.site(name) is not None:
+                raise ValueError(f"Ray owner marker {name!r} conflicts with an authored site.")
+            body.add_site(name=name, size=[0.001, 0.001, 0.001], rgba=[0, 0, 0, 0])
+            self.ray_link_sites[link] = name
+
     def compile(self) -> mujoco.MjModel:
         """Compile the final world model from the specification.
 
@@ -1004,7 +1110,12 @@ class MujocoSceneManager:
         """
         logger.info("Compiling world model using MjSpec")
         apply_world_config(self.world_spec, self.simulator_config)
+        if self.world_spec.compiler.fusestatic and self.robot_spec_meta is not None:
+            self._add_ray_link_sites(self.robot_spec_meta)
         model = self.world_spec.compile()
+        for name, samples in self._heightfield_samples.items():
+            offset = model.hfield(name).adr[0]
+            model.hfield_data[offset : offset + samples.size] = samples
 
         meta = self.robot_spec_meta
         if meta is None:

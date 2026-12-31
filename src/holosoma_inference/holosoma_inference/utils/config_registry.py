@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import importlib
 import pkgutil
 import sys
@@ -155,11 +156,11 @@ def _import_module_from_path(path: str):
     if not abspath.is_file():
         raise FileNotFoundError(f"--import-file path does not exist: {path}")
     key = str(abspath)
+    # Saved class paths must use the same module name in later Python processes.
+    mod_name = f"_holosoma_config_file_{hashlib.sha256(key.encode()).hexdigest()}"
     if key in _loaded_files:
-        return sys.modules.get(f"_holosoma_config_file_{abs(hash(abspath))}")
+        return sys.modules.get(mod_name)
 
-    # Unique synthetic name so same-basename files don't collide in sys.modules.
-    mod_name = f"_holosoma_config_file_{abs(hash(abspath))}"
     spec = importlib.util.spec_from_file_location(mod_name, key)
     if spec is None or spec.loader is None:
         raise ImportError(f"Could not load config file as a module: {path}")
@@ -311,30 +312,26 @@ def _root_subcommand_default(config_type: Any, argv: list[str]) -> Any:
     return None
 
 
-def _merge_dynamic_default(config_type: Any, default: Any, dynamic_defaults: dict[str, Any], argv: list[str]) -> Any:
-    """Return a default config with dynamic-dict fields applied."""
+def _merge_dynamic_default(
+    config_type: Any, default: Any, dynamic_defaults: dict[str, dict[str, Any]], argv: list[str]
+) -> Any:
+    """Apply CLI declarations by key and keep other entries from the selected preset."""
     if not dynamic_defaults:
         return default
 
     from holosoma_inference.config.tyro_utils import _strip_annotated
 
-    if default is not None:
-        return dataclasses.replace(default, **dynamic_defaults)
-
-    # Root subcommand selected on the CLI: seed from ITS preset. A bare base() here
-    # would silently override every field of the selected preset (tyro applies the
-    # explicit default over the subcommand's).
-    selected = _root_subcommand_default(config_type, argv)
-    if selected is not None:
-        return dataclasses.replace(selected, **dynamic_defaults)
-
-    base = _strip_annotated(config_type)
-    try:
-        instance = base()
-    except TypeError as exc:
-        raise TypeError(
-            f"parse_config cannot inject dynamic dict keys {sorted(dynamic_defaults)} into "
-            f"{getattr(base, '__name__', base)!r}: it has required fields, so no base instance can "
-            f"be built. Pass an explicit default= to parse_config."
-        ) from exc
-    return dataclasses.replace(instance, **dynamic_defaults)
+    if default is None:
+        default = _root_subcommand_default(config_type, argv)
+    if default is None:
+        base = _strip_annotated(config_type)
+        try:
+            default = base()
+        except TypeError as exc:
+            raise TypeError(
+                f"parse_config cannot inject dynamic dict keys {sorted(dynamic_defaults)} into "
+                f"{getattr(base, '__name__', base)!r}: it has required fields, so no base instance can "
+                f"be built. Pass an explicit default= to parse_config."
+            ) from exc
+    fields = {name: {**getattr(default, name), **entries} for name, entries in dynamic_defaults.items()}
+    return dataclasses.replace(default, **fields)

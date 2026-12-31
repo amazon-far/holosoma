@@ -301,7 +301,7 @@ def test_parse_root_subcommand_preset_survives_dynamic_dict_tokens() -> None:
     # default must be seeded from the SELECTED preset instead.
     import tyro as _tyro
 
-    preset = _SynthConfig(num=42)
+    preset = _SynthConfig(loggers={"main": DisabledLoggerConfig(), "backup": DisabledLoggerConfig()}, num=42)
     alias = Annotated[
         _SynthConfig,
         _tyro.conf.arg(
@@ -324,6 +324,7 @@ def test_parse_root_subcommand_preset_survives_dynamic_dict_tokens() -> None:
     cfg = registry.parse_config(alias, args=["exp:well-tuned", "loggers.main:wandb", "--loggers.main.base-dir=/tmp/x"])
     assert cfg.num == 42
     assert cfg.loggers["main"].base_dir == "/tmp/x"
+    assert cfg.loggers["backup"] == preset.loggers["backup"]
 
     # Underscore spelling of the token matches too (tyro treats them as equivalent).
     cfg = registry.parse_config(alias, args=["exp:well_tuned", "loggers.main:disabled"])
@@ -354,10 +355,11 @@ def test_parse_factory_evaluated_after_plugins(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_parse_caller_default_is_merged() -> None:
-    base = _SynthConfig(num=42)
+    base = _SynthConfig(loggers={"original": DisabledLoggerConfig()}, num=42)
     cfg = registry.parse_config(_SynthConfig, args=["loggers.a:disabled"], default=base)
     assert cfg.num == 42
-    assert isinstance(cfg.loggers["a"], DisabledLoggerConfig)
+    assert cfg.loggers == {"original": DisabledLoggerConfig(), "a": DisabledLoggerConfig()}
+    assert list(base.loggers) == ["original"]
 
 
 def test_parse_required_field_needs_explicit_default() -> None:

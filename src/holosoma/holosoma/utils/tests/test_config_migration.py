@@ -158,7 +158,7 @@ def test_init_state_rot_xyzw_becomes_orientation_wxyz() -> None:
 
 
 def test_legacy_default_positions_keep_tags_and_do_not_add_a_legacy_dataclass_field(warnings: list[str]) -> None:
-    raw = EXPERIMENT_REGISTRY["g1_29dof"].to_serializable_dict()
+    raw = EXPERIMENT_REGISTRY["g1_29dof_legacy_terrain"].to_serializable_dict()
     defaults = {"#legs": 0.1, "#waist": -0.2, "#arms": 0.3}
     init_state = raw["robot"]["init_state"]
     init_state.pop("default_joint_positions")
@@ -252,14 +252,14 @@ def test_legacy_default_positions_without_dof_names_are_not_filtered() -> None:
 
 
 def test_conflicting_legacy_and_current_default_positions_are_rejected() -> None:
-    raw = EXPERIMENT_REGISTRY["g1_29dof"].to_serializable_dict()
+    raw = EXPERIMENT_REGISTRY["g1_29dof_legacy_terrain"].to_serializable_dict()
     raw["robot"]["init_state"]["default_joint_angles"] = {"#all": 0.8}
     with pytest.raises(ValueError, match="conflicting default_joint_angles and default_joint_positions"):
         migrate_legacy_experiment_config(raw)
 
 
 def test_matching_legacy_and_current_default_positions_keep_only_current_key() -> None:
-    raw = EXPERIMENT_REGISTRY["g1_29dof"].to_serializable_dict()
+    raw = EXPERIMENT_REGISTRY["g1_29dof_legacy_terrain"].to_serializable_dict()
     init_state = raw["robot"]["init_state"]
     init_state["default_joint_angles"] = copy.deepcopy(init_state["default_joint_positions"])
     migrated = migrate_legacy_experiment_config(raw)
@@ -393,7 +393,7 @@ def test_migration_is_idempotent() -> None:
 
 
 def test_current_dump_and_foreign_dicts_pass_through_unchanged() -> None:
-    current = EXPERIMENT_REGISTRY["g1_29dof"].to_serializable_dict()
+    current = EXPERIMENT_REGISTRY["g1_29dof_legacy_terrain"].to_serializable_dict()
     assert migrate_legacy_experiment_config(current) == current
     foreign = {"base_field": 1, "robot": "not-a-dict", "nested": {"a": [1, 2]}}
     assert migrate_legacy_experiment_config(foreign) == foreign
@@ -644,7 +644,7 @@ def test_all_stale_symmetry_names_emit_no_mirror_tags() -> None:
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_legacy_property_lists_migrate_by_saved_joint_order(reverse: bool) -> None:
-    raw = EXPERIMENT_REGISTRY["g1_29dof"].to_serializable_dict()
+    raw = EXPERIMENT_REGISTRY["g1_29dof_legacy_terrain"].to_serializable_dict()
     robot = raw["robot"]
     if reverse:
         robot["dof_names"].reverse()
@@ -675,7 +675,7 @@ def test_legacy_property_lists_migrate_by_saved_joint_order(reverse: bool) -> No
 
 @pytest.mark.parametrize("error", ["length", "conflict", "half-range"])
 def test_ambiguous_or_incomplete_legacy_properties_fail_without_changing_input(error: str) -> None:
-    raw = EXPERIMENT_REGISTRY["g1_29dof"].to_serializable_dict()
+    raw = EXPERIMENT_REGISTRY["g1_29dof_legacy_terrain"].to_serializable_dict()
     if error == "length":
         raw["robot"]["dof_effort_limit_list"] = [1.0]
     elif error == "conflict":

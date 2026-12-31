@@ -21,16 +21,21 @@ from holosoma.config_types.plugin import (
     MotionPlaybackPluginConfig,
     NoOpPluginConfig,
     PluginConfig,
+    RobotInitializationConfig,
     ROS2ImagePluginConfig,
     ROS2ImageRoute,
     ROS2OdometryPluginConfig,
     ROS2PointCloudPluginConfig,
     ROS2PointCloudRoute,
+    SceneHeightSensorConfig,
 )
 from holosoma.config_values.robot import yam
 from holosoma.utils.config_registry import ConfigRegistry, deprecated_defaults_alias
 
 PLUGIN_REGISTRY = ConfigRegistry(PluginConfig, group="holosoma.config.plugin")
+
+scene_height = PLUGIN_REGISTRY.add("scene-height", SceneHeightSensorConfig())
+robot_initialization = PLUGIN_REGISTRY.add("robot-initialization", RobotInitializationConfig())
 
 # YAM joint trajectory with position PD control.
 # Example: python -m holosoma.run_sim robot:yam plugin.motion:yam-trajectory

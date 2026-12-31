@@ -111,6 +111,8 @@ def _check_scene(sim):
     import numpy as np
     import torch
 
+    from holosoma.config_types.sensor import IsaacSimRaycastTargetsConfig, RaycastTargetsConfig
+
     fails = _check_frame(sim)
     depth = sim.get_camera_data("raycast", "depth")[..., 0].clone()
     excluded = sim.get_camera_data("without_target", "depth")[..., 0].clone()
@@ -130,6 +132,22 @@ def _check_scene(sim):
     renderer = sim.raycast_cameras["raycast"]
     if renderer._meshes.mesh_ids is not native._mesh_ids_wp:
         fails.append("depth renderer copied the native scene mesh IDs")
+
+    target_states = sim.get_actor_states(["target"], torch.arange(_NUM_ENVS, device=sim.sim_device))
+    offsets = torch.tensor([0.4, 0.0, 0.0], device=sim.sim_device)
+    origins = (target_states[:, :3] - offsets).unsqueeze(1)
+    directions = (offsets / 0.4).expand_as(origins)
+    targets = RaycastTargetsConfig(
+        include=("terrain",),
+        isaacsim=IsaacSimRaycastTargetsConfig(
+            include_prim_paths=("{ENV_REGEX_NS}/target",),
+            exclude_prim_paths=("/World/envs/env_0/target/geom",),
+        ),
+    )
+    distances = sim.raycast(origins, directions, max_distance=1.0, targets=targets).flatten()
+    expected = torch.tensor([torch.inf, 0.35, 0.35], device=sim.sim_device)
+    if not torch.allclose(distances, expected, atol=0.01):
+        fails.append(f"named and USD target selection gave {distances.tolist()}, expected {expected.tolist()}")
 
     moved = torch.tensor([1], device=sim.sim_device)
     states = sim.get_actor_states(["target"], moved).clone()

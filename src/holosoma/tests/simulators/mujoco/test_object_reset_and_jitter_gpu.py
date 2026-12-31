@@ -28,6 +28,7 @@ if not torch.cuda.is_available():
     pytest.skip("WarpBackend multi-env tests require a CUDA device", allow_module_level=True)
 
 from holosoma.config_types.scene import ObjectConfig, SceneConfig  # noqa: E402
+from holosoma.config_types.sensor import RaycastTargetsConfig  # noqa: E402
 from holosoma.envs.base_task.base_task import BaseTask  # noqa: E402
 from holosoma.managers.randomization.terms.objects import jitter_object_pose_on_reset  # noqa: E402
 from holosoma.simulator.shared.object_registry import ObjectType  # noqa: E402
@@ -231,3 +232,34 @@ def test_reset_restores_configured_initial_velocity():
     assert torch.allclose(vel_after_jitter, want_vel.expand(NUM_ENVS, 6), atol=1e-3), (
         f"jitter did not preserve configured velocity: got {vel_after_jitter[0].cpu()}, want {want_vel.cpu()}"
     )
+
+
+def test_jitter_fixed_scene_actor_updates_only_selected_worlds():
+    sim = build_warp_sim(_free_and_static_scene(), seed=42)
+    env = env_shell(sim, NUM_ENVS)
+    all_envs = torch.arange(NUM_ENVS, device=sim.sim_device)
+    selected = all_envs[::2]
+    baseline = sim.get_actor_states(["pillar"], all_envs).clone()
+
+    jitter_object_pose_on_reset(
+        env, selected, sampler=_sampler(env), z_range=[0.2, 0.2], object_names=["pillar"], include_static=True
+    )
+    sim.simulate_at_each_physics_step()
+
+    expected = baseline.clone()
+    expected[selected, 2] += 0.2
+    torch.testing.assert_close(sim.get_actor_states(["pillar"], all_envs), expected, atol=1e-5, rtol=0.0)
+
+    queried = all_envs.flip(0)[:2]  # one moved actor and one unchanged actor, in caller order
+    origins = baseline[queried, None, :3].clone()
+    origins[..., 2] += 1.0
+    directions = torch.tensor([[[0.0, 0.0, -1.0]]], device=sim.sim_device).expand_as(origins)
+    visible = RaycastTargetsConfig(exclude=("robot",))
+    ranges = sim.raycast(origins, directions, max_distance=1.0, env_ids=queried, targets=visible)
+    # The box sits 0.05 m above its centre.
+    expected_ranges = torch.tensor([[0.95], [0.75]], device=sim.sim_device)
+    torch.testing.assert_close(ranges, expected_ranges, atol=1e-5, rtol=0.0)
+
+    collision = RaycastTargetsConfig(include=("actor:pillar",), geometry="collision")
+    collision_ranges = sim.raycast(origins, directions, max_distance=1.0, env_ids=queried, targets=collision)
+    torch.testing.assert_close(collision_ranges, expected_ranges, atol=1e-5, rtol=0.0)

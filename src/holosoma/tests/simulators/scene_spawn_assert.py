@@ -171,13 +171,122 @@ def main() -> int:
     # Save a movie of the run to this directory (records every episode, headless or headful).
     # Uses the backend's own video recorder, so it works on every backend.
     parser.add_argument("--record", default=None, metavar="DIR", help="save a video of the run to DIR")
+    parser.add_argument("--check-heightfields", action="store_true")
     parser.add_argument("--result-file", default=None, help="write OK here once every check passes")
     args = parser.parse_args()
-    code = _check(args, parser)
+    code = _check_heightfields(args.simulator) if args.check_heightfields else _check(args, parser)
     if code == 0 and args.result_file:
         with open(args.result_file, "w") as fh:
             fh.write("OK")
     return code
+
+
+def _check_heightfields(simulator: str) -> int:
+    from holosoma.config_types.heightfield import FlatHeightfieldGeneratorConfig, RoughHeightfieldGeneratorConfig
+    from holosoma.config_types.scene import HeightfieldConfig, SceneConfig
+    from holosoma.config_types.sensor import (
+        CameraSensorConfig,
+        CustomLidarRayPatternConfig,
+        IsaacSimCameraConfig,
+        LidarBodyFilterConfig,
+        LidarSensorConfig,
+        RaycastTargetsConfig,
+        SensorMountConfig,
+    )
+
+    count = 1 if simulator == "mujoco" else 4
+    sensor = LidarSensorConfig(
+        mount=SensorMountConfig(target_kind="world", position=[0.0, 0.0, 1.5]),
+        body_filter=LidarBodyFilterConfig(target_kind="robot"),
+        pattern=CustomLidarRayPatternConfig(ray_directions=[[0.0, 0.0, -1.0]]),
+        far=3.0,
+    )
+    targets = RaycastTargetsConfig(
+        include=("actor:ground", "actor:occluder"), exclude=("actor:occluder",), geometry="collision"
+    )
+    sensors: dict[str, CameraSensorConfig | LidarSensorConfig] = {
+        "down": sensor,
+        "support": dataclasses.replace(sensor, targets=targets),
+    }
+    if simulator == "isaacsim":
+        sensors["support_depth"] = CameraSensorConfig(
+            mount=SensorMountConfig(target="pelvis", position=[0.0, 0.0, 0.45]),
+            width=1,
+            height=1,
+            far=3.0,
+            data_types=["depth"],
+            isaacsim=IsaacSimCameraConfig(renderer="raycast", targets=targets),
+        )
+    config = build_run_sim_config(simulator, "empty", "g1-29dof", "off", sensors=sensors)
+    field = HeightfieldConfig(size=2.0, generator=RoughHeightfieldGeneratorConfig())
+    occluder = HeightfieldConfig(
+        size=2.0,
+        generator=FlatHeightfieldGeneratorConfig(),
+        position=(0.0, 0.0, 0.4),
+        visible=False,
+    )
+    config = dataclasses.replace(
+        config,
+        training=dataclasses.replace(config.training, num_envs=count, headless=True, seed=2),
+        scene=SceneConfig(heightfields={"ground": field, "occluder": occluder}, env_spacing=3.0),
+        time_scale=0.0,
+    )
+    with config.create_task() as task:
+        import torch
+
+        from holosoma.simulator.shared.heightfield import sample_heightfield
+        from holosoma.utils.rotations import quat_apply
+
+        sim = task.simulator
+        device = sim.sim_device
+        assert task.terrain_manager.get_term("locomotion_terrain") is None
+        env_ids = torch.arange(count - 1, -1, -1, device=device)
+        origins = sim.env_origins[:, None, :] + torch.tensor([0.0, 0.0, 1.5], device=device)
+        directions = torch.tensor([0.0, 0.0, -1.0], device=device).expand_as(origins)
+        heights = [
+            float(sample_heightfield(field, "ground", config.training.seed, world).height_field_raw[10, 10])
+            * field.vertical_scale
+            for world in range(count)
+        ]
+        if count > 1:
+            assert len(set(heights)) == count
+        ranges = 1.5 - torch.tensor(heights, device=device).unsqueeze(1)
+
+        def support(ids: torch.Tensor) -> torch.Tensor:
+            return sim.raycast(origins[ids], directions[ids], max_distance=3.0, env_ids=ids, targets=targets)
+
+        def assert_camera_matches_rays() -> None:
+            if simulator != "isaacsim":
+                return
+            pelvis = sim.find_rigid_body_indice("pelvis")
+            orientation = sim.rigid_body_quat_w[:, pelvis]
+            offset = torch.tensor([0.0, 0.0, 0.45], device=device).expand(count, 3)
+            camera_origins = sim.rigid_body_pos_w[:, pelvis] + quat_apply(orientation, offset, w_last=True)
+            camera_directions = quat_apply(orientation, directions[:, 0], w_last=True)
+            camera_ranges = sim.raycast(
+                camera_origins[:, None], camera_directions[:, None], max_distance=3.0, targets=targets
+            )
+            depth = sim.get_camera_data("support_depth", "depth")
+            torch.testing.assert_close(depth[:, 0, 0, :], camera_ranges, atol=1e-4, rtol=0)
+
+        torch.testing.assert_close(support(env_ids), ranges[env_ids], atol=1e-4, rtol=0)
+        torch.testing.assert_close(sim.get_lidar_data("down", "ranges"), ranges, atol=1e-4, rtol=0)
+        torch.testing.assert_close(sim.get_lidar_data("support", "ranges"), ranges, atol=1e-4, rtol=0)
+        assert_camera_matches_rays()
+
+        subset = env_ids[::2]
+        poses = sim.get_actor_states(["ground"], subset)[:, :7].clone()
+        poses[:, 2] += 0.125
+        sim.set_static_body_pose(["ground"], subset, poses)
+        sim.forward_kinematics()
+        ranges[subset] -= 0.125
+        sim.render_sensors(env_ids=subset, num_renders=1)
+        torch.testing.assert_close(support(subset), ranges[subset], atol=1e-4, rtol=0)
+        torch.testing.assert_close(support(env_ids), ranges[env_ids], atol=1e-4, rtol=0)
+        torch.testing.assert_close(sim.get_lidar_data("down", "ranges"), ranges, atol=1e-4, rtol=0)
+        torch.testing.assert_close(sim.get_lidar_data("support", "ranges"), ranges, atol=1e-4, rtol=0)
+        assert_camera_matches_rays()
+    return 0
 
 
 def _check(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
