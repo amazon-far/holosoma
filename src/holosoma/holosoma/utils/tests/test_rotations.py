@@ -6,13 +6,17 @@ import torch
 from scipy.spatial.transform import Rotation
 
 from holosoma.utils.rotations import (
+    heading_to_quat,
     normalize_angle,
+    quat_angle_axis,
     quat_apply,
     quat_apply_yaw,
     quat_conjugate,
+    quat_error_magnitude,
     quat_from_angle_axis,
     quat_mul,
     quat_rotate,
+    quat_to_exp_map,
     quat_unit,
     yaw_quat,
 )
@@ -173,3 +177,52 @@ def test_normalize_angle_range() -> None:
     normalized_cos = torch.cos(normalized)
     assert torch.allclose(original_sin, normalized_sin, atol=1e-6)
     assert torch.allclose(original_cos, normalized_cos, atol=1e-6)
+
+
+_WXYZ_FROM_XYZW = [3, 0, 1, 2]
+
+
+@pytest.mark.parametrize("w_last", [True, False])
+def test_heading_to_quat_matches_scipy(w_last: bool) -> None:
+    headings = np.array([0.0, 0.7, -2.5])
+    expected = Rotation.from_rotvec(np.stack([np.zeros(3), np.zeros(3), headings], axis=-1)).as_matrix()
+
+    quat = heading_to_quat(torch.tensor(headings, dtype=torch.float32), w_last=w_last).numpy()
+    quat_xyzw = quat if w_last else quat[:, [1, 2, 3, 0]]
+
+    assert np.allclose(Rotation.from_quat(quat_xyzw).as_matrix(), expected, atol=1e-6)
+
+
+def test_quat_to_exp_map_matches_scipy_rotvec() -> None:
+    rotvec = np.array([[0.5, 0.0, 0.0], [0.0, 2.0, 0.0], [0.3, -0.4, 1.2]])
+    quat_xyzw = torch.tensor(Rotation.from_rotvec(rotvec).as_quat(), dtype=torch.float32)
+
+    assert np.allclose(quat_to_exp_map(quat_xyzw).numpy(), rotvec, atol=1e-5)
+
+
+@pytest.mark.parametrize("w_last", [True, False])
+def test_quat_angle_axis_leaves_its_input_unchanged(w_last: bool) -> None:
+    quat = torch.tensor(Rotation.from_rotvec([[0.3, -0.4, 1.2], [0.0, 0.0, 0.5]]).as_quat(), dtype=torch.float32)
+    if not w_last:
+        quat = quat[:, _WXYZ_FROM_XYZW]
+    before = quat.clone()
+
+    angle, axis = quat_angle_axis(quat, w_last=w_last)
+
+    assert torch.equal(quat, before)
+    assert np.allclose(angle.numpy(), [1.3, 0.5], atol=1e-5)
+    assert np.allclose(axis.norm(dim=-1).numpy(), 1.0, atol=1e-6)
+
+
+@pytest.mark.parametrize("w_last", [True, False])
+def test_quat_error_magnitude_matches_scipy(w_last: bool) -> None:
+    rot_a = Rotation.from_euler("xyz", [[0.5, 0.3, 1.0], [-1.2, 0.4, 2.0]])
+    rot_b = Rotation.from_euler("xyz", [[0.1, -0.6, 0.2], [0.3, 0.3, -0.9]])
+    quat_a = torch.tensor(rot_a.as_quat(), dtype=torch.float32)
+    quat_b = torch.tensor(rot_b.as_quat(), dtype=torch.float32)
+    if not w_last:
+        quat_a, quat_b = quat_a[:, _WXYZ_FROM_XYZW], quat_b[:, _WXYZ_FROM_XYZW]
+
+    error = quat_error_magnitude(quat_a, quat_b, w_last=w_last)
+
+    assert np.allclose(error.numpy(), (rot_a * rot_b.inv()).magnitude(), atol=1e-5)
