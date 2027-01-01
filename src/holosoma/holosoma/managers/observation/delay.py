@@ -37,10 +37,10 @@ class FrameDelay:
         self._ranged = cfg.delay_step_range[0] < cfg.delay_step_range[1]
         self._all_envs = torch.arange(env.num_envs, device=device)
 
-        # Ring buffer [num_envs, max delay + 1, *obs_shape], allocated on the first push, and the slot of
-        # each env's latest observation.
+        # Ring buffer [num_envs, max delay + 1, *obs_shape], allocated on the first push.
         self._buffer: torch.Tensor | None = None
         self._buffer_len = cfg.delay_step_range[1] + 1
+        # Slot of each env's latest observation in the ring buffer.
         self._head = torch.zeros(env.num_envs, dtype=torch.long, device=device)
         # Envs whose history must be replaced by their next observation; all of them before the first push.
         self._pending_refill = torch.ones(env.num_envs, dtype=torch.bool, device=device)
