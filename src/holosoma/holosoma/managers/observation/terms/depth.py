@@ -9,7 +9,7 @@ Example term config (in a ``concatenate=False`` group)::
     ObsTermCfg(
         func="holosoma.managers.observation.terms.depth:DepthImageObsTerm",
         global_clip=False,  # an image term; the global clip only applies to 2-D observations
-        delay=ObsDelayCfg(latency_step_range=(3, 4), buffer_len=6),
+        delay=ObsDelayCfg(delay_step_range=(3, 4)),
         params={
             "sensor": "head_depth",
             "processing": {"near": 0.3, "far": 3.0, "crop_top": 2, "resize": [58, 87]},

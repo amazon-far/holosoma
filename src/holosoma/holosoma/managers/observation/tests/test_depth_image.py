@@ -167,7 +167,7 @@ def test_shape_is_the_processed_frame_shape_and_reads_no_camera() -> None:
 def test_a_delayed_camera_is_sized_served_late_and_refilled_through_the_manager() -> None:
     env = _env()
     camera = env.simulator
-    manager = _manager(env, delay=ObsDelayCfg(latency_step_range=(2, 2), buffer_len=4))
+    manager = _manager(env, delay=ObsDelayCfg(delay_step_range=(2, 2)))
     assert manager.get_obs_dims()["depth"] == {"image": (HEIGHT, WIDTH)}
     for _ in range(4):
         manager.new_frame()
