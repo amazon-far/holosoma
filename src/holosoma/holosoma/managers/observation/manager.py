@@ -12,6 +12,7 @@ from holosoma.config_types.observation import ObservationManagerCfg, ObsGroupCfg
 from holosoma.managers.utils import LegacyResetAlias, resolve_callable
 
 from .base import FunctionTerm, ObservationTermBase
+from .delay import FrameDelay
 
 
 class ObservationManager(LegacyResetAlias):
@@ -19,7 +20,7 @@ class ObservationManager(LegacyResetAlias):
 
     Each term reads, adds noise, scales and clips its own observation
     (:meth:`ObservationTermBase.observe`); the manager runs the per-frame clock, supplies
-    the noise generator and global clip limit, and handles history and concatenation.
+    the noise generator and global clip limit, and handles delay, history and concatenation.
 
     Parameters
     ----------
@@ -39,6 +40,9 @@ class ObservationManager(LegacyResetAlias):
 
         # Term objects: group_name -> term_name -> term (plain functions wrapped in FunctionTerm)
         self._terms: dict[str, dict[str, ObservationTermBase]] = {}
+
+        # Delays of the terms that configure one: group_name -> term_name -> delay
+        self._delays: dict[str, dict[str, FrameDelay]] = {}
 
         # History buffers: group_name -> term_name -> deque
         self._history_buffers: dict[str, dict[str, deque[torch.Tensor]]] = {}
@@ -66,6 +70,7 @@ class ObservationManager(LegacyResetAlias):
         """Initialize observation groups and resolve term functions."""
         for group_name, group_cfg in self.cfg.groups.items():
             self._terms[group_name] = {}
+            self._delays[group_name] = {}
             self._history_buffers[group_name] = {}
 
             for term_name, term_cfg in group_cfg.terms.items():
@@ -79,6 +84,11 @@ class ObservationManager(LegacyResetAlias):
                     self._terms[group_name][term_name] = func(term_cfg, self.env)
                 else:
                     self._terms[group_name][term_name] = FunctionTerm(term_cfg, self.env, func)
+
+                if term_cfg.delay is not None:
+                    self._delays[group_name][term_name] = FrameDelay(
+                        term_cfg.delay, self.env, f"{group_name}.{term_name}", self.device
+                    )
 
                 # Initialize history buffer if needed (using group-level history_length)
                 if group_cfg.history_length > 1:
@@ -129,7 +139,7 @@ class ObservationManager(LegacyResetAlias):
     def step_terminal(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
         """Step ``env_ids`` in their current (terminal) state and return their observations.
 
-        Stateful terms advance only ``env_ids``, and history buffers are left untouched, so the
+        Stateful terms and delays advance only ``env_ids``, and history buffers are left untouched, so the
         caller must :meth:`reset` those envs before the next :meth:`step`. Allowed once per frame,
         before :meth:`step`.
 
@@ -199,7 +209,7 @@ class ObservationManager(LegacyResetAlias):
         obs_tensors = {}
 
         for term_name, term in self._terms[group_name].items():
-            # The term reads, adds noise, scales and clips; history is kept per group here.
+            # The term reads, adds noise, scales and clips; delay and history are applied here.
             try:
                 obs = term.observe(
                     self.env,
@@ -211,6 +221,9 @@ class ObservationManager(LegacyResetAlias):
             except ValueError as err:
                 # Terms don't know their config names; add them so the message says which entry failed.
                 raise ValueError(f"Observation term '{term_name}' in group '{group_name}': {err}") from err
+            delay = self._delays[group_name].get(term_name)
+            if delay is not None:
+                obs = delay.push(obs, env_ids)
             if group_cfg.history_length > 1:
                 obs = self._apply_history(group_name, term_name, obs, group_cfg, env_ids=env_ids, reset_rows=reset_rows)
 
@@ -334,7 +347,7 @@ class ObservationManager(LegacyResetAlias):
             buffer.appendleft(torch.where(rows, obs, torch.zeros_like(obs)))
 
     def on_episode_start(self, env_ids: torch.Tensor | None = None) -> None:
-        """Reset observation history and stateful terms when episodes start in ``env_ids``.
+        """Reset observation history, delays and stateful terms when episodes start in ``env_ids``.
 
         Also call it after a teleport. In both cases, call it once the new state is written and its sensors
         are re-rendered, so stateful terms reset against that state.
@@ -375,6 +388,10 @@ class ObservationManager(LegacyResetAlias):
                 pending.fill_(True)
             else:
                 pending[env_ids_tensor] = True
+
+        for group_delays in self._delays.values():
+            for delay in group_delays.values():
+                delay.on_episode_start(env_ids_tensor)
 
         for group_terms in self._terms.values():
             for term in group_terms.values():
