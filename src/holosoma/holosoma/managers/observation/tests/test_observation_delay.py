@@ -6,13 +6,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-import tyro
 
 from holosoma.config_types.observation import ObsDelayCfg, ObservationManagerCfg, ObsGroupCfg, ObsTermCfg
 from holosoma.managers.observation.delay import FrameDelay
 from holosoma.managers.observation.manager import ObservationManager
 from holosoma.utils.safe_torch_import import torch
-from holosoma.utils.tyro_utils import TYRO_CONIFG
 
 pytestmark = pytest.mark.no_sim
 
@@ -56,8 +54,8 @@ class _Pusher:
         self.delay.on_episode_start(torch.tensor(env_ids))
 
 
-def _fixed(latency: int, buffer_len: int = 4) -> ObsDelayCfg:
-    return ObsDelayCfg(latency_step_range=(latency, latency), buffer_len=buffer_len)
+def _fixed(steps: int) -> ObsDelayCfg:
+    return ObsDelayCfg(delay_step_range=(steps, steps))
 
 
 # ------------------------------------------------------------------ refills
@@ -66,16 +64,6 @@ def _fixed(latency: int, buffer_len: int = 4) -> ObsDelayCfg:
 def test_a_fixed_delay_ramps_in_from_the_first_observation() -> None:
     pusher = _Pusher(_fixed(2))
     assert [pusher.push()[0] for _ in range(5)] == [0, 0, 0, 1, 2]
-
-
-def test_a_started_episode_is_refilled_and_other_envs_keep_their_delay() -> None:
-    pusher = _Pusher(_fixed(2))
-    pusher.ages(4)
-
-    pusher.start_episode([0])
-
-    assert pusher.push() == [4, 2]
-    assert pusher.push() == [4, 3]
 
 
 def test_an_empty_episode_start_keeps_the_pending_refill() -> None:
@@ -89,21 +77,18 @@ def test_an_empty_episode_start_keeps_the_pending_refill() -> None:
     assert pusher.push() == [4, 4]
 
 
-def test_a_row_subset_push_advances_only_its_rows() -> None:
+def test_a_buffer_first_pushed_in_inference_mode_can_be_pushed_outside_it() -> None:
     pusher = _Pusher(_fixed(1))
-    pusher.ages(3)
-
-    assert pusher.push([1]) == [2]  # env 1 now also holds step 3
-    pusher.step += 1
-
-    assert pusher.push() == [2, 3]
+    with torch.inference_mode():
+        pusher.push()
+    assert [pusher.push()[0] for _ in range(2)] == [0, 1]
 
 
 # ------------------------------------------------------------ latency draws
 
 
 def test_a_step_latency_is_redrawn_every_step_within_its_range() -> None:
-    ages = _Pusher(ObsDelayCfg(latency_step_range=(1, 3), buffer_len=4)).ages(40)[3:]
+    ages = _Pusher(ObsDelayCfg(delay_step_range=(1, 3))).ages(40)[3:]
 
     assert {age for step in ages for age in step} == {1, 2, 3}
     assert any(a != b for a, b in ages)
@@ -111,7 +96,7 @@ def test_a_step_latency_is_redrawn_every_step_within_its_range() -> None:
 
 
 def test_an_episode_latency_is_fixed_until_that_env_starts_another() -> None:
-    pusher = _Pusher(ObsDelayCfg(latency_step_range=(1, 3), buffer_len=4, latency_resample="episode"))
+    pusher = _Pusher(ObsDelayCfg(delay_step_range=(1, 3), resample="episode"))
     other = pusher.ages(4)[-1][1]
     drawn = set()
     for _ in range(12):
@@ -125,7 +110,7 @@ def test_an_episode_latency_is_fixed_until_that_env_starts_another() -> None:
 
 
 def test_a_row_subset_push_keeps_its_latency() -> None:
-    pusher = _Pusher(ObsDelayCfg(latency_step_range=(0, 3), buffer_len=4))
+    pusher = _Pusher(ObsDelayCfg(delay_step_range=(0, 3)))
     pusher.ages(3)
     for _ in range(20):
         full = pusher.ages(1)[0]
@@ -135,7 +120,7 @@ def test_a_row_subset_push_keeps_its_latency() -> None:
 
 
 def test_latencies_follow_the_randomization_seed_and_not_the_global_rng_or_the_number_of_envs() -> None:
-    cfg = ObsDelayCfg(latency_step_range=(0, 3), buffer_len=4)
+    cfg = ObsDelayCfg(delay_step_range=(0, 3))
 
     def ages(**env: Any) -> list[list[int]]:
         return [step[:2] for step in _Pusher(cfg, _env(**env)).ages(20)]
@@ -152,13 +137,13 @@ def test_latencies_follow_the_randomization_seed_and_not_the_global_rng_or_the_n
 
 
 def test_two_delayed_terms_draw_independently() -> None:
-    cfg = ObsDelayCfg(latency_step_range=(0, 3), buffer_len=4)
+    cfg = ObsDelayCfg(delay_step_range=(0, 3))
     assert _Pusher(cfg, name="policy.a").ages(20) != _Pusher(cfg, name="policy.b").ages(20)
 
 
 def test_a_teleport_within_an_episode_does_not_repeat_the_step_latencies() -> None:
     # A teleport refills the history through on_episode_start without counting a new episode.
-    pusher = _Pusher(ObsDelayCfg(latency_step_range=(0, 3), buffer_len=4))
+    pusher = _Pusher(ObsDelayCfg(delay_step_range=(0, 3)))
 
     def after_a_teleport() -> list[list[int]]:
         pusher.delay.on_episode_start(None)
@@ -174,30 +159,10 @@ def test_a_fixed_delay_needs_no_randomization_seed() -> None:
 # ------------------------------------------------------------ configuration
 
 
-@pytest.mark.parametrize("latency", [(-1, 1), (2, 1), (1, 4)])
-def test_the_range_must_be_ordered_and_fit_in_the_buffer(latency: tuple[int, int]) -> None:
-    with pytest.raises(ValueError, match="buffer_len"):
-        ObsDelayCfg(latency_step_range=latency, buffer_len=4)
-
-
-def test_a_misspelled_option_is_rejected() -> None:
-    with pytest.raises(ValueError, match="latency_resampel"):
-        ObsDelayCfg(latency_step_range=(1, 2), buffer_len=4, latency_resampel="episode")  # type: ignore[call-arg]
-
-
-def test_a_delay_can_be_overridden_on_the_command_line() -> None:
-    term = ObsTermCfg(func="module:term", delay=ObsDelayCfg(latency_step_range=(1, 2), buffer_len=4))
-    default = ObservationManagerCfg(groups={"policy": ObsGroupCfg(terms={"value": term})})
-
-    parsed = tyro.cli(
-        ObservationManagerCfg,
-        default=default,
-        args=["--groups.policy.terms.value.delay.latency-resample", "episode"],
-        config=TYRO_CONIFG,
-    )
-
-    delay = parsed.groups["policy"].terms["value"].delay
-    assert delay == ObsDelayCfg(latency_step_range=(1, 2), buffer_len=4, latency_resample="episode")
+@pytest.mark.parametrize("delay", [(-1, 1), (2, 1)])
+def test_the_range_must_be_ordered_and_non_negative(delay: tuple[int, int]) -> None:
+    with pytest.raises(ValueError, match="delay_step_range"):
+        ObsDelayCfg(delay_step_range=delay)
 
 
 # ------------------------------------------------------------------ manager

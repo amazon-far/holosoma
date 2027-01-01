@@ -13,24 +13,18 @@ from pydantic.dataclasses import dataclass
 class ObsDelayCfg:
     """Latency of an observation term: each env is served the term's output from some control steps ago."""
 
-    latency_step_range: tuple[int, int]
+    delay_step_range: tuple[int, int]
     """Inclusive ``(min, max)`` delay in control steps, drawn per env; ``(n, n)`` for a fixed delay."""
 
-    buffer_len: int
-    """Number of frames kept per env; must be greater than the maximum delay."""
-
-    latency_resample: Literal["step", "episode"] = "step"
+    resample: Literal["step", "episode"] = "step"
     """When a ranged delay is redrawn: on every step, so an env may be served an older frame than on the
     previous step, or once when an env's episode starts."""
 
     @model_validator(mode="after")
     def _validate_range(self) -> ObsDelayCfg:
-        low, high = self.latency_step_range
-        if not 0 <= low <= high < self.buffer_len:
-            raise ValueError(
-                f"ObsDelayCfg needs 0 <= min <= max < buffer_len, got latency_step_range={self.latency_step_range} "
-                f"and buffer_len={self.buffer_len}."
-            )
+        low, high = self.delay_step_range
+        if not 0 <= low <= high:
+            raise ValueError(f"ObsDelayCfg.delay_step_range needs 0 <= min <= max, got {self.delay_step_range}.")
         return self
 
 

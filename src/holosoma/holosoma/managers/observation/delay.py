@@ -20,7 +20,7 @@ class FrameDelay:
     Parameters
     ----------
     cfg : ObsDelayCfg
-        Latency range, buffer length and when to redraw.
+        Delay range and when to redraw.
     env : Any
         Environment instance; a ranged latency reads its ``dr_base_seed`` and ``episode_count``.
     name : str
@@ -34,19 +34,23 @@ class FrameDelay:
         self.env = env
         self.device = device
         self._sampler_name = f"obs_delay:{name}"
-        self._ranged = cfg.latency_step_range[0] < cfg.latency_step_range[1]
+        self._ranged = cfg.delay_step_range[0] < cfg.delay_step_range[1]
+        self._all_envs = torch.arange(env.num_envs, device=device)
 
-        # [num_envs, buffer_len, *obs_shape], oldest first; allocated on the first push.
+        # Ring buffer [num_envs, max delay + 1, *obs_shape], allocated on the first push, and the slot of
+        # each env's latest observation.
         self._buffer: torch.Tensor | None = None
+        self._buffer_len = cfg.delay_step_range[1] + 1
+        self._head = torch.zeros(env.num_envs, dtype=torch.long, device=device)
         # Envs whose history must be replaced by their next observation; all of them before the first push.
         self._pending_refill = torch.ones(env.num_envs, dtype=torch.bool, device=device)
         # Full pushes so far, which keys the per-step draws. Never reset: a teleport also calls
         # on_episode_start but stays in the same episode, and would otherwise repeat its draws.
         self._pushes = 0
-        self._latency = self._draw(STAGE_SETUP, torch.arange(env.num_envs, device=device))
+        self._latency = self._draw(STAGE_SETUP, self._all_envs)
 
     def _draw(self, stage: int, env_ids: torch.Tensor, coords: tuple[int, ...] = ()) -> torch.Tensor:
-        low, high = self.cfg.latency_step_range
+        low, high = self.cfg.delay_step_range
         if not self._ranged:
             return torch.full((len(env_ids),), low, dtype=torch.long, device=self.device)
         sampler = TermSampler.bind(self.env.dr_base_seed, self._sampler_name, stage, self.env.episode_count)
@@ -55,11 +59,11 @@ class FrameDelay:
     def on_episode_start(self, env_ids: torch.Tensor | None) -> None:
         """Refill the history of ``env_ids`` (``None`` for all) on their next push.
 
-        With ``latency_resample="episode"``, also draw their latency for the episode.
+        With ``resample="episode"``, also draw their latency for the episode.
         """
-        rows = torch.arange(self.env.num_envs, device=self.device) if env_ids is None else env_ids
+        rows = self._all_envs if env_ids is None else env_ids
         self._pending_refill[rows] = True
-        if self._ranged and self.cfg.latency_resample == "episode" and len(rows) > 0:
+        if self._ranged and self.cfg.resample == "episode" and len(rows) > 0:
             self._latency[rows] = self._draw(STAGE_RESET, rows)
 
     def push(self, obs: torch.Tensor, env_ids: torch.Tensor | None) -> torch.Tensor:
@@ -79,26 +83,20 @@ class FrameDelay:
             Delayed observations, a new tensor with the shape and dtype of ``obs``.
         """
         if self._buffer is None:
-            self._buffer = obs.new_zeros(self.env.num_envs, self.cfg.buffer_len, *obs.shape[1:])
+            # A normal tensor even when first pushed in inference mode, so later pushes may write it outside.
+            with torch.inference_mode(False):
+                self._buffer = obs.new_zeros(self.env.num_envs, self._buffer_len, *obs.shape[1:])
         if env_ids is None:
-            if self._ranged and self.cfg.latency_resample == "step":
-                every_env = torch.arange(self.env.num_envs, device=self.device)
-                self._latency = self._draw(STAGE_STEP, every_env, (self._pushes,))
+            if self._ranged and self.cfg.resample == "step":
+                self._latency = self._draw(STAGE_STEP, self._all_envs, (self._pushes,))
             self._pushes += 1
-            history = self._buffer = self._appended(self._buffer, obs, self._pending_refill)
-            self._pending_refill[:] = False
-            latency = self._latency
-        else:
-            history = self._appended(self._buffer[env_ids], obs, self._pending_refill[env_ids])
-            self._buffer[env_ids] = history
-            self._pending_refill[env_ids] = False
-            latency = self._latency[env_ids]
-        rows = torch.arange(len(obs), device=self.device)
-        return history[rows, self.cfg.buffer_len - 1 - latency]
+        rows = self._all_envs if env_ids is None else env_ids
 
-    def _appended(self, history: torch.Tensor, obs: torch.Tensor, refill: torch.Tensor) -> torch.Tensor:
-        """``history`` without its oldest frame and with ``obs`` appended; the ``refill`` rows hold only ``obs``."""
-        appended = torch.cat([history[:, 1:], obs.unsqueeze(1)], dim=1)
+        head = (self._head[rows] + 1) % self._buffer_len
+        self._head[rows] = head
+        self._buffer[rows, head] = obs
+        refill = self._pending_refill[rows]
         if bool(refill.any()):
-            appended[refill] = obs[refill].unsqueeze(1).expand_as(appended[refill])
-        return appended
+            self._buffer[rows[refill]] = obs[refill].unsqueeze(1)
+            self._pending_refill[rows] = False
+        return self._buffer[rows, (head - self._latency[rows]) % self._buffer_len]
