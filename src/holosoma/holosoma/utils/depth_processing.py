@@ -1,6 +1,6 @@
 """Depth-frame preprocessing.
 
-Matches ``holosoma_inference.depth.preprocess``, which ``test_delayed_depth`` checks.
+Matches ``holosoma_inference.depth.preprocess``, which ``test_depth_image`` checks.
 """
 
 from __future__ import annotations

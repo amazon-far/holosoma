@@ -1,9 +1,10 @@
-"""Depth-image preprocessing and augmentation settings for depth observation terms.
+"""Settings of the depth-image observation term: camera, preprocessing and augmentation.
 
 :class:`DepthProcessingConfig` is the deterministic transform from a metric depth frame to the
 network input. It is the transform ``holosoma_inference.depth.preprocess`` applies at deployment,
 plus a border crop. The :class:`DepthAugmentationConfig` effects model depth-sensor noise and
-calibration error during training and are off by default.
+calibration error during training and are off by default. :class:`DepthImageTermConfig` holds
+both, and is what the term's ``params`` are parsed into.
 """
 
 from __future__ import annotations
@@ -83,8 +84,7 @@ class DepthGaussianNoiseConfig:
     """Independent per-pixel Gaussian noise, the depth term's sensor noise.
 
     Added by the term's ``generate_noise``, so like every observation noise it applies only when
-    the group sets ``enable_noise`` and is drawn from the observation manager's generator. It is
-    added to the frame the policy is served, after the latency delay.
+    the group sets ``enable_noise`` and is drawn from the observation manager's generator.
     """
 
     enabled: bool = False
@@ -114,10 +114,23 @@ class DepthOffsetConfig:
 class DepthAugmentationConfig:
     """Training-time sensor noise of the depth term. Each effect is off unless enabled.
 
-    Both are added to the served frame and need ``enable_noise`` on the group. Effects on the
-    frame itself, before it enters the latency history, belong in an ``augment_frame`` override
-    of the term.
+    Both need ``enable_noise`` on the group. Artifacts of the captured frame itself belong in an
+    ``augment_frame`` override of the term.
     """
 
     gaussian_noise: DepthGaussianNoiseConfig = field(default_factory=DepthGaussianNoiseConfig)
     per_env_offset: DepthOffsetConfig = field(default_factory=DepthOffsetConfig)
+
+
+@dataclass(frozen=True, config=_FORBID_EXTRA)
+class DepthImageTermConfig:
+    """Parameters of ``DepthImageObsTerm``, parsed from the term's ``params``; unknown keys are rejected."""
+
+    sensor: str
+    """Name of a mounted camera that produces ``"depth"``."""
+
+    processing: DepthProcessingConfig
+    """Transform from the metric frame to the network input."""
+
+    augmentation: DepthAugmentationConfig = field(default_factory=DepthAugmentationConfig)
+    """Training-time sensor noise."""
