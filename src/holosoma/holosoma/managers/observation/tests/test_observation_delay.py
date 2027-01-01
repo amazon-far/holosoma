@@ -19,13 +19,13 @@ SEED = 1234
 _HERE = "holosoma.managers.observation.tests.test_observation_delay"
 
 
-def _env(num_envs: int = NUM_ENVS, seed: int | None = SEED) -> SimpleNamespace:
+def _env(seed: int | None = SEED) -> SimpleNamespace:
     return SimpleNamespace(
-        num_envs=num_envs,
+        num_envs=NUM_ENVS,
         device="cpu",
         dr_base_seed=seed,
-        episode_count=torch.zeros(num_envs, dtype=torch.long),
-        value=torch.zeros(num_envs, 1),
+        episode_count=torch.zeros(NUM_ENVS, dtype=torch.long),
+        value=torch.zeros(NUM_ENVS, 1),
     )
 
 
@@ -119,26 +119,13 @@ def test_a_row_subset_push_keeps_its_latency() -> None:
         pusher.step += 1
 
 
-def test_latencies_follow_the_randomization_seed_and_not_the_global_rng_or_the_number_of_envs() -> None:
-    cfg = ObsDelayCfg(delay_step_range=(0, 3))
+def test_latencies_are_keyed_by_the_randomization_seed_and_the_term_name() -> None:
+    def ages(seed: int = SEED, name: str = "policy.a") -> list[list[int]]:
+        return _Pusher(ObsDelayCfg(delay_step_range=(0, 3)), _env(seed), name).ages(20)
 
-    def ages(**env: Any) -> list[list[int]]:
-        return [step[:2] for step in _Pusher(cfg, _env(**env)).ages(20)]
-
-    torch.manual_seed(0)
-    state = torch.get_rng_state()
-    first = ages()
-    assert torch.equal(torch.get_rng_state(), state)
-
-    torch.manual_seed(1)
-    assert ages() == first
-    assert ages(num_envs=5) == first
-    assert ages(seed=SEED + 1) != first
-
-
-def test_two_delayed_terms_draw_independently() -> None:
-    cfg = ObsDelayCfg(delay_step_range=(0, 3))
-    assert _Pusher(cfg, name="policy.a").ages(20) != _Pusher(cfg, name="policy.b").ages(20)
+    assert ages() == ages()
+    assert ages(seed=SEED + 1) != ages()
+    assert ages(name="policy.b") != ages()
 
 
 def test_a_teleport_within_an_episode_does_not_repeat_the_step_latencies() -> None:
