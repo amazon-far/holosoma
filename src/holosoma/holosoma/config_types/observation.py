@@ -5,7 +5,27 @@ from __future__ import annotations
 from dataclasses import field
 from typing import Any, Literal
 
+from pydantic import ConfigDict, model_validator
 from pydantic.dataclasses import dataclass
+
+
+@dataclass(frozen=True, config=ConfigDict(extra="forbid"))
+class ObsDelayCfg:
+    """Latency of an observation term: each env is served the term's output from some control steps ago."""
+
+    delay_step_range: tuple[int, int]
+    """Inclusive ``(min, max)`` delay in control steps, drawn per env; ``(n, n)`` for a fixed delay."""
+
+    resample: Literal["step", "episode"] = "step"
+    """When a ranged delay is redrawn: on every step, so an env may be served an older frame than on the
+    previous step, or once when an env's episode starts."""
+
+    @model_validator(mode="after")
+    def _validate_range(self) -> ObsDelayCfg:
+        low, high = self.delay_step_range
+        if not 0 <= low <= high:
+            raise ValueError(f"ObsDelayCfg.delay_step_range needs 0 <= min <= max, got {self.delay_step_range}.")
+        return self
 
 
 @dataclass(frozen=True)
@@ -36,6 +56,9 @@ class ObsTermCfg:
     """Copy the term's output when no scale, clip or noise already did. ``False`` returns what the term
     reads, e.g. a camera's output buffer, which is rewritten in place every frame; not allowed in a
     group with ``history_length > 1``."""
+
+    delay: ObsDelayCfg | None = None
+    """Optional latency, applied after noise, scaling and clipping and before the group history."""
 
 
 @dataclass(frozen=True)
